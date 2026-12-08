@@ -3,7 +3,7 @@
 **Kostenlose Firmware für die Caddx Ascent VRX Pro und die Ascent Lite+ Air Unit.** Basiert auf [fpvOS](https://github.com/gehee/fpvOS).
 
 🌐 **Webseite mit Videos und Anleitungen: https://pandorasbuechse.github.io/PandoraOS/**
-⬇️ **Download: [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)**
+⬇️ **Download: [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)** · 🪄 **[PandoraOS Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** (SD-Karte und Air Unit in einem Programm)
 ☕ **[Kaffeekasse: 1 € über PayPal spendieren](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)** (freiwillig, PandoraOS bleibt kostenlos)
 
 ![Startbildschirm](docs/media/startbildschirm.png)
@@ -38,6 +38,11 @@ Video und Details auf der [Webseite](https://pandorasbuechse.github.io/PandoraOS
 | 🌍 **6 Sprachen** | Deutsch, English, Español, Italiano, 中文, 日本語. |
 
 ## Installation
+
+**Am einfachsten mit dem [PandoraOS Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) (Windows):** Starten, links die SD-Karte patchen, rechts die Air Unit per USB verbinden und patchen. Er lädt das neueste Release selbst, sichert auf Wunsch die alte Karte, prüft die Karte nach dem Schreiben und hat einen Brick-Schutz für die Air Unit. Weil er noch nicht signiert ist, beim ersten Start „Weitere Informationen › Trotzdem ausführen“ klicken.
+
+**Von Hand (auch macOS/Linux):**
+
 
 **VRX Pro:** Schreib `PandoraOS-<version>-VRXPro.img.xz` mit [balenaEtcher](https://etcher.balena.io/) auf eine microSD-Karte (mind. 2 GB), steck sie in die VRX Pro und schalte ein. Ohne Karte startet die VRX Pro wie vorher.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## PandoraOS Patcher 1.0 (Windows)
+- Ein Programm für die SD-Karte des VRX Pro und die Ascent Lite+ Air Unit.
+- Lädt das neueste Release von GitHub und prüft die SHA256-Prüfsummen, eigene Dateien gehen auch.
+- Sichert auf Wunsch die Dateien der alten Karte, schreibt die Karte und prüft sie danach.
+- Brick-Schutz für die Air Unit: Größe, CRC, UBI und Space-Fixup-Flag werden vor dem Flashen geprüft.
+- Flasht die Air Unit mit dem Code des fpvOS Flashers (GPL v3), Knopf „Zurück auf Caddx“.
+
 ## 1.2.4 (VRX Pro) + Air 1.1.6 (Ascent Lite+)
 Am Reichweitenrand wird das Bild kaputt statt verzögert.
 - **LINK › Funk-Wiederholungen** (neu, braucht Air 1.1.6): wie oft die Air Unit ein verlorenes Videopaket neu sendet. NORMAL (100) = Original, **WENIG (2) = neuer Standard**, AUS (0) = experimentell. Am Rand gemessen: ca. 600 ms Verzögerung mit NORMAL, ca. 25 ms mit WENIG.
