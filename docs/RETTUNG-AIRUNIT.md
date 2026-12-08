@@ -1,21 +1,21 @@
 # Notfall: Ascent Lite+ über USB wiederherstellen
 
-Nur nötig, wenn die Air Unit **gar nicht mehr startet** und der fpvOS Flasher sie nicht mehr erkennt. Sonst reicht der normale Weg über den [fpvOS Flasher](https://gehee.github.io/fpvOS_flasher/).
+Nur nötig, wenn die Air Unit **gar nicht mehr startet** und der PandoraOS Patcher sie nicht mehr erkennt. Sonst reicht der normale Weg über den Patcher.
 
 > Für Fortgeschrittene. Die Nutzung erfolgt auf eigene Gefahr.
 > Der USB-Brennmodus sitzt im Chip (Hi3516CV610) selbst und bleibt immer erreichbar. Geschrieben wird nur das fpv-Dateisystem, Bootloader, Kernel und Werkskalibrierung bleiben unberührt.
 
 ## Dateien
 
-Aus dem Release: `AirUnit-Rettung.zip` mit
+Die Rettungsdateien erstellt der **PandoraOS Patcher** (ab 1.1) auf deinem PC aus der Original-Firmware von Caddx: rechts auf **Notfall-Rettungsdateien** klicken. Er legt den Ordner **`C:\PandoraRecovery`** an mit
 
 | Datei | Zweck |
 |---|---|
-| `boot.bin` | Bootloader der Air Unit. Er wird **nur in den Arbeitsspeicher geladen, nicht gebrannt**. |
-| `usrdata_working.ubi` | Ein funktionierendes fpv-Dateisystem |
+| `boot.bin` | Bootloader der Air Unit (aus der Caddx-Firmware). Er wird **nur in den Arbeitsspeicher geladen, nicht gebrannt**. |
+| `usrdata_working.ubi` | Ein funktionierendes fpv-Dateisystem (das aktuelle PandoraOS Air) |
 | `pandora_recovery.xml` | Partitionstabelle für BurnTool |
 
-Entpacke den Ordner nach **`C:\PandoraRecovery`**. Genau dieser Pfad ohne Leerzeichen ist wichtig, weil die XML darauf verweist.
+Der Ordner muss genau `C:\PandoraRecovery` heißen, weil die XML darauf verweist. Die Dateien enthalten Teile der Caddx-Firmware: nur für deine eigene Air Unit verwenden, nicht weitergeben.
 
 ## 1. Werkzeuge
 
@@ -47,7 +47,7 @@ Entpacke den Ordner nach **`C:\PandoraRecovery`**. Genau dieser Pfad ohne Leerze
 4. Warten, bis **Success / 成功** erscheint. Dabei nicht abziehen.
 5. Air Unit abziehen und normal mit Strom versorgen, dann 1–2 Minuten warten. Beim ersten Start richtet sie sich neu ein.
 
-Danach die gewünschte PandoraOS-Air-Version ganz normal über den [fpvOS Flasher](https://gehee.github.io/fpvOS_flasher/) installieren.
+Danach die Air Unit ganz normal mit dem PandoraOS Patcher patchen.
 
 ## Probleme
 
