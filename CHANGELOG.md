@@ -1,5 +1,13 @@
 # Changelog
 
+## PandoraOS Patcher 1.1 (Windows)
+- **Keine Caddx-Dateien mehr im Release.** Im Release liegen nur noch die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, direkt von Caddx) und baut daraus die Images auf dem PC zusammen. Das Ergebnis wird Bit für Bit gegen das geprüfte Image verglichen, sonst wird nichts geschrieben. Klappt der Download nicht, kann man die ZIP selbst wählen.
+- **Notfall-Rettungsdateien** für eine Air Unit, die nicht mehr startet, erstellt der Patcher jetzt selbst (ersetzt `AirUnit-Rettung.zip`).
+- Oberfläche auch auf Englisch.
+- Behoben: Nach der Wahl einer eigenen Datei für die SD-Karte blieb „Neuestes Release“ ausgewählt.
+- PandoraOS Air 1.1.6 neu gebaut (gleiche Funktionen; HiSilicon-Bibliotheken unverändert im Original, zlib 1.3). Das VRX-Image ist unverändert PandoraOS 1.2.4.
+- Die balenaEtcher-/fpvOS-Flasher-Anleitung entfällt, installiert wird mit dem Patcher.
+
 ## PandoraOS Patcher 1.0 (Windows)
 - Ein Programm für die SD-Karte des VRX Pro und die Ascent Lite+ Air Unit.
 - Lädt das neueste Release von GitHub und prüft die SHA256-Prüfsummen, eigene Dateien gehen auch.

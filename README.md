@@ -3,7 +3,7 @@
 **Kostenlose Firmware für die Caddx Ascent VRX Pro und die Ascent Lite+ Air Unit.** Basiert auf [fpvOS](https://github.com/gehee/fpvOS).
 
 🌐 **Webseite mit Videos und Anleitungen: https://pandorasbuechse.github.io/PandoraOS/**
-⬇️ **Download: [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)** · 🪄 **[PandoraOS Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** (SD-Karte und Air Unit in einem Programm)
+🪄 **Download: [PandoraOS Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** (SD-Karte und Air Unit in einem Programm) · [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)
 ☕ **[Kaffeekasse: 1 € über PayPal spendieren](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)** (freiwillig, PandoraOS bleibt kostenlos)
 
 ![Startbildschirm](docs/media/startbildschirm.png)
@@ -39,14 +39,9 @@ Video und Details auf der [Webseite](https://pandorasbuechse.github.io/PandoraOS
 
 ## Installation
 
-**Am einfachsten mit dem [PandoraOS Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) (Windows):** Starten, links die SD-Karte patchen, rechts die Air Unit per USB verbinden und patchen. Er lädt das neueste Release selbst, sichert auf Wunsch die alte Karte, prüft die Karte nach dem Schreiben und hat einen Brick-Schutz für die Air Unit. Weil er noch nicht signiert ist, beim ersten Start „Weitere Informationen › Trotzdem ausführen“ klicken.
+Mit dem **[PandoraOS Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) (Windows):** Starten, links die SD-Karte patchen, rechts die Air Unit per USB verbinden und patchen. Er lädt das neueste Release selbst, sichert auf Wunsch die alte Karte, prüft die Karte nach dem Schreiben und hat einen Brick-Schutz für die Air Unit. Weil er noch nicht signiert ist, beim ersten Start „Weitere Informationen › Trotzdem ausführen“ klicken.
 
-**Von Hand (auch macOS/Linux):**
-
-
-**VRX Pro:** Schreib `PandoraOS-<version>-VRXPro.img.xz` mit [balenaEtcher](https://etcher.balena.io/) auf eine microSD-Karte (mind. 2 GB), steck sie in die VRX Pro und schalte ein. Ohne Karte startet die VRX Pro wie vorher.
-
-**Ascent Lite+ (Air 1.1.6):** Öffne den [fpvOS Flasher](https://gehee.github.io/fpvOS_flasher/) in Chrome oder Edge und wähle **Connect** › **Choose a local file** › `Ascent_H_Sky_18_21_10.img` (Dateinamen nicht ändern) › **Install**. Nicht mit balenaEtcher schreiben.
+**Keine Caddx-Dateien:** PandoraOS verteilt keine Dateien von Caddx. Im Release liegen nur die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`) und baut die Images auf deinem PC zusammen, geprüft Bit für Bit.
 
 Ausführlich in [docs/INSTALL.md](docs/INSTALL.md). Notfall-Wiederherstellung der Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md).
 
@@ -56,8 +51,8 @@ Siehe [CHANGELOG.md](CHANGELOG.md).
 
 ## Lizenz und Quellcode
 
-PandoraOS basiert auf fpvOS und ist wie dieses freie Software unter der **GNU GPL v3** (siehe [LICENSE](LICENSE)). Der Quellcode aller Änderungen liegt jedem Release bei (`PandoraOS-<version>-Quellcode-Patches.tar.gz`, Patches gegen fpvOS bzw. kestrel-gnd und kestrel-air).
+PandoraOS basiert auf fpvOS und ist wie dieses freie Software unter der **GNU GPL v3** (siehe [LICENSE](LICENSE)). Der Quellcode aller Änderungen liegt jedem Release bei (`PandoraOS-<version>-Quellcode-Patches.tar.gz`, Patches gegen fpvOS bzw. kestrel-gnd und kestrel-air), ebenso der Quellcode des Patchers und das Skript, das die `.pandora`-Dateien baut.
 
 Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, alle unter der SIL Open Font License.
 
-PandoraOS steht in keiner Verbindung zu Caddx oder zum fpvOS-Projekt. Alle Marken gehören ihren Inhabern.
+PandoraOS ist ein privates Hobbyprojekt und steht in keiner Verbindung zu Caddx, Walksnail, Artosyn, HiSilicon oder zum fpvOS-Projekt. Alle Marken gehören ihren Inhabern. [Datenschutz](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
