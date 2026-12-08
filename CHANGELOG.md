@@ -1,32 +1,46 @@
 # Changelog
 
-## 1.2.1 (Brille)
-- Bootbildschirm im Neon-Look: die geschlossene Box auf dem Gitter, PANDORA//OS und ein Neon-Ladebalken. Er geht nahtlos in den animierten Startbildschirm über.
-- Hintergrundbild und -video der Brille ersetzt.
+## 1.2.4 (VRX Pro) + Air 1.1.6 (Ascent Lite+)
+Am Reichweitenrand wird das Bild kaputt statt verzögert.
+- **LINK › Funk-Wiederholungen** (neu, braucht Air 1.1.6): wie oft die Air Unit ein verlorenes Videopaket neu sendet. NORMAL (100) = Original, **WENIG (2) = neuer Standard**, AUS (0) = experimentell. Am Rand gemessen: ca. 600 ms Verzögerung mit NORMAL, ca. 25 ms mit WENIG.
+  - Aktiv erst nach Aus- und Einschalten der Air Unit. Der VRX zeigt bis dahin ein rotes Fenster, einen Hinweis in der Zeile und ein blinkendes Banner.
+  - Sicherheitsnetz: Findet die Air Unit mit AUS 2 Minuten keinen VRX, stellt sie auf WENIG zurück (gelbes Banner im VRX). Kommt ihr Funkchip mit dem neuen Wert nicht hoch, startet sie mit der Original-Konfiguration. Die Originaldateien der Air Unit werden nie verändert, nur eine Kopie im Arbeitsspeicher.
+- **VIDEO › Fehlende Streifen** (neu): GRAU (Standard) deckt einen verlorenen Bildstreifen für genau dieses eine Bild grau ab, statt alte Bildteile stehen zu lassen. Mit GRAU sendet die Air Unit auch bei SOFT kleinere Streifen. BILD = wie bisher.
+- Kein falscher „Air Unit neu gestartet“-Alarm mehr durch kaputte Zeitstempel.
+- Alle Texte in allen Sprachen: VRX statt Brille.
 
-## 1.2 (Brille)
+## 1.2.2 (VRX Pro) + Air 1.1.2 / 1.1.3
+- **VIDEO › Bild bei Störung GLITCH** (experimentell): 85 % statt 65 % des Links, Bitrate 300 ms gehalten, 8 kleine Streifen pro Bild, nach einem Abriss sofort wieder Bild (Reparatur in ca. 0,1 s). Kleine Streifen werden gebündelt an das Funkmodul gegeben.
+- Pilotenname von der VRX-Webseite geht nicht mehr verloren.
+- Aufnahmen und Logs heißen `PandoraOS_…`, Webseite mit Titel PandoraOS, weitere Übersetzungen.
+
+## 1.2.1 (VRX Pro)
+- Bootbildschirm im Neon-Look: die geschlossene Box auf dem Gitter, PANDORA//OS und ein Neon-Ladebalken. Er geht nahtlos in den animierten Startbildschirm über.
+- Hintergrundbild und -video des VRX ersetzt.
+
+## 1.2 (VRX Pro)
 - Neon-Look: neue Schriften, Panels mit abgeschrägten Ecken, Türkis und Magenta.
 - Animierter Startbildschirm: Die Büchse öffnet sich, Drohnen fliegen mit Flips und Rolls heraus, dazu Pilotenname, Systemchecks und Radar.
 - Menü-Animationen (SYSTEM › Animationen: Voll / Dezent / Aus).
 - Flugbericht: Die Zahlen zählen hoch, die Note erscheint als Stempel.
 - LINK › Drohnenfinder.
-- SYSTEM › Pilotenname, auch über die Brillen-Webseite.
+- SYSTEM › Pilotenname, auch über die VRX-Webseite.
 - SYSTEM › Sprache: Deutsch, English, Español, Italiano, 中文, 日本語. Die Auswahl kommt beim allerersten Start.
 
-## 1.1.5 (Brille)
+## 1.1.5 (VRX Pro)
 - Schneller wieder Bild nach einem Verbindungsabbruch (Intra-Refresh-Air-Units: kein Warten auf ein Keyframe mehr).
 - 3D DNR wird einmalig auf Auto zurückgesetzt.
 - LINK › Antennen-Check.
-- Flugbericht mit max. Distanz, Link-Profil und Signalkurve. Jeder Bericht wird auf SD gespeichert und ist auf der Brillen-Webseite unter FLÜGE abrufbar.
+- Flugbericht mit max. Distanz, Link-Profil und Signalkurve. Jeder Bericht wird auf SD gespeichert und ist auf der VRX-Webseite unter FLÜGE abrufbar.
 
-## 1.1.4 / 1.1.3 (Brille)
+## 1.1.4 / 1.1.3 (VRX Pro)
 - Flugbericht nach dem Disarmen: Funk (Pakete, Bilder, Hänger, Signal, Bitrate, Latenz) und Akku (Zellspannung, Strom, mAh, Höhe), dazu eine Signalnote.
 
-## 1.1.2 (Brille)
+## 1.1.2 (VRX Pro)
 - Videobitrate auf 65 % der gemessenen Linkkapazität begrenzt.
 - Nachtmodus: längere Belichtung (6/8 ms).
 - Scheibchenweises Dekodieren: Decoder unter 1 ms statt ca. 5 ms.
 
-## 1.1.1 (Brille + Air Unit)
+## 1.1.1 (VRX Pro + Air Unit)
 - Fix für „kein Bild“ nach einem Abbruch mit GLITCH.
 - Nachtmodus S/W (braucht die Air Unit 1.1.1).
