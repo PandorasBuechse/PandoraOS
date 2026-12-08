@@ -8,14 +8,14 @@
 - Einen PC mit [balenaEtcher](https://etcher.balena.io/) (kostenlos, Windows/macOS/Linux).
 - Für die Air Unit: Chrome oder Edge und ein USB-Kabel.
 - Die Dateien aus dem [neuesten Release](https://github.com/PandorasBuechse/PandoraOS/releases/latest):
-  - `PandoraOS-<version>-VRXPro.img.xz` für die Brille
+  - `PandoraOS-<version>-VRXPro.img.xz` für den VRX Pro
   - `Ascent_H_Sky_18_21_10.img` für die Air Unit
 
 ## 1. VRX Pro
 
 1. **Prüfsumme kontrollieren (optional).** Unter Windows in PowerShell:
    ```powershell
-   Get-FileHash .\PandoraOS-1.2.1-VRXPro.img.xz
+   Get-FileHash .\PandoraOS-1.2.4-VRXPro.img.xz
    ```
    Das Ergebnis muss mit der SHA256 im Release übereinstimmen.
 2. **balenaEtcher starten**, dann **Flash from file** und die `.img.xz` wählen. **Nicht entpacken.**
@@ -39,12 +39,15 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 3. Die Air Unit per USB anschließen und auf **Connect** klicken.
 4. **Choose a local file**, dann `Ascent_H_Sky_18_21_10.img` wählen und **Install** klicken.
 5. Warten, bis der Flasher fertig meldet, dabei **nicht abziehen**.
-6. Air Unit an den Akku, Brille an. Unter **Info › Air-App** sollte `pandora-1.1.1` stehen.
+   Das Air-Image **nicht** mit balenaEtcher schreiben, Etcher ist nur für die SD-Karte des VRX.
+6. Air Unit an den Akku, VRX Pro (per HDMI an der Brille) einschalten. Unter **Info › Air-App** sollte `pandora-1.1.6` stehen, unter **LINK › Funk-Wiederholungen** `WENIG (2)`.
 
 ## 3. Erste Schritte
 
 - **SYSTEM › Pilotenname**: dein Name im Startbildschirm.
 - **SYSTEM › Region und Land**: Damit die Kanalseite die Regeln deines Landes kennt.
+- **LINK › Funk-Wiederholungen**: WENIG (2) ist Standard. Nach jeder Änderung die Air Unit aus- und einschalten (der VRX erinnert dich mit einem roten Banner).
+- **VIDEO › Fehlende Streifen**: GRAU (Standard) oder BILD.
 - **LINK › Antennen-Check**: Antennen prüfen.
 - **LINK › Drohnenfinder**: Drohne wiederfinden.
 - **Flugberichte am Handy**: SYSTEM › WLAN-Hotspot einschalten und vorher eine externe Antenne an uFL stecken. Dann mit dem Handy verbinden und auf **FLÜGE** tippen.
