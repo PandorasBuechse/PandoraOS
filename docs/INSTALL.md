@@ -2,6 +2,20 @@
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
 
+## Am einfachsten: PandoraOS Patcher (Windows)
+
+1. [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Windows warnt beim ersten Mal, weil er nicht signiert ist: **Weitere Informationen › Trotzdem ausführen**. Ein schwarzes Fenster bleibt offen, die Oberfläche öffnet sich in Edge.
+2. **SD-Karte:** Karte einstecken, links auswählen und **SD-Karte patchen** klicken.
+   - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
+   - Windows fragt nach Admin-Rechten: **Ja**.
+   - Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
+3. **Air Unit:** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
+4. Karte in den VRX Pro, einschalten, fertig.
+
+![PandoraOS Patcher](media/patcher.jpg)
+
+## Von Hand (ohne Patcher, auch macOS/Linux)
+
 ## Was du brauchst
 
 - Eine microSD-Karte mit **mindestens 2 GB**. Alles darauf wird gelöscht.
