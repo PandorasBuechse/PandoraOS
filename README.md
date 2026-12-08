@@ -4,6 +4,7 @@
 
 🌐 **Webseite mit Videos und Anleitungen: https://pandorasbuechse.github.io/PandoraOS/**
 ⬇️ **Download: [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)**
+☕ **[Kaffeekasse: 1 € über PayPal spendieren](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)** (freiwillig, PandoraOS bleibt kostenlos)
 
 ![Startbildschirm](docs/media/startbildschirm.png)
 
