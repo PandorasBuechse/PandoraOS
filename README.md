@@ -10,6 +10,24 @@
 
 > ⚠️ **Gebaut und getestet für Caddx Ascent VRX Pro + Ascent Lite+.** Andere Kombinationen (andere Empfänger, Brillen oder Air Units) sind **nicht getestet**. Die Nutzung erfolgt auf eigene Gefahr. PandoraOS ist ein Hobbyprojekt ohne Garantie.
 
+<details open><summary><b>🇬🇧 English</b></summary>
+
+**Free, open-source custom firmware for the Caddx Ascent VRX Pro digital FPV receiver and the Ascent Lite+ air unit**, based on [fpvOS](https://github.com/gehee/fpvOS).
+
+- **Low latency at the edge of range:** the picture breaks up instead of arriving half a second late (Radio Retries LOW).
+- **Analog-style noise** instead of stale picture parts when a strip is lost (new in 1.3).
+- **Auto record on arm**, `.srt` subtitles with flight data and a `.gpx` GPS track next to every recording.
+- **Flight report** after every flight, **drone finder** with the last GPS position as a QR code, antenna check.
+- Neon menu, night mode, 6 languages (English, Deutsch, Español, Italiano, 中文, 日本語).
+- **One Windows program** patches the VRX's SD card and flashes the air unit. No Caddx files are distributed: the patcher downloads the original firmware from Caddx and builds the image on your PC.
+
+🌐 **English website with videos and install guide: https://pandorasbuechse.github.io/PandoraOS/en/**
+🪄 **Download: [PandoraOS Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)**
+
+⚠️ Built and tested for the Caddx Ascent VRX Pro + Ascent Lite+ only. Use at your own risk.
+
+</details>
+
 ## Neu in 1.3: Rauschen statt Bildreste
 
 ![Vorher/Nachher: graue Streifen und Rauschen](docs/media/streifen-vorher-nachher.jpg)
