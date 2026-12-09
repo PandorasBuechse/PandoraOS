@@ -1,0 +1,87 @@
+From 54b5724f8701602b8e02f3de85ade66b6db21b44 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 19:44:46 +0100
+Subject: [PATCH 06/11] PandoraOS 1.1.1 air: Night Mode S/W (level 3, CSC
+ saturation held at 0)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ src/camera/image.c | 30 ++++++++++++++++++++++++------
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/src/camera/image.c b/src/camera/image.c
+index 72f66cd..666452f 100644
+--- a/src/camera/image.c
++++ b/src/camera/image.c
+@@ -70,7 +70,11 @@ static int have_route;
+ static volatile int night_level;
+ static ot_isp_gamma_attr bin_gamma;
+ static int have_bin_gamma;
+-static const float night_exp[3] = { 1.0f, 0.75f, 0.58f };
++// PandoraOS: level 3 is S/W - STRONG's curve, and no colour at all (the CSC's
++// saturation held at 0): no chroma noise, and flat chroma planes cost the
++// encoder next to nothing, so the bits go to the brightness detail.
++static const float night_exp[4] = { 1.0f, 0.75f, 0.58f, 0.58f };
++static volatile int sat_wanted = 50;   // the goggle's saturation, put back after S/W
+ 
+ static void gamma_apply_locked(void) {
+     if (!have_bin_gamma) return;
+@@ -82,7 +86,7 @@ static void gamma_apply_locked(void) {
+         g = bin_gamma;
+         g.enable = TD_TRUE;
+         g.curve_type = OT_ISP_GAMMA_CURVE_USER_DEFINE;
+-        const float e = night_exp[lvl > 2 ? 2 : lvl];
++        const float e = night_exp[lvl > 3 ? 3 : lvl];
+         for (int i = 0; i < OT_ISP_GAMMA_NODE_NUM; i++) {
+             // The bin's own curve, or (a preset curve: its table may be empty)
+             // a plain sRGB-like one.
+@@ -258,6 +262,7 @@ static int pq_bin_load(int xg) {
+             if (ss_mpi_isp_get_csc_attr(PIPE, &csc) == 0) {
+                 csc.color_gamut = OT_COLOR_GAMUT_BT601;
+                 csc.limited_range_en = TD_FALSE;
++                if (night_level == 3) csc.satu = 0;   // S/W survives a bin load
+                 ss_mpi_isp_set_csc_attr(PIPE, &csc);
+             }
+             level = xg;
+@@ -278,7 +283,10 @@ static void csc_byte(int which, int v) {
+     if (ss_mpi_isp_get_csc_attr(PIPE, &csc) != 0) return;
+     if (which == 0) csc.luma = (td_u8)v;
+     else if (which == 1) csc.contr = (td_u8)v;
+-    else csc.satu = (td_u8)v;
++    else {
++        sat_wanted = v;
++        csc.satu = (td_u8)(night_level == 3 ? 0 : v);   // S/W holds it at grey
++    }
+     ss_mpi_isp_set_csc_attr(PIPE, &csc);
+ }
+ 
+@@ -471,12 +479,22 @@ int image_set_max_exposure(unsigned us) {
+ int image_night_supported(void) { return 1; }
+ 
+ int image_set_night(int level) {
+-    if (level < 0 || level > 2) level = 0;
++    if (level < 0 || level > 3) level = 0;
+     pthread_mutex_lock(&route_mtx);
+     if (level != night_level) {
++        const int was = night_level;
+         night_level = level;
+-        if (isp_running) gamma_apply_locked();
+-        else printf("image: night %d (at the next start)\n", level);
++        if (isp_running) {
++            gamma_apply_locked();
++            if (level == 3 || was == 3) {
++                ot_isp_csc_attr csc;
++                if (ss_mpi_isp_get_csc_attr(PIPE, &csc) == 0) {
++                    csc.satu = (td_u8)(level == 3 ? 0 : sat_wanted);
++                    ss_mpi_isp_set_csc_attr(PIPE, &csc);
++                    printf("image: night %d: saturation %d\n", level, (int)csc.satu);
++                }
++            }
++        } else printf("image: night %d (at the next start)\n", level);
+     }
+     pthread_mutex_unlock(&route_mtx);
+     return 0;
+-- 
+2.43.0
+

@@ -1,0 +1,478 @@
+From 8566394b449a37dc9cfd81025f361f563a99cb78 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 13:14:35 +0100
+Subject: [PATCH 09/11] PandoraOS Air 1.1.4: Radio Retries (0x48) - the radio's
+ video retransmissions NORMAL 6 / LOW 2 / OFF 0, saved for the next power-up
+ (start.sh puts them in the RAM copy of the radio config, checked, the stock
+ files untouched), retx=1 / retx_now / retx_reverted in the info, and a safety
+ net: no link in 2 min with fewer retries puts NORMAL back
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ pandora-air/start.sh   | 198 +++++++++++++++++++++++++++++++++++++++++
+ protocol/kestrel_air.h |   5 ++
+ src/app/app.c          |   3 +-
+ src/ground/commands.c  |   2 +
+ src/ground/reports.c   |  13 ++-
+ src/radio/retx.c       | 119 +++++++++++++++++++++++++
+ src/radio/retx.h       |  17 ++++
+ 7 files changed, 353 insertions(+), 4 deletions(-)
+ create mode 100755 pandora-air/start.sh
+ create mode 100644 src/radio/retx.c
+ create mode 100644 src/radio/retx.h
+
+diff --git a/pandora-air/start.sh b/pandora-air/start.sh
+new file mode 100755
+index 0000000..4e26430
+--- /dev/null
++++ b/pandora-air/start.sh
+@@ -0,0 +1,198 @@
++#!/bin/sh
++# The fpvOS air app, started by the hook in the stock fpv_run_cx482.sh once the
++# USB gadget, the PC tool's updater and the MPP modules are up, in place of the
++# stock radio driver, daemon and air app. Output goes to /tmp/air.log.
++#
++#   $1 board_type  $2 board_ver  $3 HW_VER  $4 rf_board
++#
++# It never touches the updater, and never blocks the caller.
++
++board_type=$1
++board_ver=$2
++HW_VER=$3
++rf_board=$4
++air=/usrdata/fpv/air
++
++echo "air: fpvOS $(cat $air/VERSION) board_type=$board_type board_ver=$board_ver hw=$HW_VER rf=$rf_board"
++
++# /tmp/air.log is in RAM (an unsized tmpfs, on a unit with 64 MB), and
++# kestrel-air adds a status line every second: past 1 MiB it is moved to
++# air.log.1 (the one before goes) and starts again, checked once a minute. The
++# hook opens it for appending, so every writer goes on at the new end.
++log=/tmp/air.log
++(
++	while sleep 60; do
++		[ "$(wc -c < $log 2>/dev/null || echo 0)" -gt 1048576 ] || continue
++		cp $log $log.1 && : > $log
++	done
++) < /dev/null > /dev/null 2>&1 &
++
++# The USB network (192.168.2.1 and a DHCP server) is set up by our
++# usb_ip.sh, which our config_ether.sh (CDC-NCM) runs when the link is
++# switched to network.
++
++# SSH when the image carries keys (FPVOS_AIR_SSH_KEYS at build time) or a root
++# password (FPVOS_AIR_ROOT_PASSWORD, root by default); reachable once the USB
++# link is switched to network (the PC tool's or the fpvOS Flasher's network
++# switch, or /factory/run_rndis_flag at boot). The password goes in a copy of /etc/shadow
++# mounted over the stock one, in RAM: the stock rootfs is never written. The
++# host key is made on the first boot, in the writable app volume. First, so a
++# stuck air app cannot keep you out.
++ssh=$air/ssh
++pwopt="-s -g"                     # no password login
++if [ -s $ssh/root.hash ]; then
++	awk -F: -v OFS=: -v h="$(cat $ssh/root.hash)" '$1 == "root" { $2 = h } { print }' \
++		/etc/shadow > /tmp/shadow && chmod 0600 /tmp/shadow &&
++		mount --bind /tmp/shadow /etc/shadow && pwopt="" &&
++		echo "air: root password set"
++fi
++if [ -s $ssh/authorized_keys ] || [ -z "$pwopt" ]; then
++	[ -s $ssh/dropbear_ed25519_host_key ] ||
++		$air/bin/dropbearkey -t ed25519 -f $ssh/dropbear_ed25519_host_key
++	$air/bin/dropbear -r $ssh/dropbear_ed25519_host_key -D $ssh $pwopt -P /tmp/dropbear.pid &&
++		echo "air: ssh on port 22"
++fi
++
++# The stock radio start, with ar_libre's arlink.ko in place of artosyn_sdio.ko
++# and no daemon: the same chip firmware and config, picked the same way as
++# boot_ar8030/boot_ar8030.sh does (rf_board 17 is the cx472 v1.1 board).
++if [ "$board_type" = 472 ]; then
++	if [ "$rf_board" = 17 ]; then bb_cfg=bb_config_sky_cx472_v11.json; else bb_cfg=bb_config_sky_cx472.json; fi
++	bb_fw=bb_demo_sky_cx472.img
++else
++	bb_fw=bb_demo_sky_3v3.img
++	bb_cfg=bb_config_sky.json
++fi
++echo -n /usrdata/fpv/boot_ar8030 > /sys/module/firmware_class/parameters/path
++
++# Open8030, the open radio firmware, when open8030/always says so, with the
++# board's own stock radio config ($bb_cfg): both are copied to one directory for
++# the firmware loader. One image serves the Lite and the Lite+ - their radio
++# chips boot the same way (pins, pads, I/O domains), so their profiles are the
++# same. If the copy fails the boot stays on stock's firmware. Remove the flag to
++# go back.
++if [ -e $air/open8030/always ] && { [ "$board_type" = 472 ] || [ "$board_type" = 482 ]; } &&
++   [ -s $air/open8030/open8030.img ]; then
++	mkdir -p /tmp/o8030 && cp $air/open8030/open8030.img /usrdata/fpv/boot_ar8030/$bb_cfg /tmp/o8030/ &&
++		echo -n /tmp/o8030 > /sys/module/firmware_class/parameters/path && bb_fw=open8030.img &&
++		echo "air: Open8030 radio firmware $(cat $air/open8030/version 2>/dev/null) ($bb_cfg)"
++fi
++
++# PandoraOS: Radio Retries (the goggle's RADIO > Radio Retries, saved by
++# kestrel-air in $air/radio_retx: 6 stock, 2 or 0). The radio reads them from
++# its config only when it boots, so they go in the RAM copy above
++# (/tmp/o8030), never in the stock files: one line, the video slot's
++# "retx_count":6. The copy is checked - the same size and lines, that line
++# once with the new value, the other retx_count (100) still there - and on
++# anything else the stock copy goes back. Without Open8030's copy: stock (6).
++retx=6
++retx_note=
++retx_want=$(cat $air/radio_retx 2>/dev/null)
++case "$retx_want" in
++2|0)
++	cfg=/tmp/o8030/$bb_cfg
++	if [ "$(cat /sys/module/firmware_class/parameters/path)" = /tmp/o8030 ] && [ -s "$cfg" ] &&
++	   [ "$(grep -c '"retx_count":6$' "$cfg")" = 1 ]; then
++		awk -v n="$retx_want" '{ if ($0 ~ /"retx_count":6$/) sub(/"retx_count":6$/, "\"retx_count\":" n); print }' \
++			"$cfg" > "$cfg.new"
++		if [ "$(wc -c < "$cfg.new")" = "$(wc -c < "$cfg")" ] &&
++		   [ "$(wc -l < "$cfg.new")" = "$(wc -l < "$cfg")" ] &&
++		   [ "$(grep -c "\"retx_count\":$retx_want\$" "$cfg.new")" = 1 ] &&
++		   [ "$(grep -c '"retx_count":6$' "$cfg.new")" = 0 ] &&
++		   [ "$(grep -c '"retx_count":100,' "$cfg.new")" = 1 ] &&
++		   mv "$cfg.new" "$cfg"; then
++			retx=$retx_want
++			echo "air: radio retries $retx (RADIO > Radio Retries; stock 6)"
++		else
++			rm -f "$cfg.new"
++			cp /usrdata/fpv/boot_ar8030/$bb_cfg "$cfg"
++			retx_note=check_failed
++			echo "air: radio retries $retx_want NOT applied (the config copy did not check out): stock 6"
++		fi
++	else
++		retx_note=no_copy
++		echo "air: radio retries $retx_want NOT applied (no Open8030 config copy): stock 6"
++	fi
++	;;
++esac
++
++# kestrel-air runs the Lite (482) and the Lite+ (472), as told apart by the
++# stock board script (fpv_run_by_type.sh); any other board keeps stock.
++export KA_BOARD_TYPE=$board_type
++case $board_type in
++482|472) ours=1 ;;
++*) ours=0; echo "air: board type $board_type is not a Lite or Lite+" ;;
++esac
++
++# What the radio is loaded with, for fpvOS_usb's way back from bridge mode
++# (usb/radio-start loads it again) and its board id (air/fpvos-usb).
++printf 'board_type=%s\nradio_dir=%s\nradio_fw=%s\nradio_cfg=%s\nradio_retx=%s\nradio_retx_note=%s\n' "$board_type" \
++	"$(cat /sys/module/firmware_class/parameters/path)" "$bb_fw" "$bb_cfg" "$retx" "$retx_note" > /tmp/air-radio
++
++if [ $ours = 1 ] && [ -x $air/kestrel-air ] && insmod $air/arlink.ko fw_name=$bb_fw cfg_name=$bb_cfg; then
++	echo "air: arlink $(cat $air/ar-libre.version 2>/dev/null)"
++	arlink_up() {
++		for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
++			[ -e /dev/arlink0 ] && return 0
++			sleep 1
++		done
++		return 1
++	}
++	if arlink_up; then
++		echo "air: /dev/arlink0 after $i s"
++	else
++		# Once more, as fpvOS_usb's chip-load loads it: arlink.ko out, the
++		# chip reset (when chip-load is there) and arlink.ko in again with the
++		# same firmware and config.
++		echo "air: NO /dev/arlink0 after 15 s: loading arlink.ko again"
++		dmesg | grep -iE 'arlink|mmc0' | tail -n 8
++		# PandoraOS: fewer radio retries in the config and no radio: the
++		# stock config again, and NORMAL saved, before the second try.
++		if [ "$retx" != 6 ]; then
++			cp /usrdata/fpv/boot_ar8030/$bb_cfg /tmp/o8030/$bb_cfg
++			echo 6 > $air/radio_retx.new && mv $air/radio_retx.new $air/radio_retx && sync
++			retx=6
++			printf 'radio_retx=6\nradio_retx_note=no_radio\n' >> /tmp/air-radio
++			echo "air: radio retries back to stock 6 (no radio with fewer)"
++		fi
++		if [ -x $air/usb/chip-load ]; then
++			$air/usb/chip-load "$(cat /sys/module/firmware_class/parameters/path)" $bb_fw $bb_cfg
++		else
++			rmmod arlink
++			insmod $air/arlink.ko fw_name=$bb_fw cfg_name=$bb_cfg
++		fi
++		arlink_up && echo "air: /dev/arlink0 after loading arlink.ko again" ||
++			echo "air: NO /dev/arlink0 after loading arlink.ko again"
++	fi
++	# Bridge mode, kept by fpvOS_usb until switched back to normal: the radio
++	# is the USB host's, so no kestrel-air; the same switch as the updater's
++	# (from a loaded chip, as verified live).
++	if [ "$($air/fpvos-usb saved 2>/dev/null)" = bridge ]; then
++		echo "air: bridge mode (saved): the AR8030 is on USB"
++		$air/fpvos-usb mode bridge
++		exit 0
++	fi
++	if [ ! -e /dev/arlink0 ]; then
++		# No radio: kestrel-air would wait for it forever, with no link and
++		# never exiting. The runner takes it as a crash: a reboot (which
++		# resets the chip) under its count of reboots in a row, then up and
++		# idle for ssh and the PC tool. Not stock's radio: arlink.ko has had
++		# the chip, which stock's driver only takes from its boot ROM.
++		$air/run-kestrel-air.sh no-radio &
++		exit 0
++	fi
++	echo "air: kestrel-air $(cat $air/kestrel-air.version 2>/dev/null)"
++	$air/run-kestrel-air.sh &
++else
++	# Not a Lite or Lite+, arlink.ko did not load (before it touches the chip),
++	# or there is no kestrel-air: the stock radio driver, daemon and air app.
++	echo "air: running the stock radio and air app"
++	cd /usrdata/fpv/boot_ar8030 && ./boot_ar8030.sh $board_type $rf_board
++	sleep 3
++	telnetd &
++	cd /usrdata/fpv
++	./daemon_sdiov12 -i 1 &
++	sleep 0.1
++	./ar_ldyhs_sky --board_type $board_type --board_ver $board_ver &
++	./ar_fpvhs_mp_service --hwver $HW_VER --board_type $board_type &
++fi
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index 27d2ffa..66cd8ae 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -79,6 +79,11 @@
+                                // says latq=1 in its info (KA_MSG_INFO)
+ #define KA_CMD_BREAKUP  0x47   // u8 (PandoraOS): Breakup Style, 0 SOFT, 1 GLITCH (more of the link,
+                                // later cuts); an air unit that takes it says breakup=1
++#define KA_CMD_RETX     0x48   // u8 (PandoraOS): Radio Retries, 0 NORMAL (6), 1 LOW (2), 2 OFF (0):
++                               // the radio's video retransmissions, saved and loaded at the
++                               // next power-up only; an air unit that takes it says retx=1,
++                               // retx_now=N (booted with) and retx_reverted=1 when its safety
++                               // net (no link in 2 min with fewer retries) put it back to 6
+ #define KA_CMD_NIGHT    0x46   // u8: the goggle's Night Mode, 0 off, 1 normal, 2 strong: a
+                                // shadow-lifting gamma in the ISP, before the encoder (the
+                                // goggle then lifts nothing on its screen); an air unit that
+diff --git a/src/app/app.c b/src/app/app.c
+index 5ceeed8..ee74913 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -2,6 +2,7 @@
+ // radio, video, ground messages and flight controller link, in the order
+ // the stock air app does, and runs until asked to stop.
+ 
++#include "radio/retx.h"
+ #include "app/app.h"
+ #include "video/video.h"
+ #include "camera/image.h"
+@@ -151,7 +152,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
+     board_start();
+     if (!radio_init_failed) ready(1);
+ 
+-    while (*keep_running) usleep(100000);
++    while (*keep_running) { retx_tick(); usleep(100000); }
+ 
+     ready(0);
+     printf("app: stop streaming\n");
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 03aacbd..9d52b11 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -1,5 +1,6 @@
+ // The ground's commands: settings, the video's size and rate, keyframes,
+ // pairing, the radio's channels, bandwidth and caps.
++#include "radio/retx.h"
+ #include "ground/internal.h"
+ 
+ #include <fcntl.h>
+@@ -328,6 +329,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
++    case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
+     // No flight logs on the air unit's flash any more, whatever the goggle's
+     // Debug Info says (/tmp/air.log, in RAM, has the same output).
+     case KA_CMD_LOGS:     break;
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 9e19160..8347518 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -1,5 +1,6 @@
+ // The air's reports to the ground: version, settings, the periodic telemetry,
+ // the channel information, and the tick loop that sends them.
++#include "radio/retx.h"
+ #include "ground/internal.h"
+ 
+ #include <fcntl.h>
+@@ -130,7 +131,7 @@ static void first_line(const char *path, char *out, size_t cap) {
+ static void send_info(void) {
+     static char m[512];
+     static int len;
+-    char out[600];
++    char out[800];   // PandoraOS: room for retx= (ground_send takes up to 4 KiB)
+     if (!len) {
+         char dir[256] = "", path[300], os[64], radio[64], stock[128] = "", line[128];
+         ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+@@ -192,14 +193,20 @@ static void send_info(void) {
+     video_strips(&strips_now, &strips_max);
+     char strips[24] = "";
+     if (strips_max > 1) snprintf(strips, sizeof(strips), "strips=%d/%d\n", strips_now, strips_max);
++    // PandoraOS: Radio Retries (KA_CMD_RETX): what the radio booted with,
++    // and whether the safety net put the saved value back to 6.
++    char retx[64];
++    snprintf(retx, sizeof(retx), "retx=1\nretx_now=%d\n%s", retx_active(),
++             retx_reverted() ? "retx_reverted=1\n" : "");
++    retx_info_sent();
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+-                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
++                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+                                  camera_readout_us(), (unsigned)isp.exp_time_us,
+                                  camera_has_720p90() ? "720p90=1\n" : "",
+                                  camera_has_864p144() ? "864p144=1\n" : "",
+                                  image_max_exposure_live() ? "maxexp=1\nlatq=1\n" : "latq=1\n",
+                                  image_night_supported() ? "night=1\n" : "",
+-                                 "breakup=1\n", last_crash(),
++                                 "breakup=1\n", retx, last_crash(),
+                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
+                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
+                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");
+diff --git a/src/radio/retx.c b/src/radio/retx.c
+new file mode 100644
+index 0000000..f627a77
+--- /dev/null
++++ b/src/radio/retx.c
+@@ -0,0 +1,119 @@
++#include "radio/retx.h"
++#include "radio/radio.h"
++#include "common/clock.h"
++#include "common/file.h"
++
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++// The saved value: one number, read by air/start.sh at boot.
++#ifndef RETX_PATH
++#define RETX_PATH     "/usrdata/fpv/air/radio_retx"
++#endif
++// Left by the safety net below, so the goggle hears of it after the next boot.
++#ifndef REVERTED_PATH
++#define REVERTED_PATH "/usrdata/fpv/air/radio_retx_reverted"
++#endif
++// What start.sh loaded the radio with (shell lines; the last radio_retx= counts).
++#ifndef RADIO_INFO
++#define RADIO_INFO    "/tmp/air-radio"
++#endif
++// The safety net: booted with fewer retries and never linked in this long.
++#ifndef NO_LINK_MS
++#define NO_LINK_MS    120000
++#endif
++
++static int active = -2, saved = -2, reverted = -1, told, linked, done;
++static char note[32];
++static uint64_t start_ms;
++
++int retx_count_of(int level) {
++    switch (level) {
++    case 0: return 6;
++    case 1: return 2;
++    case 2: return 0;
++    default: return -1;
++    }
++}
++
++static int valid(int n) { return n == 6 || n == 2 || n == 0; }
++
++static void write_count(FILE *f, const void *data) { fprintf(f, "%d\n", *(const int *)data); }
++static void write_flag(FILE *f, const void *data) { (void)data; fputs("1\n", f); }
++
++static void read_active(void) {
++    if (active != -2) return;
++    active = 6;
++    FILE *f = fopen(RADIO_INFO, "r");
++    if (!f) return;
++    char line[96];
++    while (fgets(line, sizeof(line), f)) {
++        int n;
++        if (sscanf(line, "radio_retx=%d", &n) == 1 && valid(n)) active = n;
++        else if (!strncmp(line, "radio_retx_note=", 16)) {
++            snprintf(note, sizeof(note), "%.31s", line + 16);
++            note[strcspn(note, "\r\n")] = 0;
++        }
++    }
++    fclose(f);
++}
++
++int retx_active(void) { read_active(); return active; }
++const char *retx_note(void) { read_active(); return note; }
++
++int retx_saved(void) {
++    if (saved != -2) return saved;
++    saved = 6;
++    FILE *f = fopen(RETX_PATH, "r");
++    if (f) {
++        int n;
++        if (fscanf(f, "%d", &n) == 1 && valid(n)) saved = n;
++        fclose(f);
++    }
++    return saved;
++}
++
++int retx_reverted(void) {
++    if (reverted < 0) reverted = access(REVERTED_PATH, F_OK) == 0;
++    return reverted;
++}
++
++static int save(int n) {
++    if (n == retx_saved()) return 0;
++    if (file_replace(RETX_PATH, write_count, &n)) {
++        perror("retx: saving " RETX_PATH);
++        return -1;
++    }
++    saved = n;
++    return 0;
++}
++
++void retx_set_level(int level) {
++    const int n = retx_count_of(level);
++    if (n < 0) { printf("retx: unknown level %d\n", level); return; }
++    // Once the goggle has heard of a safety-net revert, its answer clears it.
++    if (retx_reverted() && told) { unlink(REVERTED_PATH); reverted = 0; }
++    if (save(n) == 0)
++        printf("retx: radio retries %d saved (%d now): %s\n", n, retx_active(),
++               n == retx_active() ? "as booted" : "takes effect when the air unit is powered up again");
++}
++
++void retx_info_sent(void) { told = 1; }
++
++void retx_tick(void) {
++    if (done) return;
++    if (!start_ms) {
++        start_ms = mono_ms();
++        printf("retx: radio retries %d (saved %d)%s%s\n", retx_active(), retx_saved(),
++               *retx_note() ? ", start.sh: " : "", retx_note());
++    }
++    if (radio_connected()) linked = 1;
++    if (linked || retx_active() == 6) { done = 1; return; }
++    if (mono_ms() - start_ms < NO_LINK_MS) return;
++    done = 1;
++    printf("retx: no link in %d s with radio retries %d: back to NORMAL (6) for the next power-up\n",
++           NO_LINK_MS / 1000, retx_active());
++    save(6);
++    if (file_replace(REVERTED_PATH, write_flag, NULL) == 0) reverted = 1;
++}
+diff --git a/src/radio/retx.h b/src/radio/retx.h
+new file mode 100644
+index 0000000..87df096
+--- /dev/null
++++ b/src/radio/retx.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++// PandoraOS: Radio Retries, the radio's video retransmissions (the boot
++// config's para.slot.tx.retx_count, stock 6). The radio reads it only when it
++// boots, so a new value is saved here and air/start.sh puts it in its RAM copy
++// of the config at the next power-up; the stock files are never written.
++//
++//   level 0 NORMAL (6), 1 LOW (2), 2 OFF (0)
++
++int  retx_count_of(int level);     // -1 for an unknown level
++void retx_set_level(int level);    // ground command KA_CMD_RETX: saved for the next boot
++int  retx_active(void);            // what the radio booted with (6 if start.sh said nothing)
++int  retx_saved(void);             // what the next boot will use
++int  retx_reverted(void);          // the safety net put it back to NORMAL (until the goggle answers)
++const char *retx_note(void);       // start.sh's note ("" when none)
++void retx_tick(void);              // every 100 ms from the app's loop
++void retx_info_sent(void);         // the goggle has been told (KA_MSG_INFO)
+-- 
+2.43.0
+

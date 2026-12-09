@@ -1,0 +1,458 @@
+From 08ed5095e017e103f062e419465965afe7800989 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 12:12:23 +0100
+Subject: [PATCH 01/11] Latency Limit on the air side (KA_CMD_LAT_MS 0x45, info
+ latq=1)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ Makefile               |  2 +-
+ protocol/kestrel_air.h |  4 ++
+ src/ground/commands.c  |  1 +
+ src/ground/reports.c   |  2 +-
+ src/video/latq.c       | 70 ++++++++++++++++++++++++++++++
+ src/video/latq.h       | 31 ++++++++++++++
+ src/video/video.c      | 72 ++++++++++++++++++++++++++++++-
+ src/video/video.h      |  2 +
+ tests/check.h          |  1 +
+ tests/main.c           |  1 +
+ tests/test_latq.c      | 97 ++++++++++++++++++++++++++++++++++++++++++
+ 11 files changed, 279 insertions(+), 4 deletions(-)
+ create mode 100644 src/video/latq.c
+ create mode 100644 src/video/latq.h
+ create mode 100644 tests/test_latq.c
+
+diff --git a/Makefile b/Makefile
+index a9af157..39685e1 100644
+--- a/Makefile
++++ b/Makefile
+@@ -113,7 +113,7 @@ $(BUILD_DIR)/%.o: %.c
+ HOSTCC ?= cc
+ TEST_SRCS = $(wildcard tests/*.c) $(SRC_DIR)/ground/frame.c $(SRC_DIR)/common/crc.c \
+ 	$(SRC_DIR)/common/json.c $(SRC_DIR)/common/file.c $(SRC_DIR)/video/ring.c $(SRC_DIR)/app/settings.c \
+-	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c
++	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/video/latq.c
+ tests/run: $(TEST_SRCS) $(wildcard tests/*.h) $(wildcard protocol/*.h)
+ 	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -I$(SRC_DIR) -Iprotocol -Itests -o $@ $(TEST_SRCS) -lm
+ test: tests/run
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index c1f0737..f20c66b 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -73,6 +73,10 @@
+ #define KA_CMD_STRIPS   0x44   // u8: strips a picture is encoded in (KA_SLICE_STRIP), 0 or 1:
+                                // whole pictures; an air unit that has them says strips=N/M in
+                                // its info, and goes back to whole pictures when the link drops
++#define KA_CMD_LAT_MS   0x45   // u32 LE: the goggle's Latency Limit in ms, 0 = off: the air
++                               // bounds its video queue to it (cuts the rate, skips pictures,
++                               // climbs back fast on a clean link); an air unit that takes it
++                               // says latq=1 in its info (KA_MSG_INFO)
+ 
+ // ---- the video packet ----------------------------------------------------------
+ // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 2a209d2..5821757 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -325,6 +325,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_MAX_BW:   if (len >= 2) radio_set_max_bw(p[1]); break;
+     case KA_CMD_MAX_EXP:  if (len >= 5 && v >= 0) image_set_max_exposure((unsigned)v); break;
+     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
++    case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
+     // No flight logs on the air unit's flash any more, whatever the goggle's
+     // Debug Info says (/tmp/air.log, in RAM, has the same output).
+     case KA_CMD_LOGS:     break;
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index ce65922..735d72c 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -196,7 +196,7 @@ static void send_info(void) {
+                                  camera_readout_us(), (unsigned)isp.exp_time_us,
+                                  camera_has_720p90() ? "720p90=1\n" : "",
+                                  camera_has_864p144() ? "864p144=1\n" : "",
+-                                 image_max_exposure_live() ? "maxexp=1\n" : "",
++                                 image_max_exposure_live() ? "maxexp=1\nlatq=1\n" : "latq=1\n",
+                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
+                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
+                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");
+diff --git a/src/video/latq.c b/src/video/latq.c
+new file mode 100644
+index 0000000..9bbf2cf
+--- /dev/null
++++ b/src/video/latq.c
+@@ -0,0 +1,70 @@
++#include "video/latq.h"
++
++void latq_set_target(latq_state *s, int ms) {
++    if (ms < 0) ms = 0;
++    if (ms > 1000) ms = 1000;
++    s->target_ms = ms;
++    int b = ms / 2;
++    s->budget_ms = b < 15 ? 15 : b > 120 ? 120 : b;
++    if (!ms) s->paused = 0;
++}
++
++void latq_link(latq_state *s) {
++    s->paused = 0;
++    s->q_ms = 0;
++    s->release_until = 0;
++    s->hold_until = 0;
++}
++
++static int pause_at(const latq_state *s) {
++    int p = s->budget_ms * 3;
++    return p < 60 ? 60 : p;
++}
++
++int latq_queue(latq_state *s, uint32_t now, int q_ms, int cur) {
++    if (!latq_on(s)) { s->paused = 0; return 0; }
++    s->q_ms = q_ms;
++    const int b = s->budget_ms;
++
++    // Far over: skip pictures instead of queueing them - but at most 150 ms
++    // at a time, then a few go through, so the goggle never sees a frozen
++    // picture for long (its own resync waits far longer).
++    if (s->paused) {
++        if (q_ms < b / 2 || (int32_t)(now - s->pause_since) >= 150) {
++            s->paused = 0;
++            s->release_until = now + 40;
++        }
++    } else if (q_ms > pause_at(s) && (int32_t)(now - s->release_until) >= 0) {
++        s->paused = 1;
++        s->pause_since = now;
++        s->pauses++;
++    }
++
++    if (q_ms > b) {
++        s->hold_until = now + 600;          // no climb while it drains
++        if ((int32_t)(now - s->last_cut) >= 100) {
++            int k = q_ms >= 2 * b ? cur / 2 : cur * 7 / 10;
++            if (k < LATQ_FLOOR_KBPS) k = LATQ_FLOOR_KBPS;
++            if (k < cur) {
++                s->last_cut = now;
++                s->cuts++;
++                return k;
++            }
++        }
++    }
++    return 0;
++}
++
++int latq_climb(latq_state *s, uint32_t now, int cur, int want, int retx) {
++    if (!latq_on(s) || cur >= want) return 0;
++    if (retx) { s->hold_until = now + 300; return 0; }
++    if ((int32_t)(now - s->hold_until) < 0 || s->paused || s->q_ms > s->budget_ms / 2) return 0;
++    if ((int32_t)(now - s->last_climb) < 250) return 0;
++    int step = cur * 15 / 100;
++    if (step < 512) step = 512;
++    int k = cur + step;
++    if (k > want) k = want;
++    s->last_climb = now;
++    s->climbs++;
++    return k;
++}
+diff --git a/src/video/latq.h b/src/video/latq.h
+new file mode 100644
+index 0000000..5a8425e
+--- /dev/null
++++ b/src/video/latq.h
+@@ -0,0 +1,31 @@
++// Latency Limit on the air side (KA_CMD_LAT_MS, ours): the goggle's latency
++// target bounds how long video may wait here - in the radio's port-3 queue and
++// in our own ring - instead of the stock rate control filling the queue at the
++// edge (seconds of delay at MCS -1). Over the budget the bitrate is cut at once
++// and, far over it, the encoder's input pauses (the pictures are skipped, not
++// queued); with a clean link it climbs back in proportional steps.
++// Target 0: off, the stock behaviour unchanged. Pure logic (host tests).
++#pragma once
++#include <stdint.h>
++
++typedef struct {
++    int target_ms;           // the goggle's Latency Limit, 0 = off
++    int budget_ms;           // the queue we allow: half the target, 15..120
++    int q_ms;                // the last queue measured
++    int paused;              // the encoder's input held
++    uint32_t pause_since, release_until, hold_until, last_cut, last_climb;
++    unsigned cuts, pauses, climbs;   // for the log
++} latq_state;
++
++#define LATQ_FLOOR_KBPS 256
++
++void latq_set_target(latq_state *s, int ms);
++static inline int latq_on(const latq_state *s) { return s->target_ms > 0; }
++// A queue measurement (ms of video waiting); cur the encoder's bitrate.
++// Returns a lower bitrate to apply at once, or 0. s->paused tells whether
++// the encoder's input is to be held.
++int latq_queue(latq_state *s, uint32_t now, int q_ms, int cur_kbps);
++// The climb towards want (the link's share): a higher bitrate, or 0 for none.
++int latq_climb(latq_state *s, uint32_t now, int cur_kbps, int want_kbps, int retx);
++// The link lost or found: no pause carried over.
++void latq_link(latq_state *s);
+diff --git a/src/video/video.c b/src/video/video.c
+index efd6ee8..e59fd7e 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -12,6 +12,7 @@
+ // With --imu the last slice of each picture carries, after the slice, the IMU
+ // samples taken since the previous picture as suffix-SEI NAL units (imu.c).
+ #include "video/video.h"
++#include "video/latq.h"
+ #include "video/internal.h"
+ #include "video/ring.h"
+ #include "video/stats.h"
+@@ -53,7 +54,7 @@ volatile int venc_running, venc_kbps, venc_fps;
+ volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
+ int roi_cache[4] = { -1, -1, -1, -1 };
+ volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
+-volatile int busy;               // bit1 local backlog, bit2 link down
++volatile int busy;               // bit1 local backlog, bit2 link down, bit3 latency (ours)
+ static volatile int send_enabled = 1;
+ volatile int cmd_req, cmd_enable;   // send start / stop, taken by the read thread
+ uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
+@@ -162,6 +163,53 @@ static void ap_track(int clock_ok) {
+     }
+ }
+ 
++// Ours: Latency Limit (latq.c). Written by the command thread, read by the
++// two video threads; the fields are words, a torn read costs one decision.
++static latq_state latq;
++static volatile int latq_new = -1;
++static volatile int latq_local_ms;   // the last slice's wait in our ring (send thread)
++
++// Every 20 ms from the drop thread - it runs while pictures are skipped,
++// when the send thread has nothing to wake it: the queue in ms (the radio's
++// at the video's rate, plus our ring's), a cut, the pause.
++static void latq_tick(void) {
++    static uint32_t last;
++    uint32_t now = raw_ms();
++    if (!latq_on(&latq)) { if (busy & 8) busy &= ~8; latq.paused = 0; return; }
++    if (!radio_connected() || now - last < 20) return;
++    last = now;
++    int left = radio_ringbuf_left();
++    if (left < 0) return;
++    if (radio_relay_mode() && radio_relay_bb_left() > left) left = radio_relay_bb_left();
++    int rate = radio_tgt_bitrate();
++    if (rate < 128) rate = 128;
++    int local = ring_count() ? latq_local_ms : 0;
++    int q = (int)((int64_t)left * 8 / rate) + local;
++    int was = latq.paused;
++    int k = latq_queue(&latq, now, q, venc_kbps);
++    if (k) {
++        if (video_verbose) printf("video: latency cut, queue %d ms > %d, %d -> %d kbps\n",
++                                  q, latq.budget_ms, venc_kbps, k);
++        set_venc_bitrate(0, k, 7);
++    }
++    if (latq.paused != was) {
++        if (latq.paused) busy |= 8; else busy &= ~8;
++        if (video_verbose) printf("video: latency %s, queue %d ms\n",
++                                  latq.paused ? "skip pictures" : "resume", q);
++    }
++    static uint32_t log_t;
++    if (now - log_t >= 5000) {
++        log_t = now;
++        printf("video: latency limit %d ms, queue %d ms, %d kbps, cuts %u pauses %u climbs %u\n",
++               latq.target_ms, q, venc_kbps, latq.cuts, latq.pauses, latq.climbs);
++    }
++}
++
++void video_set_latency(int ms) {
++    latq_new = ms < 0 ? 0 : ms;
++    printf("video: latency limit %d ms%s\n", ms, ms ? "" : " (off: stock rate control)");
++}
++
+ static void *read_thread(void *arg) {
+     (void)arg;
+     static uint8_t stash[0x7d000];
+@@ -227,7 +275,17 @@ static void *read_thread(void *arg) {
+         // The rate: up by 512 kbps at a time towards the target, down to
+         // 70% of it at once.
+         int cur = venc_kbps, want = radio_tgt_bitrate();
+-        if (cur < want) {
++        if (latq_new >= 0) { latq_set_target(&latq, latq_new); latq_new = -1; }
++        if (latq_on(&latq) && cur < want) {
++            // Ours: proportional steps every 250 ms on a clean link with no
++            // queue, instead of 512 kbps every 48 pictures.
++            int k = latq_climb(&latq, raw_ms(), cur, want, radio_retx_too_many());
++            if (k) {
++                if (video_verbose) printf("video: latency climb %d -> %d kbps\n", cur, k);
++                set_venc_bitrate(0, k, 6);
++            }
++            cnt = 0;
++        } else if (cur < want) {
+             cnt++;
+             if (cnt == 1 || cnt > (first ? 20 : 48)) {
+                 if (radio_retx_too_many()) {
+@@ -417,6 +475,13 @@ static void *send_thread(void *arg) {
+ 
+         // The radio's own backlog on port 3 trims the rate.
+         uint32_t now = raw_ms();
++        if (latq_on(&latq)) {
++            // Ours: stock's 50 ms check stands aside (latq_tick has it), and
++            // the drop thread is told how long this slice waited in our ring.
++            last_check = now;
++            uint64_t tn = mono_us();
++            latq_local_ms = (int)(tn > t_got ? (tn - t_got) / 1000 : 0);
++        }
+         if (cfg_get("video_strategy", 0) != 2 && radio_connected() && (fc_bitmap & 1) &&
+             now - last_check > 0x31 && (h[KA_H_SLICE] & (KA_SLICE_MORE | KA_SLICE_LAST)) != KA_SLICE_MORE) {
+             last_check = now;
+@@ -490,6 +555,7 @@ static void *drop_thread(void *arg) {
+         while (!venc_running) usleep(10000);
+         int enabled = 1;
+         while (venc_running) {
++            latq_tick();
+             pthread_mutex_lock(&venc_mtx);
+             if (venc_running) {
+                 if (left_frames >= 6 || busy) {
+@@ -510,6 +576,8 @@ static void *drop_thread(void *arg) {
+ void video_link(int up) {
+     if (up) busy &= ~4;
+     else busy |= 4;
++    latq_link(&latq);
++    busy &= ~8;
+     // Strips only for the ground that asked (KA_CMD_STRIPS): whatever ground
+     // the link finds next asks again (video_strips_link).
+     video_strips_link(up);
+diff --git a/src/video/video.h b/src/video/video.h
+index 996ba0d..29f4fd5 100644
+--- a/src/video/video.h
++++ b/src/video/video.h
+@@ -28,6 +28,8 @@ void video_set_strips(int n);
+ void video_strips_link(int up);          // the link lost / found: strips the next ground's to ask for
+ void video_strips_kestrel_ground(void);  // a kestrel-gnd's command came: time for its strips ask
+ void video_strips(int *now, int *max);
++// Latency Limit (KA_CMD_LAT_MS): the goggle's target in ms, 0 = off.
++void video_set_latency(int ms);
+ 
+ // What this air app can do (KA_FEAT_* in protocol/kestrel_air.h), announced
+ // in the version message and every slice header.
+diff --git a/tests/check.h b/tests/check.h
+index 0afcbda..b140034 100644
+--- a/tests/check.h
++++ b/tests/check.h
+@@ -16,5 +16,6 @@ void test_model(void);
+ void test_slices(void);
+ void test_fcpoll(void);
+ void test_frame_edge(void);
++void test_latq(void);
+ void test_aptrack(void);
+ void test_power(void);
+diff --git a/tests/main.c b/tests/main.c
+index cb0d867..8e48f45 100644
+--- a/tests/main.c
++++ b/tests/main.c
+@@ -14,6 +14,7 @@ int main(void) {
+     test_slices();
+     test_fcpoll();
+     test_frame_edge();
++    test_latq();
+     test_aptrack();
+     test_power();
+     printf("%d checks, %d failed\n", checks, failures);
+diff --git a/tests/test_latq.c b/tests/test_latq.c
+new file mode 100644
+index 0000000..b26a495
+--- /dev/null
++++ b/tests/test_latq.c
+@@ -0,0 +1,97 @@
++#include "check.h"
++#include "video/latq.h"
++
++// A queue model: the link carries cap kbps, the encoder sends at its rate
++// unless paused; the queue drains at cap. Checks the queue stays bounded
++// and the rate comes back quickly once the link is good again.
++static int sim(latq_state *s, int cap_kbps, int ms, uint32_t *t, int *rate, double *q_bits, int *worst_ms) {
++    int w = 0;
++    for (int i = 0; i < ms; i++, (*t)++) {
++        if (!s->paused) *q_bits += *rate;        // kbps = bits per ms
++        *q_bits -= cap_kbps;
++        if (*q_bits < 0) *q_bits = 0;
++        int q = (int)(*q_bits / (cap_kbps * 7 / 10));   // as the air: at the link's share
++        if (q > w) w = q;
++        if (*t % 20 == 0) {
++            int k = latq_queue(s, *t, q, *rate);
++            if (k) *rate = k;
++        }
++        if (*t % 10 == 0) {
++            int want = cap_kbps * 7 / 10;
++            if (*rate > want) *rate = want * 7 / 10;        // stock: down to 70% at once
++            int k = latq_climb(s, *t, *rate, want, 0);
++            if (k) *rate = k;
++        }
++    }
++    *worst_ms = w;
++    return *rate;
++}
++
++void test_latq(void) {
++    latq_state s = {0};
++    CHECK(latq_climb(&s, 1000, 1000, 20000, 0) == 0);        // off: stock
++    CHECK(latq_queue(&s, 1000, 500, 20000) == 0);
++    latq_set_target(&s, 40);
++    CHECK(s.budget_ms == 20);
++    latq_set_target(&s, 10);
++    CHECK(s.budget_ms == 15);
++    latq_set_target(&s, 40);
++
++    // Over the budget: cut at once, at most every 100 ms; far over: pause.
++    CHECK(latq_queue(&s, 2000, 30, 10000) == 7000);
++    CHECK(latq_queue(&s, 2050, 30, 7000) == 0);
++    CHECK(latq_queue(&s, 2100, 70, 7000) == 3500);
++    CHECK(s.paused);
++    CHECK(latq_climb(&s, 2120, 3500, 20000, 0) == 0);        // no climb while paused
++    // The pause ends below half the budget, or after 150 ms.
++    latq_queue(&s, 2300, 90, 3500);
++    CHECK(!s.paused);
++    latq_queue(&s, 2320, 90, 3500);
++    CHECK(!s.paused);                                         // the 40 ms release
++    latq_queue(&s, 2360, 90, 3500);
++    CHECK(s.paused);
++    latq_queue(&s, 2380, 5, 3500);
++    CHECK(!s.paused);
++    // Floor.
++    CHECK(latq_queue(&s, 5000, 200, 300) == LATQ_FLOOR_KBPS);
++
++    // Climb: held 600 ms after a cut, then +15% (at least 512) every 250 ms.
++    latq_set_target(&s, 40);
++    latq_link(&s);
++    s.q_ms = 0;
++    s.hold_until = 0; s.last_climb = 0;
++    CHECK(latq_climb(&s, 10000, 4000, 20000, 0) == 4600);
++    CHECK(latq_climb(&s, 10100, 4600, 20000, 0) == 0);
++    CHECK(latq_climb(&s, 10250, 4600, 20000, 0) == 5290);
++    CHECK(latq_climb(&s, 10500, 19800, 20000, 0) == 20000);
++    CHECK(latq_climb(&s, 10750, 5000, 20000, 1) == 0);        // retransmissions: hold
++    CHECK(latq_climb(&s, 11000, 5000, 20000, 0) == 0);
++    CHECK(latq_climb(&s, 11100, 5000, 20000, 0) == 5750);
++
++    // Simulated: a good link (30 Mbps), the edge (0.5 Mbps) for 5 s, good again.
++    latq_state m = {0};
++    latq_set_target(&m, 40);
++    uint32_t t = 1;
++    int rate = 20000, worst;
++    double q = 0;
++    sim(&m, 30000, 3000, &t, &rate, &q, &worst);
++    CHECK(worst <= 20);
++    // The first 10 ms at 20 Mbps are queued before anything reacts (as on
++    // the air when the MCS drops); it is to drain within 1.5 s.
++    uint32_t te = t;
++    int drained = 0;
++    for (int i = 0; i < 250; i++) {
++        sim(&m, 500, 20, &t, &rate, &q, &worst);
++        if (!drained && q / 350 <= m.budget_ms) drained = (int)(t - te);
++    }
++    printf("latq: edge: drained in %d ms, rate %d kbps, cuts %u pauses %u\n", drained, rate, m.cuts, m.pauses);
++    CHECK(drained > 0 && drained < 1500);
++    int w2;
++    sim(&m, 500, 3000, &t, &rate, &q, &w2);
++    CHECK(w2 <= 60);                        // settled at the edge: bounded
++    uint32_t t0 = t;
++    int r = rate;
++    while (r < 20000 && t - t0 < 20000) sim(&m, 30000, 100, &t, &r, &q, &worst);
++    printf("latq: back to 20 Mbps in %u ms\n", t - t0);
++    CHECK(t - t0 < 6000);
++}
+-- 
+2.43.0
+

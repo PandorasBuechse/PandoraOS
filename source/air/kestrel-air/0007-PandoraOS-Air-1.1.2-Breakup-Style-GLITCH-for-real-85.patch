@@ -1,0 +1,206 @@
+From e5c1df64156f33d1058dc9633495a75c69549ea7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 11:52:21 +0100
+Subject: [PATCH 07/11] PandoraOS Air 1.1.2: Breakup Style GLITCH for real -
+ 85% of the link, the bitrate held 300 ms on a falling link, the same 80 ms
+ queue budget as SOFT (data lost, not latency), 70% below MCS 0, 8 slices a
+ picture with a fallback to 6/4/3/default where the encoder skips (RAM only)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ src/radio/radio.c    |  4 +--
+ src/video/encoder.c  |  7 ++++-
+ src/video/internal.h |  4 +++
+ src/video/video.c    | 75 +++++++++++++++++++++++++++++++++++++++++---
+ 4 files changed, 82 insertions(+), 8 deletions(-)
+
+diff --git a/src/radio/radio.c b/src/radio/radio.c
+index 7d4e1d6..47c04f9 100644
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -340,7 +340,7 @@ void radio_set_fps_coef(int coef) { fps_coef = coef; }
+ static volatile int video_share;
+ void radio_set_video_share(int pct) { video_share = pct < 0 ? 0 : pct > 90 ? 90 : pct; }
+ // PandoraOS: Breakup Style GLITCH (KA_CMD_BREAKUP): below MCS 0 too the video
+-// keeps more of the link (60%, stock 35/50 x 82%) - more breakup, less mush.
++// keeps more of the link (70%, stock 35/50 x 82%) - more breakup, less mush.
+ static volatile int glitch;
+ void radio_set_glitch(int on) { glitch = on ? 1 : 0; }
+ 
+@@ -385,7 +385,7 @@ int radio_tgt_bitrate(void) {
+     if (!kbps) kbps = 128;
+     kbps = relay > 0 && relay < kbps ? relay * fps_coef / 10 : kbps * fps_coef / 10;
+     if (strategy == 0) kbps = kbps * 82 / 100;
+-    if (strategy == 0 && video_share > 0 && glitch && m < 0 && thr) kbps = thr * 60 / 100 * fps_coef / 10;
++    if (strategy == 0 && video_share > 0 && glitch && m < 0 && thr) kbps = thr * 70 / 100 * fps_coef / 10;   // 1.1.2: 70 (was 60)
+     if (strategy == 0 && video_share > 0 && m >= 0 && thr) {
+         int k = thr * video_share / 100;
+         int rl = radio_relay_mode() ? relay_thr * video_share / 100 : 0;
+diff --git a/src/video/encoder.c b/src/video/encoder.c
+index 5cbfa2b..21f6886 100644
+--- a/src/video/encoder.c
++++ b/src/video/encoder.c
+@@ -265,7 +265,12 @@ int venc_create(int kbps) {
+     fgp_scene_apply();   // scene mode 1 unless tuned
+     // Slices: a number of them (KA_SLICE_COUNT, else by size and rate - see
+     // video/slices.c), as CTU rows each.
+-    const int slices = env_int("KA_SLICE_COUNT", slice_count_default(height, fps));
++    // PandoraOS Air 1.1.2: GLITCH cuts a picture in more, smaller slices
++    // (glitch_slices), so a lost packet costs a narrow band, not half the
++    // picture. KA_SLICE_COUNT still wins.
++    const int def_slices = slice_count_default(height, fps);
++    const int slices = env_int("KA_SLICE_COUNT", glitch_slices > def_slices ? glitch_slices : def_slices);
++    venc_slices_now = slices;
+     const int rows = slice_rows_for(height, slices);
+     ot_venc_slice_split split = { TD_TRUE, 1, (td_u32)rows, TD_TRUE };
+     ss_mpi_venc_set_slice_split(CHN, &split);
+diff --git a/src/video/internal.h b/src/video/internal.h
+index b3c4695..dd48927 100644
+--- a/src/video/internal.h
++++ b/src/video/internal.h
+@@ -10,6 +10,10 @@ extern int width, height, fps, src_fps;      // fps: encoded, src_fps: sensor
+ extern pthread_mutex_t venc_mtx;
+ extern volatile int venc_running, venc_kbps, venc_fps;
+ extern volatile int venc_recreate;           // tune_poll asks the read loop for a new channel
++// PandoraOS Air 1.1.2: Breakup Style GLITCH's slices a picture (0: the default
++// count), and what the channel in use was made with. RAM only, never saved.
++extern volatile int glitch_slices;
++extern volatile int venc_slices_now;
+ extern int roi_cache[4];
+ extern volatile uint32_t left_frames;        // encoder backlog, as the drop thread sees it
+ extern volatile int busy;                    // bit1 local backlog, bit2 link down
+diff --git a/src/video/video.c b/src/video/video.c
+index a327407..232779b 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -13,6 +13,7 @@
+ // samples taken since the previous picture as suffix-SEI NAL units (imu.c).
+ #include "video/video.h"
+ #include "video/latq.h"
++#include "video/slices.h"
+ #include "video/internal.h"
+ #include "video/ring.h"
+ #include "video/stats.h"
+@@ -52,6 +53,9 @@ int width = 1920, height = 1080, fps = 100, src_fps = 100;   // fps: encoded, sr
+ pthread_mutex_t venc_mtx = PTHREAD_MUTEX_INITIALIZER;
+ volatile int venc_running, venc_kbps, venc_fps;
+ volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
++volatile int glitch_slices;      // PandoraOS Air 1.1.2 (internal.h)
++volatile int venc_slices_now;
++#define GLITCH_SLICES_START 8    // GLITCH's first try; down 8 -> 6 -> 4 -> 3 where the encoder skips
+ int roi_cache[4] = { -1, -1, -1, -1 };
+ volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
+ volatile int busy;               // bit1 local backlog, bit2 link down, bit3 latency (ours)
+@@ -170,12 +174,60 @@ static volatile int latq_new = -1;
+ static volatile int latq_glitch;       // PandoraOS: Breakup Style GLITCH (KA_CMD_BREAKUP)
+ static volatile int latq_ms_last;
+ 
++// PandoraOS Air 1.1.2: GLITCH is no longer lenient with the queue - the same
++// 80 ms budget as SOFT, so an overloaded link loses data (blocks) instead of
++// adding latency - at 85% of the link, the bitrate held up 300 ms longer on a
++// falling link, and in more, smaller slices (glitch_slices).
++static int glitch_slices_ok = GLITCH_SLICES_START;
++static uint32_t glitch_fall_ms;   // the read loop's: when the target first fell under the rate   // what this boot found the encoder keeps up with
+ void video_set_breakup(int glitch) {
++    const int was = latq_glitch;
+     latq_glitch = glitch ? 1 : 0;
+-    latq.lenient = latq_glitch;
++    latq.lenient = 0;
+     radio_set_glitch(latq_glitch);
+-    if (latq_ms_last > 0) radio_set_video_share(latq_glitch ? 80 : 65);
+-    printf("video: breakup style %s\n", latq_glitch ? "GLITCH (more of the link, cuts late)" : "SOFT");
++    if (latq_ms_last > 0) radio_set_video_share(latq_glitch ? 85 : 65);
++    glitch_slices = latq_glitch ? glitch_slices_ok : 0;
++    if (venc_running && latq_glitch != was) venc_recreate = 1;   // the slices are the channel's
++    printf("video: breakup style %s\n", latq_glitch ? "GLITCH (85% of the link, held up, small slices)" : "SOFT");
++}
++
++// GLITCH's slices against the encoder: at 1080p100 four slices made it keep
++// only every other picture (2026-10-04). Over 200 pictures on a link that is
++// not skipping, more than a quarter late by half a period or more means it
++// does not keep up: one step fewer, a new channel. The last step is the
++// default count. Watched for 2 s after a new channel only once settled (3 s).
++static void glitch_slices_watch(uint64_t pts, int frame_end) {
++    static uint64_t last_pts, since_us;
++    static int n, late, slices_seen, judged;
++    if (!frame_end) return;
++    if (!glitch_slices || venc_slices_now <= slice_count_default(height, fps) || fps <= 0) {
++        n = late = 0; last_pts = 0; slices_seen = 0; judged = 0; return;
++    }
++    const uint64_t now = mono_us();
++    if (venc_slices_now != slices_seen || venc_recreate) {   // a new channel (or one coming)
++        slices_seen = venc_slices_now; since_us = now; n = late = 0; last_pts = 0; judged = 0;
++    }
++    if (judged) return;
++    if (now - since_us < 3000000 || latq.paused || (busy & 8)) { last_pts = pts; return; }
++    if (last_pts && pts > last_pts) {
++        const uint64_t period = 1000000 / (uint64_t)fps;
++        n++;
++        if (pts - last_pts > period * 3 / 2) late++;
++    }
++    last_pts = pts;
++    if (n < 200) return;
++    if (late * 4 > n) {
++        const int next = glitch_slices_ok > 6 ? 6 : glitch_slices_ok > 4 ? 4 : glitch_slices_ok > 3 ? 3 : 0;
++        printf("video: GLITCH slices: %d of %d pictures late at %d slices - %s\n", late, n, venc_slices_now,
++               next ? "fewer" : "back to the default count");
++        glitch_slices_ok = next ? next : slice_count_default(height, fps);
++        glitch_slices = glitch_slices_ok;
++        venc_recreate = 1;
++    } else {
++        printf("video: GLITCH slices: %d a picture keep up (%d of %d late)\n", venc_slices_now, late, n);
++        judged = 1;   // not again on this channel
++    }
++    n = late = 0;
+ }
+ static volatile int latq_local_ms;   // the last slice's wait in our ring (send thread)
+ 
+@@ -218,7 +270,7 @@ static void latq_tick(void) {
+ void video_set_latency(int ms) {
+     latq_new = ms < 0 ? 0 : ms;
+     latq_ms_last = latq_new;
+-    radio_set_video_share(ms > 0 ? (latq_glitch ? 80 : 65) : 0);   // PandoraOS: 65% (GLITCH 80%) of the link, stock 57%
++    radio_set_video_share(ms > 0 ? (latq_glitch ? 85 : 65) : 0);   // PandoraOS: 65% (GLITCH 80%) of the link, stock 57%
+     printf("video: latency limit %d ms%s\n", ms, ms ? "" : " (off: stock rate control)");
+ }
+ 
+@@ -287,6 +339,7 @@ static void *read_thread(void *arg) {
+         // The rate: up by 512 kbps at a time towards the target, down to
+         // 70% of it at once.
+         int cur = venc_kbps, want = radio_tgt_bitrate();
++        if (want >= cur) glitch_fall_ms = 0;   // PandoraOS Air 1.1.2: the link is not falling
+         if (latq_new >= 0) { latq_set_target(&latq, latq_new); latq_new = -1; }
+         if (latq_on(&latq) && cur < want) {
+             // Ours: proportional steps every 250 ms on a clean link with no
+@@ -309,7 +362,18 @@ static void *read_thread(void *arg) {
+                 cnt = 1;
+             }
+         } else if (want < cur) {
+-            set_venc_bitrate(0, (int)(radio_tgt_bitrate() * 0.7), 4);
++            // PandoraOS Air 1.1.2: GLITCH holds the bitrate 300 ms on a falling
++            // link, then goes to the target itself; SOFT to 70% of it at once.
++            const uint32_t nowm = raw_ms();
++            if (!latq_glitch) {
++                set_venc_bitrate(0, (int)(radio_tgt_bitrate() * 0.7), 4);
++                glitch_fall_ms = 0;
++            } else if (!glitch_fall_ms) {
++                glitch_fall_ms = nowm ? nowm : 1;
++            } else if (nowm - glitch_fall_ms >= 300) {
++                set_venc_bitrate(0, want, 4);
++                glitch_fall_ms = 0;
++            }
+             cnt = 0;
+         } else {
+             roi_update(1);
+@@ -380,6 +444,7 @@ static void *read_thread(void *arg) {
+         memcpy(h + KA_H_RADIO_MS, &rt, 4);
+         h[KA_H_CAP_MS] = (uint8_t)(now - (uint32_t)(f.pts / 1000));
+         h[KA_H_EXT_LEN] = EXT;
++        glitch_slices_watch(f.pts, f.frame_end);
+         h[KA_H_SLICE] = (uint8_t)(slice_idx & KA_SLICE_INDEX) | (f.strip ? KA_SLICE_STRIP : 0);
+         if (f.strip) h[KA_H_STRIP_OV] = (uint8_t)f.strip_ov;
+         if (!f.frame_end) {
+-- 
+2.43.0
+

@@ -1,0 +1,217 @@
+From f95c994bb79a0dfd3987e41fa51fff3b152deed5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:40:00 +0100
+Subject: [PATCH 08/11] PandoraOS Air 1.1.3: GLITCH's small slices go to the
+ radio joined with what is queued behind them (a write costs ~1 ms however
+ small: 8 slices written one by one choked the link), and the slice fallback
+ counts the pictures that go missing on a good link (MCS 5 and up), the queue
+ guard's skips included
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ src/video/ring.c  |   8 +++
+ src/video/ring.h  |   1 +
+ src/video/video.c | 127 ++++++++++++++++++++++++++++++++++------------
+ 3 files changed, 104 insertions(+), 32 deletions(-)
+
+diff --git a/src/video/ring.c b/src/video/ring.c
+index 1d8cde3..6bd19ee 100644
+--- a/src/video/ring.c
++++ b/src/video/ring.c
+@@ -75,6 +75,14 @@ void ring_release(void) {
+     pthread_mutex_unlock(&rmtx);
+ }
+ 
++// PandoraOS Air 1.1.3: what ring_get gave stays queued (the sender joining
++// slices found one too big to join): the next ring_get gives it again.
++void ring_unget(void) {
++    pthread_mutex_lock(&rmtx);
++    sender_busy = 0;
++    pthread_mutex_unlock(&rmtx);
++}
++
+ // Flush: wait (up to ms) for the sender to finish the
+ // packet it is on, then drop everything queued.
+ void ring_flush(int ms) {
+diff --git a/src/video/ring.h b/src/video/ring.h
+index 572580d..5da9e9f 100644
+--- a/src/video/ring.h
++++ b/src/video/ring.h
+@@ -8,4 +8,5 @@ uint8_t *ring_reserve(uint32_t n);                          // room for n bytes,
+ void     ring_put(uint8_t *p, uint32_t len, uint64_t t_got);   // queue what was reserved
+ uint8_t *ring_get(uint32_t *len, uint64_t *t_got, int timeout_ms);   // the oldest; NULL on timeout
+ void     ring_release(void);                                // done with what ring_get gave
++void     ring_unget(void);                                  // PandoraOS: not taken - ring_get gives it again
+ void     ring_flush(int ms);                                // wait for the sender, then drop all
+diff --git a/src/video/video.c b/src/video/video.c
+index 232779b..11c5439 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -191,11 +191,14 @@ void video_set_breakup(int glitch) {
+     printf("video: breakup style %s\n", latq_glitch ? "GLITCH (85% of the link, held up, small slices)" : "SOFT");
+ }
+ 
+-// GLITCH's slices against the encoder: at 1080p100 four slices made it keep
+-// only every other picture (2026-10-04). Over 200 pictures on a link that is
+-// not skipping, more than a quarter late by half a period or more means it
+-// does not keep up: one step fewer, a new channel. The last step is the
+-// default count. Watched for 2 s after a new channel only once settled (3 s).
++// GLITCH's slices against the air unit: at 1080p100 four slices made the
++// encoder keep only every other picture (2026-10-04), and written one by one
++// 8 slices choked the radio writes (2026-12-08: pictures skipped by the queue
++// guard). Either way pictures go missing: over 200 pictures on a good link
++// (MCS 5 and up, where the link is not what holds the video back), more than
++// a tenth late by half a period or more means the slices are too many: one
++// step fewer, a new channel. The last step is the default count. Watched once
++// settled (3 s after a new channel), until judged.
+ static void glitch_slices_watch(uint64_t pts, int frame_end) {
+     static uint64_t last_pts, since_us;
+     static int n, late, slices_seen, judged;
+@@ -208,7 +211,7 @@ static void glitch_slices_watch(uint64_t pts, int frame_end) {
+         slices_seen = venc_slices_now; since_us = now; n = late = 0; last_pts = 0; judged = 0;
+     }
+     if (judged) return;
+-    if (now - since_us < 3000000 || latq.paused || (busy & 8)) { last_pts = pts; return; }
++    if (now - since_us < 3000000 || radio_mcs() < 5) { last_pts = pts; return; }
+     if (last_pts && pts > last_pts) {
+         const uint64_t period = 1000000 / (uint64_t)fps;
+         n++;
+@@ -216,7 +219,7 @@ static void glitch_slices_watch(uint64_t pts, int frame_end) {
+     }
+     last_pts = pts;
+     if (n < 200) return;
+-    if (late * 4 > n) {
++    if (late * 10 > n) {
+         const int next = glitch_slices_ok > 6 ? 6 : glitch_slices_ok > 4 ? 4 : glitch_slices_ok > 3 ? 3 : 0;
+         printf("video: GLITCH slices: %d of %d pictures late at %d slices - %s\n", late, n, venc_slices_now,
+                next ? "fewer" : "back to the default count");
+@@ -530,6 +533,50 @@ static int stream_send(uint8_t *p, uint32_t n) {
+     return (int)n;
+ }
+ 
++// One packet from the ring made ready for the radio: how long it waited, the
++// last write's time, the ring's depth, stock's byte count, checksum and trailer.
++// Its length on the radio.
++static uint64_t last_write_us;
++static uint32_t frame_packet(uint8_t *p, uint64_t t_got) {
++    uint8_t *h = p + 4;
++    uint32_t len;
++    memcpy(&len, h + 4, 4);
++    if (lat_info()) {
++        uint64_t t_now = mono_us();
++        ka_put_t10(h + KA_H_T_QUEUE, t_now > t_got ? (t_now - t_got) / 10 : 0);
++        ka_put_t10(h + KA_H_T_WRITE, last_write_us / 10);
++        int depth = ring_count();
++        h[KA_H_DEPTH] = (uint8_t)(depth > 255 ? 255 : depth);
++    }
++    uint32_t total = len + 50 + EXT;
++    radio_total_video_send += total;
++    uint32_t t = radio_total_video_send;
++    uint8_t *e = p + HDR;
++    for (int o = 0; o < EXT; o += e[o]) {
++        if (e[o] == 0) {
++            e[o] = 6; e[o + 1] = KA_EXT_TOTAL;
++            memcpy(e + o + 2, &t, 4);
++            break;
++        }
++    }
++    p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 1;
++    h[KA_H_MAGIC] = 0x80;
++    h[KA_H_SUM] = ka_hdr_sum(h);
++    uint8_t *tr = p + HDR + EXT + len;
++    tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
++    return total;
++}
++
++// PandoraOS Air 1.1.3: with GLITCH's small slices, what is already queued
++// behind a slice goes to the radio in the same write. Each write costs about
++// 1 ms however small (2026-12-08: 8 slices a picture, written one by one, held
++// the link to 4-13 of 20 Mbit/s and dropped pictures). Only what is queued
++// now: nothing waits to be joined. The ground reads the video as a stream of
++// packets, whatever the writes, so it needs nothing for it.
++#define COAL_MAX (256u << 10)
++#define COAL_SLICES 12
++static uint8_t *coal_buf;
++
+ static void *send_thread(void *arg) {
+     (void)arg;
+     uint32_t last_check = 0;
+@@ -577,33 +624,49 @@ static void *send_thread(void *arg) {
+             }
+         }
+ 
+-        // Ours: how long this slice waited here, the last write's time, the backlog.
+-        static uint64_t last_write_us;
+-        if (lat_info()) {
+-            uint64_t t_now = mono_us();
+-            ka_put_t10(h + KA_H_T_QUEUE, t_now > t_got ? (t_now - t_got) / 10 : 0);
+-            ka_put_t10(h + KA_H_T_WRITE, last_write_us / 10);
+-            int depth = ring_count();
+-            h[KA_H_DEPTH] = (uint8_t)(depth > 255 ? 255 : depth);
+-        }
+-
+-        // Stock's framing: the byte count since link-up, the checksum, the trailer.
+-        uint32_t total = len + 50 + EXT;
+-        radio_total_video_send += total;
+-        uint32_t t = radio_total_video_send;
+-        uint8_t *e = p + HDR;
+-        for (int o = 0; o < EXT; o += e[o]) {
+-            if (e[o] == 0) {
+-                e[o] = 6; e[o + 1] = KA_EXT_TOTAL;
+-                memcpy(e + o + 2, &t, 4);
+-                break;
++        uint32_t total = frame_packet(p, t_got);
++
++        // PandoraOS Air 1.1.3: GLITCH's small slices, joined with what is queued.
++        if (glitch_slices && venc_slices_now > slice_count_default(height, fps) && ring_count() > 1 &&
++            video_window <= 1 && dump_fd < 0 && total <= COAL_MAX &&
++            (coal_buf || (coal_buf = malloc(COAL_MAX)))) {
++            uint64_t pts0, t_start, t_end;
++            int k = 0;
++            uint64_t ptss[COAL_SLICES], tgots[COAL_SLICES];
++            int lasts[COAL_SLICES];
++            uint32_t used = 0;
++            for (;;) {
++                memcpy(coal_buf + used, p, total);
++                used += total;
++                memcpy(&pts0, p + 4 + 18, 8);
++                ptss[k] = pts0; tgots[k] = t_got;
++                lasts[k] = ((p + 4)[KA_H_SLICE] & KA_SLICE_LAST) != 0;
++                k++;
++                ring_release();
++                p = NULL;
++                if (k >= COAL_SLICES || ring_count() < 1) break;
++                uint32_t n2;
++                uint8_t *p2 = ring_get(&n2, &t_got, 0);
++                if (!p2) break;
++                uint32_t len2;
++                memcpy(&len2, p2 + 4 + 4, 4);
++                if (used + len2 + 50 + EXT > COAL_MAX) {
++                    // Too big to join: it goes on its own next time round.
++                    ring_unget();
++                    break;
++                }
++                p = p2;
++                total = frame_packet(p, t_got);
+             }
++            t_start = mono_us();
++            int sent = stream_send(coal_buf, used);
++            t_end = mono_us();
++            last_write_us = t_end - t_start;
++            if (sent != (int)used) shared.vsend_fail++;
++            for (int i = 0; i < k; i++) tstat_add(ptss[i], tgots[i], t_start, t_end, lasts[i]);
++            continue;
+         }
+-        p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 1;
+-        h[KA_H_MAGIC] = 0x80;
+-        h[KA_H_SUM] = ka_hdr_sum(h);
+-        uint8_t *tr = p + HDR + EXT + len;
+-        tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
++
+         uint64_t t_start = mono_us();
+         int sent = video_window > 1 ? stream_send_async(p, total) : stream_send(p, total);
+         last_write_us = mono_us() - t_start;
+-- 
+2.43.0
+

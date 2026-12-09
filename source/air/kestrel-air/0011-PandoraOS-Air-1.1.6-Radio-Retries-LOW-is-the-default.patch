@@ -1,0 +1,196 @@
+From 83326e924df7a85cca8f065058f145fd161f952a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:54:07 +0100
+Subject: [PATCH 11/11] PandoraOS Air 1.1.6: Radio Retries LOW is the default
+ (nothing saved = 2 on the video channel); only OFF is watched by the no-link
+ safety net, and it goes back to LOW; Missing Slices GREY (0x49, grey=1): SOFT
+ gets the small slices too
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ pandora-air/start.sh   |  5 ++++-
+ protocol/kestrel_air.h |  2 ++
+ src/ground/commands.c  |  1 +
+ src/ground/reports.c   |  2 +-
+ src/radio/retx.c       | 15 +++++++++------
+ src/radio/retx.h       |  5 +++--
+ src/video/video.c      | 19 ++++++++++++++++---
+ src/video/video.h      |  1 +
+ 8 files changed, 37 insertions(+), 13 deletions(-)
+
+diff --git a/pandora-air/start.sh b/pandora-air/start.sh
+index 8fe7243..a3018eb 100755
+--- a/pandora-air/start.sh
++++ b/pandora-air/start.sh
+@@ -79,7 +79,8 @@ if [ -e $air/open8030/always ] && { [ "$board_type" = 472 ] || [ "$board_type" =
+ fi
+ 
+ # PandoraOS: Radio Retries (the goggle's RADIO > Radio Retries, saved by
+-# kestrel-air in $air/radio_retx as the level's number: 6 NORMAL, 2 LOW, 0 OFF).
++# kestrel-air in $air/radio_retx as the level's number: 6 NORMAL, 2 LOW - the
++# default, also with nothing saved -, 0 OFF).
+ # The air unit is the radio's AP: its video goes out on the AP's own channel,
+ # "br", whose retx_count is 100 in the stock config (1.1.4 changed "slot", the
+ # goggle's 2.5 MHz uplink, and nothing changed on the picture). LOW and OFF put
+@@ -91,6 +92,8 @@ fi
+ retx=6
+ retx_note=
+ retx_want=$(cat $air/radio_retx 2>/dev/null)
++# PandoraOS Air 1.1.6: nothing saved (a fresh flash) is LOW, the default.
++[ -n "$retx_want" ] || retx_want=2
+ case "$retx_want" in
+ 2|0)
+ 	cfg=/tmp/o8030/$bb_cfg
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index 66cd8ae..79b2597 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -79,6 +79,8 @@
+                                // says latq=1 in its info (KA_MSG_INFO)
+ #define KA_CMD_BREAKUP  0x47   // u8 (PandoraOS): Breakup Style, 0 SOFT, 1 GLITCH (more of the link,
+                                // later cuts); an air unit that takes it says breakup=1
++#define KA_CMD_GREY     0x49   // u8 (PandoraOS 1.1.6): the goggle greys lost slices: SOFT gets small
++                               // slices too; an air unit that takes it says grey=1
+ #define KA_CMD_RETX     0x48   // u8 (PandoraOS): Radio Retries, 0 NORMAL (6), 1 LOW (2), 2 OFF (0):
+                                // the radio's video retransmissions, saved and loaded at the
+                                // next power-up only; an air unit that takes it says retx=1,
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 9d52b11..ab67d9e 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -330,6 +330,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
+     case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
++    case KA_CMD_GREY:     if (len >= 2) video_set_grey(p[1]); break;
+     // No flight logs on the air unit's flash any more, whatever the goggle's
+     // Debug Info says (/tmp/air.log, in RAM, has the same output).
+     case KA_CMD_LOGS:     break;
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 8347518..91d3dd7 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -196,7 +196,7 @@ static void send_info(void) {
+     // PandoraOS: Radio Retries (KA_CMD_RETX): what the radio booted with,
+     // and whether the safety net put the saved value back to 6.
+     char retx[64];
+-    snprintf(retx, sizeof(retx), "retx=1\nretx_now=%d\n%s", retx_active(),
++    snprintf(retx, sizeof(retx), "retx=1\nretx_now=%d\ngrey=1\n%s", retx_active(),
+              retx_reverted() ? "retx_reverted=1\n" : "");
+     retx_info_sent();
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+diff --git a/src/radio/retx.c b/src/radio/retx.c
+index f627a77..ea953ce 100644
+--- a/src/radio/retx.c
++++ b/src/radio/retx.c
+@@ -44,7 +44,7 @@ static void write_flag(FILE *f, const void *data) { (void)data; fputs("1\n", f);
+ 
+ static void read_active(void) {
+     if (active != -2) return;
+-    active = 6;
++    active = 6;   // start.sh said nothing: it ran no radio change (stock)
+     FILE *f = fopen(RADIO_INFO, "r");
+     if (!f) return;
+     char line[96];
+@@ -64,7 +64,7 @@ const char *retx_note(void) { read_active(); return note; }
+ 
+ int retx_saved(void) {
+     if (saved != -2) return saved;
+-    saved = 6;
++    saved = 2;   // PandoraOS Air 1.1.6: nothing saved is LOW, start.sh's default too
+     FILE *f = fopen(RETX_PATH, "r");
+     if (f) {
+         int n;
+@@ -109,11 +109,14 @@ void retx_tick(void) {
+                *retx_note() ? ", start.sh: " : "", retx_note());
+     }
+     if (radio_connected()) linked = 1;
+-    if (linked || retx_active() == 6) { done = 1; return; }
++    // PandoraOS Air 1.1.6: only OFF (0, experimental) is watched; LOW is the
++    // default and links like stock (2026-12-08 tests), and a goggle switched
++    // on late must not throw it away.
++    if (linked || retx_active() != 0) { done = 1; return; }
+     if (mono_ms() - start_ms < NO_LINK_MS) return;
+     done = 1;
+-    printf("retx: no link in %d s with radio retries %d: back to NORMAL (6) for the next power-up\n",
+-           NO_LINK_MS / 1000, retx_active());
+-    save(6);
++    printf("retx: no link in %d s with radio retries 0: back to LOW (2), the default, for the next power-up\n",
++           NO_LINK_MS / 1000);
++    save(2);
+     if (file_replace(REVERTED_PATH, write_flag, NULL) == 0) reverted = 1;
+ }
+diff --git a/src/radio/retx.h b/src/radio/retx.h
+index 87df096..3589a9e 100644
+--- a/src/radio/retx.h
++++ b/src/radio/retx.h
+@@ -5,13 +5,14 @@
+ // boots, so a new value is saved here and air/start.sh puts it in its RAM copy
+ // of the config at the next power-up; the stock files are never written.
+ //
+-//   level 0 NORMAL (6), 1 LOW (2), 2 OFF (0)
++//   level 0 NORMAL (6: the video channel's stock 100), 1 LOW (2, the default
++//   since 1.1.6), 2 OFF (0). OFF with no link in 2 min goes back to LOW.
+ 
+ int  retx_count_of(int level);     // -1 for an unknown level
+ void retx_set_level(int level);    // ground command KA_CMD_RETX: saved for the next boot
+ int  retx_active(void);            // what the radio booted with (6 if start.sh said nothing)
+ int  retx_saved(void);             // what the next boot will use
+-int  retx_reverted(void);          // the safety net put it back to NORMAL (until the goggle answers)
++int  retx_reverted(void);          // the safety net put OFF back to LOW (until the goggle answers)
+ const char *retx_note(void);       // start.sh's note ("" when none)
+ void retx_tick(void);              // every 100 ms from the app's loop
+ void retx_info_sent(void);         // the goggle has been told (KA_MSG_INFO)
+diff --git a/src/video/video.c b/src/video/video.c
+index 11c5439..4a41061 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -180,16 +180,29 @@ static volatile int latq_ms_last;
+ // falling link, and in more, smaller slices (glitch_slices).
+ static int glitch_slices_ok = GLITCH_SLICES_START;
+ static uint32_t glitch_fall_ms;   // the read loop's: when the target first fell under the rate   // what this boot found the encoder keeps up with
++// PandoraOS Air 1.1.6: the goggle's Missing Slices GREY (KA_CMD_GREY) - it
++// greys a lost slice's band, so SOFT gets GLITCH's small slices too (a lost
++// one is a narrow band, not half the picture); nothing else of GLITCH.
++static volatile int grey_slices;
++static void slices_apply(int was) {
++    glitch_slices = (latq_glitch || grey_slices) ? glitch_slices_ok : 0;
++    if (venc_running && glitch_slices != was) venc_recreate = 1;   // the slices are the channel's
++}
+ void video_set_breakup(int glitch) {
+-    const int was = latq_glitch;
++    const int was = glitch_slices;
+     latq_glitch = glitch ? 1 : 0;
+     latq.lenient = 0;
+     radio_set_glitch(latq_glitch);
+     if (latq_ms_last > 0) radio_set_video_share(latq_glitch ? 85 : 65);
+-    glitch_slices = latq_glitch ? glitch_slices_ok : 0;
+-    if (venc_running && latq_glitch != was) venc_recreate = 1;   // the slices are the channel's
++    slices_apply(was);
+     printf("video: breakup style %s\n", latq_glitch ? "GLITCH (85% of the link, held up, small slices)" : "SOFT");
+ }
++void video_set_grey(int on) {
++    const int was = glitch_slices;
++    grey_slices = on ? 1 : 0;
++    slices_apply(was);
++    printf("video: missing slices %s\n", grey_slices ? "GREY on the goggle: small slices in SOFT too" : "PICTURE");
++}
+ 
+ // GLITCH's slices against the air unit: at 1080p100 four slices made the
+ // encoder keep only every other picture (2026-10-04), and written one by one
+diff --git a/src/video/video.h b/src/video/video.h
+index 28e9f11..0f3db8f 100644
+--- a/src/video/video.h
++++ b/src/video/video.h
+@@ -32,6 +32,7 @@ void video_strips(int *now, int *max);
+ void video_set_latency(int ms);
+ // PandoraOS: Breakup Style (KA_CMD_BREAKUP): 0 SOFT, 1 GLITCH.
+ void video_set_breakup(int glitch);
++void video_set_grey(int on);      // PandoraOS 1.1.6: KA_CMD_GREY
+ 
+ // What this air app can do (KA_FEAT_* in protocol/kestrel_air.h), announced
+ // in the version message and every slice header.
+-- 
+2.43.0
+

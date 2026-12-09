@@ -1,0 +1,222 @@
+From 7602b84e6b3a041604d63dc49c047f485a542430 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 13:17:01 +0100
+Subject: [PATCH 03/11] Night Mode on the air side (KA_CMD_NIGHT 0x46, info
+ night=1): ISP gamma lifts the shadows before the encoder
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ protocol/kestrel_air.h      |  4 +++
+ src/backends/ar9311/image.c |  3 ++
+ src/camera/image.c          | 59 +++++++++++++++++++++++++++++++++++++
+ src/camera/image.h          |  5 ++++
+ src/ground/commands.c       |  1 +
+ src/ground/reports.c        |  3 +-
+ src/sdk/cv610.h             | 16 ++++++++++
+ stubs/vendor-symbols.txt    |  2 ++
+ 8 files changed, 92 insertions(+), 1 deletion(-)
+
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index f20c66b..55c2594 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -77,6 +77,10 @@
+                                // bounds its video queue to it (cuts the rate, skips pictures,
+                                // climbs back fast on a clean link); an air unit that takes it
+                                // says latq=1 in its info (KA_MSG_INFO)
++#define KA_CMD_NIGHT    0x46   // u8: the goggle's Night Mode, 0 off, 1 normal, 2 strong: a
++                               // shadow-lifting gamma in the ISP, before the encoder (the
++                               // goggle then lifts nothing on its screen); an air unit that
++                               // takes it says night=1 in its info (KA_MSG_INFO)
+ 
+ // ---- the video packet ----------------------------------------------------------
+ // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f
+diff --git a/src/backends/ar9311/image.c b/src/backends/ar9311/image.c
+index 0af90f6..870367f 100644
+--- a/src/backends/ar9311/image.c
++++ b/src/backends/ar9311/image.c
+@@ -314,3 +314,6 @@ void image_set_awb(int v) { (void)ar9311_camera_set(5,v); }
+ UNSUPPORTED(scene)
+ UNSUPPORTED(2dnr)
+ void image_low_power(int on) { (void)on; } // RF standby does not alter the validated sensor mode
++
++int image_set_night(int level) { (void)level; return -1; }   // ours: no ISP gamma on this backend
++int image_night_supported(void) { return 0; }
+diff --git a/src/camera/image.c b/src/camera/image.c
+index b94d822..72f66cd 100644
+--- a/src/camera/image.c
++++ b/src/camera/image.c
+@@ -16,6 +16,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include <math.h>
+ 
+ #include "sdk/cv610.h"
+ #include "app/config.h"
+@@ -60,6 +61,47 @@ static pthread_mutex_t route_mtx = PTHREAD_MUTEX_INITIALIZER;
+ static ot_isp_ae_route bin_route;
+ static int have_route;
+ 
++// Ours: Night Mode (KA_CMD_NIGHT). The loaded bin's gamma is kept, and the
++// night one made from it: out = bin(x)^g (normalized), the shadows lifted the
++// way the goggle's screen curve did - but before the encoder, which then
++// spends its bits on detail it can see instead of the goggle stretching what
++// it threw away. Every bin load (gain level, scene, restart) sets its own
++// gamma, so the night one goes on again after it. Under route_mtx.
++static volatile int night_level;
++static ot_isp_gamma_attr bin_gamma;
++static int have_bin_gamma;
++static const float night_exp[3] = { 1.0f, 0.75f, 0.58f };
++
++static void gamma_apply_locked(void) {
++    if (!have_bin_gamma) return;
++    static ot_isp_gamma_attr g;
++    const int lvl = night_level;
++    if (lvl <= 0) {
++        g = bin_gamma;
++    } else {
++        g = bin_gamma;
++        g.enable = TD_TRUE;
++        g.curve_type = OT_ISP_GAMMA_CURVE_USER_DEFINE;
++        const float e = night_exp[lvl > 2 ? 2 : lvl];
++        for (int i = 0; i < OT_ISP_GAMMA_NODE_NUM; i++) {
++            // The bin's own curve, or (a preset curve: its table may be empty)
++            // a plain sRGB-like one.
++            float x = (float)i / (OT_ISP_GAMMA_NODE_NUM - 1);
++            float b = bin_gamma.table[OT_ISP_GAMMA_NODE_NUM - 1] > 2048 ? bin_gamma.table[i] / 4095.0f : powf(x, 1 / 2.2f);
++            float y = b > 0 ? powf(b, e) : 0;
++            int v = (int)(y * 4095.0f + 0.5f);
++            if (i && v < g.table[i - 1]) v = g.table[i - 1];   // never falling
++            g.table[i] = (td_u16)(v > 4095 ? 4095 : v);
++        }
++    }
++    int r = ss_mpi_isp_set_gamma_attr(PIPE, &g);
++    static int last_r = 1, last_lvl = -1;
++    if (r != last_r || lvl != last_lvl) {
++        printf("image: night %d: gamma %s (0x%x)\n", lvl, lvl ? "shadows lifted" : "the bin's", (unsigned)r);
++        last_r = r; last_lvl = lvl;
++    }
++}
++
+ static void load_stock_tables(void) {
+     FILE *f = fopen(STOCK_APP, "rb");
+     if (!f) return;
+@@ -197,6 +239,9 @@ static int pq_bin_load(int xg) {
+             }
+             have_route = 1;
+             route_apply_locked();
++            // Ours: the bin's gamma, and the night one on it.
++            have_bin_gamma = ss_mpi_isp_get_gamma_attr(PIPE, &bin_gamma) == 0;
++            if (night_level > 0) gamma_apply_locked();
+             pthread_mutex_unlock(&route_mtx);
+ 
+             // Keep the bin's own 3DNR and sharpen for the settings built on them.
+@@ -423,6 +468,20 @@ int image_set_max_exposure(unsigned us) {
+     return 0;
+ }
+ 
++int image_night_supported(void) { return 1; }
++
++int image_set_night(int level) {
++    if (level < 0 || level > 2) level = 0;
++    pthread_mutex_lock(&route_mtx);
++    if (level != night_level) {
++        night_level = level;
++        if (isp_running) gamma_apply_locked();
++        else printf("image: night %d (at the next start)\n", level);
++    }
++    pthread_mutex_unlock(&route_mtx);
++    return 0;
++}
++
+ // The camera settings it applies: all of the goggle's, White Balance's Lock
+ // current (wb_lock, ours) included - which a goggle offers only where the info
+ // lists it, as on the P1.
+diff --git a/src/camera/image.h b/src/camera/image.h
+index c3aeb2a..3ac1360 100644
+--- a/src/camera/image.h
++++ b/src/camera/image.h
+@@ -25,6 +25,11 @@ void image_set_contrast(int v);
+ void image_set_3dnr(int menu);
+ void image_set_2dnr(int menu);
+ void image_low_power(int on);
++// Ours (KA_CMD_NIGHT): 0 off, 1 normal, 2 strong - the gamma lifts the
++// shadows before the encoder, on whatever tuning bin is loaded. -1: no ISP
++// gamma here (the backend has none).
++int  image_set_night(int level);
++int  image_night_supported(void);         // 1: its info says night=1
+ // Ours: the cap on the auto exposure, changed while it runs (KA_CMD_MAX_EXP),
+ // where the backend can (image_max_exposure_live; its info then says maxexp=1).
+ int  image_max_exposure_live(void);
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 5821757..9936b71 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -326,6 +326,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_MAX_EXP:  if (len >= 5 && v >= 0) image_set_max_exposure((unsigned)v); break;
+     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
+     case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
++    case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+     // No flight logs on the air unit's flash any more, whatever the goggle's
+     // Debug Info says (/tmp/air.log, in RAM, has the same output).
+     case KA_CMD_LOGS:     break;
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 735d72c..072cedb 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -192,11 +192,12 @@ static void send_info(void) {
+     char strips[24] = "";
+     if (strips_max > 1) snprintf(strips, sizeof(strips), "strips=%d/%d\n", strips_now, strips_max);
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+-                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
++                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+                                  camera_readout_us(), (unsigned)isp.exp_time_us,
+                                  camera_has_720p90() ? "720p90=1\n" : "",
+                                  camera_has_864p144() ? "864p144=1\n" : "",
+                                  image_max_exposure_live() ? "maxexp=1\nlatq=1\n" : "latq=1\n",
++                                 image_night_supported() ? "night=1\n" : "",
+                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
+                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
+                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");
+diff --git a/src/sdk/cv610.h b/src/sdk/cv610.h
+index 130307d..8ae7972 100644
+--- a/src/sdk/cv610.h
++++ b/src/sdk/cv610.h
+@@ -867,6 +867,22 @@ int32_t ss_mpi_isp_set_ctrl_param(ot_vi_pipe pipe, const ot_isp_ctrl_param *para
+ int32_t ss_mpi_isp_get_csc_attr(ot_vi_pipe pipe, ot_isp_csc_attr *attr);
+ int32_t ss_mpi_isp_set_csc_attr(ot_vi_pipe pipe, const ot_isp_csc_attr *attr);
+ int32_t ss_mpi_isp_get_sharpen_attr(ot_vi_pipe pipe, ot_isp_sharpen_attr *attr);
++// Ours: the gamma table (ot_common_isp.h; checked against libot_mpi_isp.so's
++// mpi_isp_set_gamma_attr: enable at 0, the table at 4, curve_type at 0x808,
++// entries under 4096, curve types 0..3 with 2 (HDR) refused).
++#define OT_ISP_GAMMA_NODE_NUM 1025
++typedef enum {
++    OT_ISP_GAMMA_CURVE_DEFAULT = 0, OT_ISP_GAMMA_CURVE_SRGB, OT_ISP_GAMMA_CURVE_HDR,
++    OT_ISP_GAMMA_CURVE_USER_DEFINE, OT_ISP_GAMMA_CURVE_BUTT
++} ot_isp_gamma_curve_type;
++typedef struct {
++    td_bool enable;
++    td_u16 table[OT_ISP_GAMMA_NODE_NUM];
++    ot_isp_gamma_curve_type curve_type;
++} ot_isp_gamma_attr;
++_Static_assert(sizeof(ot_isp_gamma_attr) == 0x80c, "ot_isp_gamma_attr: curve_type at 0x808");
++int32_t ss_mpi_isp_get_gamma_attr(ot_vi_pipe pipe, ot_isp_gamma_attr *attr);
++int32_t ss_mpi_isp_set_gamma_attr(ot_vi_pipe pipe, const ot_isp_gamma_attr *attr);
+ int32_t ss_mpi_isp_set_sharpen_attr(ot_vi_pipe pipe, const ot_isp_sharpen_attr *attr);
+ 
+ // libss_mpi_ae
+diff --git a/stubs/vendor-symbols.txt b/stubs/vendor-symbols.txt
+index ea5965a..8dccc70 100644
+--- a/stubs/vendor-symbols.txt
++++ b/stubs/vendor-symbols.txt
+@@ -99,3 +99,5 @@ libss_mpi_sysbind.so ss_mpi_sys_bind
+ libss_mpi_sysbind.so ss_mpi_sys_unbind
+ 
+ libbin.so OT_PQ_BIN_ImportBinData
++libss_mpi_isp.so ss_mpi_isp_get_gamma_attr
++libss_mpi_isp.so ss_mpi_isp_set_gamma_attr
+-- 
+2.43.0
+

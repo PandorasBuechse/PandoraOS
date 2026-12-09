@@ -1,0 +1,79 @@
+From 97919b982e7c04ac01de42cb81be63378fccacc1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:23:32 +0100
+Subject: [PATCH 10/11] PandoraOS Air 1.1.5: Radio Retries on the video channel
+ - the AP's br.tx.retx_count (stock 100) gets 2 or 0, slot (the goggle's 2.5
+ MHz uplink, 6) stays; 1.1.4's slot change did nothing to the picture (0
+ retries booted, resends unchanged at the edge)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ pandora-air/start.sh | 33 ++++++++++++++++++---------------
+ 1 file changed, 18 insertions(+), 15 deletions(-)
+
+diff --git a/pandora-air/start.sh b/pandora-air/start.sh
+index 4e26430..8fe7243 100755
+--- a/pandora-air/start.sh
++++ b/pandora-air/start.sh
+@@ -79,12 +79,15 @@ if [ -e $air/open8030/always ] && { [ "$board_type" = 472 ] || [ "$board_type" =
+ fi
+ 
+ # PandoraOS: Radio Retries (the goggle's RADIO > Radio Retries, saved by
+-# kestrel-air in $air/radio_retx: 6 stock, 2 or 0). The radio reads them from
+-# its config only when it boots, so they go in the RAM copy above
+-# (/tmp/o8030), never in the stock files: one line, the video slot's
+-# "retx_count":6. The copy is checked - the same size and lines, that line
+-# once with the new value, the other retx_count (100) still there - and on
+-# anything else the stock copy goes back. Without Open8030's copy: stock (6).
++# kestrel-air in $air/radio_retx as the level's number: 6 NORMAL, 2 LOW, 0 OFF).
++# The air unit is the radio's AP: its video goes out on the AP's own channel,
++# "br", whose retx_count is 100 in the stock config (1.1.4 changed "slot", the
++# goggle's 2.5 MHz uplink, and nothing changed on the picture). LOW and OFF put
++# 2 or 0 there; "slot" keeps its 6. The radio reads them only when it boots, so
++# they go in the RAM copy above (/tmp/o8030), never in the stock files. The
++# copy is checked - the same lines, the size shorter by exactly the digits
++# taken out, br's line once with the new value, slot's 6 still there - and on
++# anything else the stock copy goes back. Without Open8030's copy: stock.
+ retx=6
+ retx_note=
+ retx_want=$(cat $air/radio_retx 2>/dev/null)
+@@ -92,26 +95,26 @@ case "$retx_want" in
+ 2|0)
+ 	cfg=/tmp/o8030/$bb_cfg
+ 	if [ "$(cat /sys/module/firmware_class/parameters/path)" = /tmp/o8030 ] && [ -s "$cfg" ] &&
+-	   [ "$(grep -c '"retx_count":6$' "$cfg")" = 1 ]; then
+-		awk -v n="$retx_want" '{ if ($0 ~ /"retx_count":6$/) sub(/"retx_count":6$/, "\"retx_count\":" n); print }' \
++	   [ "$(grep -c '"retx_count":100,$' "$cfg")" = 1 ] && [ "$(grep -c '"retx_count":6$' "$cfg")" = 1 ]; then
++		awk -v n="$retx_want" '{ if ($0 ~ /"retx_count":100,$/) sub(/"retx_count":100,$/, "\"retx_count\":" n ","); print }' \
+ 			"$cfg" > "$cfg.new"
+-		if [ "$(wc -c < "$cfg.new")" = "$(wc -c < "$cfg")" ] &&
++		if [ "$(wc -c < "$cfg.new")" = "$(( $(wc -c < "$cfg") - 2 ))" ] &&
+ 		   [ "$(wc -l < "$cfg.new")" = "$(wc -l < "$cfg")" ] &&
+-		   [ "$(grep -c "\"retx_count\":$retx_want\$" "$cfg.new")" = 1 ] &&
+-		   [ "$(grep -c '"retx_count":6$' "$cfg.new")" = 0 ] &&
+-		   [ "$(grep -c '"retx_count":100,' "$cfg.new")" = 1 ] &&
++		   [ "$(grep -c "\"retx_count\":$retx_want,\$" "$cfg.new")" = 1 ] &&
++		   [ "$(grep -c '"retx_count":100,$' "$cfg.new")" = 0 ] &&
++		   [ "$(grep -c '"retx_count":6$' "$cfg.new")" = 1 ] &&
+ 		   mv "$cfg.new" "$cfg"; then
+ 			retx=$retx_want
+-			echo "air: radio retries $retx (RADIO > Radio Retries; stock 6)"
++			echo "air: radio retries $retx on the video channel br (RADIO > Radio Retries; stock 100)"
+ 		else
+ 			rm -f "$cfg.new"
+ 			cp /usrdata/fpv/boot_ar8030/$bb_cfg "$cfg"
+ 			retx_note=check_failed
+-			echo "air: radio retries $retx_want NOT applied (the config copy did not check out): stock 6"
++			echo "air: radio retries $retx_want NOT applied (the config copy did not check out): stock"
+ 		fi
+ 	else
+ 		retx_note=no_copy
+-		echo "air: radio retries $retx_want NOT applied (no Open8030 config copy): stock 6"
++		echo "air: radio retries $retx_want NOT applied (no Open8030 config copy): stock"
+ 	fi
+ 	;;
+ esac
+-- 
+2.43.0
+
