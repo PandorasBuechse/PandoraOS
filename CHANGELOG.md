@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3 (VRX Pro) · Air 1.1.6 unverändert
+- **VIDEO › Fehlende Streifen: RAUSCHEN** (neuer Standard): Ein verlorener Bildstreifen wird für genau dieses Bild mit bewegtem Rauschen gefüllt, wie bei analog, und zwar unter dem HUD. GRAU und BILD bleiben wählbar.
+- **LINK › Link-Profil LOW LATENCY** wird nach einem Einbruch sofort wieder scharf: Eine Funkstufe mit Fehlern ist 2,5 s statt 10 s gesperrt (höchstens 15 s statt 80 s). Im Testflug: zurück auf MCS 8 sofort statt nach über 12 s, bei gleich wenig Bildfehlern. Geändert in der Konfiguration der Funk-Firmware Open8030 (`/lib/firmware/open8030.json`).
+- **AUFNAHME › Auto-Aufnahme: BEI ARM**: startet beim Armen, stoppt 5 s nach dem Disarmen (Standard AUS).
+- **Begleitdateien** neben jeder Aufnahme: `.srt`-Untertitel (Akku, Höhe, Tempo, GPS, SNR, MCS, Bitrate, 5 Hz, „KEIN SIGNAL“ bei Abriss) und `.gpx`-GPS-Spur. Alle 2 s fest auf die Karte geschrieben, beim Löschen der Aufnahme mit gelöscht.
+- **Drohnenfinder mit GPS**: letzte Position als QR-Code, mit Koordinaten, Alter und Satelliten, auch aus der letzten Sitzung.
+- **Keyframe-Wächter**: gelber Hinweis im HUD, wenn der Encoder der Air Unit ganze Bilder am laufenden Band sendet.
+- **WLAN-Warnfenster**: vor dem Einschalten des WLANs der Hinweis auf die Antenne am WLAN-Modul.
+- **Betaflight-OSD** standardmäßig aus (eine gespeicherte Wahl bleibt).
+- Experimentell, noch nicht auf echter Hardware erprobt: **Warntöne** über den HDMI-Ton (Standard AUS) und Download der Begleitdateien auf der WLAN-Seite.
+- Die Air Unit bleibt auf PandoraOS Air 1.1.6.
+
 ## PandoraOS Patcher 1.1 (Windows)
 - **Keine Caddx-Dateien mehr im Release.** Im Release liegen nur noch die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, direkt von Caddx) und baut daraus die Images auf dem PC zusammen. Das Ergebnis wird Bit für Bit gegen das geprüfte Image verglichen, sonst wird nichts geschrieben. Klappt der Download nicht, kann man die ZIP selbst wählen.
 - **Notfall-Rettungsdateien** für eine Air Unit, die nicht mehr startet, erstellt der Patcher jetzt selbst (ersetzt `AirUnit-Rettung.zip`).
