@@ -1,0 +1,1324 @@
+From 32a41a4e397c5498cd452b95f6afce00605f4677 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:18:57 +0100
+Subject: [PATCH 10/22] PandoraOS 1.0: glass HUD, battery warnings 3.6/3.5 V,
+ rail menu, accents, Space Grotesk, idle card, splash
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ CMakeLists.txt          |   2 +-
+ hud/hud_betaflight.cpp  |  12 +-
+ hud/hud_canopy.cpp      |   2 +-
+ hud/hud_idle.cpp        | 143 +++++++----------
+ hud/hud_menu.cpp        |  59 ++++---
+ hud/hud_pandora.cpp     | 338 ++++++++++++++++++++++++++++++++++++++++
+ hud/hud_strip.cpp       |   3 +-
+ hud/hud_theme.cpp       |  68 ++++----
+ hud/osd.hpp             |   9 ++
+ hud/osd_images.cpp      |   4 +-
+ hud/osd_menu_rows.cpp   |  29 ++--
+ hud/osd_screen.cpp      |  18 +++
+ render/canvas.hpp       |   4 +
+ render/canvas_gles.cpp  |   6 +-
+ render/canvas_gles.hpp  |   4 +
+ render/gl_context.cpp   |  19 +++
+ render/gl_context.hpp   |   3 +
+ render/text_cache.cpp   |  16 +-
+ render/text_cache.hpp   |   6 +
+ splash/splash.c         |  14 +-
+ tools/test/hud_shot.cpp |  39 ++++-
+ 21 files changed, 609 insertions(+), 189 deletions(-)
+ create mode 100644 hud/hud_pandora.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 50a6216..1095b55 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -191,7 +191,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_strip.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+-            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_lock.cpp hud/hud_theme.cpp
++            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+diff --git a/hud/hud_betaflight.cpp b/hud/hud_betaflight.cpp
+index 06933b1..702762d 100644
+--- a/hud/hud_betaflight.cpp
++++ b/hud/hud_betaflight.cpp
+@@ -64,7 +64,7 @@ void OSD::draw_betaflight(Frame& f) {
+                 // width - not one cell apiece.
+                 cairo_surface_t *m = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 4, 4);
+                 cairo_t *mc = cairo_create(m);
+-                cairo_select_font_face(mc, "Chakra Petch SemiBold", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
++                cairo_select_font_face(mc, "Space Grotesk", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+                 cairo_set_font_size(mc, 0.84 * th);
+                 cairo_text_extents(mc, buf, &extents);
+                 cairo_destroy(mc);
+@@ -82,7 +82,7 @@ void OSD::draw_betaflight(Frame& f) {
+             if (icon) {
+                 BetaflightGlyphs::draw_glyph(cr, char_idx, tw, th);
+             } else {
+-                cairo_select_font_face(cr, "Chakra Petch SemiBold", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
++                cairo_select_font_face(cr, "Space Grotesk", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+                 cairo_set_font_size(cr, 0.84 * th);
+                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
+                 cairo_move_to(cr, 1.0, 0.78 * th);              // the pen, as in any line of text
+@@ -167,9 +167,11 @@ void OSD::draw_betaflight(Frame& f) {
+         // it, so start one cell below the top of the fitted block.
+         unsigned hide = 0;
+         if (canopy_on) {
+-            hide = (volt_mode == 1 ? BfTelem::kElPackV : BfTelem::kElCellV) | BfTelem::kElAmps |
+-                   BfTelem::kElMode | BfTelem::kElSpeed | BfTelem::kElLq | BfTelem::kElArm;
+-            if (canopy_arm_prev_ == 1) hide |= BfTelem::kElTimer;   // the canopy's timer slot, armed
++            // PandoraOS: the glass HUD shows cell and pack voltage, current,
++            // flight mode, armed state and the timer; speed and LQ stay the
++            // flight controller's.
++            hide = BfTelem::kElPackV | BfTelem::kElCellV | BfTelem::kElAmps |
++                   BfTelem::kElMode | BfTelem::kElArm | BfTelem::kElTimer;
+             // Only where the canopy's value is that element's: one the flight
+             // controller sends over MSP leaves its element on the canvas.
+             hide &= msp_osd.get_telem().osd_src;
+diff --git a/hud/hud_canopy.cpp b/hud/hud_canopy.cpp
+index 628137a..799bdee 100644
+--- a/hud/hud_canopy.cpp
++++ b/hud/hud_canopy.cpp
+@@ -1087,7 +1087,7 @@ void OSD::draw_canopy(Frame& f) {
+             canopy.have_lat = true;
+         }
+         prof::mark(prof::kDrawPre);
+-        draw_canopy_hud(canopy);
++        draw_pandora_hud(canopy, f.mvp_hud_c);
+         prof::mark(prof::kCanopy);
+     }
+ }
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index e91c9b8..0bc3172 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -199,62 +199,66 @@ void OSD::draw_idle_title(Frame& f) {
+             canvas_->set_fade(1.0f);
+         };
+ 
+-        if (vs == VideoState::BACKGROUND) {
+-            canvas_->set_transform(mvp_c);
+-
+-            // Softer than the old title's: the wordmark is set larger, so the
+-            // same fraction of its height threw a slab rather than a shadow.
+-            float sh = base_h * 0.018f;
+-            struct { float dx, dy, r, g, b; } shadow_passes[] = {
+-                { sh * 2.0f, -sh * 2.0f, 0.00f, 0.00f, 0.05f },
+-                { sh,        -sh,        0.00f, 0.00f, 0.03f },
++        // PandoraOS: a glass card in the sky's top-left corner - the name of
++        // the system, the pilot, and what the goggle is waiting for - so the
++        // bando scene behind (background.mp4) stays the picture.
++        auto pandora_card = [&](float alpha) {
++            if (alpha <= 0.003f) return;
++            const float u = frustum_h / 540.0f * osd_vars.ui_scale;
++            const float x0 = -frustum_w + 108.0f * u + title_dx * 0.0f + (open_l > 0.0f ? open_l * 0.34f * 2.0f * frustum_w : 0.0f);
++            const float cap_name = 64.0f, cap_sm = 15.0f;
++            const char* pilot = pilot_name_.empty() ? "PandoraOS" : pilot_name_.c_str();
++            auto sc = [&](float cap) { return cap * u / (0.7f * 40.0f / 64.0f); };
++            float name_sc = sc(cap_name);
++            const float room = (1.0f - 0.34f * std::max(open_l, open_r)) * 2.0f * frustum_w - 260.0f * u;
++            float name_w = canvas_->text_width(pilot, name_sc);
++            if (name_w > room && name_w > 0.0f) { name_sc *= room / name_w; name_w = room; }
++            const float name_cap = name_sc * 0.7f * 40.0f / 64.0f;
++            const char* wait = "Warte auf Air Unit \xE2\x80\xA6";
++            const float pad_x = 45.0f * u, pad_y = 40.0f * u, gap = 26.0f * u;
++            const float h = pad_y * 2 + cap_sm * u + gap + name_cap + gap + 2.0f * u + (ready_a > 0.003f ? cap_sm * 1.2f * u + gap * 0.4f : 0.0f);
++            const float w = std::max(name_w, canvas_->text_width("PANDORAOS 1.0", sc(cap_sm))) + pad_x * 2;
++            const float top = frustum_h - 225.0f * u, y0 = top - h;
++            auto rr = [&](float x, float y, float rw, float rh, float r, float a, float cr, float cg, float cb) {
++                std::vector<math::Vec2> pts;
++                const float cx[4] = {x + rw - r, x + r, x + r, x + rw - r};
++                const float cy[4] = {y + rh - r, y + rh - r, y + r, y + r};
++                for (int k = 0; k < 4; ++k)
++                    for (int i = 0; i <= 6; ++i) {
++                        const float t = (k * 90.0f + i * 15.0f) * 3.14159265f / 180.0f;
++                        pts.push_back({cx[k] + r * std::cos(t), cy[k] + r * std::sin(t)});
++                    }
++                canvas_->poly(pts, a * alpha, cr, cg, cb);
+             };
+-            // The shadow is cast by the word, not by either half of it, so
+-            // both layers drop it before either is inked.
+-            for (auto& p : shadow_passes) {
++            canvas_->set_transform(mvp_c);
++            const float r = 30.0f * u, e = 1.6f * u;
++            rr(x0, y0, w, h, r, 0.18f, 1.0f, 1.0f, 1.0f);
++            rr(x0 + e, y0 + e, w - 2 * e, h - 2 * e, r - e, 0.66f, 0.03f, 0.047f, 0.063f);
++            auto text_at = [&](const char* t, float x, float base, float s, const float* c, float a) {
++                canvas_->set_fade(a * alpha);
++                const bool big = s > sc(30.0f);
++                if (big) canvas_->set_text_hires(true);
++                canvas_->text(t, x, base - s * 0.25f, s, false, c[0], c[1], c[2]);
++                if (big) canvas_->set_text_hires(false);
+                 canvas_->set_fade(1.0f);
+-                canvas_->icon(idle_title_tex_,    cx + p.dx, cy + p.dy, base_w, base_h, p.r, p.g, p.b);
+-                canvas_->icon(idle_title_os_tex_, cx + p.dx, cy + p.dy, base_w, base_h, p.r, p.g, p.b);
+-            }
+-            canvas_->set_fade(1.0f);
+-            canvas_->icon(idle_title_tex_,    cx, cy, base_w, base_h,
+-                      TT.text[0],   TT.text[1],   TT.text[2]);
+-            canvas_->icon(idle_title_os_tex_, cx, cy, base_w, base_h,
+-                      TT.accent[0], TT.accent[1], TT.accent[2]);
+-            draw_pilot_name(1.0f);
+-
+-            // "Ready" in the theme's accent, sitting where the boot splash's
+-            // progress bar does (splash.c: 85% down the frame) - so the
+-            // splash's loading bar and this label read as the same spot
+-            // finishing its job, not two unrelated elements.
++            };
++            float base = top - pad_y - cap_sm * u;
++            text_at("PANDORAOS 1.0", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
++            base -= gap + name_cap;
++            text_at(pilot, x0 + pad_x, base, name_sc, TT.text, 1.0f);
+             if (ready_a > 0.003f) {
+-                float ready_scale    = 0.18f * osd_vars.ui_scale;   // 3x - the first size read too small
+-                float ready_y_centre = -frustum_h * 0.7f;
+-                float ready_w        = canvas_->text_width("Ready", ready_scale);
+-                float ready_x        = title_dx - ready_w * 0.5f;
+-                float ready_y        = ready_y_centre - ready_scale * 0.5f;
+-
+-                // Same soft two-pass shadow as the wordmark above, scaled to
+-                // this label's own (much smaller) size - without it "Ready"
+-                // washed out over the brighter parts of the photo. Lighter
+-                // than the wordmark's: at a 6% offset and full opacity it
+-                // read as a second, dark "Ready" rather than a shadow, so the
+-                // offset is shorter and both passes are part-transparent.
+-                float rsh = ready_scale * 0.035f;
+-                struct { float dx, dy, r, g, b, a; } ready_shadow[] = {
+-                    { rsh * 2.0f, -rsh * 2.0f, 0.00f, 0.00f, 0.05f, 0.35f },
+-                    { rsh,        -rsh,        0.00f, 0.00f, 0.03f, 0.60f },
+-                };
+-                for (auto& p : ready_shadow) {
+-                    canvas_->set_fade(p.a * ready_a);
+-                    canvas_->text("Ready", ready_x + p.dx, ready_y + p.dy, ready_scale, false, p.r, p.g, p.b);
+-                }
+-                canvas_->set_fade(ready_a);
+-                canvas_->text("Ready", ready_x, ready_y, ready_scale, false,
+-                          TT.accent[0], TT.accent[1], TT.accent[2]);
+-                canvas_->set_fade(1.0f);
++                base -= gap + cap_sm * 1.2f * u;
++                const float d = 13.0f * u;
++                const float blink = 0.55f + 0.45f * std::cos((float)(get_time_us() % 1500000ULL) / 1500000.0f * 6.2831853f);
++                rr(x0 + pad_x, base + cap_sm * u * 0.5f - d * 0.5f, d, d, d * 0.5f, ready_a * blink, TT.accent[0], TT.accent[1], TT.accent[2]);
++                const float wc[3] = {0.9f, 0.92f, 0.94f};
++                text_at(wait, x0 + pad_x + d + 15.0f * u, base, sc(cap_sm * 1.2f), wc, ready_a);
++                signal_render(prof::kWakeAnim);
+             }
++        };
+ 
++        if (vs == VideoState::BACKGROUND) {
++            pandora_card(1.0f);
+         } else if (vs == VideoState::TRANSITION) {
+             // "Stretched from sides" effect:
+             //   - Quad is pinned to full screen width (no geometry expansion).
+@@ -270,39 +274,10 @@ void OSD::draw_idle_title(Frame& f) {
+             //         overflowing quad), centred where BACKGROUND has the word
+             //         (title_dx). Shrinks as 1/(1+8t²) so letters are ≈2× wider
+             //         at t=0.4, ≈5× at t=0.7.
+-            float t2 = trans_t * trans_t;
+-            float title_alpha = std::max(0.0f, 1.0f - t2 * 1.35f);
+-
+-            float u_half = (frustum_w / base_w) / (1.0f + t2 * 8.0f);
+-            float u_mid  = 0.5f - title_dx / base_w;
+-            float u0 = u_mid - u_half;
+-            float u1 = u_mid + u_half;
+-
+-            // Full-screen-width quad; height grows
+-            float tw = frustum_w * 2.0f;
+-            float th = base_h * (1.0f + t2 * 2.0f);
+-            float qx = -frustum_w;
+-            float qy = -th * 0.5f + frustum_h * 0.08f;
+-
+-            float verts[] = {
+-                qx,      qy,      0.0f,  u0, 1.0f,
+-                qx + tw, qy,      0.0f,  u1, 1.0f,
+-                qx,      qy + th, 0.0f,  u0, 0.0f,
+-                qx + tw, qy + th, 0.0f,  u1, 0.0f,
+-            };
+-
+-            canvas_->set_transform(mvp_hud_c);
+-            canvas_->set_fade(title_alpha);
+-            // Both halves ride the same quad and the same stretch, so the word
+-            // comes apart as one thing - only their colours differ.
+-            const render::ImageId parts[2] = { idle_title_tex_, idle_title_os_tex_ };
+-            const float* cols[2]  = { TT.text, TT.accent };
+-            for (int k = 0; k < 2; k++)
+-                if (parts[k]) canvas_->image_quad(parts[k], verts, cols[k][0], cols[k][1], cols[k][2], 1.0f);
+-            canvas_->set_fade(1.0f);
+-            // The name goes with the word, fading as it stretches away.
+-            canvas_->set_transform(mvp_c);
+-            draw_pilot_name(title_alpha);
++            const float t2 = trans_t * trans_t;
++            pandora_card(std::max(0.0f, 1.0f - t2 * 1.35f));
++            (void)mvp_hud_c;
++            (void)cy; (void)cx; (void)draw_pilot_name;
+         }
+     }
+ }
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index 778bdbc..3f43f51 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -97,19 +97,29 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+     const float row_h = 50 * u;
+     const float ring = 3 * u;
+ 
+-    // ---- whose settings, and its sections ----
+-    px_text(side == 0 ? "GROUND UNIT" : "AIR UNIT", x + pad, y + pad + 14 * u, 15 * u, 0, T.accent, 1.0f);
++    // ---- whose settings, and its sections: PandoraOS's rail down the left ----
++    static constexpr const char* kRailNames[8] = { "VIDEO", "LINK", "HUD", "SCREEN", "DVR", "SYSTEM", "INFO", "SERIAL" };
++    const float rail_w = 168 * u;
++    px_text("PandoraOS", x + pad, y + pad + 16 * u, 15 * u, 0, T.accent, 1.0f);
++    px_text(side == 0 ? "GOGGLE" : "AIR UNIT", x + pad, y + pad + 40 * u, 13 * u, 0, T.quiet, 0.9f);
+     const std::vector<int> tabs = ui_side_tabs(side);
+-    float tx = x + pad;
+-    const float tab_base = y + pad + 52 * u;
++    float ty = y + pad + 70 * u;
++    const float tab_h = 50 * u;
+     for (int t : tabs) {
+         const bool on = (t == menu_tab);
+-        const float tw = px_text(kTabNames[t], tx, tab_base, f_tab, 0, on ? T.text : T.quiet, on ? 1.0f : 0.8f);
+-        if (on) px_fill(tx, tab_base + 9 * u, tw, 3 * u, T.accent, 1.0f);
+-        tx += tw + 26 * u;
++        if (on) {
++            px_rrect(x + pad * 0.5f, ty, rail_w - pad * 0.75f, tab_h - 6 * u, 12 * u, T.accent, 0.16f);
++            px_rrect(x + pad * 0.5f, ty + 10 * u, 4 * u, tab_h - 26 * u, 2 * u, T.accent, 1.0f);
++        }
++        px_text(kRailNames[t], x + pad + 10 * u, ty + (tab_h - 6 * u) * 0.5f + f_tab * 0.36f, f_tab * 0.9f, 0,
++                on ? T.text : T.quiet, on ? 1.0f : 0.8f);
++        ty += tab_h;
+     }
+-    const float list_top = tab_base + 26 * u;
+-    px_fill(x + pad, list_top - 6 * u, w - 2 * pad, 1.2f * u, T.quiet, 0.3f);
++    // A hairline between the rail and the rows; the rows have the rest.
++    px_fill(x + rail_w, y + pad, 1.2f * u, h - 2 * pad, T.text, 0.10f);
++    x += rail_w;
++    w -= rail_w;
++    const float list_top = y + pad + 10 * u;
+ 
+     std::vector<MenuItem> items = menu_items(menu_tab);
+     const int n = (int)items.size();
+@@ -270,8 +280,8 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+             const float rh = std::fmax(row_h, lh * (float)lines.size() + (row_h - lh));
+             if (ry + rh > list_bottom + 6 * u) break;  // no room for all of it: stop above the help
+             if (on) {
+-                px_fill(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, lit_bg, 0.95f);
+-                px_frame(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, ring, T.accent, 1.0f);
++                px_rrect(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, 12 * u, T.accent, 0.14f);
++                px_rrect(x + pad * 0.5f, ry + 10 * u, 4 * u, rh - 20 * u, 2 * u, T.accent, 1.0f);
+             }
+             for (size_t l = 0; l < lines.size(); l++)
+                 px_text(lines[l].c_str(), x + pad, ry + (row_h - lh) * 0.5f + lh * (float)l + lh * 0.5f + f_row * 0.36f,
+@@ -282,8 +292,8 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+         const bool open_row = on && editing;
+         const float rh = open_row ? row_h + open_extra : row_h;
+         if (on) {
+-            px_fill(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, lit_bg, 0.95f);
+-            px_frame(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, ring, T.accent, 1.0f);
++            px_rrect(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, 12 * u, T.accent, 0.14f);
++            px_rrect(x + pad * 0.5f, ry + 10 * u, 4 * u, rh - 20 * u, 2 * u, T.accent, 1.0f);
+         }
+         const float base = ry + row_h * 0.5f + f_row * 0.36f;
+         // A row the air unit does not take: dimmed, selected or not.
+@@ -319,7 +329,14 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+                 const float vw = px_text_w(v, vs);
+                 if (vw > room && room > 0) vs = std::fmax(vs * room / vw, f_val * 0.6f);
+                 const float* vc = it.off ? T.quiet : on ? T.accent : (it.type == 0 ? T.quiet : T.text);
+-                px_text(v, x + w - pad, base, vs, 2, vc, on ? 1.0f : 0.85f);
++                if (on && !it.off && it.type != 0) {
++                    // The value in force on a pill, as in the mockup.
++                    const float pw2 = px_text_w(v, vs) + 24 * u, ph2 = vs * 1.55f;
++                    px_rrect(x + w - pad - pw2 + 12 * u - 6 * u, base - vs * 0.36f - ph2 * 0.5f - vs * 0.0f,
++                             pw2, ph2, ph2 * 0.5f, T.accent, 0.20f);
++                    px_text(v, x + w - pad - 6 * u, base, vs, 2, vc, 1.0f);
++                } else
++                    px_text(v, x + w - pad, base, vs, 2, vc, on ? 1.0f : 0.85f);
+             }
+         }
+         ry += rh;
+@@ -379,12 +396,16 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+         if (t <= 0.003f) continue;
+         float bx, by, bw, bh;
+         ui_blade_rect(side, W, H, fh, bx, by, bw, bh);
+-        const float ow = 0.34f * pw, oy = py + 0.06f * ph, oh = 0.92f * ph;
+-        const float ox = side == 0 ? (float)px : px + pw - ow;
++        // PandoraOS: a glass sheet floating off the edge, not a slab against it.
++        const float m = 32 * u0;
++        const float ow = 0.42f * pw, oy = py + 0.07f * ph, oh = 0.86f * ph;
++        const float ox = side == 0 ? px + m : px + pw - ow - m;
+         const float e = ease(t);
+         const float x = mix(bx, ox, e), y = mix(by, oy, e), w = mix(bw, ow, e), h = mix(bh, oh, e);
+-        px_fill(x, y, w, h, T.ground, 0.94f * std::min(1.0f, t * 1.6f));
+-        px_fill(x, y, w, 3 * u0, T.accent, t);
++        const float fa = std::min(1.0f, t * 1.6f), r = 26 * u0;
++        const float white[3] = { 1.0f, 1.0f, 1.0f };
++        px_rrect(x, y, w, h, r, white, 0.16f * fa);
++        px_rrect(x + 1.6f * u0, y + 1.6f * u0, w - 3.2f * u0, h - 3.2f * u0, r - 1.6f * u0, T.ground, 0.88f * fa);
+         if (t > 0.5f) {
+             px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, (t - 0.5f) * 2.0f);
+             draw_side_panel(side, x, y, w, h, u);
+@@ -395,7 +416,7 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+     // The right blade unfolded along the bottom, into the channel band.
+     if (ui_band_ > 0.003f) {
+         const float t = ui_band_, e = ease(t);
+-        const float ow = 0.34f * pw, fx = px + pw - ow, fy = py + 0.06f * ph, fh2 = 0.92f * ph;   // from the unfolded blade
++        const float ow = 0.42f * pw, fx = px + pw - ow - 32 * u0, fy = py + 0.07f * ph, fh2 = 0.86f * ph;   // from the unfolded blade
+         const float bx = (float)px, by = py + 0.59f * ph, bw = (float)pw, bh = 0.41f * ph;
+         const float x = mix(fx, bx, e), y = mix(fy, by, e), w = mix(ow, bw, e), h = mix(fh2, bh, e);
+         // Soft at the top, so the picture runs into it.
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+new file mode 100644
+index 0000000..9931bfb
+--- /dev/null
++++ b/hud/hud_pandora.cpp
+@@ -0,0 +1,338 @@
++// PandoraOS 1.0 - the flight HUD, style A ("glass").
++//
++// Four quiet chips along the top, two glass blocks at the bottom corners, no
++// crosshair. The battery is the figure that matters most, so it is the
++// biggest thing on screen, and it alone changes colour and grows a banner:
++//   stage 1  <= 3.6 V per cell  amber  "AKKU 3,6 V – BALD HEIMFLIEGEN"
++//   stage 2  <= 3.5 V per cell  red, blinking  "AKKU NIEDRIG – LANDEN"
++// A punch-out sags the cell for a moment, so a stage only arms once the
++// voltage has stayed under its line for kArmUs, and only clears once it has
++// been back above line + kHyst for kClearUs.
++//
++// Coordinates: the HUD plane (mvp_hud_c), centred, y up, frustum_w/h the half
++// extents. Everything below is laid out in 1080p pixels (P) and scaled by the
++// UI setting.
++#include "hud/osd_detail.hpp"
++#include "hud/osd.hpp"
++#include "hud/hud_theme.hpp"
++#include "render/software/canopy.hpp"
++#include "base/time_util.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++namespace {
++
++constexpr float kWarn1 = 3.60f, kWarn2 = 3.50f, kHyst = 0.05f;
++constexpr uint64_t kArmUs = 1500000, kClearUs = 2500000;
++
++struct Rgb { float r, g, b; };
++constexpr Rgb kAmber{1.00f, 0.72f, 0.16f};
++constexpr Rgb kRed{1.00f, 0.27f, 0.25f};
++constexpr Rgb kWhite{1.0f, 1.0f, 1.0f};
++
++// Space Grotesk's cap height is 0.7 em, and the text cell puts 40 px of em in
++// a 64 px quad with the baseline a quarter of the way up.
++constexpr float kCapPerScale = 0.7f * 40.0f / 64.0f;
++constexpr float kBaseInCell  = 16.0f / 64.0f;
++
++}  // namespace
++
++void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
++    const HudTheme& TH = hud_theme_current();
++    const Rgb acc{TH.accent[0], TH.accent[1], TH.accent[2]};
++    const Rgb quiet{TH.quiet[0], TH.quiet[1], TH.quiet[2]};
++    const Rgb ground{TH.ground[0], TH.ground[1], TH.ground[2]};
++
++    const uint64_t now = get_time_us();
++    const bool have_aircraft = hud_connected_;
++    const canopy::LinkVisual lv =
++        canopy::link_visual(have_aircraft, now, canopy_link_prev_, canopy_link_up_, canopy_link_down_);
++    if (!lv.visible) return;                 // never linked this boot: the idle screen has it
++    if (lv.animating) signal_render(prof::kWakeAnim);
++
++    const float fw = in.frustum_w, fh = in.frustum_h;
++    const float u = fh / 540.0f * in.s;      // one 1080p pixel at this UI scale
++    auto P = [&](float px) { return px * u; };
++    canopy_top_y_ = fh - P(120.0f);          // the menu keeps clear of the chips
++
++    canvas_->set_transform(mvp);
++    canvas_->set_feather(0.0f);
++    // Linked once, not now: everything stays, dimmed, holding the last
++    // reading. The sweep in brings it up from nothing.
++    const float dim = lv.idle_dim * (lv.block > 0.0f ? (0.35f + 0.65f * lv.block) : 1.0f);
++
++    // ---- drawing helpers ---------------------------------------------------
++    auto rrect = [&](float x, float y, float w, float h, float r, float a, Rgb c) {
++        r = std::min(r, std::min(w, h) * 0.5f);
++        std::vector<math::Vec2> pts;
++        pts.reserve(32);
++        const float cx[4] = {x + w - r, x + r, x + r, x + w - r};
++        const float cy[4] = {y + h - r, y + h - r, y + r, y + r};
++        for (int k = 0; k < 4; ++k)
++            for (int i = 0; i <= 6; ++i) {
++                const float t = (k * 90.0f + i * 15.0f) * 3.14159265f / 180.0f;
++                pts.push_back({cx[k] + r * std::cos(t), cy[k] + r * std::sin(t)});
++            }
++        canvas_->poly(pts, a * dim, c.r, c.g, c.b);
++    };
++    // Glass: a hairline of light, the tinted ground inside it.
++    auto glass = [&](float x, float y, float w, float h, float r, float strength = 1.0f) {
++        rrect(x, y, w, h, r, 0.16f * strength, kWhite);
++        const float e = P(1.6f);
++        rrect(x + e, y + e, w - 2 * e, h - 2 * e, r - e, 0.60f * strength, ground);
++    };
++    // Text by its cap height, placed on its baseline.
++    auto scale_for = [&](float cap_px) { return P(cap_px) / kCapPerScale; };
++    auto width = [&](const char* t, float cap_px) { return canvas_->text_width(t, scale_for(cap_px)); };
++    auto text = [&](const char* t, float x, float base, float cap_px, int align, Rgb c, float a = 1.0f) {
++        if (!t || !t[0]) return 0.0f;
++        const float sc = scale_for(cap_px);
++        const float w = canvas_->text_width(t, sc);
++        const float tx = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
++        const float k = a * dim;
++        if (cap_px >= 40.0f) canvas_->set_text_hires(true);
++        canvas_->text(t, tx, base - sc * kBaseInCell, sc, false, c.r * k, c.g * k, c.b * k);
++        if (cap_px >= 40.0f) canvas_->set_text_hires(false);
++        return w;
++    };
++    auto dot = [&](float cx, float cy, float d, Rgb c, float a = 1.0f) {
++        rrect(cx - d * 0.5f, cy - d * 0.5f, d, d, d * 0.5f, a, c);
++    };
++
++    // ---- the battery's state -----------------------------------------------
++    BfTelem bf = in.bf;
++    // Only the pack's voltage on the flight controller's OSD: count the cells
++    // the way Betaflight does, off the pack at its fullest (4.35 V a cell at
++    // most), and keep the highest count seen this link - a sagged pack would
++    // otherwise read as one cell fewer exactly when the warning matters.
++    if (!have_aircraft) pandora_cells_ = 0;
++    else if (bf.have_pack_v && bf.pack_v > 3.0f) {
++        const int est = (int)std::ceil(bf.pack_v / 4.35f);
++        if (est > pandora_cells_ && est <= 12) pandora_cells_ = est;
++    }
++    if (!bf.have_cell_v && bf.have_pack_v && pandora_cells_ > 0) {
++        bf.cell_v = bf.pack_v / (float)pandora_cells_;
++        bf.have_cell_v = true;
++    }
++    const bool have_cell = bf.have_cell_v && bf.cell_v > 2.0f;
++    int stage = 0;
++    {
++        const float v = have_cell ? bf.cell_v : 9.9f;
++        // stage n arms after kArmUs under its line, clears after kClearUs
++        // above line + hysteresis.
++        auto track = [&](int n, float line) {
++            uint64_t& under = pandora_under_us_[n];
++            uint64_t& over  = pandora_over_us_[n];
++            bool& on = pandora_stage_on_[n];
++            if (v <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
++            else if (v >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
++            else { under = 0; over = 0; }
++            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
++        };
++        if (!have_cell || !have_aircraft) {
++            for (int n = 0; n < 2; ++n) { pandora_stage_on_[n] = false; pandora_under_us_[n] = pandora_over_us_[n] = 0; }
++        } else {
++            track(0, kWarn1);
++            track(1, kWarn2);
++        }
++        stage = pandora_stage_on_[1] ? 2 : pandora_stage_on_[0] ? 1 : 0;
++    }
++    const bool blink_on = ((now / 350000ULL) & 1ULL) == 0;
++    if (stage == 2) signal_render(prof::kWakeAnim);
++    const Rgb batt_c = stage == 2 ? kRed : stage == 1 ? kAmber : acc;
++
++    const float M = P(54.0f);                // inset from the picture's edge
++    char buf[64];
++
++    // ---- top chips ---------------------------------------------------------
++    const float chip_h = P(46.0f), chip_r = P(14.0f), chip_cap = 17.0f, pad = P(18.0f);
++    const float chip_y = fh - M - chip_h;
++    const float chip_base = chip_y + (chip_h - P(chip_cap)) * 0.5f;
++
++    // Left: the mode the picture is in, the flight mode.
++    {
++        char vm[24] = {0};
++        if (in.v_h > 0 && in.fps > 0) snprintf(vm, sizeof(vm), "%dp%d", in.v_h, in.fps);
++        const char* fm = bf.arm == 0 ? "DISARMED" : (bf.have_mode && bf.mode[0] ? bf.mode : nullptr);
++        if (vm[0] || fm) {
++            float w = pad * 2;
++            if (vm[0]) w += width(vm, chip_cap);
++            if (vm[0] && fm) w += P(26.0f);
++            if (fm) w += width(fm, chip_cap);
++            const float x0 = -fw + M;
++            glass(x0, chip_y, w, chip_h, chip_r);
++            float x = x0 + pad;
++            if (vm[0]) x += text(vm, x, chip_base, chip_cap, 0, kWhite);
++            if (vm[0] && fm) { dot(x + P(13.0f), chip_base + P(chip_cap) * 0.5f, P(5.0f), quiet); x += P(26.0f); }
++            if (fm) {
++                text(fm, x, chip_base, chip_cap, 0, bf.arm == 1 ? acc : bf.arm == 0 ? kAmber : kWhite);
++            }
++        }
++    }
++    // Centre: the name, flight time, recording.
++    {
++        char tm[16] = {0};
++        if (bf.have_timer) snprintf(tm, sizeof(tm), "%d:%02d", bf.timer_s / 60, bf.timer_s % 60);
++        char rec[24] = {0};
++        bool rec_bad = false;
++        if (in.rec_failed[0]) { snprintf(rec, sizeof(rec), "%s", in.rec_failed); rec_bad = true; }
++        else if (in.rec_active) snprintf(rec, sizeof(rec), "REC %u:%02u", in.rec_secs / 60, in.rec_secs % 60);
++        const char* name = "PandoraOS";
++        const float sep = P(30.0f), dotd = P(10.0f);
++        float w = pad * 2 + dotd + P(12.0f) + width(name, chip_cap);
++        if (tm[0])  w += sep + width(tm, chip_cap);
++        if (rec[0]) w += sep + dotd + P(10.0f) + width(rec, chip_cap);
++        const float x0 = -w * 0.5f;
++        glass(x0, chip_y, w, chip_h, chip_r);
++        const float mid = chip_base + P(chip_cap) * 0.5f;
++        float x = x0 + pad;
++        dot(x + dotd * 0.5f, mid, dotd, acc);
++        x += dotd + P(12.0f);
++        x += text(name, x, chip_base, chip_cap, 0, kWhite);
++        if (tm[0]) {
++            dot(x + sep * 0.5f, mid, P(5.0f), quiet);
++            x += sep;
++            x += text(tm, x, chip_base, chip_cap, 0, kWhite);
++        }
++        if (rec[0]) {
++            dot(x + sep * 0.5f, mid, P(5.0f), quiet);
++            x += sep;
++            const bool lit = rec_bad || ((now / 600000ULL) & 1ULL) == 0;
++            if (in.rec_active || rec_bad) signal_render(prof::kWakeAnim);
++            dot(x + dotd * 0.5f, mid, dotd, kRed, lit ? 1.0f : 0.25f);
++            x += dotd + P(10.0f);
++            text(rec, x, chip_base, chip_cap, 0, kRed);
++        }
++    }
++    // Right: the goggle itself - its supply and temperature.
++    {
++        char gv[16] = {0}, gt[16] = {0};
++        if (in.vrx_volts > 0.5f) snprintf(gv, sizeof(gv), "%.1f V", in.vrx_volts);
++        if (in.vrx_temp_c > 1.0f) snprintf(gt, sizeof(gt), "%.0f\xC2\xB0" "C", in.vrx_temp_c);
++        if (gv[0] || gt[0]) {
++            const char* lbl = "VRX";
++            float w = pad * 2 + width(lbl, chip_cap) + P(12.0f);
++            if (gv[0]) w += width(gv, chip_cap);
++            if (gv[0] && gt[0]) w += P(26.0f);
++            if (gt[0]) w += width(gt, chip_cap);
++            const float x0 = fw - M - w;
++            glass(x0, chip_y, w, chip_h, chip_r);
++            float x = x0 + pad;
++            x += text(lbl, x, chip_base, chip_cap, 0, quiet) + P(12.0f);
++            if (gv[0]) x += text(gv, x, chip_base, chip_cap, 0, kWhite);
++            if (gv[0] && gt[0]) { dot(x + P(13.0f), chip_base + P(chip_cap) * 0.5f, P(5.0f), quiet); x += P(26.0f); }
++            if (gt[0]) {
++                const int alert = canopy::temperature_alert(in.vrx_temp_c);
++                text(gt, x, chip_base, chip_cap, 0, alert == 2 ? kRed : alert == 1 ? kAmber : kWhite);
++            }
++        }
++    }
++
++    // ---- bottom left: the battery ------------------------------------------
++    const float blk_w = P(392.0f), blk_h = P(214.0f), blk_r = P(22.0f), bp = P(24.0f);
++    {
++        const float x0 = -fw + M, y0 = -fh + M;
++        const bool flash = stage == 2 && !blink_on;
++        glass(x0, y0, blk_w, blk_h, blk_r);
++        if (stage) rrect(x0, y0, blk_w, blk_h, blk_r, flash ? 0.10f : 0.22f, batt_c);
++        // An accent spine down the left edge.
++        rrect(x0 + P(10.0f), y0 + P(26.0f), P(4.0f), blk_h - P(52.0f), P(2.0f), 0.9f, batt_c);
++
++        const float lx = x0 + bp + P(6.0f), rx = x0 + blk_w - bp;
++        const float top_base = y0 + blk_h - bp - P(15.0f);
++        text("AKKU", lx, top_base, 15.0f, 0, quiet);
++        if (have_cell && bf.have_pack_v && bf.pack_v > bf.cell_v) {
++            const int cells = (int)std::lround(bf.pack_v / bf.cell_v);
++            if (cells >= 1 && cells <= 12) {
++                snprintf(buf, sizeof(buf), "%dS", cells);
++                text(buf, rx, top_base, 15.0f, 2, quiet);
++            }
++        }
++        // The figure.
++        const float big_base = top_base - P(22.0f) - P(66.0f);
++        if (have_cell) snprintf(buf, sizeof(buf), "%.2f", bf.cell_v);
++        else snprintf(buf, sizeof(buf), "-.--");
++        const Rgb fig = stage ? batt_c : kWhite;
++        const float bw = text(buf, lx, big_base, 66.0f, 0, fig, flash ? 0.45f : 1.0f);
++        text("V/ZELLE", lx + bw + P(10.0f), big_base, 17.0f, 0, quiet);
++
++        // The bar: 3.3 V empty, 4.2 V full.
++        const float bar_y = big_base - P(22.0f), bar_h = P(8.0f), bar_w = rx - lx;
++        rrect(lx, bar_y, bar_w, bar_h, bar_h * 0.5f, 0.18f, kWhite);
++        if (have_cell) {
++            const float f = std::clamp((bf.cell_v - 3.30f) / 0.90f, 0.0f, 1.0f);
++            if (f > 0.0f) rrect(lx, bar_y, std::max(bar_h, bar_w * f), bar_h, bar_h * 0.5f, 1.0f, batt_c);
++        }
++        // Pack, current, charge left.
++        const float row_base = y0 + bp;
++        float x = lx;
++        if (bf.have_pack_v) { snprintf(buf, sizeof(buf), "%.1f V", bf.pack_v); x += text(buf, x, row_base, 18.0f, 0, kWhite) + P(26.0f); }
++        if (bf.have_amps)   { snprintf(buf, sizeof(buf), "%.1f A", bf.amps);   x += text(buf, x, row_base, 18.0f, 0, kWhite) + P(26.0f); }
++        if (bf.have_batt_pct) { snprintf(buf, sizeof(buf), "%d %%", bf.batt_pct); text(buf, rx, row_base, 18.0f, 2, quiet); }
++    }
++
++    // ---- bottom right: the link --------------------------------------------
++    {
++        const float x0 = fw - M - blk_w, y0 = -fh + M;
++        const Rgb lc = in.link_warn == 2 ? kRed : in.link_warn == 1 ? kAmber : acc;
++        glass(x0, y0, blk_w, blk_h, blk_r);
++        rrect(x0 + blk_w - P(14.0f), y0 + P(26.0f), P(4.0f), blk_h - P(52.0f), P(2.0f), 0.9f, lc);
++
++        const float lx = x0 + bp, rx = x0 + blk_w - bp - P(6.0f);
++        const float top_base = y0 + blk_h - bp - P(15.0f);
++        text("LINK", lx, top_base, 15.0f, 0, quiet);
++        if (in.snr_db >= 0.0f) { snprintf(buf, sizeof(buf), "SNR %.0f dB", in.snr_db); text(buf, rx, top_base, 15.0f, 2, quiet); }
++
++        const float big_base = top_base - P(24.0f) - P(50.0f);
++        if (in.frozen) text("KEIN BILD", lx, big_base, 42.0f, 0, kRed);
++        else {
++            if (in.video_active && in.mbps > 0.0f) snprintf(buf, sizeof(buf), "%.1f", in.mbps);
++            else snprintf(buf, sizeof(buf), "--");
++            const float w = text(buf, lx, big_base, 50.0f, 0, kWhite);
++            text("MBIT/S", lx + w + P(10.0f), big_base, 17.0f, 0, quiet);
++        }
++        const float bar_y = big_base - P(26.0f), bar_h = P(8.0f), bar_w = rx - lx;
++        rrect(lx, bar_y, bar_w, bar_h, bar_h * 0.5f, 0.18f, kWhite);
++        const float q = std::clamp(in.quality, 0.0f, 1.0f);
++        if (q > 0.0f) rrect(lx, bar_y, std::max(bar_h, bar_w * q), bar_h, bar_h * 0.5f, 1.0f, lc);
++
++        const float row_base = y0 + bp;
++        float x = lx;
++        if (in.have_lat) {
++            snprintf(buf, sizeof(buf), "%.0f ms", in.lat_med_ms);
++            x += text(buf, x, row_base, 18.0f, 0, kWhite) + P(22.0f);
++        }
++        if (in.link_freq_mhz > 0) {
++            if (in.link_bw_idx >= 0 && in.link_bw_idx < 6)
++                snprintf(buf, sizeof(buf), "%d/%s", in.link_freq_mhz, gnd::bw_step_label(in.link_bw_idx));
++            else snprintf(buf, sizeof(buf), "%d", in.link_freq_mhz);
++            text(buf, x, row_base, 18.0f, 0, quiet);
++        }
++        if (in.vtx_low_power) text("STANDBY", rx, row_base, 18.0f, 2, kAmber);
++        else if (in.vtx_pwr[0]) text(in.vtx_pwr, rx, row_base, 18.0f, 2, kWhite);
++    }
++
++    // ---- the warning banner ------------------------------------------------
++    if (stage) {
++        const char* msg = stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
++                                     : "AKKU 3,6 V \xE2\x80\x93 BALD HEIMFLIEGEN";
++        const float cap = 30.0f;
++        const float w = width(msg, cap) + P(64.0f) + P(34.0f), h = P(74.0f);
++        // Clear of a settings sheet that is open on either side.
++        const float shift = (ui_open_[0] - ui_open_[1]) * fw * 0.44f;
++        const float x0 = shift - w * 0.5f, y0 = fh * 0.42f - h * 0.5f;
++        const float a = stage == 2 ? (blink_on ? 1.0f : 0.35f) : 1.0f;
++        rrect(x0, y0, w, h, P(20.0f), 0.30f * a, batt_c);
++        rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.72f, ground);
++        rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.20f * a, batt_c);
++        const float base = y0 + (h - P(cap)) * 0.5f;
++        // A warning triangle drawn, not a glyph: the face may not carry one.
++        const float tx = x0 + P(34.0f), ty = base - P(2.0f), ts = P(cap + 4.0f);
++        canvas_->poly({{tx, ty}, {tx + ts, ty}, {tx + ts * 0.5f, ty + ts * 0.9f}}, a * dim, batt_c.r, batt_c.g, batt_c.b);
++        text("!", tx + ts * 0.5f, ty + P(3.0f), cap * 0.62f, 1, ground);
++        text(msg, tx + ts + P(18.0f), base, cap, 0, batt_c, stage == 2 ? (0.55f + 0.45f * a) : 1.0f);
++    }
++}
+diff --git a/hud/hud_strip.cpp b/hud/hud_strip.cpp
+index 66e5040..aabe4e0 100644
+--- a/hud/hud_strip.cpp
++++ b/hud/hud_strip.cpp
+@@ -217,7 +217,8 @@ void OSD::draw_top_strip(Frame& f) {
+                 snprintf(rec_buf, sizeof(rec_buf), "%s", why.c_str());
+             }
+         }
+-        const bool want_clock = clock_buf[0] && (clock_show == 2 || !aircraft_here);
++        const bool want_clock = clock_buf[0] && (clock_show == 2 || !aircraft_here)
++                                && !(canopy_on && canopy_link_up_);   // PandoraOS: the top chips have the screen
+ 
+         // Recording shows the strip even with the clock switched off: the
+         // setting is about wanting the time on screen, not about hiding that
+diff --git a/hud/hud_theme.cpp b/hud/hud_theme.cpp
+index 884ade7..6731837 100644
+--- a/hud/hud_theme.cpp
++++ b/hud/hud_theme.cpp
+@@ -6,53 +6,39 @@ namespace {
+ // is a re-hue of the same roles, and each was checked against the two grounds
+ // that actually occur in flight: bright sky, and dark ground in shadow.
+ const HudTheme kThemes[] = {
+-    // The original. Cyan reads as instrumentation, lime as live, and the deep
+-    // blue ground is dark enough to lift thin type off bright video without
+-    // becoming a slab.
+-    { "KESTREL",
++    // PandoraOS accents. One accent carries live state and the measured
++    // tracks; type stays white, the glass ground a deep slate. Turquoise
++    // first: it is the default.
++    { "TUERKIS",
+       { 1.00f, 1.00f, 1.00f },
+-      { 0.00f, 0.90f, 1.00f },
+-      { 0.70f, 1.00f, 0.00f },
+-      { 0.024f, 0.125f, 0.200f },
+-      { 0.55f, 0.62f, 0.70f } },
+-
+-    // Warm. Amber for the readings and a hotter orange for live state - the two
+-    // are close in hue, so this leans harder on the tracks' position than on
+-    // their colour, and is the theme to avoid if you read state by hue alone.
+-    { "EMBER",
+-      { 1.00f, 0.96f, 0.90f },
+-      { 1.00f, 0.69f, 0.13f },
+-      { 1.00f, 0.42f, 0.10f },
+-      { 0.102f, 0.055f, 0.024f },
+-      { 0.70f, 0.63f, 0.56f } },
+-
+-    // Cool. Pale blue readings under a cyan accent: the quietest of the set
+-    // over bright sky, where lime can glare.
+-    { "ICE",
++      { 0.176f, 0.831f, 0.749f },
++      { 0.176f, 0.831f, 0.749f },
++      { 0.035f, 0.063f, 0.086f },
++      { 0.62f, 0.68f, 0.74f } },
++    { "BLAU",
+       { 1.00f, 1.00f, 1.00f },
+-      { 0.56f, 0.83f, 1.00f },
+-      { 0.00f, 0.90f, 1.00f },
+-      { 0.024f, 0.094f, 0.169f },
+-      { 0.58f, 0.66f, 0.74f } },
+-
+-    // No chroma at all. The most legible over anything, and the only theme that
+-    // survives a goggle with a colour-shifted panel - state is carried by
+-    // brightness alone, which is also what makes it the accessible choice.
++      { 0.220f, 0.741f, 0.973f },
++      { 0.220f, 0.741f, 0.973f },
++      { 0.035f, 0.055f, 0.094f },
++      { 0.62f, 0.68f, 0.76f } },
++    { "ORANGE",
++      { 1.00f, 1.00f, 1.00f },
++      { 0.984f, 0.573f, 0.235f },
++      { 0.984f, 0.573f, 0.235f },
++      { 0.086f, 0.055f, 0.035f },
++      { 0.72f, 0.66f, 0.60f } },
++    { "VIOLETT",
++      { 1.00f, 1.00f, 1.00f },
++      { 0.655f, 0.545f, 0.980f },
++      { 0.655f, 0.545f, 0.980f },
++      { 0.063f, 0.043f, 0.110f },
++      { 0.66f, 0.63f, 0.76f } },
+     { "MONO",
+       { 1.00f, 1.00f, 1.00f },
+-      { 0.81f, 0.85f, 0.87f },
++      { 0.85f, 0.88f, 0.90f },
+       { 1.00f, 1.00f, 1.00f },
+       { 0.063f, 0.075f, 0.078f },
+-      { 0.50f, 0.54f, 0.56f } },
+-
+-    // Cold blue readings against a magenta live state - the widest hue
+-    // separation in the set, so state is unmistakable at a glance.
+-    { "VIOLET",
+-      { 1.00f, 1.00f, 1.00f },
+-      { 0.49f, 0.77f, 1.00f },
+-      { 0.83f, 0.42f, 1.00f },
+-      { 0.090f, 0.031f, 0.169f },
+-      { 0.62f, 0.58f, 0.72f } },
++      { 0.55f, 0.58f, 0.60f } },
+ };
+ 
+ constexpr int kCount = (int)(sizeof(kThemes) / sizeof(kThemes[0]));
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index c6c4669..b08d722 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -460,6 +460,11 @@ class OSD : public display::VideoListener {
+         // which is also what says "do not draw the panels yet".
+         bool     canopy_link_prev_  = false;
+         uint64_t canopy_link_up_    = 0;
++        // PandoraOS battery warning stages (hud_pandora.cpp): 0 = 3.6 V, 1 = 3.5 V.
++        uint64_t pandora_under_us_[2] = {0, 0};
++        uint64_t pandora_over_us_[2]  = {0, 0};
++        bool     pandora_stage_on_[2] = {false, false};
++        int      pandora_cells_ = 0;   // cell count read off the pack at plug-in, 0 = not yet
+         uint64_t canopy_link_down_  = 0;   // when CONNECTED was last left
+         // Drives the STANDBY label's wipe-reveal (draw_text_wipe) - the gap
+         // it sits in is fixed-size like DISARMED's, but the word itself
+@@ -823,6 +828,8 @@ class OSD : public display::VideoListener {
+         void  px_poly(const float* p, int n, const float* c, float a);
+         void  px_quad(const float* p, const float* c, float a);
+         void  px_frame(float x, float y, float w, float h, float t, const float* c, float a);
++        // A rounded rectangle, corner radius r (PandoraOS glass).
++        void  px_rrect(float x, float y, float w, float h, float r, const float* c, float a);
+         void  px_hatch(float x, float y, float w, float h, const float* c, float a, float pitch, float stripe);
+         float px_text(const char* s, float x, float baseline, float font_px, int align, const float* c, float a);
+         float px_text_w(const char* s, float font_px);
+@@ -936,6 +943,8 @@ class OSD : public display::VideoListener {
+             bool  wifi_on    = false;
+         };
+         void draw_canopy_hud(const CanopyIn& in);
++        // PandoraOS 1.0 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
++        void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         // The canopy awake (osd.cpp), and the blades' names while a side is
+         // being picked (hud_canopy.cpp), in the blades' own slanted space.
+         // Only the frame and the panel matrices of `geo` are read.
+diff --git a/hud/osd_images.cpp b/hud/osd_images.cpp
+index 3890114..ac1ead5 100644
+--- a/hud/osd_images.cpp
++++ b/hud/osd_images.cpp
+@@ -53,14 +53,14 @@ static cairo_surface_t* s_bg_surface    = nullptr; // decoded background.png (nu
+ static cairo_surface_t* s_title_surface    = nullptr; // "fpv"
+ static cairo_surface_t* s_title_os_surface = nullptr; // "OS"
+ static const int        s_title_w = 2048, s_title_h = 256;
+-static const char*      kTitleHead = "fpv";
++static const char*      kTitleHead = "Pandora";
+ static const char*      kTitleTail = "OS";
+ 
+ static void render_idle_title(cairo_surface_t* surf, int part) {
+     cairo_t* cr = cairo_create(surf);
+     // The face the rest of the OSD is drawn in, so the app's name is set in
+     // the same voice as everything it says.
+-    cairo_select_font_face(cr, "Chakra Petch SemiBold",
++    cairo_select_font_face(cr, "Space Grotesk",
+                            CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+ 
+     char full[16];
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 377b40b..08c1236 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -545,11 +545,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                 // here, handled as row 10 (video_row).
+                 video_mode_item(),
+                 air_stock_
+-                    ? MenuItem{"Max Bitrate", 0, "Needs an fpvOS air unit: this one runs the stock "
++                    ? MenuItem{"Max Bitrate", 0, "Needs a PandoraOS air unit: this one runs the stock "
+                                                  "air app, which ignores the cap.", nullptr, true}
+                     : MenuItem{"Max Bitrate", 1, "Cap on the video bitrate. AUTO follows the link. A cap "
+                                                  "below it gives a steadier picture and less time on the "
+-                                                 "air per frame. fpvOS air units only."},
++                                                 "air per frame. PandoraOS air units only."},
+                 // Under Max Bitrate, its partner: the latency the bitrate is
+                 // held under (base/latency_guard.hpp), handled as row 14.
+                 // Mod v6: the goggle's latency guard is gone - it capped the
+@@ -671,7 +671,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         // join them, which is what retires a tab holding two rows.
+         // Order matches DisplayRow in osd.hpp - change both together.
+         items = {
+-            {"Theme", 1, "Which hues carry which meaning."},
++            {"Accent", 1, "The colour of the border, bars and live values."},
+             {"Background Video", 1, "Play the idle scene when nothing is linked."},
+             {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
+             {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
+@@ -719,14 +719,14 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"HW Version", 0, "As stock shows it: the board's version, then the RF board's."},
+             {"SN", 0, "As stock shows it: the model, then the radio chip's ID. Caddx's air app "
+                       "always reports 0 there, so an Ascent reads H_Sky_000000."},
+-            {"SW Version", 0, "The Caddx firmware on the air unit, as stock shows it. With fpvOS it "
+-                              "is the stock firmware fpvOS runs on."},
++            {"SW Version", 0, "The Caddx firmware on the air unit, as stock shows it. With PandoraOS it "
++                              "is the stock firmware PandoraOS runs on."},
+         };
+         if (osd_vars.radio_link.state == 2 && (a.kestrel || a.kv_n > 0)) {
+-            items.push_back({"FPVOS", 2});
+-            items.push_back({"fpvOS", 0, "The fpvOS air image the unit was flashed with."});
+-            items.push_back({"kestrel-air", 0, "fpvOS's air app: it runs the camera and the radio in "
+-                                               "place of Caddx's."});
++            items.push_back({"PANDORAOS", 2});
++            items.push_back({"Air Image", 0, "The air image the unit was flashed with (PandoraOS is built on fpvOS)."});
++            items.push_back({"Air App", 0, "The air app: it runs the camera and the radio in "
++                                           "place of Caddx's."});
+             items.push_back({"Radio Driver", 0, "What drives the AR8030 radio on the air unit."});
+             items.push_back({"Radio Firmware", 0, "What runs on the air unit's AR8030 radio chip: the stock "
+                                                   "firmware, or Open8030, the open one (Lite and Lite+)."});
+@@ -753,7 +753,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0},
++            {"Version", 0, "PandoraOS 1.0 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++                           "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+         // Help is built live by menu_help_text: name, password, channel.
+@@ -1502,7 +1503,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+         }
+         } else if (menu_tab == 2) { // HUD Tab - see menu_items() and hud_row()
+             if (hud_row(i) == kHudRowStyle) {
+-                static const char* kStyleLabels[kHudStyleCount] = { "OFF", "CANOPY", "ARENA", "ARENA FULL" };
++                static const char* kStyleLabels[kHudStyleCount] = { "OFF", "GLASS", "ARENA", "ARENA FULL" };
+                 int m = (menu_hud_style >= 0 && menu_hud_style < kHudStyleCount) ? menu_hud_style : 0;
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+@@ -1596,9 +1597,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 if (fw == "open8030") v = "Open8030";
+                 else if (fw == "stock") v = "Stock";
+                 else v = fw;
+-            } else if (!strcmp(L, "fpvOS")) {
++            } else if (!strcmp(L, "Air Image")) {
+                 v = a.get("os");
+-            } else if (!strcmp(L, "kestrel-air")) {
++            } else if (!strcmp(L, "Air App")) {
+                 v = a.get("ver");
+                 if (!v.empty() && a.proto) v += " (protocol " + std::to_string(a.proto) + ")";
+             } else if (!strcmp(L, "Radio Driver")) {
+@@ -1633,7 +1634,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "v%s", KESTREL_GND_VERSION);
++                snprintf(val_buf, cap, "PandoraOS 1.0");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+diff --git a/hud/osd_screen.cpp b/hud/osd_screen.cpp
+index 5632f44..4d23f36 100644
+--- a/hud/osd_screen.cpp
++++ b/hud/osd_screen.cpp
+@@ -77,6 +77,24 @@ void OSD::px_frame(float x, float y, float w, float h, float t, const float* c,
+     px_fill(x + w - t, y + t, t, h - 2 * t, c, a);
+ }
+ 
++void OSD::px_rrect(float x, float y, float w, float h, float r, const float* c, float a) {
++    if (w <= 0 || h <= 0) return;
++    r = std::max(0.0f, std::min(r, std::min(w, h) * 0.5f));
++    if (r < 0.5f) { px_fill(x, y, w, h, c, a); return; }
++    float p[64];
++    int n = 0;
++    const float cx[4] = { x + w - r, x + r, x + r, x + w - r };
++    const float cy[4] = { y + r, y + r, y + h - r, y + h - r };   // y down: top first
++    for (int k = 0; k < 4; k++)
++        for (int i = 0; i <= 6; i++) {
++            const float t = (k * 90.0f + i * 15.0f) * 3.14159265f / 180.0f;
++            p[n * 2] = cx[k] + r * std::cos(t);
++            p[n * 2 + 1] = cy[k] - r * std::sin(t);
++            n++;
++        }
++    px_poly(p, n, c, a);
++}
++
+ // Diagonal stripes over a rectangle, each one cut to it (Sutherland-Hodgman
+ // against the four sides), so they go in with everything else.
+ void OSD::px_hatch(float x, float y, float w, float h, const float* c, float a, float pitch, float stripe) {
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index a345d3f..41a6cc9 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -177,6 +177,10 @@ public:
+     // Edge feathering for seg_track, fade_wedge and fade_rule: a border this
+     // wide (frustum units, 0 = off) fading to nothing around each shape.
+     virtual void set_feather(float width) = 0;
++
++    // Text drawn until this is cleared comes from a cache rendered at twice
++    // the cell's resolution, for figures shown large (PandoraOS battery).
++    virtual void set_text_hires(bool) {}
+ };
+ 
+ }  // namespace render
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index b72fb15..022c32e 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -291,7 +291,7 @@ void CanvasGles::solid_quad(const float* v, float r, float g, float b, float a)
+ }
+ 
+ float CanvasGles::text_quad(const char* s, float x, float gy, float scale, int align, const float* c, float a) {
+-    const TextCache::Entry* it = text_.get(s);
++    const TextCache::Entry* it = cache_for(scale).get(s);
+     if (!it) return 0.0f;
+     const float tw = it->text_w / 64.0f * scale;
+     const float tx = align == 1 ? x - tw * 0.5f : align == 2 ? x - tw : x;
+@@ -1011,7 +1011,7 @@ float CanvasGles::text_width(const char* text, float scale) {
+ 
+ void CanvasGles::text(const char* text, float x, float y, float scale, bool right_align, float r, float g, float b) {
+     if (!text || !text[0]) return;
+-    const TextCache::Entry* hit = text_.get(text);
++    const TextCache::Entry* hit = cache_for(scale).get(text);
+     if (!hit) return;
+     const auto& cached = *hit;
+     float aspect = (float)cached.w / cached.h;
+@@ -1037,7 +1037,7 @@ void CanvasGles::text_wipe(const char* text, float x, float y, float scale,
+     if (!text || !text[0]) return;
+     reveal = fmaxf(0.0f, fminf(1.0f, reveal));
+     if (reveal <= 0.0f) return;
+-    const TextCache::Entry* hit = text_.get(text);
++    const TextCache::Entry* hit = cache_for(scale).get(text);
+     if (!hit) return;
+     const auto& cached = *hit;
+ 
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index 3d535cd..ddcafc1 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -21,6 +21,7 @@ public:
+     void bind_thread() override;
+     void init() override;
+     void cache_text(const char* text) override { text_.ensure(text); }
++    void set_text_hires(bool on) override { hires_ = on; }
+ 
+     void set_feather(float width) override { feather_ = width; }
+ 
+@@ -88,6 +89,9 @@ private:
+     void submit_strip(const float* v, int n, GLint pos, GLint uv);
+     Gles2d gl_;
+     TextCache text_;
++    TextCache text_hi_{2, 48};   // text drawn while set_text_hires(true)
++    bool hires_ = false;
++    TextCache& cache_for(float) { return hires_ ? text_hi_ : text_; }
+     float feather_ = 0.0f;
+     GLuint layer_fbo_ = 0;                          // begin_layer's
+     std::map<ImageId, std::pair<int, int>> layer_size_;   // each layer image's, as last allocated
+diff --git a/render/gl_context.cpp b/render/gl_context.cpp
+index bbba4d4..4aba3d2 100644
+--- a/render/gl_context.cpp
++++ b/render/gl_context.cpp
+@@ -111,3 +111,22 @@ bool GlContext::init(int drm_fd, bool msaa) {
+     printf("EGL Context Created\n");
+     return true;
+ }
++
++bool GlContext::init_surfaceless() {
++    PFNEGLGETPLATFORMDISPLAYEXTPROC getPlatDisp =
++        (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
++    if (!getPlatDisp) return false;
++    egl_display_ = getPlatDisp(0x31DD /* EGL_PLATFORM_SURFACELESS_MESA */, EGL_DEFAULT_DISPLAY, nullptr);
++    if (egl_display_ == EGL_NO_DISPLAY) return false;
++    EGLint major, minor;
++    if (!eglInitialize(egl_display_, &major, &minor)) return false;
++    eglBindAPI(EGL_OPENGL_ES_API);
++    const EGLint attribs[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++                               EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
++    EGLint n = 0;
++    if (!eglChooseConfig(egl_display_, attribs, &egl_config_, 1, &n) || n == 0) return false;
++    const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
++    egl_context_ = eglCreateContext(egl_display_, egl_config_, EGL_NO_CONTEXT, ctx);
++    printf("EGL surfaceless %d.%d (tests)\n", major, minor);
++    return egl_context_ != EGL_NO_CONTEXT;
++}
+diff --git a/render/gl_context.hpp b/render/gl_context.hpp
+index 7c1da9c..30b637e 100644
+--- a/render/gl_context.hpp
++++ b/render/gl_context.hpp
+@@ -18,6 +18,9 @@ public:
+     // On the DRM device drm_fd. False (and logged) if any step fails; the
+     // getters then hold what was made before it.
+     bool init(int drm_fd, bool msaa);   // msaa: try 4x first (HUD > hud_msaa)
++    // Tests on a box without a GPU (tools/test/hud_shot): Mesa's surfaceless
++    // EGL (llvmpipe), pbuffer configs; no GBM.
++    bool init_surfaceless();
+ 
+     struct gbm_device *gbm() const { return gbm_dev_; }
+     EGLDisplay display() const { return egl_display_; }
+diff --git a/render/text_cache.cpp b/render/text_cache.cpp
+index 5a99112..d4adc32 100644
+--- a/render/text_cache.cpp
++++ b/render/text_cache.cpp
+@@ -18,8 +18,8 @@ static cairo_t* text_measure_context() {
+     if (m && cairo_status(m) != CAIRO_STATUS_SUCCESS) { cairo_destroy(m); m = nullptr; }
+     if (!m) {
+         m = cairo_create(surf);
+-        cairo_select_font_face(m, "Chakra Petch SemiBold",
+-                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
++        cairo_select_font_face(m, "Space Grotesk",
++                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+         cairo_matrix_t fm;
+         cairo_matrix_init_scale(&fm, 40.0, 40.0);
+         cairo_set_font_matrix(m, &fm);
+@@ -50,8 +50,10 @@ void TextCache::ensure(const char* text) {
+         if (w < 16)   w = 16;
+         if (w > 2048) w = 2048;
+         int h = 64;
+-        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++        const int pw = w * factor_, ph = h * factor_;
++        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+         cairo_t *cr = cairo_create(surface);
++        cairo_scale(cr, (double)factor_, (double)factor_);
+         
+         // Chakra Petch, shipped in the rootfs overlay. The HUD and the menu were
+         // designed in it; the goggle previously had only DejaVu Sans, so every
+@@ -62,8 +64,8 @@ void TextCache::ensure(const char* text) {
+         // silently fell back to DejaVu and nobody noticed for a long time. The
+         // family name below is the one fontconfig reports, so a missing font
+         // shows up as a visibly wrong face rather than an invisible fallback.
+-        cairo_select_font_face(cr, "Chakra Petch SemiBold",
+-                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
++        cairo_select_font_face(cr, "Space Grotesk",
++                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+ 
+         // Use shared OSD font configuration
+         cairo_matrix_t font_matrix;
+@@ -93,7 +95,7 @@ void TextCache::ensure(const char* text) {
+         // default REPEAT would filter the left edge into the right one.
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+         
+         // Evict BEFORE inserting so the new entry is never the eviction victim.
+         // Pick the least-recently-used entry. The previous version took
+@@ -103,7 +105,7 @@ void TextCache::ensure(const char* text) {
+         // also built a std::string per comparison while scanning; comparing the
+         // key against the char* directly needs no allocation.
+         // We are on the miss path here, so the O(n) scan runs rarely.
+-        if (text_cache.size() >= 500) {
++        if (text_cache.size() >= cap_) {
+             auto victim = text_cache.end();
+             for (auto it = text_cache.begin(); it != text_cache.end(); ++it) {
+                 if (it->first == text) continue;   // never evict what we are adding
+diff --git a/render/text_cache.hpp b/render/text_cache.hpp
+index dce9a7f..11af326 100644
+--- a/render/text_cache.hpp
++++ b/render/text_cache.hpp
+@@ -11,6 +11,10 @@ namespace render {
+ 
+ class TextCache {
+ public:
++    // factor: the texture is drawn at this multiple of the 64 px cell, for
++    // text shown large (PandoraOS's battery figure) without upscaling blur.
++    // Only the texture grows: w and h stay in cell pixels.
++    explicit TextCache(int factor = 1, size_t cap = 500) : factor_(factor), cap_(cap) {}
+     struct Entry {
+         GLuint tex;
+         int w, h;
+@@ -32,6 +36,8 @@ public:
+     float width(const char* text, float scale);
+ 
+ private:
++    int factor_;
++    size_t cap_;
+     std::map<std::string, Entry> text_cache;
+     uint64_t text_cache_clock = 0;
+ };
+diff --git a/splash/splash.c b/splash/splash.c
+index 996350b..3d93dc8 100644
+--- a/splash/splash.c
++++ b/splash/splash.c
+@@ -202,17 +202,17 @@ static int pick_mode_index(drmModeConnector* conn, uint16_t mode_width,
+ // equivalent of): a capture of the live idle screen at 1920x1080 puts the
+ // word at 29% of the frame width, vertically centred at 45% down.
+ static double draw_title(cairo_t* cr, int W, int H) {
+-    static const char* head = "fpv";
++    static const char* head = "Pandora";
+     static const char* tail = "OS";
+-    char full[8]; snprintf(full, sizeof(full), "%s%s", head, tail);
++    char full[16]; snprintf(full, sizeof(full), "%s%s", head, tail);
+ 
+     cairo_text_extents_t ext;
+-    cairo_select_font_face(cr, "Chakra Petch SemiBold",
++    cairo_select_font_face(cr, "Space Grotesk",
+                             CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+     double fs = 200.0;
+     cairo_set_font_size(cr, fs);
+     cairo_text_extents(cr, full, &ext);
+-    fs *= (W * 0.29) / ext.width;           // scale so "fpvOS" spans ~29% of width
++    fs *= (W * 0.36) / ext.width;           // scale so "PandoraOS" spans ~36% of width
+     cairo_set_font_size(cr, fs);
+     cairo_text_extents(cr, full, &ext);
+ 
+@@ -234,7 +234,7 @@ static double draw_title(cairo_t* cr, int W, int H) {
+     }
+     cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);              // "fpv" - theme text colour
+     cairo_move_to(cr, tx, ty); cairo_show_text(cr, head);
+-    cairo_set_source_rgb(cr, 0.70, 1.00, 0.00);           // "OS" - theme accent colour
++    cairo_set_source_rgb(cr, 0.176, 0.831, 0.749);        // "OS" - PandoraOS turquoise
+     cairo_move_to(cr, tail_x, ty); cairo_show_text(cr, tail);
+ 
+     return fs;   // the title's font size sets the progress bar's scale
+@@ -248,7 +248,7 @@ static double draw_title(cairo_t* cr, int W, int H) {
+ // rectangle: without that, most of it draws outside the dim background
+ // meant to bound it, out over the plain photo.
+ static void draw_progress_sweep(cairo_t* cr, int W, int H, double title_fs, double t) {
+-    double track_w = title_fs * 2.4;
++    double track_w = title_fs * 3.2;
+     double track_h = title_fs * 0.035;
+     double track_x = (W - track_w) * 0.5;
+     // Midway between the bottom edge and the footbridge in background.png,
+@@ -267,7 +267,7 @@ static void draw_progress_sweep(cairo_t* cr, int W, int H, double title_fs, doub
+ 
+     double seg_w = track_w * 0.36;
+     double x = track_x - seg_w + t * (track_w + seg_w);
+-    cairo_set_source_rgba(cr, 0.70, 1.00, 0.00, 0.95);
++    cairo_set_source_rgba(cr, 0.176, 0.831, 0.749, 0.95);
+     cairo_rectangle(cr, x, track_y, seg_w, track_h);
+     cairo_fill(cr);
+ 
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 18e8123..a63ad19 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1,3 +1,4 @@
++#include "hud/osd_detail.hpp"
+ // The HUD's screens drawn off the goggle: an OSD on a PC's GPU (a render
+ // node, no display), given parts of its own (a link, an air unit) and a
+ // picture, keys
+@@ -42,6 +43,8 @@
+ #include "hud/settings.hpp"
+ #include "region/zones.hpp"
+ #include "render/gl_context.hpp"
++#include "display/hud_layer.hpp"
++#include <EGL/egl.h>
+ 
+ // The version SYSTEM shows, the same in every build: the stamp's own would
+ // put a new build time on that tab each build (the library's is not linked
+@@ -249,6 +252,24 @@ struct Rig {
+ 
+ }  // namespace
+ 
++// A HUD layer with no screen behind it: one pbuffer, drawn and read back.
++class PbufferLayer final : public display::HudLayer {
++public:
++    PbufferLayer(int w, int h) : w_(w), h_(h) {}
++    bool init() override {
++        const EGLint a[] = { EGL_WIDTH, w_, EGL_HEIGHT, h_, EGL_NONE };
++        surf_ = eglCreatePbufferSurface(GlContext::instance().display(), GlContext::instance().config(), a);
++        return surf_ != EGL_NO_SURFACE;
++    }
++    void begin() override {
++        eglMakeCurrent(GlContext::instance().display(), surf_, surf_, GlContext::instance().context());
++    }
++    void present(const display::Tile&) override { glFinish(); }
++private:
++    int w_, h_;
++    EGLSurface surf_ = EGL_NO_SURFACE;
++};
++
+ int main(int argc, char** argv) {
+     if (argc < 2) {
+         fprintf(stderr, "usage: %s OUTDIR [canopy|arena|arena_full|off] [render node]\n", argv[0]);
+@@ -256,10 +277,11 @@ int main(int argc, char** argv) {
+     }
+     const std::string style = argc > 2 ? argv[2] : "canopy";
+     const char* node = argc > 3 ? argv[3] : "/dev/dri/renderD128";
++    if (const char* a = getenv("HUD_ASSETS")) osd_set_assets_dir(a);
+     const int overlay = style == "off" ? 0 : style == "canopy" ? 1 : style == "arena" ? 2 : style == "arena_full" ? 3 : -1;
+     if (overlay < 0) { fprintf(stderr, "unknown style %s\n", style.c_str()); return 2; }
+     const int fd = open(node, O_RDWR | O_CLOEXEC);
+-    if (fd < 0) { perror(node); return 1; }
++    const bool surfaceless = fd < 0;   // no GPU here: Mesa's llvmpipe, pbuffers
+ 
+     // The settings it starts with: what the goggle has by default, but the
+     // clock (which would differ between two runs), the background clip and
+@@ -281,12 +303,14 @@ int main(int argc, char** argv) {
+     dev->output_list->mode.hdisplay = 1920;
+     dev->output_list->mode.vdisplay = 1080;
+     dev->output_list->mode.vrefresh = 60;
+-    if (!GlContext::instance().init(fd, false)) return 1;
++    if (surfaceless ? !GlContext::instance().init_surfaceless() : !GlContext::instance().init(fd, false)) return 1;
+ 
+     Rig r;
+     r.out = argv[1];
+     std::atomic<bool> stop{false};
+-    OSD osd(r.parts, settings, dev, platform::make_canvas(), platform::make_hud_layer(*dev), 1000, &stop, false);
++    std::unique_ptr<display::HudLayer> layer = surfaceless ? std::unique_ptr<display::HudLayer>(new PbufferLayer(1920, 1080))
++                                                           : platform::make_hud_layer(*dev);
++    OSD osd(r.parts, settings, dev, platform::make_canvas(), std::move(layer), 1000, &stop, false);
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {
+         if (!g_want) return;
+@@ -331,9 +355,16 @@ int main(int argc, char** argv) {
+     r.publish();
+     osd.set_video_resolution(1920, 1080);
+     // The FC's own screen over it (HUD > Betaflight OSD).
+-    r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "16.4V"}, {{18, 2}, "00:42"}, {{18, 44}, "12.3A"}, {{9, 24}, "DISARMED"}});
++    r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
+     r.video(2500);
+     r.shot((style + "_live").c_str());
++    // PandoraOS battery stages: 3.58 V a cell (amber), then 3.45 V (red).
++    r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "14.3\x06"}, {{18, 2}, "\x9c" "04:12"}, {{18, 44}, " 31.0\x9a"}, {{17, 44}, "\x92" "3.58\x06"}});
++    r.video(2500);
++    r.shot((style + "_warn36").c_str());
++    r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "13.8\x06"}, {{18, 2}, "\x9c" "04:57"}, {{18, 44}, " 28.4\x9a"}, {{17, 44}, "\x92" "3.45\x06"}});
++    r.video(3000);
++    r.shot((style + "_low35").c_str());
+     auto weak_link = [&] {
+         // A weaker link: MCS 5 on 10 MHz, half the range left - the amber
+         // edge and the VIDEO track's colour.
+-- 
+2.43.0
+

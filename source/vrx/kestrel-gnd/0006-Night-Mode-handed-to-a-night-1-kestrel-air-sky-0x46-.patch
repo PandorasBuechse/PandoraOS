@@ -1,0 +1,289 @@
+From 5f22ba3ee51584b72d540cbea8b5fec1b9a5afc6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 13:21:44 +0100
+Subject: [PATCH 06/22] Night Mode handed to a night=1 kestrel-air (sky 0x46):
+ screen at 1.0, EV 0
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ base/night_link.hpp         | 22 ++++++++++++++++++++++
+ hud/osd.hpp                 |  1 +
+ hud/osd_night.cpp           | 27 ++++++++++++++++++++++++---
+ radio/ar8030_link.cpp       |  2 +-
+ radio/ar8030_link.hpp       |  1 +
+ radio/ar8030_link_air.cpp   | 17 ++++++++++++++++-
+ radio/ar8030_link_stats.cpp |  9 +++++++++
+ radio/ar8030_sky.hpp        |  2 ++
+ radio/radio.hpp             |  5 ++++-
+ 9 files changed, 80 insertions(+), 6 deletions(-)
+ create mode 100644 base/night_link.hpp
+
+diff --git a/base/night_link.hpp b/base/night_link.hpp
+new file mode 100644
+index 0000000..fcb1577
+--- /dev/null
++++ b/base/night_link.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++// DISPLAY > Night Mode between the OSD and the radio link: the level the
++// menu wants, and whether the linked kestrel-air takes it itself (its info
++// says night=1: a gamma in its ISP, before the encoder, sky 0x46). Then the
++// goggle lifts nothing on its screen and leaves EV at 0 - the air unit's
++// curve does it, before compression. Kept across link drops (the same air
++// unit comes back); an info without night=1 clears it.
++#include <atomic>
++
++namespace kg {
++
++struct NightLink {
++    std::atomic<int> want{0};        // 0 off, 1 normal, 2 strong (the OSD's)
++    std::atomic<bool> air{false};    // the air unit applies it (night=1)
++};
++
++inline NightLink& night_link() {
++    static NightLink n;
++    return n;
++}
++
++}  // namespace kg
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 7bec80b..c6c4669 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1166,6 +1166,7 @@ class OSD : public display::VideoListener {
+         // radio or the exposure cap: Latency Limit keeps the latency.
+         std::atomic<int> night_mode_{0};
+         int  night_cam_applied_ = 0;    // the profile the camera was last given (0: day)
++        int  night_air_used_ = -1;      // the air unit applied Night Mode itself when last set (-1: not yet)
+         int  menu_night_ = 0;           // the row's staged value, applied on Enter
+         std::string pilot_name_;        // under the idle wordmark ("" for none)
+         void night_init();
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+index 880f641..154fd29 100644
+--- a/hud/osd_night.cpp
++++ b/hud/osd_night.cpp
+@@ -18,6 +18,7 @@
+ // light older), Strips, the radio. Everything that sets the latency stays
+ // where the pilot put it.
+ #include "hud/osd_detail.hpp"
++#include "base/night_link.hpp"
+ 
+ namespace {
+ 
+@@ -36,6 +37,11 @@ constexpr NightProfile kNight[3] = {
+ 
+ int night_clamp(int m) { return m < 0 || m > 2 ? 0 : m; }
+ 
++// A kestrel-air that applies Night Mode itself (night=1, base/night_link.hpp)
++// lifts the shadows in its ISP, before the encoder: the screen then stays
++// at 1.0 and EV at 0 (EV is a brightness offset there, which greys black).
++float night_screen_gamma(int mode) { return kg::night_link().air.load() ? 1.0f : kNight[mode].gamma; }
++
+ }  // namespace
+ 
+ const char* const kNightLabels[3] = { "OFF", "NORMAL", "STRONG" };
+@@ -45,8 +51,9 @@ void OSD::night_init() {
+     night_cam_applied_ = night_clamp(settings_.get(hud::setting::night_cam_applied));
+     menu_night_ = night_mode_;
+     pilot_name_ = settings_.get(hud::setting::pilot_name);
++    kg::night_link().want = night_mode_.load();
+     // Always set: a table left on the CRTC by an earlier run goes when it is off.
+-    if (dev && !dev->set_gamma_curve(kNight[night_mode_].gamma) && night_mode_ > 0)
++    if (dev && !dev->set_gamma_curve(night_screen_gamma(night_mode_)) && night_mode_ > 0)
+         printf("night: this screen has no gamma table - the camera half only\n");
+     if (night_mode_ > 0) printf("night: %s at start\n", kNightLabels[night_mode_.load()]);
+ }
+@@ -56,7 +63,8 @@ void OSD::night_set(int mode) {
+     night_mode_ = mode;
+     menu_night_ = mode;
+     settings_.set(hud::setting::night_mode, mode);
+-    const bool screen = dev && dev->set_gamma_curve(kNight[mode].gamma);
++    kg::night_link().want = mode;
++    const bool screen = dev && dev->set_gamma_curve(night_screen_gamma(mode));
+     printf("night: %s (screen curve %s, camera %s)\n", kNightLabels[mode],
+            screen ? "set" : "not available",
+            mode == night_cam_applied_ ? "as it is" : "at the next link-up or now if linked");
+@@ -64,6 +72,19 @@ void OSD::night_set(int mode) {
+ 
+ void OSD::night_sync_camera() {
+     const int want = night_mode_.load();
++    // The air unit took Night Mode over (or gave it back): the screen curve
++    // and the camera profile follow, once.
++    const int air = kg::night_link().air.load() ? 1 : 0;
++    if (air != night_air_used_) {
++        if (night_air_used_ >= 0 || air) {
++            if (dev) dev->set_gamma_curve(night_screen_gamma(want));
++            printf("night: %s lifts the shadows\n", air ? "the air unit (before the encoder)" : "the screen");
++        }
++        // A night profile on the camera already: sent again with the new EV
++        // (3: no profile's number - the day settings are not taken again).
++        if (want > 0 && night_cam_applied_ > 0) night_cam_applied_ = 3;
++        night_air_used_ = air;
++    }
+     if (want == night_cam_applied_) return;
+     if (osd_vars.radio_link.state != 2) return;          // not linked: when it is
+     const air::CameraState c = parts_.camera.state();
+@@ -83,7 +104,7 @@ void OSD::night_sync_camera() {
+     int scene, ev, sat, sharp, dnr;
+     if (want > 0) {
+         const NightProfile& p = kNight[want];
+-        scene = p.scene; ev = p.ev_x10; sat = p.sat; sharp = p.sharp; dnr = p.dnr;
++        scene = p.scene; ev = air ? 0 : p.ev_x10; sat = p.sat; sharp = p.sharp; dnr = p.dnr;
+     } else {
+         scene = settings_.get(hud::setting::night_day_scene);
+         ev    = settings_.get(hud::setting::night_day_ev);
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index e40510b..728fcea 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -205,7 +205,7 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the new value instead of a second going behind it - a weak link holds
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+-    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS)
++    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index d3d0e7e..2f235f0 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -572,6 +572,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<uint16_t> air_info_feat_{0};   // those bits, from its info (reset with the info)
+         std::atomic<bool> air_latq_{false};        // its info says latq=1 (Latency Limit on the air side)
+         std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
++        std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 72cd70d..fba619b 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -2,6 +2,7 @@
+ // air unit's status, version, info and announcements, its camera's settings
+ // and the settings sent to it.
+ #include "base/latency_guard.hpp"
++#include "base/night_link.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "system/air/encoder.hpp"
+ 
+@@ -56,6 +57,7 @@ void Ar8030Link::clear_air_info() {
+     }
+     air_latq_ = false;
+     lat_sent_ = -1;
++    night_sent_ = -1;   // kg::night_link().air is kept: the same air unit comes back
+     air_strips_now_ = air_strips_max_ = 0;
+     air_run_.clear();
+     if (air_cam_ != air::kCamAll) {
+@@ -834,6 +836,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
+             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
+             case CAM_LAT_MS:    cmd = sky::CMD_KA_LAT_MS;      name = "air latency limit ms"; break;
++            case CAM_NIGHT:     cmd = sky::CMD_KA_NIGHT;       name = "air night mode"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -858,6 +861,7 @@ void Ar8030Link::apply_pending_settings() {
+         if (item.first == CAM_STRIPS && air_strips_max_ < 2) continue;
+         // The Latency Limit only to one that says latq=1 (sent again when it does).
+         if (item.first == CAM_LAT_MS && !air_latq_) { lat_sent_ = -1; continue; }
++        if (item.first == CAM_NIGHT && !kg::night_link().air.load()) { night_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -882,7 +886,8 @@ void Ar8030Link::apply_pending_settings() {
+             uint8_t v[2] = { 0, (uint8_t)item.second };
+             f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
+-                   item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS) {
++                   item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
++                   item.first == CAM_NIGHT) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
+@@ -1028,6 +1033,15 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+     {
+         static_assert(kAirFeatStrips == air::kFeatStrips, "the canopy menu lists Strips by this bit");
+         uint16_t xf = 0;
++        // Night Mode in its ISP (night=1): said or not in every info.
++        {
++            bool night = false;
++            for (const auto &e : kv) if (e.first == "night" && e.second == "1") night = true;
++            if (kg::night_link().air.exchange(night) != night) {
++                printf("ar8030: the air unit %s Night Mode itself (night=%d)\n", night ? "applies" : "does not apply", night);
++                night_sent_ = -1;
++            }
++        }
+         for (const auto &e : kv) {
+             if (e.first == "864p144" && e.second == "1") xf |= kAirFeat864p144;
+             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
+@@ -1087,6 +1101,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
+                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+                 lat_sent_ = -1;              // and its Latency Limit
++                night_sent_ = -1;            // and its Night Mode
+             }
+             air_run_ = it->second;
+         } else { ++it; continue; }
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index b6d1ea0..f09cc36 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -1,6 +1,7 @@
+ // The AR8030 link's figures: the link's stats (its own thread), the channel
+ // scan, and the air delay by the radio clock.
+ #include "base/latency_guard.hpp"
++#include "base/night_link.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ 
+ using namespace radio;
+@@ -434,6 +435,14 @@ void Ar8030Link::stats_run() {
+             // target (sky 0x45) whenever it differs from what it last heard;
+             // the guard's brake is then only a backstop.
+             g.set_air_bounds(air_latq_.load());
++            // DISPLAY > Night Mode to an air unit that applies it (night=1).
++            if (kg::night_link().air.load() && link_state_.load() == 2) {
++                const int n = kg::night_link().want.load();
++                if (n != night_sent_.load()) {
++                    night_sent_ = n;
++                    request_setting(CAM_NIGHT, n);
++                }
++            }
+             if (air_latq_.load() && link_state_.load() == 2) {
+                 const int t = g.status().target_ms;
+                 if (t != lat_sent_.load()) {
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index e8182e8..6fe5338 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -91,6 +91,8 @@ enum Cmd : uint8_t {
+                                    // strips=N/M in its info
+     CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
+                                    // latq=1 in its info bounds its video queue to it (ours)
++    CMD_KA_NIGHT          = 0x46,  // u8: DISPLAY > Night Mode 0/1/2 - kestrel-air that says night=1 lifts
++                                   // the shadows in its ISP, before the encoder (ours)
+ };
+ 
+ // The FPV-channel (ch0) video modes this camera accepts, taken from the mode
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index 3fffd9e..843ff34 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -83,7 +83,10 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 CAM_STRIPS,
+                 // Ours: VIDEO > Latency Limit in ms (0 = off), sky cmd 0x45 -
+                 // a kestrel-air that says latq=1 bounds its own queue to it.
+-                CAM_LAT_MS };
++                CAM_LAT_MS,
++                // Ours: DISPLAY > Night Mode (0/1/2), sky cmd 0x46 - a
++                // kestrel-air that says night=1 applies it in its ISP.
++                CAM_NIGHT };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+-- 
+2.43.0
+

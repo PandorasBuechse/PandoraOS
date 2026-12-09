@@ -1,0 +1,259 @@
+From eb5a0e309aacc0c7ee8ace6b3f2ffb866bf91bf9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 12:17:23 +0100
+Subject: [PATCH 05/22] Latency Limit v4: tell a latq=1 kestrel-air the target
+ (sky 0x45), brake as backstop, faster release
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ base/latency_guard.cpp            | 13 +++++++++++--
+ base/latency_guard.hpp            | 15 +++++++++++----
+ radio/ar8030_link.cpp             |  4 ++--
+ radio/ar8030_link.hpp             |  2 ++
+ radio/ar8030_link_air.cpp         | 10 ++++++++++
+ radio/ar8030_link_stats.cpp       | 11 +++++++++++
+ radio/ar8030_sky.hpp              |  2 ++
+ radio/radio.hpp                   |  5 ++++-
+ tools/test/latency_guard_test.cpp | 17 +++++++++++++++++
+ 9 files changed, 70 insertions(+), 9 deletions(-)
+
+diff --git a/base/latency_guard.cpp b/base/latency_guard.cpp
+index a8663a0..eab002f 100644
+--- a/base/latency_guard.cpp
++++ b/base/latency_guard.cpp
+@@ -98,7 +98,8 @@ void LatencyGuard::brake_window_locked(uint64_t now_us) {
+     std::nth_element(w.begin(), w.begin() + (long)k, w.end());
+     rd_med_ = w[k];
+     const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
+-    if (rd_med_ > (float)t_.brake_on_ms) {
++    const int brake_on = air_bounds_ ? t_.brake_on_air_ms : t_.brake_on_ms;
++    if (rd_med_ > (float)brake_on) {
+         brake_calm_since_us_ = 0;
+         if (!brake_) {
+             // On: half of what is sent now - the measured rate is the truth
+@@ -122,7 +123,10 @@ void LatencyGuard::brake_window_locked(uint64_t now_us) {
+         }
+         if (brake_calm_since_us_ && now_us - brake_calm_since_us_ >= (uint64_t)t_.brake_calm_ms * 1000 &&
+             now_us - brake_last_us_ >= (uint64_t)t_.brake_step_ms * 1000) {
+-            brake_cap_ = (int)(brake_cap_ * 1.5f) + 1;
++            brake_cap_ = (int)(brake_cap_ * t_.brake_up) + 1;
++            // The link is good again and the delay calm: all of it back at
++            // once (the air unit climbs on its own from here).
++            if (link_kbps_ >= t_.brake_fast_link_kbps) brake_cap_ = ceiling;
+             brake_last_us_ = now_us;
+             if (brake_cap_ >= t_.brake_release_kbps || brake_cap_ >= ceiling) {
+                 brake_ = false;          // off: the air unit climbs back on its own
+@@ -134,6 +138,11 @@ void LatencyGuard::brake_window_locked(uint64_t now_us) {
+     }
+ }
+ 
++void LatencyGuard::set_air_bounds(bool on) {
++    std::lock_guard<std::mutex> lk(mu_);
++    air_bounds_ = on;
++}
++
+ void LatencyGuard::resend() {
+     std::lock_guard<std::mutex> lk(mu_);
+     if (sent_ < 0) return;   // nothing of ours was ever sent
+diff --git a/base/latency_guard.hpp b/base/latency_guard.hpp
+index e82a74b..a16461e 100644
+--- a/base/latency_guard.hpp
++++ b/base/latency_guard.hpp
+@@ -98,11 +98,14 @@ public:
+         int link_peak_ms = 5000;        // ...this long: not clean
+         int clean_after_ms = 3000;      // clean this long before the guard acts again
+         // The brake.
+-        int brake_on_ms = 150;          // radio delay median over this: brake
+-        int brake_off_ms = 40;          // under this...
+-        int brake_calm_ms = 2000;       // ...this long: give back a step
++        int brake_on_ms = 120;          // radio delay median over this: brake
++        int brake_on_air_ms = 250;      // ...when the air unit bounds its own queue (latq=1): a backstop
++        int brake_off_ms = 50;          // under this...
++        int brake_calm_ms = 1000;       // ...this long: give back a step
+         int brake_hold_ms = 80;         // over this while giving back: hold
+-        int brake_step_ms = 1500;       // between two steps back up
++        int brake_step_ms = 1000;       // between two steps back up
++        float brake_up = 2.0f;          // a step back up
++        int brake_fast_link_kbps = 8000;   // calm with a link this good: the brake is off at once
+         int brake_again_ms = 1000;      // still over brake_on after a cut: cut again after this
+         int brake_floor_kbps = 150;     // never lower (a picture still forms)
+         int brake_release_kbps = 4000;  // given back past this: the brake is off
+@@ -127,6 +130,9 @@ public:
+     // The air unit was told the menu's value behind our back (its link-up
+     // handshake, its announcement): ours goes again at the next poll.
+     void resend();
++    // The air unit bounds its own video queue to the target (kestrel-air
++    // latq=1, sky 0x45): the brake is then only a backstop.
++    void set_air_bounds(bool on);
+ 
+     // The cap to send to the air unit when it changed: true and kbps (0: AUTO,
+     // i.e. the menu's value is 0). Call often (every ~35 ms).
+@@ -168,6 +174,7 @@ private:
+     uint64_t rd_win_start_us_ = 0;
+     float rd_med_ = -1.0f;
+     bool brake_ = false;
++    bool air_bounds_ = false;
+     int brake_cap_ = 0;
+     uint64_t brake_last_us_ = 0;        // the last cut or step
+     uint64_t brake_calm_since_us_ = 0;
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index c7334ff..e40510b 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -205,9 +205,9 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the new value instead of a second going behind it - a weak link holds
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+-    if (field == CAM_MAX_KBPS)
++    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS)
+         for (auto& p : pending_settings)
+-            if (p.first == CAM_MAX_KBPS) { p.second = value; return; }
++            if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+ }
+ 
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 7402157..d3d0e7e 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -570,6 +570,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         static constexpr uint16_t kAirSaidSensorTiming = 0x400;
+         // Atomic: reset with the info by the link-down event too (ar_libre's thread).
+         std::atomic<uint16_t> air_info_feat_{0};   // those bits, from its info (reset with the info)
++        std::atomic<bool> air_latq_{false};        // its info says latq=1 (Latency Limit on the air side)
++        std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 4c10da9..72cd70d 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -54,6 +54,8 @@ void Ar8030Link::clear_air_info() {
+         air_info_feat_ = 0;
+         air_info_seen_ = false;
+     }
++    air_latq_ = false;
++    lat_sent_ = -1;
+     air_strips_now_ = air_strips_max_ = 0;
+     air_run_.clear();
+     if (air_cam_ != air::kCamAll) {
+@@ -831,6 +833,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_AIR_LOGS:  cmd = sky::CMD_KA_LOGS;        name = "air flight logs"; break;
+             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
+             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
++            case CAM_LAT_MS:    cmd = sky::CMD_KA_LAT_MS;      name = "air latency limit ms"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -853,6 +856,8 @@ void Ar8030Link::apply_pending_settings() {
+         }
+         // Strips likewise (strips=N/M): its info asks again while it differs.
+         if (item.first == CAM_STRIPS && air_strips_max_ < 2) continue;
++        // The Latency Limit only to one that says latq=1 (sent again when it does).
++        if (item.first == CAM_LAT_MS && !air_latq_) { lat_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -1028,6 +1033,10 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
+             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
+             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
++            if (e.first == "latq" && e.second == "1" && !air_latq_.exchange(true)) {
++                printf("ar8030: the air unit bounds its own video queue (latq=1): Latency Limit sent to it\n");
++                lat_sent_ = -1;
++            }
+             int sn = 0, sm = 0;
+             if (e.first == "strips" && sscanf(e.second.c_str(), "%d/%d", &sn, &sm) == 2 && sm > 1 &&
+                 strips_supported())
+@@ -1077,6 +1086,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (!air_run_.empty() && it->second != air_run_) {
+                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
+                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
++                lat_sent_ = -1;              // and its Latency Limit
+             }
+             air_run_ = it->second;
+         } else { ++it; continue; }
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 39e51c6..b6d1ea0 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -430,6 +430,17 @@ void Ar8030Link::stats_run() {
+         {
+             kg::LatencyGuard& g = kg::latency_guard();
+             g.link(link_state_.load() == 2);
++            // A kestrel-air that bounds its own queue (latq=1) is told the
++            // target (sky 0x45) whenever it differs from what it last heard;
++            // the guard's brake is then only a backstop.
++            g.set_air_bounds(air_latq_.load());
++            if (air_latq_.load() && link_state_.load() == 2) {
++                const int t = g.status().target_ms;
++                if (t != lat_sent_.load()) {
++                    lat_sent_ = t;
++                    request_setting(CAM_LAT_MS, t);
++                }
++            }
+             int kbps = 0;
+             if (g.poll(now_us(), kbps)) {
+                 const kg::LatencyGuardStatus st = g.status();
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index 545a63e..e8182e8 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -89,6 +89,8 @@ enum Cmd : uint8_t {
+                                    // that says maxexp=1 in its info
+     CMD_KA_STRIPS         = 0x44,  // u8: strips a picture is encoded in (1: whole) - kestrel-air that says
+                                    // strips=N/M in its info
++    CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
++                                   // latq=1 in its info bounds its video queue to it (ours)
+ };
+ 
+ // The FPV-channel (ch0) video modes this camera accepts, taken from the mode
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index a84dbbf..3fffd9e 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -80,7 +80,10 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 CAM_MAX_EXP_US,
+                 // Ours: the strips a picture is encoded in (1: whole
+                 // pictures), sky cmd 0x44 - a kestrel-air that says strips=N/M.
+-                CAM_STRIPS };
++                CAM_STRIPS,
++                // Ours: VIDEO > Latency Limit in ms (0 = off), sky cmd 0x45 -
++                // a kestrel-air that says latq=1 bounds its own queue to it.
++                CAM_LAT_MS };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/tools/test/latency_guard_test.cpp b/tools/test/latency_guard_test.cpp
+index 9d950c0..1c9dfe8 100644
+--- a/tools/test/latency_guard_test.cpp
++++ b/tools/test/latency_guard_test.cpp
+@@ -166,6 +166,23 @@ static void unit() {
+         for (int i = 0; i < 60; i++) { m.radio_delay(i * 10000ull, 400.0f); m.poll(i * 10000ull, k3); }
+         assert(m.status().braking && m.status().brake_kbps == 10000);
+         int v; m.resend(); assert(m.poll(700000, v) && v == 6000);
++        // an air unit that bounds its own queue (latq=1): 200 ms is no brake, 300 is
++        {
++            LatencyGuard a; a.link(true); a.set_target(40); a.rate(20000); a.set_air_bounds(true);
++            uint64_t ta = 0;
++            for (int i = 0; i < 100; i++) { a.radio_delay(ta, 200.0f); ta += 10000; a.poll(ta, k3); }
++            assert(!a.status().braking);
++            for (int i = 0; i < 100; i++) { a.radio_delay(ta, 300.0f); ta += 10000; a.poll(ta, k3); }
++            assert(a.status().braking);
++            // calm with a good link again: all of it back after a second
++            a.capacity(30000);
++            uint64_t t0 = ta;
++            for (int i = 0; i < 1000 && a.status().braking; i++) { a.radio_delay(ta, 15.0f); ta += 10000; a.poll(ta, k3); }
++            assert(!a.status().braking);
++            printf("unit: air bounds its queue: brake only past 250 ms; released %llu ms after calm on a good link\n",
++                   (unsigned long long)((ta - t0) / 1000));
++            assert(ta - t0 <= 2100000);
++        }
+         // off: no brake, ever
+         LatencyGuard o; o.link(true); o.set_user_cap(0); o.rate(300);
+         for (int i = 0; i < 300; i++) { o.radio_delay(i * 10000ull, 900.0f); assert(!o.poll(i * 10000ull, k3)); }
+-- 
+2.43.0
+

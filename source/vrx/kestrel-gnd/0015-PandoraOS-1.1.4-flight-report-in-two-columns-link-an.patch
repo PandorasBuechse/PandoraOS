@@ -1,0 +1,350 @@
+From c7672ff1aa30d8d6a8a6b8b3c815455af65f944f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 22:46:19 +0100
+Subject: [PATCH 15/22] PandoraOS 1.1.4: flight report in two columns - link,
+ and battery (cell at arm/disarm, lowest under load, current peak/mean, mAh
+ used, height, speed); flight time in the head; battery banner gives way to it
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ hud/hud_idle.cpp            |   4 +-
+ hud/hud_pandora.cpp         | 133 ++++++++++++++++++++++++++----------
+ hud/osd.hpp                 |  10 ++-
+ hud/osd_menu_rows.cpp       |   4 +-
+ msp/msp_osd.cpp             |   1 +
+ system/flight_telemetry.hpp |   1 +
+ tools/test/hud_shot.cpp     |   4 +-
+ 7 files changed, 114 insertions(+), 43 deletions(-)
+
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 7e7105d..c55f25d 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -217,7 +217,7 @@ void OSD::draw_idle_title(Frame& f) {
+             const char* wait = "Warte auf Air Unit \xE2\x80\xA6";
+             const float pad_x = 45.0f * u, pad_y = 40.0f * u, gap = 26.0f * u;
+             const float h = pad_y * 2 + cap_sm * u + gap + name_cap + gap + 2.0f * u + (ready_a > 0.003f ? cap_sm * 1.2f * u + gap * 0.4f : 0.0f);
+-            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.3", sc(cap_sm))) + pad_x * 2;
++            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.4", sc(cap_sm))) + pad_x * 2;
+             const float top = frustum_h - 225.0f * u, y0 = top - h;
+             auto rr = [&](float x, float y, float rw, float rh, float r, float a, float cr, float cg, float cb) {
+                 std::vector<math::Vec2> pts;
+@@ -243,7 +243,7 @@ void OSD::draw_idle_title(Frame& f) {
+                 canvas_->set_fade(1.0f);
+             };
+             float base = top - pad_y - cap_sm * u;
+-            text_at("\x01PANDORA//OS 1.1.3", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
++            text_at("\x01PANDORA//OS 1.1.4", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
+             base -= gap + name_cap;
+             text_at(pilot, x0 + pad_x, base, name_sc, TT.text, 1.0f);
+             if (ready_a > 0.003f) {
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index d3efa01..035306d 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -56,6 +56,12 @@ int grade_of(double v, const double (&lim)[4], bool higher_better) {
+ 
+ void OSD::flight_report_track(const CanopyIn& in) {
+     if (flight_test_) return;
++    // A cell's voltage: the flight controller's, or the pack over the cells counted.
++    auto cell_of = [&](const BfTelem& b) -> float {
++        if (b.have_cell_v && b.cell_v > 0) return b.cell_v;
++        if (b.have_pack_v && pandora_cells_ > 0) return b.pack_v / (float)pandora_cells_;
++        return 0.0f;
++    };
+     FlightReport& f = flight_;
+     const uint64_t now = get_time_us();
+     kg::FlightStats& fs = kg::flight_stats();
+@@ -68,6 +74,8 @@ void OSD::flight_report_track(const CanopyIn& in) {
+         f.pics0 = fs.pictures.load();       f.lost0 = parts_.radio.state().frames_lost;
+         f.was_up = in.link_up;
+         f.snr.reserve(6000);
++        if (in.bf.have_mah) f.mah0 = in.bf.mah_drawn;
++        if (cell_of(in.bf) > 0) f.cell_start = cell_of(in.bf);   // resting, before the throttle
+         printf("flight: armed - the flight report counts from now\n");
+         return;
+     }
+@@ -80,6 +88,27 @@ void OSD::flight_report_track(const CanopyIn& in) {
+             if (in.link_up && in.have_lat && in.lat_med_ms > 0) { f.lat_sum += in.lat_med_ms; f.lat_n++; }
+             const int mcs = osd_vars.radio_link.rx_mcs_val;
+             if (in.link_up && mcs >= -2 && mcs < f.mcs_min) f.mcs_min = mcs;
++            // The battery: the lowest cell under load (the median of the last
++            // three readings, so one misread figure is not a minimum), the
++            // current's peak and mean, the height.
++            const float cv = cell_of(in.bf);
++            if (cv > 2.5f && cv < 4.5f) {
++                f.cell_recent.push_back(cv);
++                if (f.cell_recent.size() > 3) f.cell_recent.erase(f.cell_recent.begin());
++                if (f.cell_recent.size() == 3) {
++                    float m[3] = {f.cell_recent[0], f.cell_recent[1], f.cell_recent[2]};
++                    std::sort(m, m + 3);
++                    if (f.cell_min == 0 || m[1] < f.cell_min) f.cell_min = m[1];
++                }
++                if (f.cell_start == 0) f.cell_start = cv;
++            }
++            if (in.bf.have_pack_v && in.bf.pack_v > 1.0f && (f.pack_min == 0 || in.bf.pack_v < f.pack_min)) f.pack_min = in.bf.pack_v;
++            if (in.bf.have_amps && in.bf.amps >= 0 && in.bf.amps < 500) {
++                if (in.bf.amps > f.amps_max) f.amps_max = in.bf.amps;
++                f.amps_sum += in.bf.amps; f.amps_n++;
++            }
++            if (in.bf.have_alt && in.bf.alt_m > f.alt_max) f.alt_max = in.bf.alt_m;
++            if (in.bf.have_speed && in.bf.speed_kmh > f.speed_max) f.speed_max = in.bf.speed_kmh;
+         }
+         const bool frozen = in.frozen || !in.link_up;
+         if (frozen && !f.was_frozen) { f.freezes++; f.freeze_t0 = now; }
+@@ -109,6 +138,9 @@ void OSD::flight_report_track(const CanopyIn& in) {
+         f.snr_avg = (float)(sum / v.size());
+     }
+     f.mbps_avg = f.mbps_n ? (float)(f.mbps_sum / f.mbps_n) : 0.0f;
++    f.amps_avg = f.amps_n ? (float)(f.amps_sum / f.amps_n) : 0.0f;
++    f.cell_end = cell_of(in.bf) > 0 ? cell_of(in.bf) : (f.cell_recent.empty() ? 0.0f : f.cell_recent.back());
++    if (in.bf.have_mah && f.mah0 >= 0 && in.bf.mah_drawn >= f.mah0) f.mah_used = in.bf.mah_drawn - f.mah0;
+     f.lat_avg  = f.lat_n ? (float)(f.lat_sum / f.lat_n) : 0.0f;
+     // The grade: each figure 1..5, then half the worst and half the mean -
+     // one bad figure pulls it down, but not alone to the bottom.
+@@ -132,6 +164,9 @@ void OSD::flight_report_track(const CanopyIn& in) {
+            (unsigned long long)f.lost, (unsigned long long)(f.pics + f.lost), f.lost_pct,
+            f.freezes, f.freeze_us / 1e6, f.drops, f.snr_low, f.snr_avg, f.mcs_min == 99 ? -9 : f.mcs_min,
+            f.mbps_avg, f.lat_avg, f.grade);
++    printf("flight: battery - cell %.2f V at arm, %.2f V lowest under load (pack %.2f V), %.2f V at disarm,"
++           " current max %.1f A avg %.1f A, %d mAh used, height max %.1f m\n",
++           f.cell_start, f.cell_min, f.pack_min, f.cell_end, f.amps_max, f.amps_avg, f.mah_used, f.alt_max);
+     signal_render(prof::kWakeAnim);
+ }
+ 
+@@ -426,7 +461,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     }
+     dim = base_dim;
+     // ---- the warning banner ------------------------------------------------
+-    if (stage) {
++    const bool report_up = flight_.show_until_us && now < flight_.show_until_us && !flight_.armed;
++    if (stage && !report_up) {
+         const char* msg = stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
+                                      : "AKKU 3,6 V \xE2\x80\x93 BALD HEIMFLIEGEN";
+         const float cap = 30.0f;
+@@ -448,70 +484,95 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         text(msg, tx + ts + P(18.0f), base, cap, 0, batt_c, stage == 2 ? (0.55f + 0.45f * a) : 1.0f);
+     }
+     // ---- 1.1.3: the flight report, after disarm ------------------------------
++    // Two columns: the video link (FUNK) and the battery (AKKU); the link's
++    // grade at the foot.
+     if (flight_.show_until_us && now < flight_.show_until_us && !flight_.armed) {
+         const FlightReport& f = flight_;
+         static const char* kGrade[6] = {"", "SEHR GUT", "GUT", "MITTEL", "SCHLECHT", "SEHR SCHLECHT"};
+         const Rgb gc = f.grade <= 2 ? acc : f.grade == 3 ? kAmber : kRed;
+-        const float w = P(760.0f), h = P(430.0f);
+-        const float x0 = -w * 0.5f, y0 = -h * 0.5f - P(40.0f);   // the middle, under a battery banner
++        const float w = P(1240.0f), h = P(490.0f);
++        const float x0 = -w * 0.5f, y0 = -h * 0.5f;   // the middle (the battery banner gives way)
+         const uint64_t left = f.show_until_us - now;
+         const float fade = left < 1000000ULL ? left / 1e6f : 1.0f;
+         dim = base_dim * fade;
+         glass(x0, y0, w, h, P(26.0f), 1.3f);
+-        const float lx = x0 + P(40.0f), rx = x0 + w - P(40.0f);
+-        float yb = y0 + h - P(58.0f);
++        const float pad = P(40.0f), gap = P(70.0f);
++        const float colw = (w - 2 * pad - gap) * 0.5f;
++        const float l0 = x0 + pad, r0 = l0 + colw, l1 = r0 + gap, r1 = l1 + colw;
+         char b[64];
+-        text("FLUGBERICHT", lx, yb, 22.0f, 0, acc);
+-        snprintf(b, sizeof(b), "%u:%02u min", f.secs / 60, f.secs % 60);
+-        text(b, rx, yb, 22.0f, 2, quiet);
+-        yb -= P(30.0f);
+-        canvas_->poly({{lx, yb}, {rx, yb}, {rx, yb + P(1.5f)}, {lx, yb + P(1.5f)}}, 0.25f * dim, 1, 1, 1);
+-        auto row = [&](const char* label, const char* val, Rgb vc) {
++        auto dec = [&](char* t) { for (char* c = t; *c; ++c) if (*c == '.') *c = ','; return t; };
++        float ytop = y0 + h - P(58.0f);
++        text("FLUGBERICHT", l0, ytop, 22.0f, 0, acc);
++        snprintf(b, sizeof(b), "Flugzeit %u:%02u min", f.secs / 60, f.secs % 60);
++        text(b, r1, ytop, 22.0f, 2, kWhite);
++        ytop -= P(30.0f);
++        canvas_->poly({{l0, ytop}, {r1, ytop}, {r1, ytop + P(1.5f)}, {l0, ytop + P(1.5f)}}, 0.25f * dim, 1, 1, 1);
++        // A column: its heading, then label left / figure right.
++        float yb = 0;
++        auto head = [&](const char* t, float x) { yb = ytop - P(44.0f); text(t, x, yb, 17.0f, 0, quiet); };
++        auto row = [&](float lx, float rx, const char* label, const char* val, Rgb vc) {
+             yb -= P(40.0f);
+             text(label, lx, yb, 19.0f, 0, quiet);
+             std::string m = std::string("\x01") + val;   // figures in Pandora Mono
+             text(m.c_str(), rx, yb, 19.0f, 2, vc);
+         };
+-        auto pct = [&](double v) {
+-            snprintf(b, sizeof(b), "%.1f %%", v);
+-            for (char* c = b; *c; ++c) if (*c == '.') *c = ',';
+-            return b;
+-        };
+-        if (f.flagged_pct >= 0) row("Funkpakete fehlerhaft", pct(f.flagged_pct), f.flagged_pct > 6 ? kRed : f.flagged_pct > 3 ? kAmber : kWhite);
+-        else row("Funkpakete fehlerhaft", "\xE2\x80\x93", kWhite);
+-        {
+-            char v[48];
+-            snprintf(v, sizeof(v), "%llu  (%s)", (unsigned long long)f.lost, pct(f.lost_pct));
+-            row("Bilder verloren", v, f.lost_pct > 2 ? kRed : f.lost_pct > 0.5 ? kAmber : kWhite);
+-        }
+-        snprintf(b, sizeof(b), "%d", f.freezes);
+-        if (f.drops) snprintf(b, sizeof(b), "%d  \xC2\xB7  %d Abbr.", f.freezes, f.drops);
+-        row("Bildh\xC3\xA4nger", b, f.freezes + f.drops > 3 ? kRed : f.freezes + f.drops > 0 ? kAmber : kWhite);
++        // FUNK
++        head("FUNK", l0);
++        if (f.flagged_pct >= 0) { snprintf(b, sizeof(b), "%.1f %%", f.flagged_pct); row(l0, r0, "Pakete fehlerhaft", dec(b), f.flagged_pct > 6 ? kRed : f.flagged_pct > 3 ? kAmber : kWhite); }
++        else row(l0, r0, "Pakete fehlerhaft", "\xE2\x80\x93", kWhite);
++        { char p2[24]; snprintf(p2, sizeof(p2), "%.1f %%", f.lost_pct); snprintf(b, sizeof(b), "%llu (%s)", (unsigned long long)f.lost, dec(p2));
++          row(l0, r0, "Bilder verloren", b, f.lost_pct > 2 ? kRed : f.lost_pct > 0.5 ? kAmber : kWhite); }
++        if (f.drops) snprintf(b, sizeof(b), "%d \xC2\xB7 %d Abbr.", f.freezes, f.drops); else snprintf(b, sizeof(b), "%d", f.freezes);
++        row(l0, r0, "Bildh\xC3\xA4nger", b, f.freezes + f.drops > 3 ? kRed : f.freezes + f.drops > 0 ? kAmber : kWhite);
+         if (!f.snr.empty()) {
+-            snprintf(b, sizeof(b), "%.0f dB  \xC2\xB7  \xC3\x98 %.0f dB", f.snr_low, f.snr_avg);
+-            row("Signal (schlechteste 5 %)", b, f.snr_low < 6 ? kRed : f.snr_low < 10 ? kAmber : kWhite);
++            snprintf(b, sizeof(b), "%.0f \xC2\xB7 \xC3\x98 %.0f dB", f.snr_low, f.snr_avg);
++            row(l0, r0, "Signal min \xC2\xB7 \xC3\x98", b, f.snr_low < 6 ? kRed : f.snr_low < 10 ? kAmber : kWhite);
+         }
+         if (f.mbps_avg > 0) {
+-            if (f.lat_avg > 0) snprintf(b, sizeof(b), "\xC3\x98 %.0f Mbit/s  \xC2\xB7  %.0f ms", f.mbps_avg, f.lat_avg);
+-            else snprintf(b, sizeof(b), "\xC3\x98 %.0f Mbit/s", f.mbps_avg);
+-            row("Bitrate  \xC2\xB7  Latenz", b, kWhite);
++            if (f.lat_avg > 0) snprintf(b, sizeof(b), "%.0f Mbit/s \xC2\xB7 %.0f ms", f.mbps_avg, f.lat_avg);
++            else snprintf(b, sizeof(b), "%.0f Mbit/s", f.mbps_avg);
++            row(l0, r0, "Bitrate \xC2\xB7 Latenz", b, kWhite);
++        }
++        // AKKU
++        head("AKKU", l1);
++        bool any = false;
++        if (f.cell_start > 0 && f.cell_end > 0) {
++            snprintf(b, sizeof(b), "%.2f \xE2\x86\x92 %.2f V", f.cell_start, f.cell_end);
++            row(l1, r1, "Zelle Start / Ende", dec(b), kWhite); any = true;
++        }
++        if (f.cell_min > 0) {
++            snprintf(b, sizeof(b), "%.2f V", f.cell_min);
++            row(l1, r1, "Zelle minimal (Last)", dec(b), f.cell_min < 3.3f ? kRed : f.cell_min < 3.5f ? kAmber : kWhite); any = true;
++        }
++        if (f.amps_max > 0) {
++            snprintf(b, sizeof(b), "%.0f \xC2\xB7 \xC3\x98 %.0f A", f.amps_max, f.amps_avg);
++            row(l1, r1, "Strom max \xC2\xB7 \xC3\x98", b, kWhite); any = true;
+         }
+-        // The grade, large, at the foot.
+-        const float gb = y0 + P(46.0f);
+-        text("NOTE", lx, gb + P(8.0f), 19.0f, 0, quiet);
+-        text(kGrade[f.grade], rx, gb, 44.0f, 2, gc);
++        if (f.mah_used >= 0) { snprintf(b, sizeof(b), "%d mAh", f.mah_used); row(l1, r1, "Verbraucht", b, kWhite); any = true; }
++        if (f.alt_max >= 0) { snprintf(b, sizeof(b), "%.0f m", f.alt_max); row(l1, r1, "H\xC3\xB6he max", b, kWhite); any = true; }
++        if (f.speed_max > 0) { snprintf(b, sizeof(b), "%.0f km/h", f.speed_max); row(l1, r1, "Tempo max", b, kWhite); any = true; }
++        if (!any) row(l1, r1, "keine Daten vom FC", "\xE2\x80\x93", quiet);
++        // The link's grade, large, at the foot.
++        const float gb = y0 + P(34.0f);
++        canvas_->poly({{l0, y0 + P(100.0f)}, {r1, y0 + P(100.0f)}, {r1, y0 + P(101.5f)}, {l0, y0 + P(101.5f)}}, 0.25f * dim, 1, 1, 1);
++        text("SIGNALNOTE", l0, gb + P(8.0f), 19.0f, 0, quiet);
++        text(kGrade[f.grade], r1, gb, 44.0f, 2, gc);
+         dim = base_dim;
+         signal_render(prof::kWakeAnim);      // the fade, and the card's end
+     }
+ }
+ 
+ void OSD::test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, uint64_t pics, int freezes, int drops,
+-                        float snr_low, float snr_avg, float mbps, float lat, int grade) {
++                        float snr_low, float snr_avg, float mbps, float lat, int grade,
++                        float cell_start, float cell_end, float cell_min, float amps_max,
++                        float amps_avg, int mah, float alt_max) {
+     FlightReport& f = flight_;
+     f = FlightReport();
+     f.secs = secs; f.flagged_pct = flagged_pct; f.lost = lost; f.pics = pics;
+     f.lost_pct = pics + lost ? 100.0 * lost / (pics + lost) : 0; f.freezes = freezes; f.drops = drops;
+     f.snr = {snr_low, snr_avg}; f.snr_low = snr_low; f.snr_avg = snr_avg; f.mbps_avg = mbps; f.lat_avg = lat;
+     f.grade = grade; f.show_until_us = secs ? get_time_us() + 15000000ULL : 0;
++    f.cell_start = cell_start; f.cell_end = cell_end; f.cell_min = cell_min; f.amps_max = amps_max;
++    f.amps_avg = amps_avg; f.mah_used = mah; f.alt_max = alt_max;
+     flight_test_ = secs != 0;
+ }
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index f60746a..fa43f7f 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -482,6 +482,12 @@ class OSD : public display::VideoListener {
+             uint64_t lost = 0, pics = 0;
+             float    snr_low = 0, snr_avg = 0, mbps_avg = 0, lat_avg = 0;
+             int      grade = 0;              // 1 sehr gut .. 5 sehr schlecht
++            // The battery and the flight, from the flight controller's telemetry.
++            float    cell_start = 0, cell_end = 0, cell_min = 0, pack_min = 0;
++            std::vector<float> cell_recent;  // the last few, for the start/end readings
++            float    amps_max = 0; double amps_sum = 0; int amps_n = 0; float amps_avg = 0;
++            int      mah0 = -1, mah_used = -1;
++            float    alt_max = -1, speed_max = -1;
+         } flight_;
+         bool flight_test_ = false;           // hud_shot drives the card itself
+         bool     bg_stopped_for_link_ = false;
+@@ -1230,7 +1236,9 @@ class OSD : public display::VideoListener {
+         void test_init();
+         // hud_shot: a flight report on screen, as at a disarm (1.1.3).
+         void test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, uint64_t pics, int freezes, int drops,
+-                                float snr_low, float snr_avg, float mbps, float lat, int grade);
++                                float snr_low, float snr_avg, float mbps, float lat, int grade,
++                                float cell_start = 0, float cell_end = 0, float cell_min = 0, float amps_max = 0,
++                                float amps_avg = 0, int mah = -1, float alt_max = -1);
+         void test_frame();
+         void set_frame_hook(std::function<void(int w, int h)> fn) { frame_hook_ = std::move(fn); }
+ 
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 561c93e..82c55e9 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -757,7 +757,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0, "PandoraOS 1.1.3 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++            {"Version", 0, "PandoraOS 1.1.4 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
+                            "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+@@ -1654,7 +1654,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "PandoraOS 1.1.3");
++                snprintf(val_buf, cap, "PandoraOS 1.1.4");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 631ca9c..1742607 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -806,6 +806,7 @@ BfTelem MspOsd::get_telem() {
+             if (s.pack_v > 0.5f) { t.have_pack_v = true; t.pack_v = s.pack_v; t.osd_src &= ~BfTelem::kElPackV; }
+             if (s.cells > 0 && s.pack_v > 0.5f) { t.have_cell_v = true; t.cell_v = s.pack_v / s.cells; t.osd_src &= ~BfTelem::kElCellV; }
+             t.have_amps = true; t.amps = s.amps; t.osd_src &= ~BfTelem::kElAmps;
++            t.have_mah = true; t.mah_drawn = s.mah_drawn;
+             if (s.capacity_mah > 0) {
+                 int pct = 100 - (int)((100LL * s.mah_drawn) / s.capacity_mah);
+                 t.have_batt_pct = true; t.batt_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index 7061a88..a50320d 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -39,6 +39,7 @@ struct BfTelem {
+     // From the values the air unit polls (msp_telem.hpp); the OSD text has none of them.
+     // Nothing draws these yet.
+     bool  have_batt_pct = false; int batt_pct = 0;             // from mAh drawn and the pack's capacity
++    bool  have_mah      = false; int mah_drawn = 0;            // mAh drawn since the FC started (1.1.3 flight report)
+     bool  have_gps      = false; int gps_fix = 0, sats = 0;    // fix: 0 none, 1 2D, 2 3D
+     bool  have_pos      = false; double lat = 0.0, lon = 0.0;
+     bool  have_home     = false; int home_dist_m = 0, home_dir_deg = 0;   // to home
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 517a70a..0da8d9f 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -367,10 +367,10 @@ int main(int argc, char** argv) {
+     r.shot((style + "_low35").c_str());
+     // 1.1.3: the flight report at disarm - a clean flight, then a rough one.
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
+-    osd.test_flight_report(151, 0.52, 0, 15000, 0, 0, 11.2f, 16.8f, 14.6f, 24.0f, 2);
++    osd.test_flight_report(151, 0.52, 0, 15000, 0, 0, 11.2f, 16.8f, 14.6f, 24.0f, 2, 4.15f, 3.78f, 3.52f, 31.0f, 4.6f, 312, 4.4f);
+     r.video(1200);
+     r.shot((style + "_report_gut").c_str());
+-    osd.test_flight_report(312, 7.8, 412, 30000, 5, 1, 4.1f, 9.5f, 6.2f, 31.0f, 5);
++    osd.test_flight_report(312, 7.8, 412, 30000, 5, 1, 4.1f, 9.5f, 6.2f, 31.0f, 5, 4.20f, 3.55f, 3.21f, 62.0f, 14.8f, 1120, 38.0f);
+     r.video(1200);
+     r.shot((style + "_report_schlecht").c_str());
+     osd.test_flight_report(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+-- 
+2.43.0
+

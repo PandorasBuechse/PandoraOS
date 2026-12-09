@@ -1,0 +1,1407 @@
+From a12a1d41f71613b04dae8c8198ceccce82c63b63 Mon Sep 17 00:00:00 2001
+From: mod <mod@local>
+Date: Mon, 7 Dec 2026 06:39:35 +0100
+Subject: [PATCH 01/22] Latency Limit + Signal Border (user's mod)
+
+---
+ CMakeLists.txt                    |  13 ++-
+ base/latency_guard.cpp            | 187 ++++++++++++++++++++++++++++++
+ base/latency_guard.hpp            | 125 ++++++++++++++++++++
+ display/renderer.cpp              |   5 +
+ hud/hud_strip.cpp                 |  24 +++-
+ hud/osd.cpp                       |   2 +
+ hud/osd.hpp                       |  10 +-
+ hud/osd_detail.hpp                |   2 +
+ hud/osd_frame.cpp                 |   6 +-
+ hud/osd_keys.cpp                  |   8 ++
+ hud/osd_menu_rows.cpp             |  42 ++++++-
+ hud/settings.hpp                  |   3 +
+ hud/signal_border.cpp             |  86 ++++++++++++++
+ hud/signal_border.hpp             |  63 ++++++++++
+ radio/ar8030_link.cpp             |   6 +-
+ radio/ar8030_link_air.cpp         |   3 +
+ radio/ar8030_link_stats.cpp       |  16 +++
+ radio/ar8030_policy.hpp           |   5 +
+ radio/settings.hpp                |   4 +
+ render/canvas.hpp                 |   3 +
+ render/canvas_gles.cpp            |  52 +++++++++
+ render/canvas_gles.hpp            |   1 +
+ tools/test/canvas_test.cpp        |   1 +
+ tools/test/latency_guard_test.cpp | 178 ++++++++++++++++++++++++++++
+ tools/test/signal_border_test.cpp | 104 +++++++++++++++++
+ 25 files changed, 942 insertions(+), 7 deletions(-)
+ create mode 100644 base/latency_guard.cpp
+ create mode 100644 base/latency_guard.hpp
+ create mode 100644 hud/signal_border.cpp
+ create mode 100644 hud/signal_border.hpp
+ create mode 100644 tools/test/latency_guard_test.cpp
+ create mode 100644 tools/test/signal_border_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1e28857..ff7fc8e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -139,7 +139,7 @@ kestrel_module(utils FOLDERS utils DEPS third_party
+ kestrel_module(base FOLDERS base DEPS utils
+     SOURCES base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/frame_log.cpp
+             base/ltrace.cpp base/video_pool.cpp base/restart.cpp base/settings.cpp base/shell.cpp
+-            base/frame_mode.cpp
++            base/frame_mode.cpp base/latency_guard.cpp
+     LIBS pthread m)
+ set(_hal_srcs hal/ffmpeg/vdec_ffmpeg.cpp hal/frame_length.cpp hal/plane_rules.cpp hal/wifi_ap.cpp
+               hal/rockchip/vop2_frame_length.cpp)
+@@ -190,7 +190,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+-            hud/hud_idle.cpp hud/hud_strip.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
++            hud/hud_idle.cpp hud/hud_strip.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+@@ -312,6 +312,15 @@ if(KESTREL_TESTS)
+     add_executable(sd_log_test base/sd_log.cpp tools/test/sd_log_test.cpp)
+     target_link_libraries(sd_log_test pthread)
+     add_test(NAME sd_log_test COMMAND sd_log_test)
++    # RADIO > Latency Limit: unit checks and a simulated flight (see the source).
++    add_executable(latency_guard_test base/latency_guard.cpp tools/test/latency_guard_test.cpp)
++    target_include_directories(latency_guard_test PRIVATE ${CMAKE_SOURCE_DIR})
++    target_link_libraries(latency_guard_test pthread)
++    add_test(NAME latency_guard_test COMMAND latency_guard_test)
++    # HUD > Signal Border: its steps, colours and steadiness.
++    add_executable(signal_border_test hud/signal_border.cpp tools/test/signal_border_test.cpp)
++    target_include_directories(signal_border_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME signal_border_test COMMAND signal_border_test)
+     kestrel_test(imu_stream_test motion radio)
+     kestrel_test(msp_telem_test msp)
+     kestrel_test(msp_osd_hide_test msp)
+diff --git a/base/latency_guard.cpp b/base/latency_guard.cpp
+new file mode 100644
+index 0000000..3e3e05d
+--- /dev/null
++++ b/base/latency_guard.cpp
+@@ -0,0 +1,187 @@
++#include "base/latency_guard.hpp"
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstdio>
++
++namespace kg {
++
++LatencyGuard& latency_guard() {
++    static LatencyGuard g;
++    return g;
++}
++
++void LatencyGuard::set_target(int ms) {
++    std::lock_guard<std::mutex> lk(mu_);
++    if (ms < 0) ms = 0;
++    if (ms == target_ms_) return;
++    target_ms_ = ms;
++    if (!ms) lift_locked();
++    over_windows_ = 0;
++    under_since_us_ = floor_over_since_us_ = 0;
++    limit_ = false;
++    dirty_ = true;
++}
++
++void LatencyGuard::set_user_cap(int kbps) {
++    std::lock_guard<std::mutex> lk(mu_);
++    user_cap_ = std::max(0, kbps);
++    // A lower menu value than the guard's cap: the menu's holds, the cap goes.
++    if (cap_ && user_cap_ && cap_ >= user_cap_) cap_ = 0;
++    dirty_ = true;
++}
++
++void LatencyGuard::feed(uint64_t now_us, float total_ms, bool timed) {
++    if (!timed || total_ms <= 0.0f || total_ms > 1000.0f) return;
++    std::lock_guard<std::mutex> lk(mu_);
++    if (!target_ms_) return;
++    if (win_.empty()) win_start_us_ = now_us;
++    if (win_.size() < 512) win_.push_back(total_ms);
++}
++
++void LatencyGuard::rate(int video_kbps) {
++    std::lock_guard<std::mutex> lk(mu_);
++    video_kbps_ = std::max(0, video_kbps);
++}
++
++void LatencyGuard::capacity(int link_kbps) {
++    std::lock_guard<std::mutex> lk(mu_);
++    const int prev = link_kbps_;
++    link_kbps_ = std::max(0, link_kbps);
++    // Worth a new cap only when it moves the feed-forward by a tenth.
++    if (target_ms_ && std::abs(link_kbps_ - prev) * 10 > std::max(prev, 1)) dirty_ = true;
++    // The link came back (half as much again, or more) while the latency is
++    // within the limit: the guard's own cap goes straight up to what the
++    // feed-forward allows, instead of climbing back in steps.
++    if (target_ms_ && cap_ && prev > 0 && link_kbps_ * 2 >= prev * 3 && p90_ >= 0.0f && p90_ <= (float)target_ms_) {
++        const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
++        const int ff = (int)(link_kbps_ * t_.ff_share);
++        if (ff > cap_) {
++            cap_ = ff >= ceiling ? 0 : ff;
++            dirty_ = true;
++        }
++    }
++}
++
++void LatencyGuard::link(bool up) {
++    std::lock_guard<std::mutex> lk(mu_);
++    if (up == link_up_) return;
++    link_up_ = up;
++    if (!up) {
++        // A new link starts from the menu's value: the old link's cap says
++        // nothing about the next (another channel, another distance).
++        lift_locked();
++        win_.clear();
++        p90_ = -1.0f;
++        sent_ = -1;           // sent again at link-up (the air unit may have restarted)
++    }
++    dirty_ = true;
++}
++
++void LatencyGuard::resend() {
++    std::lock_guard<std::mutex> lk(mu_);
++    if (sent_ < 0) return;   // nothing of ours was ever sent
++    sent_ = -1;
++    dirty_ = true;
++}
++
++void LatencyGuard::lift_locked() {
++    cap_ = 0;
++    over_windows_ = 0;
++    under_since_us_ = floor_over_since_us_ = 0;
++    limit_ = false;
++}
++
++int LatencyGuard::effective_locked() const {
++    int eff = !cap_ ? user_cap_ : (user_cap_ ? std::min(cap_, user_cap_) : cap_);
++    if (target_ms_ && link_kbps_ > 0) {
++        // Feed-forward on the radio's figure, in steps of 500 kbps so a
++        // wobbling MCS does not send a cap a pass.
++        int ff = (int)(link_kbps_ * t_.ff_share) / 500 * 500;
++        ff = std::max(ff, t_.floor_kbps);
++        const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
++        if (ff < ceiling) eff = eff ? std::min(eff, ff) : ff;
++    }
++    return eff;
++}
++
++bool LatencyGuard::poll(uint64_t now_us, int& kbps) {
++    std::lock_guard<std::mutex> lk(mu_);
++    if (target_ms_ && link_up_ && !win_.empty() &&
++        now_us - win_start_us_ >= (uint64_t)t_.window_ms * 1000) {
++        if ((int)win_.size() >= t_.min_samples) {
++            std::vector<float> w = win_;
++            const size_t k = (w.size() * 9) / 10;
++            std::nth_element(w.begin(), w.begin() + (long)std::min(k, w.size() - 1), w.end());
++            p90_ = w[std::min(k, w.size() - 1)];
++
++            const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
++            int now_kbps = cap_ ? cap_ : (video_kbps_ > 0 ? std::min(video_kbps_, ceiling) : ceiling);
++            if (sent_ > 0) now_kbps = std::min(now_kbps, sent_);
++            if (p90_ > (float)target_ms_) {
++                under_since_us_ = 0;
++                ++over_windows_;
++                const bool hard = p90_ > (float)(target_ms_ + t_.hard_over_ms);
++                // A cap takes a few hundred ms to show (the air unit's ack, its
++                // rate control): two windows between steps, one when far over.
++                const uint64_t gap_us = (uint64_t)t_.window_ms * 1000 * (hard ? 1 : 2);
++                if ((over_windows_ >= t_.down_after_windows || hard) && now_us - last_change_us_ >= gap_us) {
++                    const int next = std::max(t_.floor_kbps, (int)(now_kbps * (hard ? t_.down_hard : t_.down)));
++                    if (next < now_kbps) {
++                        cap_ = next;
++                        last_change_us_ = now_us;
++                        over_windows_ = 0;
++                        dirty_ = true;
++                    }
++                }
++                if (now_kbps <= t_.floor_kbps) {
++                    if (!floor_over_since_us_) floor_over_since_us_ = now_us;
++                    if (now_us - floor_over_since_us_ >= (uint64_t)t_.limit_after_ms * 1000) limit_ = true;
++                }
++            } else {
++                over_windows_ = 0;
++                floor_over_since_us_ = 0;
++                limit_ = false;
++                if (p90_ < (float)(target_ms_ - t_.margin_ms)) {
++                    if (!under_since_us_) under_since_us_ = now_us;
++                    const bool far_under = p90_ < (float)(target_ms_ - 2 * t_.margin_ms);
++                    const uint64_t wait_us = (uint64_t)(far_under ? t_.fast_up_after_ms : t_.up_after_ms) * 1000;
++                    if (cap_ && now_us - under_since_us_ >= wait_us && now_us - last_change_us_ >= wait_us) {
++                        const int next = (int)(cap_ * (far_under ? t_.fast_up : t_.up)) + 1;
++                        cap_ = next >= ceiling ? 0 : next;   // at the ceiling: lifted
++                        last_change_us_ = now_us;
++                        under_since_us_ = now_us;            // the next step waits again
++                        dirty_ = true;
++                    }
++                } else {
++                    under_since_us_ = 0;                     // in the band: hold
++                }
++            }
++        }
++        win_.clear();
++    }
++    if (!link_up_ || !dirty_) return false;
++    // Off and never sent anything: the menu's value is the link-up's own.
++    if (!target_ms_ && sent_ < 0) { dirty_ = false; return false; }
++    dirty_ = false;
++    const int eff = effective_locked();
++    if (eff == sent_) return false;
++    sent_ = eff;
++    kbps = eff;
++    ++changes_;
++    return true;
++}
++
++LatencyGuardStatus LatencyGuard::status() const {
++    std::lock_guard<std::mutex> lk(mu_);
++    LatencyGuardStatus s;
++    s.target_ms = target_ms_;
++    s.cap_kbps = cap_;
++    s.p90_ms = p90_;
++    s.limit_reached = limit_;
++    s.changes = changes_;
++    s.sent_kbps = sent_;
++    return s;
++}
++
++}  // namespace kg
+diff --git a/base/latency_guard.hpp b/base/latency_guard.hpp
+new file mode 100644
+index 0000000..6c65ca7
+--- /dev/null
++++ b/base/latency_guard.hpp
+@@ -0,0 +1,125 @@
++#pragma once
++// Latency Limit (RADIO > Latency Limit): keeps the picture's latency under a
++// ceiling by capping the air unit's video bitrate, and gives the bitrate back
++// once there is room again.
++//
++// Why the bitrate: a picture is on the air for its size over the link's rate.
++// Near, at a high MCS, a 40 Mbit/s picture is out in a few milliseconds; far
++// away, at a low MCS or with resends, the same picture takes many times that
++// and the ones behind it queue - the latency climbs long before the picture
++// breaks up. kestrel-air's AUTO already follows the link's rate, but not the
++// latency it costs; this closes that loop on what the pilot sees.
++//
++// What is measured: each shown picture's capture -> lit (the renderer's total,
++// encoder + radio + decode + display; the exposure before the capture is not
++// in it), only where the radio clock is known (a kestrel-air air unit).
++//
++// The rule, every 500 ms window (90th percentile of its pictures):
++//   over the limit two windows running  -> cap = 80 % of the rate now sent; 15+ ms
++//                                          over: 65 %, at once and every window
++//                                          (not below the floor)
++//   under the limit by the margin, 3 s  -> cap + 15 % (+40 % after 1.5 s when twice
++//                                          the margin under); at the menu's Max Bitrate
++//                                          (or 20 Mbit/s for AUTO) the cap is lifted
++//   always (the limit on)               -> at most 75 % of what the radio says the link
++//                                          carries now: a link that drops (range, a
++//                                          wall) is followed at once, not after the
++//                                          latency has climbed
++//   at the floor and still over, 3 s    -> limit_reached: not the bitrate (the
++//                                          frame mode, exposure or display), shown on the HUD
++// The link going away lifts the cap: a new link starts from the menu's value.
++//
++// Threads: feed() from the renderer, rate()/link() from the radio, poll() from
++// the radio's stats thread (the one that sends the cap), status() from the HUD.
++#include <cstdint>
++#include <mutex>
++#include <vector>
++
++namespace kg {
++
++struct LatencyGuardStatus {
++    int target_ms = 0;        // 0: off
++    int cap_kbps = 0;         // the guard's cap now, 0: none (the menu's Max Bitrate holds)
++    int sent_kbps = -1;       // what the air unit was last told (0: AUTO), -1: nothing yet
++    float p90_ms = -1.0f;     // the last window's, -1: no figures (no link, or no radio clock)
++    bool limit_reached = false;
++    int changes = 0;          // caps sent so far
++};
++
++class LatencyGuard {
++public:
++    struct Tuning {
++        int floor_kbps = 4000;          // never below: the picture would break up first
++        int auto_ceiling_kbps = 20000;  // what AUTO lets kestrel-air reach
++        int window_ms = 500;
++        int min_samples = 8;            // fewer pictures in a window: no decision
++        int margin_ms = 6;              // "under" = more than this below the limit
++        int up_after_ms = 3000;
++        int fast_up_after_ms = 1500;    // far below the limit (2 x margin): bigger steps, sooner
++        int down_after_windows = 2;
++        int limit_after_ms = 3000;
++        float down = 0.80f, down_hard = 0.65f, up = 1.15f, fast_up = 1.4f;
++        int hard_over_ms = 15;
++        float ff_share = 0.75f;         // feed-forward: video at most this share of the link
++    };
++
++    LatencyGuard() = default;
++    explicit LatencyGuard(const Tuning& t) : t_(t) {}
++
++    void set_target(int ms);            // 0: off (the cap is lifted at the next poll)
++    void set_user_cap(int kbps);        // the menu's Max Bitrate, 0 = AUTO
++
++    void feed(uint64_t now_us, float total_ms, bool timed);   // one shown picture
++    void rate(int video_kbps);          // the video rate measured last second
++    // The radio's own figure for what the link carries now (BB_GET_MCS
++    // throughput, kbps; 0: not known). With the limit on, the video is kept
++    // under ff_share of it at once - before the queue, and the latency, build.
++    void capacity(int link_kbps);
++    void link(bool up);
++    // The air unit was told the menu's value behind our back (its link-up
++    // handshake, its announcement): ours goes again at the next poll.
++    void resend();
++
++    // The cap to send to the air unit when it changed: true and kbps (0: AUTO,
++    // i.e. the menu's value is 0). Call often; decides once a window.
++    bool poll(uint64_t now_us, int& kbps);
++
++    LatencyGuardStatus status() const;
++
++private:
++    int effective_locked() const;       // what the air unit should run at
++    void lift_locked();
++
++    Tuning t_;
++    mutable std::mutex mu_;
++    int target_ms_ = 0;
++    int user_cap_ = 0;
++    int cap_ = 0;                       // the guard's own, 0: none
++    int video_kbps_ = 0;
++    int link_kbps_ = 0;
++    bool link_up_ = false;
++    std::vector<float> win_;
++    uint64_t win_start_us_ = 0;
++    uint64_t last_change_us_ = 0;
++    uint64_t under_since_us_ = 0, floor_over_since_us_ = 0;
++    int over_windows_ = 0;
++    float p90_ = -1.0f;
++    bool limit_ = false;
++    int sent_ = -1;                     // the last value sent, -1: none yet
++    bool dirty_ = false;
++    int changes_ = 0;
++};
++
++// VIDEO > Latency Limit's choices, ms (0: OFF).
++inline constexpr int kLatLimVals[]           = { 0, 30, 35, 40, 45, 50, 60 };
++inline constexpr const char* kLatLimLabels[] = { "OFF", "30 ms", "35 ms", "40 ms", "45 ms", "50 ms", "60 ms" };
++inline constexpr int kLatLimCount = 7;
++static inline int lat_lim_index(int ms) {
++    for (int i = 0; i < kLatLimCount; i++) if (kLatLimVals[i] == ms) return i;
++    return 0;
++}
++
++// The one the goggle runs (the renderer feeds it, the radio sends its cap).
++LatencyGuard& latency_guard();
++
++}  // namespace kg
+diff --git a/display/renderer.cpp b/display/renderer.cpp
+index 097ea11..05145dd 100644
+--- a/display/renderer.cpp
++++ b/display/renderer.cpp
+@@ -7,6 +7,7 @@ extern "C"{
+ #include <iomanip>
+ 
+ #include "display/renderer.hpp"
++#include "base/latency_guard.hpp"
+ #include "display/settings.hpp"
+ #include "hal/plane_rules.hpp"
+ #include "base/frame_mode.hpp"
+@@ -1664,6 +1665,10 @@ void Renderer::add_latency_sample(uint64_t tx_enc, uint64_t tx_proc, uint64_t de
+                                   uint64_t disp_lat, uint64_t total_lat, bool key, unsigned skipped,
+                                   const float* slice_ms, int nslices, const SliceLatency* waits,
+                                   const SliceStages* sl, uint64_t shown_us, uint64_t cap_us, bool air) {
++    // RADIO > Latency Limit: each shown picture's capture -> lit, where the
++    // radio clock makes it a real figure (air), before the stats' own cut-off.
++    if (air && total_lat > 0 && total_lat < 1000000)
++        kg::latency_guard().feed(get_time_us(), (float)total_lat / 1000.0f, true);
+     skipped_5s_ += skipped;
+     if (stats_.frame_counter >= Stats::kMaxFrames) return;
+     const uint64_t now = get_time_us();
+diff --git a/hud/hud_strip.cpp b/hud/hud_strip.cpp
+index d936fb2..66e5040 100644
+--- a/hud/hud_strip.cpp
++++ b/hud/hud_strip.cpp
+@@ -1,6 +1,8 @@
+ // What every HUD style shares: the shade behind it, the strip along the top
+ // (the clock, REC) - which also settles whether there is an aircraft - and
+ // the edge glowing as the video link weakens.
++#include <cmath>
++
+ #include "hud/osd_detail.hpp"
+ #include "render/software/canopy.hpp"
+ 
+@@ -271,7 +273,8 @@ void OSD::draw_link_edge(Frame& f) {
+         uint64_t t = get_time_us();
+         const float dt = link_edge_ts_ ? (float)(t - link_edge_ts_) / 1e6f : 0.0f;
+         link_edge_ts_ = t;
+-        int lvl = link_edge_on_ ? canopy.link_warn : 0;
++        // HUD > Signal Border on: it says all the rails would, and more.
++        int lvl = link_edge_on_ && !signal_border_ ? canopy.link_warn : 0;
+         if (lvl > 0) link_edge_shown_ = lvl;
+         link_edge_a_ = canopy::edge_fade(link_edge_a_, lvl > 0 ? 1.0f : 0.0f, dt);
+ 
+@@ -287,6 +290,25 @@ void OSD::draw_link_edge(Frame& f) {
+             // 15% of the picture's height deep, at 75% strength.
+             canvas_->rail_glow(frustum_w, frustum_h, 0.30f * frustum_h, 0.75f * a, r, g, b);
+         }
++        // HUD > Signal Border: the whole picture's edge in the link's colour.
++        if (signal_border_ > 0) {
++            const float level = hud::SignalBorder::level_of(canopy.range_norm, canopy.quality);
++            const float target = canopy.frozen ? 0.0f : level;
++            if (sig_border_.update(level, canopy.link_up, canopy.frozen, dt)) {
++                const hud::BorderColor c = hud::SignalBorder::color(sig_border_.step());
++                float a = c.a * sig_border_.visible();
++                if (sig_border_.frozen()) a *= canopy::edge_pulse(t);
++                canvas_->set_transform(mvp_c);
++                canvas_->border_glow(frustum_w, frustum_h, hud::border_depth(signal_border_) * frustum_h, a,
++                                     c.r, c.g, c.b);
++                // Still settling, fading, or breathing: keep frames coming.
++                if (sig_border_.visible() < 0.999f || sig_border_.frozen() ||
++                    std::fabs(sig_border_.level() - target) > 0.01f)
++                    signal_render(prof::kWakeAnim);
++            }
++        } else {
++            sig_border_.reset();
++        }
+         link_watch_ = canopy.link_up;
+         // Fading in or out, or the red pulse: keep frames coming.
+         if ((link_edge_a_ > 0.001f && link_edge_a_ < 0.999f) ||
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index fabca9e..7fea7b9 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -82,6 +82,8 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     show_all_adapters = true;
+     bg_video_enabled = settings_.get(hud::setting::bg_video_enabled);
+     link_edge_on_ = settings_.get(hud::setting::link_edge_warning);
++    signal_border_ = settings_.get(hud::setting::signal_border);
++    if (signal_border_ < 0 || signal_border_ >= hud::kBorderModes) signal_border_ = 0;
+     hud_debug = settings_.get(hud::setting::hud_debug);
+     // 0=OFF 1=SMALL 2=MEDIUM 3=EXTREME. This was a bool before the intensity
+     // levels existed, so migrate the stored "true"/"false" rather than letting
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 9cbac3b..3a37ecf 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -79,6 +79,7 @@ typedef struct png_closure
+ 	unsigned int bytes_left;
+ } png_closure_t;
+ 
++#include "hud/signal_border.hpp"
+ #include "hud/latency_ring.hpp"
+ #include "base/bus.hpp"
+ #include "dvr/format_card.hpp"
+@@ -526,6 +527,7 @@ class OSD : public display::VideoListener {
+         float    serial_bps_ = 0;               // bytes a second
+         float    serial_rate_ = 0;             // frames a second
+         int menu_ar_maxbr = 0;     // index into kArMaxBrVals (0 = AUTO, no cap)
++        int menu_lat_lim = 0;      // VIDEO > Latency Limit: index into kg::kLatLimVals (0 = OFF)
+         int menu_ar_maxexp = 3;    // index into kArMaxExpVals (3 = 4 ms)
+         int menu_ar_strips = 1;    // index into kArStripsVals (1 = 2 strips)
+         int menu_ar_maxbw = 4;     // index into kArMaxBwVals (0 = AUTO, 4 = 40 MHz)
+@@ -640,7 +642,7 @@ class OSD : public display::VideoListener {
+         // HUD rows, in the order they are listed.
+         enum HudRow {
+             kHudRowStyle = 0, kHudRowBfOsd, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
+-            kHudRowDebug
++            kHudRowBorder, kHudRowDebug
+         };
+         // A row's help line, which for a few rows depends on the value it is
+         // showing; everything else gets its MenuItem::help back.
+@@ -892,6 +894,7 @@ class OSD : public display::VideoListener {
+             float range_norm = 0.0f;     // range left to fade, 0..1 (the VIDEO track, twelve blocks)
+             float quality   = 0.0f;      // composite link health, 0..1
+             int   link_warn = 0;         // 0 fine, 1 amber, 2 red (off the VIDEO track's blocks)
++            bool  frozen    = false;     // no picture for 400 ms on a link that was delivering them
+             int   dist_m    = -1;        // -1 = no ranging
+             float snr_db    = -1.0f;     // the video link's SNR, dB (-1: no link)
+             char  vtx_pwr[24] = {0};
+@@ -1023,6 +1026,11 @@ class OSD : public display::VideoListener {
+         // about - is exactly when they stop.
+         bool  link_watch_      = false;
+         bool  link_edge_on_    = true;   // settings: link_edge_warning
++        // HUD > Signal Border (hud/signal_border.hpp): its mode (0 OFF, 1 THIN,
++        // 2 NORMAL), the menu's copy, and its smoothed, stepped state.
++        int   signal_border_   = 0;
++        int   menu_signal_border = 0;
++        hud::SignalBorder sig_border_;
+         uint64_t loop_start_us_ = 0;     // when the last frame began, for pacing
+         // Render pacing (see OSD::run). An animation asked for another frame
+         // (drawn 16.7 ms after the last one started, not at once); new MSP
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index eaf3352..d1a95b3 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -39,6 +39,8 @@ std::string osd_asset(const char* name);
+ #include "hal/wifi_ap.hpp"
+ #include "hal/picture.hpp"
+ #include "base/settings.hpp"
++#include "base/latency_guard.hpp"
++#include "radio/settings.hpp"
+ #include "region/zones.hpp"
+ #include "system/air/camera.hpp"
+ #include "system/air/encoder.hpp"
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index ecf8947..1fca38f 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -626,12 +626,16 @@ void OSD::measure_link(Frame& f) {
+         // never disagree): amber at 5-7 of 12, red at 4 or fewer; or no
+         // frame for 400 ms on a link that was delivering them - frozen.
+         int warn = 0;
++        bool frozen = false;
+         if (connected) {
+             warn = range.warning();
+             const uint64_t t = get_time_us(), last = last_fpv_frame_us_;
+-            if (seen_this_link && t > last && t - last > 400000ULL)   // a newer stamp is no freeze
++            if (seen_this_link && t > last && t - last > 400000ULL) {   // a newer stamp is no freeze
+                 warn = 2;
++                frozen = true;
++            }
+         }
++        canopy.frozen = frozen;
+         // The canopy reads the same measurements the arena panels draw rather
+         // than re-deriving them, so the two layouts can never disagree.
+         canopy.link_warn = warn;   // no hold: the blocks and their colour follow the link as it is
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index d364a3d..87ea16d 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -182,6 +182,7 @@ void OSD::handle_key(int key) {
+                  menu_sync_margin = rs.margin_us / 1000;
+              }
+              menu_hud_reactivity = hud_reactivity;
++             menu_signal_border = signal_border_;
+              menu_hud_debug = hud_debug;
+              menu_dvr_source = dvr_source_now();
+              // Seed the RF rows from what the radio and the air unit report.
+@@ -192,6 +193,7 @@ void OSD::handle_key(int key) {
+              menu_ar_standby = air_standby;   // start the row at the air's real state
+              menu_ar_hop = rs.chan_auto;
+              menu_ar_maxbr = ar_maxbr_index(rs.max_kbps);
++             menu_lat_lim = kg::lat_lim_index(settings_.get(radio::setting::latency_limit_ms));
+              menu_ar_maxexp = ar_maxexp_index(rs.max_exp_us);
+              menu_ar_strips = ar_strips_index(rs.strips);
+              menu_ar_maxbw = ar_maxbw_index(rs.max_bw_mhz);
+@@ -407,6 +409,12 @@ void OSD::handle_key(int key) {
+                     case 9: parts_.camera.set(air::CameraField::FOCUS, menu_cam_focus ? 1 : 0); break;
+                     // Max Bitrate: saved, and sent again at every link-up.
+                     case 10: asked_.kbps = parts_.encoder.set_max_bitrate(kArMaxBrVals[menu_ar_maxbr]); break;
++                    // Latency Limit: saved, and the guard on it at once (the
++                    // link's stats pass sends its cap within 35 ms).
++                    case 14:
++                        settings_.set(radio::setting::latency_limit_ms, kg::kLatLimVals[menu_lat_lim]);
++                        kg::latency_guard().set_target(kg::kLatLimVals[menu_lat_lim]);
++                        break;
+                     // Max Exposure: saved, and sent to an air unit that takes it, live.
+                     case 11:
+                         if (air_feat_.load() & kAirMaxExpFeat)
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 197e0ea..39d56a0 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -299,6 +299,8 @@ int OSD::hud_row(int shown) const {
+ int OSD::video_row(int shown) const {
+     if (shown == 0) return 0;     // Video Mode
+     if (shown == 1) return 10;    // Max Bitrate
++    if (shown == 2) return 14;    // Latency Limit
++    shown -= 1;                   // the rows below as they were before it
+     const uint16_t feat = air_feat_.load();
+     const int s = (feat & kAirStripsFeat) ? 1 : 0, e = (feat & kAirMaxExpFeat) ? 1 : 0;
+     if (s && shown == 2) return 12;          // Strips
+@@ -548,6 +550,16 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     : MenuItem{"Max Bitrate", 1, "Cap on the video bitrate. AUTO follows the link. A cap "
+                                                  "below it gives a steadier picture and less time on the "
+                                                  "air per frame. fpvOS air units only."},
++                // Under Max Bitrate, its partner: the latency the bitrate is
++                // held under (base/latency_guard.hpp), handled as row 14.
++                air_stock_
++                    ? MenuItem{"Latency Limit", 0, "Needs an fpvOS air unit: it works through the bitrate "
++                                                   "cap, which the stock air app ignores.", nullptr, true}
++                    : MenuItem{"Latency Limit", 1, "Keeps the picture's latency (capture to screen) under this: "
++                                                   "past it, the video bitrate is capped - at once to what the "
++                                                   "link carries, then step by step - and given back up to Max "
++                                                   "Bitrate when there is room. Best picture near, steady latency "
++                                                   "far. OFF: Max Bitrate alone."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -569,7 +581,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             // unit's kestrel-air takes it while it runs (maxexp=1: the P1 Air,
+             // the Lites).
+             const uint16_t feat = air_feat_.load();
+-            int at = 2;
++            int at = 3;   // after Video Mode, Max Bitrate, Latency Limit
+             if (feat & kAirStripsFeat)
+                 items.insert(items.begin() + at++,
+                              MenuItem{"Strips", 1, "Each picture sent as strips of rows, the top one out of the "
+@@ -639,6 +651,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Canopy Voltage", 1, "The canopy's headline voltage: per cell reads the same on any pack size."},
+             {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
+             {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
++            {"Signal Border", 1, "A faint coloured border around the picture: how much link is left, in 16 steps "
++                                 "from green over yellow and orange to red. Breathes red when the picture "
++                                 "freezes. Replaces the amber/red edge warning while on."},
+             {"Debug Info", 1, "A line of radio details under the right panel, for field "
+                               "tests: the radio's frame, and the mode it means."}
+         };
+@@ -1077,6 +1092,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+            case 8: menu_cam_3dnr    = menu_step(menu_cam_3dnr, dir, kDnrCount); break;
+            case 9: menu_cam_focus = menu_step(menu_cam_focus ? 1 : 0, dir, 2) != 0; break;
+            case 10: menu_ar_maxbr = menu_step(menu_ar_maxbr, dir, kArMaxBrCount); break;
++           case 14: menu_lat_lim = menu_step(menu_lat_lim, dir, kg::kLatLimCount); break;
+            case 11:
+                if (air_feat_.load() & kAirMaxExpFeat)
+                    menu_ar_maxexp = menu_step(menu_ar_maxexp, dir, kArMaxExpCount);
+@@ -1168,6 +1184,14 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 hud_reactivity = menu_hud_reactivity;
+                 settings_.set(hud::setting::hud_reactivity, hud_reactivity);
+             }
++        } else if (hud_row(menu_index) == kHudRowBorder) {
++            menu_signal_border = menu_step(menu_signal_border, dir, hud::kBorderModes);
++            if (!menu_stepping_) {
++                signal_border_ = menu_signal_border;
++                settings_.set(hud::setting::signal_border, signal_border_);
++                sig_border_.reset();
++                signal_render(prof::kWakeAnim);
++            }
+         } else if (hud_row(menu_index) == kHudRowDebug) {
+             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
+             if (!menu_stepping_) {
+@@ -1361,6 +1385,19 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 if (air_stock_) snprintf(val_buf, cap, "FPVOS AIR ONLY");
+                 else snprintf(val_buf, cap, "< %s >", kArMaxBrLabels[menu_ar_maxbr]);
+                 break;
++            case 14: {
++                if (air_stock_) { snprintf(val_buf, cap, "FPVOS AIR ONLY"); break; }
++                // The guard at work: its cap now, or that the bitrate is not
++                // what keeps the latency up (the frame mode, the exposure).
++                const kg::LatencyGuardStatus g = kg::latency_guard().status();
++                if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.limit_reached)
++                    snprintf(val_buf, cap, "< %s > NOT BITRATE", kg::kLatLimLabels[menu_lat_lim]);
++                else if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.cap_kbps)
++                    snprintf(val_buf, cap, "< %s > %d MBPS", kg::kLatLimLabels[menu_lat_lim], (g.cap_kbps + 500) / 1000);
++                else
++                    snprintf(val_buf, cap, "< %s >", kg::kLatLimLabels[menu_lat_lim]);
++                break;
++            }
+             case 11: snprintf(val_buf, cap, "< %s >", kArMaxExpLabels[menu_ar_maxexp]); break;
+             case 12: snprintf(val_buf, cap, "< %s >", kArStripsLabels[menu_ar_strips]); break;
+             default: break;
+@@ -1455,6 +1492,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 const char* react_labels[4] = { "OFF", "SMALL", "MEDIUM", "EXTREME" };
+                 int r = (menu_hud_reactivity >= 0 && menu_hud_reactivity < 4) ? menu_hud_reactivity : 2;
+                 snprintf(val_buf, cap, "< %s >", react_labels[r]);
++            } else if (hud_row(i) == kHudRowBorder) {
++                const int m = menu_signal_border >= 0 && menu_signal_border < hud::kBorderModes ? menu_signal_border : 0;
++                snprintf(val_buf, cap, "< %s >", hud::kBorderLabels[m]);
+             } else if (hud_row(i) == kHudRowDebug) {
+                 snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
+             }
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 12ac9b8..cad8d43 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -20,6 +20,9 @@ inline constexpr Setting<int> volt_mode{"volt_mode", 0};     // 0 the pack, 1 pe
+ inline constexpr Setting<int> hud_reactivity{"hud_reactivity", 2};
+ inline constexpr Setting<bool> hud_debug{"hud_debug", false};
+ inline constexpr Setting<bool> link_edge_warning{"link_edge_warning", true};
++// HUD > Signal Border (hud/signal_border.hpp): 0 OFF, 1 THIN, 2 NORMAL. With
++// it on, the amber/red rails of link_edge_warning give way to it.
++inline constexpr Setting<int> signal_border{"signal_border", 0};
+ // How far up the air unit's camera is tilted on the airframe, degrees: found
+ // at each arming, saved for the next flight.
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
+diff --git a/hud/signal_border.cpp b/hud/signal_border.cpp
+new file mode 100644
+index 0000000..6e12943
+--- /dev/null
++++ b/hud/signal_border.cpp
+@@ -0,0 +1,86 @@
++#include "hud/signal_border.hpp"
++
++#include <algorithm>
++#include <cmath>
++
++namespace hud {
++
++namespace {
++float clamp01(float v) { return std::max(0.0f, std::min(1.0f, v)); }
++
++// The hue walk, by level (1 = best): stops in RGB, interpolated between.
++// Green and red are softened (not pure) so the border reads as a tint of
++// light, not as a UI element.
++struct Stop { float at, r, g, b; };
++constexpr Stop kStops[] = {
++    { 0.00f, 1.00f, 0.20f, 0.18f },   // red
++    { 0.20f, 1.00f, 0.32f, 0.16f },   // red-orange
++    { 0.38f, 1.00f, 0.52f, 0.12f },   // orange
++    { 0.55f, 1.00f, 0.78f, 0.14f },   // yellow-orange
++    { 0.68f, 0.96f, 0.92f, 0.20f },   // yellow
++    { 0.82f, 0.62f, 0.92f, 0.26f },   // yellow-green
++    { 1.00f, 0.22f, 0.86f, 0.40f },   // green
++};
++}  // namespace
++
++float SignalBorder::level_of(float range_norm, float quality) {
++    // One block of the range is 1/12; the quality shaves up to most of a block
++    // off, so inside a block the border still moves with the SNR margin and
++    // with interference, before the radio steps its MCS down.
++    return clamp01(clamp01(range_norm) - (1.0f - clamp01(quality)) * 0.075f);
++}
++
++BorderColor SignalBorder::color(int step) {
++    step = std::max(0, std::min(kSteps - 1, step));
++    const float t = (float)step / (float)(kSteps - 1);
++    const int n = (int)(sizeof(kStops) / sizeof(kStops[0]));
++    int i = 0;
++    while (i + 2 < n && t > kStops[i + 1].at) i++;
++    const Stop& a = kStops[i];
++    const Stop& b = kStops[i + 1];
++    const float u = clamp01((t - a.at) / (b.at - a.at));
++    BorderColor c;
++    c.r = a.r + (b.r - a.r) * u;
++    c.g = a.g + (b.g - a.g) * u;
++    c.b = a.b + (b.b - a.b) * u;
++    // Faint when good (0.20), firmer when bad (0.46).
++    c.a = 0.20f + (1.0f - t) * 0.26f;
++    return c;
++}
++
++void SignalBorder::reset() {
++    smooth_ = -1.0f;
++    step_ = kSteps - 1;
++    fade_ = 0.0f;
++    frozen_ = false;
++}
++
++bool SignalBorder::update(float level, bool connected, bool frozen, float dt) {
++    dt = std::max(0.0f, std::min(0.25f, dt));
++    // In with the link in ~0.25 s, out without it in ~0.6 s.
++    fade_ = clamp01(fade_ + (connected ? dt / 0.25f : -dt / 0.6f));
++    if (!connected) {
++        frozen_ = false;
++        if (fade_ <= 0.0f) smooth_ = -1.0f;   // a new link starts from its own reading
++        return fade_ > 0.0f;
++    }
++    frozen_ = frozen;
++    level = clamp01(frozen ? 0.0f : level);
++    if (smooth_ < 0.0f) {
++        smooth_ = level;
++        step_ = (int)std::lround(level * (kSteps - 1));
++    } else {
++        // Falling: tau 0.12 s (lands in ~0.3 s); rising: tau 0.45 s.
++        const float tau = level < smooth_ ? 0.12f : 0.45f;
++        smooth_ += (level - smooth_) * (1.0f - std::exp(-dt / tau));
++    }
++    if (frozen) smooth_ = 0.0f;
++    // Hysteresis: move a step only past the next boundary by a third of a step.
++    const float pos = smooth_ * (kSteps - 1);
++    const float hyst = 1.0f / 3.0f;
++    while (step_ > 0 && pos < (float)step_ - 0.5f - hyst) step_--;
++    while (step_ < kSteps - 1 && pos > (float)step_ + 0.5f + hyst) step_++;
++    return true;
++}
++
++}  // namespace hud
+diff --git a/hud/signal_border.hpp b/hud/signal_border.hpp
+new file mode 100644
+index 0000000..dd8c069
+--- /dev/null
++++ b/hud/signal_border.hpp
+@@ -0,0 +1,63 @@
++#pragma once
++// HUD > Signal Border: a quiet coloured border around the whole picture that
++// says how much link is left, in 16 steps from green over yellow and orange
++// to red - read from the corner of the eye, without looking at a number.
++//
++// What it reads: the link's range left (system/gnd/link_range.hpp - the dB
++// the link can still give up: MCS rungs, width halvings, AUTO power; twelve
++// blocks of ~2.3 dB) refined inside a block by the link quality (the SNR's
++// margin over the current rung's downshift and the pre-FEC errors,
++// osd_frame.cpp): a full block with the SNR right at the downshift, or with
++// interference eating into the FEC, reads most of a block lower. So the
++// border moves smoothly as you fly away, and earlier than the MCS steps do.
++//
++// Steady by design: the level is smoothed (a falling link shows within
++// ~0.3 s and lands in ~0.5 s, a recovering one takes ~2 s), and the colour step only changes
++// when the level is past the next step by a third of a step (hysteresis), so
++// a link sitting on a boundary does not flicker. A frozen picture (no frame
++// for 400 ms on a link that was delivering) is red at once and breathes.
++#include <cstdint>
++
++namespace hud {
++
++struct BorderColor { float r, g, b, a; };
++
++class SignalBorder {
++public:
++    static constexpr int kSteps = 16;   // 0 = worst (red) .. 15 = best (green)
++
++    // 0..1 from the link's figures: range_norm (gnd::LinkRange::norm) and
++    // quality (0..1, osd_frame.cpp's composite of SNR margin and FEC health).
++    static float level_of(float range_norm, float quality);
++
++    // Each frame: the link's level (level_of), whether it is up, whether the
++    // picture froze on it, and the seconds since the last call. Returns false
++    // when nothing is to be drawn (off, or no link and faded out).
++    bool update(float level, bool connected, bool frozen, float dt);
++
++    int step() const { return step_; }           // the step the colour shows
++    float level() const { return smooth_; }      // the smoothed level
++    float visible() const { return fade_; }      // 0..1: faded in/out with the link
++    bool frozen() const { return frozen_; }
++
++    // The colour of a step: a hue walk green (step 15) -> yellow -> orange ->
++    // red (step 0), with alpha rising a little towards red - the border stays
++    // faint while all is well and only asks for attention as the link goes.
++    static BorderColor color(int step);
++
++    void reset();
++
++private:
++    float smooth_ = -1.0f;
++    int   step_ = kSteps - 1;
++    float fade_ = 0.0f;
++    bool  frozen_ = false;
++};
++
++// Strengths of the border (HUD > Signal Border): 0 OFF, 1 THIN, 2 NORMAL.
++inline constexpr int kBorderModes = 3;
++inline constexpr const char* kBorderLabels[kBorderModes] = { "OFF", "THIN", "NORMAL" };
++// Depth of the glow, as a share of the picture's half-height.
++inline float border_depth(int mode) { return mode == 1 ? 0.045f : mode == 2 ? 0.085f : 0.0f; }
++
++}  // namespace hud
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 5cbe40a..d502ebd 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -1,5 +1,6 @@
+ // The AR8030 link: its construction, what it is as a radio::Link (the
+ // commands carried out between its steps, what it holds), and its loop.
++#include "base/latency_guard.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "radio/native_pairing.hpp"
+ #include "radio/link_recovery.hpp"
+@@ -82,7 +83,10 @@ void Ar8030Link::apply(const radio::Command& c) {
+         request_rf(a->field, a->value);
+     } else if (const auto* a = std::get_if<cmd::MaxBitrate>(&c)) {
+         max_kbps = a->kbps;
+-        request_setting(CAM_MAX_KBPS, a->kbps);
++        // VIDEO > Latency Limit on: the guard sends the cap, the menu's value
++        // its ceiling (at the next stats pass, 35 ms); off: as it always was.
++        kg::latency_guard().set_user_cap(a->kbps);
++        if (!kg::latency_guard().status().target_ms) request_setting(CAM_MAX_KBPS, a->kbps);
+     } else if (const auto* a = std::get_if<cmd::MaxExposure>(&c)) {
+         max_exp_us = a->us;
+         request_setting(CAM_MAX_EXP_US, a->us);
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index e50cd45..8fb8166 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1,6 +1,7 @@
+ // The AR8030 link and the air unit: the handshake and its config frame, the
+ // air unit's status, version, info and announcements, its camera's settings
+ // and the settings sent to it.
++#include "base/latency_guard.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "system/air/encoder.hpp"
+ 
+@@ -1162,8 +1163,10 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
+         // Already in this link's handshake (a known kestrel-air): not again.
+         if (in_handshake) {
+             printf("ar8030: its own settings went in the handshake\n");
++            kg::latency_guard().resend();   // the handshake carried the menu's Max Bitrate
+         } else {
+             if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
++            kg::latency_guard().resend();   // VIDEO > Latency Limit's cap after it, if one is on
+             if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, max_bw_mhz.load() == 0 ? 40 : max_bw_mhz.load());
+             // Off too: an air unit that kept running since an on is still logging.
+             request_setting(CAM_AIR_LOGS, air_logs ? 1 : 0);
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 3b1f79c..3ba3f67 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -1,5 +1,6 @@
+ // The AR8030 link's figures: the link's stats (its own thread), the channel
+ // scan, and the air delay by the radio clock.
++#include "base/latency_guard.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ 
+ using namespace radio;
+@@ -221,6 +222,7 @@ void Ar8030Link::publish_link_stats() {
+     st.frame_mode_asked = air_ver_seen_ && !air_kestrel_ ? 0 : frame_mode.load();   // stock air: standard
+ 
+     last_link_kbps = st.rx_data_rate_kbps;   // for the periodic stat line
++    kg::latency_guard().capacity(st.rx_data_rate_kbps);   // VIDEO > Latency Limit's feed-forward
+     last_bw_idx    = st.bw_step;           // live RF bandwidth gear
+ 
+     if (st.tx_freq > 0) link_freq_mhz = st.tx_freq;
+@@ -423,6 +425,19 @@ void Ar8030Link::stats_run() {
+             }
+             publish_link_stats();
+         }
++        // VIDEO > Latency Limit: the guard's cap, sent when it changes (a
++        // kestrel-air command: kept for one until it announces itself).
++        {
++            kg::LatencyGuard& g = kg::latency_guard();
++            g.link(link_state_.load() == 2);
++            int kbps = 0;
++            if (g.poll(now_us(), kbps)) {
++                const kg::LatencyGuardStatus st = g.status();
++                printf("ar8030: latency limit %d ms: p90 %.1f ms, video cap %d kbps%s\n", st.target_ms, st.p90_ms,
++                       kbps, kbps == max_kbps.load() ? " (the menu's)" : "");
++                request_setting(CAM_MAX_KBPS, kbps);
++            }
++        }
+         publish_chan_scan();             // its own pace: 2 s, 70 ms while the scan screen is up
+         send_caps();                     // when due: after a link-up or a menu change
+         // Once a second. It was on the video thread, which then waited for the
+@@ -453,6 +468,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
+         double video_bw = (double)bytes_received * 1000.0 / (double)(t - period_start);   // bytes a second
+         period_start = t;
+         model_.video_bandwidth((float)(video_bw / 125000.0), (uint32_t)frames_lost);  // -> Mbit/s
++        kg::latency_guard().rate((int)(video_bw * 8.0 / 1000.0));                     // -> kbit/s
+         if (t - last_stat_ms >= 3000) {
+             last_stat_ms = t;
+             // The radio's figures, as the stats thread last read them.
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 60ee764..447be8f 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -3,6 +3,7 @@
+ #include "radio/ar8030_config.hpp"
+ #include "system/air/bandwidth.hpp"
+ #include "radio/settings.hpp"
++#include "base/latency_guard.hpp"
+ 
+ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int default_bw_mhz = 40) {
+     const int bw = settings.get(Setting<int>{radio::setting::ar8030_max_bw_mhz.key, default_bw_mhz});
+@@ -17,4 +18,8 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     // (out of range: BALANCED).
+     const int profile = settings.get(radio::setting::ar8030_link_profile);
+     cfg.link_profile = profile >= 0 && profile <= 2 ? profile : 1;
++    // VIDEO > Latency Limit: the guard the renderer feeds and the link sends.
++    const int lim = settings.get(radio::setting::latency_limit_ms);
++    kg::latency_guard().set_target(lim >= 20 && lim <= 100 ? lim : 0);
++    kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+ }
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index 982bf01..40e9282 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -15,6 +15,10 @@ namespace radio::setting {
+ inline constexpr Setting<int> ar8030_chan_mhz{"ar8030_chan_mhz", 0};
+ inline constexpr Setting<int> ar8030_chan_hop{"ar8030_chan_hop", 0};
+ inline constexpr Setting<int> ar8030_max_kbps{"ar8030_max_kbps", 0};
++// VIDEO > Latency Limit: the capture -> lit the bitrate is held under, ms (0
++// OFF, the default). base/latency_guard.hpp: a cap below Max Bitrate, sent
++// live, never saved over it.
++inline constexpr Setting<int> latency_limit_ms{"latency_limit_ms", 0};
+ // VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none).
+ inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 4000};
+ // VIDEO > Strips: the strips a kestrel-air that has them encodes each picture
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index 86728ae..a345d3f 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -170,6 +170,9 @@ public:
+                            float a0, float r, float g, float b, float a1 = 0.0f) = 0;
+     // Glowing rails along the picture's top and bottom edges.
+     virtual void rail_glow(float fw, float fh, float depth, float alpha, float r, float g, float b) = 0;
++    // A glow along all four edges of the picture, depth deep, mitred at the
++    // corners, fading inwards (HUD > Signal Border).
++    virtual void border_glow(float fw, float fh, float depth, float alpha, float r, float g, float b) = 0;
+ 
+     // Edge feathering for seg_track, fade_wedge and fade_rule: a border this
+     // wide (frustum units, 0 = off) fading to nothing around each shape.
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index 2ae1570..b72fb15 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -563,6 +563,58 @@ void CanvasGles::rail_glow(float fw, float fh, float depth, float alpha,
+     }
+ }
+ 
++void CanvasGles::border_glow(float fw, float fh, float depth, float alpha,
++                             float r, float g, float b) {
++    if (depth <= 0.0f || alpha <= 0.0f) return;
++    depth = std::min(depth, std::min(fw, fh));
++    // From the edge inwards: x depth, x alpha - a soft light, densest at the
++    // very edge, gone by depth (rail_glow's profile, a touch softer).
++    static const float kInset[] = { 0.0f, 0.06f, 0.20f, 0.50f, 1.0f };
++    static const float kAlpha[] = { 1.0f, 0.85f, 0.45f, 0.14f, 0.0f };
++    const int nv = (int)(sizeof(kInset) / sizeof(kInset[0]));
++    // Each side a stack of trapezoids between two nested rectangles (the
++    // corners mitred), the four outer corners: x sign, y sign.
++    static const float kC[4][2] = { {-1, -1}, {1, -1}, {1, 1}, {-1, 1} };
++    std::vector<float> v;
++    v.reserve(4 * (nv - 1) * 6 * 6);
++    for (int k = 0; k + 1 < nv; k++) {
++        const float d0 = kInset[k] * depth, d1 = kInset[k + 1] * depth;
++        const float a0 = alpha * kAlpha[k], a1 = alpha * kAlpha[k + 1];
++        for (int s = 0; s < 4; s++) {
++            const int m = (s + 1) % 4;
++            const float o0x = kC[s][0] * (fw - d0), o0y = kC[s][1] * (fh - d0);
++            const float o1x = kC[m][0] * (fw - d0), o1y = kC[m][1] * (fh - d0);
++            const float i0x = kC[s][0] * (fw - d1), i0y = kC[s][1] * (fh - d1);
++            const float i1x = kC[m][0] * (fw - d1), i1y = kC[m][1] * (fh - d1);
++            const float q[6][3] = {{o0x, o0y, a0}, {o1x, o1y, a0}, {i1x, i1y, a1},
++                                   {o0x, o0y, a0}, {i1x, i1y, a1}, {i0x, i0y, a1}};
++            for (int n = 0; n < 6; n++)
++                v.insert(v.end(), {q[n][0], q[n][1], 0.0f, 0.5f, 0.5f, q[n][2]});
++        }
++    }
++
++    glUniform1i(gl_.u_is_text, 0);
++    glUniform1i(gl_.u_use_shading, 0);
++    glUniform4f(gl_.u_color, r, g, b, 1.0f);
++    glUniform1f(gl_.u_alpha, 1.0f);
++
++    glBindBuffer(GL_ARRAY_BUFFER, 0);   // (client memory: see submit_strip)
++    const char* vb = (const char*)(v.data());
++    glEnableVertexAttribArray(gl_.a_pos);
++    glVertexAttribPointer(gl_.a_pos, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), vb);
++    glEnableVertexAttribArray(gl_.a_uv);
++    glVertexAttribPointer(gl_.a_uv, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), vb + 3 * sizeof(float));
++    if (gl_.a_alpha_factor != -1) {
++        glEnableVertexAttribArray(gl_.a_alpha_factor);
++        glVertexAttribPointer(gl_.a_alpha_factor, 1, GL_FLOAT, GL_FALSE, 6 * sizeof(float), vb + 5 * sizeof(float));
++    }
++    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(v.size() / 6));
++    if (gl_.a_alpha_factor != -1) {
++        glDisableVertexAttribArray(gl_.a_alpha_factor);
++        glVertexAttrib1f(gl_.a_alpha_factor, 1.0f);
++    }
++}
++
+ // Helper to draw a glowing line by stacking transparent lines
+ void CanvasGles::glow_line(const std::vector<math::Vec2>& points, float width, float alpha, float r, float g, float b) {
+     if (points.size() < 2) return;
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index 003d333..3d535cd 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -81,6 +81,7 @@ public:
+     void fade_rule(float x0, float y0, float x1, float y1, float thick,
+                    float a0, float r, float g, float b, float a1) override;
+     void rail_glow(float fw, float fh, float depth, float alpha, float r, float g, float b) override;
++    void border_glow(float fw, float fh, float depth, float alpha, float r, float g, float b) override;
+ 
+ private:
+     // x, y, z, u, v per vertex, as a strip, to the program's pos and uv.
+diff --git a/tools/test/canvas_test.cpp b/tools/test/canvas_test.cpp
+index e7ca28d..4363679 100644
+--- a/tools/test/canvas_test.cpp
++++ b/tools/test/canvas_test.cpp
+@@ -54,6 +54,7 @@ struct Recorder : render::Canvas {
+         last = "fade_rule"; f[0] = a1;
+     }
+     void rail_glow(float, float, float, float, float, float, float) override {}
++    void border_glow(float, float, float, float, float, float, float) override {}
+     void set_feather(float) override {}
+     // The rest draws nothing here.
+     void bind_thread() override {}
+diff --git a/tools/test/latency_guard_test.cpp b/tools/test/latency_guard_test.cpp
+new file mode 100644
+index 0000000..58d250b
+--- /dev/null
++++ b/tools/test/latency_guard_test.cpp
+@@ -0,0 +1,178 @@
++// Latency Limit (base/latency_guard.*): unit checks, then a flight simulated
++// against a link model, the guard off and on.
++//
++// The model (per picture, 100 fps): latency = encoder + decode + display (the
++// fixed part, 22 ms - fpvOS's measured P1/VRX Pro stages are in this range)
++// + the picture's air time (its bits over the link rate) + queueing as the
++// video rate nears the link's (M/D/1-like: air * rho / (2 (1 - rho)))
++// + resend jitter under interference. kestrel-air's AUTO follows the link up
++// to 20 Mbit/s; a higher menu cap lets it go to 90 % of the link at most.
++// A cap sent takes 150 ms to show (radio ack + the encoder's rate control).
++#include <cassert>
++#include <cmath>
++#include <cstdio>
++#include <random>
++#include <vector>
++#include <algorithm>
++
++#include "base/latency_guard.hpp"
++
++using kg::LatencyGuard;
++
++static void unit() {
++    LatencyGuard g;
++    int k = -1;
++    // off: never sends anything of its own
++    g.link(true);
++    g.set_user_cap(40000);
++    for (int i = 0; i < 200; i++) g.feed(i * 10000ull, 80.0f, true);
++    assert(!g.poll(3000000, k));
++    // on: over the limit for two windows -> a cap below what is sent
++    g.set_target(40);
++    g.rate(30000);
++    uint64_t t = 3000000;
++    bool sent = false;
++    for (int w = 0; w < 6 && !sent; w++) {
++        for (int i = 0; i < 50; i++) g.feed(t + i * 10000ull, 55.0f, true);
++        t += 500000;
++        if (g.poll(t, k) && k > 0 && k < 30000) sent = true;
++    }
++    assert(sent);
++    printf("unit: over the limit -> cap %d kbps\n", k);
++    // untimed pictures (no radio clock) are ignored
++    LatencyGuard h; h.set_target(40); h.link(true); h.set_user_cap(0);
++    int k2;
++    h.poll(0, k2);
++    for (int i = 0; i < 100; i++) h.feed(i * 10000ull, 90.0f, false);
++    assert(!h.poll(2000000, k2));
++    // the link going away lifts the cap; the menu's value is sent at link-up
++    g.link(false);
++    assert(g.status().cap_kbps == 0);
++    g.link(true);
++    assert(g.poll(t + 100, k) && k == 40000);
++    // the menu's value below the guard's cap wins
++    {
++        LatencyGuard m; int v;
++        m.set_target(40); m.link(true); m.set_user_cap(40000); m.rate(30000);
++        m.poll(0, v);
++        uint64_t tt = 0;
++        for (int w = 0; w < 2; w++) { for (int i = 0; i < 50; i++) m.feed(tt + i * 10000ull, 70.0f, true); tt += 500000; m.poll(tt, v); }
++        assert(m.status().cap_kbps > 8000);
++        m.set_user_cap(8000);
++        assert(m.poll(tt + 1, v) && v == 8000);
++        // switched off: the menu's value goes back to the air unit
++        m.set_user_cap(40000);
++        m.poll(tt + 2, v);
++        for (int w = 0; w < 2; w++) { for (int i = 0; i < 50; i++) m.feed(tt + i * 10000ull, 70.0f, true); tt += 500000; m.poll(tt, v); }
++        assert(m.status().cap_kbps > 0 && v < 40000);
++        m.set_target(0);
++        assert(m.poll(tt + 3, v) && v == 40000);
++        assert(m.status().cap_kbps == 0);
++    }
++    // the radio's throughput falling: capped at once, before any latency figure
++    {
++        LatencyGuard f; int v;
++        f.set_target(40); f.link(true); f.set_user_cap(40000);
++        f.poll(0, v);
++        f.capacity(60000); f.poll(1, v);
++        f.capacity(12000);
++        assert(f.poll(2, v) && v == 9000);   // 75 % of 12 Mbit/s
++    }
++    printf("unit: all ok\n");
++}
++
++struct Phase { const char* name; double t0, t1, cap_kbps; double jitter_ms; };
++
++struct Result { double p90, over_pct, avg_kbps, max_ms; };
++
++static std::vector<Result> fly(bool guard_on, int user_cap, std::vector<Phase>& ph, int* changes, bool use_ff = true) {
++    LatencyGuard g;
++    g.set_user_cap(user_cap);
++    g.set_target(guard_on ? 40 : 0);
++    g.link(true);
++    std::mt19937 rng(7);
++    std::normal_distribution<double> n01(0.0, 1.0);
++    std::exponential_distribution<double> ex(1.0);
++    const double fps = 100.0, fixed_ms = 22.0;
++    int eff = user_cap;                // what the air unit runs at
++    std::vector<std::pair<double,int>> pending;   // (when it applies, kbps)
++    std::vector<std::vector<double>> lat(ph.size()), rate(ph.size());
++    double kbps_meas_acc = 0; int kbps_meas_n = 0; double next_rate = 1.0, next_poll = 0, next_cap = 0;
++    const double t_end = ph.back().t1;
++    for (int f = 0; f / fps < t_end; f++) {
++        const double t = f / fps;
++        size_t p = 0;
++        while (p + 1 < ph.size() && t >= ph[p].t1) p++;
++        // link rate: the phase's, smoothly varying a little
++        double C = ph[p].cap_kbps * (1.0 + 0.05 * std::sin(t * 1.7));
++        for (auto it = pending.begin(); it != pending.end();)
++            if (it->first <= t) { eff = it->second; it = pending.erase(it); } else ++it;
++        const double ceiling = eff ? eff : 20000.0;
++        double B = std::min(ceiling, eff > 20000 || eff == 0 ? 0.9 * C : 1e9);
++        if (eff && eff <= 20000) B = std::min((double)eff, 0.9 * C);
++        if (!eff) B = std::min(20000.0, 0.8 * C);   // AUTO
++        const double bits = B * 1000.0 / fps;
++        const double air_ms = bits / (C * 1000.0) * 1000.0;
++        const double rho = std::min(0.97, B / C);
++        const double queue_ms = air_ms * rho / (2.0 * (1.0 - rho));
++        double jit = ph[p].jitter_ms > 0 ? ph[p].jitter_ms * ex(rng) * (B / 20000.0) : 0.0;
++        double L = fixed_ms + air_ms + queue_ms + jit + 0.8 * n01(rng);
++        lat[p].push_back(L);
++        rate[p].push_back(B);
++        g.feed((uint64_t)(t * 1e6), (float)L, true);
++        kbps_meas_acc += B; kbps_meas_n++;
++        if (t >= next_rate) { g.rate((int)(kbps_meas_acc / kbps_meas_n)); kbps_meas_acc = 0; kbps_meas_n = 0; next_rate += 1.0; }
++        // The radio's throughput figure: read every 500 ms, 10 % noise; under
++        // interference it does not see the resends (it reads the MCS only).
++        if (t >= next_cap) {
++            if (use_ff) g.capacity((int)(ph[p].cap_kbps * (ph[p].jitter_ms > 0 ? 1.3 : 1.0) * (1.0 + 0.1 * n01(rng))));
++            next_cap += 0.5;
++        }
++        if (t >= next_poll) {
++            int k;
++            if (g.poll((uint64_t)(t * 1e6), k)) pending.push_back({t + 0.15, k});
++            next_poll += 0.035;
++        }
++    }
++    *changes = g.status().changes;
++    std::vector<Result> out;
++    for (size_t p = 0; p < ph.size(); p++) {
++        auto v = lat[p];
++        std::sort(v.begin(), v.end());
++        Result r;
++        r.p90 = v[(v.size() * 9) / 10];
++        r.max_ms = v.back();
++        r.over_pct = 100.0 * std::count_if(v.begin(), v.end(), [](double x) { return x > 40.0; }) / v.size();
++        double s = 0; for (double x : rate[p]) s += x;
++        r.avg_kbps = s / rate[p].size();
++        out.push_back(r);
++    }
++    return out;
++}
++
++int main() {
++    unit();
++    std::vector<Phase> ph = {
++        {"near (60 Mbit/s link)",           0, 20, 60000, 0.0},
++        {"far (14 Mbit/s link)",           20, 45, 14000, 0.0},
++        {"far + interference (9, resends)", 45, 60,  9000, 6.0},
++        {"back near",                      60, 80, 60000, 0.0},
++    };
++    struct Run { const char* name; bool on; int cap; bool ff; } runs[] = {
++        {"fpvOS AUTO (20 Mbit/s), no limit", false, 0, false},
++        {"fpvOS 40 Mbit/s cap, no limit",    false, 40000, false},
++        {"40 Mbit/s cap + Latency Limit 40, latency loop only", true, 40000, false},
++        {"40 Mbit/s cap + Latency Limit 40, loop + feed-forward", true, 40000, true},
++        {"AUTO + Latency Limit 40, loop + feed-forward", true, 0, true},
++    };
++    for (auto& r : runs) {
++        int ch = 0;
++        auto res = fly(r.on, r.cap, ph, &ch, r.ff);
++        printf("\n%s (caps sent: %d)\n", r.name, ch);
++        printf("  %-34s %9s %9s %10s %12s\n", "phase", "p90 ms", "max ms", ">40ms %", "avg Mbit/s");
++        for (size_t p = 0; p < ph.size(); p++)
++            printf("  %-34s %9.1f %9.1f %10.1f %12.1f\n", ph[p].name, res[p].p90, res[p].max_ms, res[p].over_pct,
++                   res[p].avg_kbps / 1000.0);
++    }
++    return 0;
++}
+diff --git a/tools/test/signal_border_test.cpp b/tools/test/signal_border_test.cpp
+new file mode 100644
+index 0000000..7115456
+--- /dev/null
++++ b/tools/test/signal_border_test.cpp
+@@ -0,0 +1,104 @@
++// HUD > Signal Border (hud/signal_border.*): its steps, its colours, its
++// steadiness. With an argument, writes the 16 colours as CSV (for a preview).
++#include <cassert>
++#include <cmath>
++#include <cstdio>
++#include <set>
++#include <tuple>
++
++#include "hud/signal_border.hpp"
++
++using hud::SignalBorder;
++
++static float hue_deg(float r, float g, float b) {
++    const float mx = std::fmax(r, std::fmax(g, b)), mn = std::fmin(r, std::fmin(g, b)), d = mx - mn;
++    if (d <= 0) return 0;
++    float h;
++    if (mx == r) h = std::fmod((g - b) / d, 6.0f);
++    else if (mx == g) h = (b - r) / d + 2.0f;
++    else h = (r - g) / d + 4.0f;
++    h *= 60.0f;
++    return h < 0 ? h + 360.0f : h;
++}
++
++int main(int argc, char** argv) {
++    // 1. At least ten distinct colours, hue walking green -> red, never back.
++    std::set<std::tuple<int, int, int>> distinct;
++    float prev_h = 1e9f;
++    for (int s = SignalBorder::kSteps - 1; s >= 0; s--) {
++        const hud::BorderColor c = SignalBorder::color(s);
++        distinct.insert({(int)std::lround(c.r * 255), (int)std::lround(c.g * 255), (int)std::lround(c.b * 255)});
++        const float h = hue_deg(c.r, c.g, c.b);
++        assert(h <= prev_h + 0.01f);   // from green (~140 deg) down to red (~2 deg)
++        prev_h = h;
++    }
++    assert(distinct.size() >= 10);
++    const float hg = hue_deg(SignalBorder::color(15).r, SignalBorder::color(15).g, SignalBorder::color(15).b);
++    const float hr = hue_deg(SignalBorder::color(0).r, SignalBorder::color(0).g, SignalBorder::color(0).b);
++    assert(hg > 100 && hr < 15);
++    assert(SignalBorder::color(0).a > SignalBorder::color(15).a);   // firmer when bad
++    printf("colours: %zu distinct of %d steps, hue %.0f -> %.0f deg, alpha %.2f -> %.2f\n", distinct.size(),
++           SignalBorder::kSteps, hg, hr, SignalBorder::color(15).a, SignalBorder::color(0).a);
++
++    // 2. The level: full range and quality = best; the quality shaves inside a block.
++    assert(SignalBorder::level_of(1, 1) == 1.0f);
++    assert(SignalBorder::level_of(1, 0) < 1.0f && SignalBorder::level_of(1, 0) > 0.9f);
++    assert(SignalBorder::level_of(0, 1) == 0.0f);
++
++    // 3. Steady on a boundary: a level wobbling +-0.02 around a step edge for
++    //    10 s at 60 Hz changes the step at most once.
++    {
++        SignalBorder b;
++        const float edge = (7.5f) / (SignalBorder::kSteps - 1);   // between steps 7 and 8
++        b.update(edge, true, false, 0.016f);
++        int changes = 0, last = b.step();
++        for (int i = 0; i < 600; i++) {
++            b.update(edge + 0.02f * std::sin(i * 0.7f), true, false, 1.0f / 60.0f);
++            if (b.step() != last) { changes++; last = b.step(); }
++        }
++        printf("boundary wobble: %d step changes in 10 s\n", changes);
++        assert(changes <= 1);
++    }
++
++    // 4. Quick down, calmer up: full -> 0.2 is within two steps of it in 0.35 s,
++    //    on it in ~0.5 s; 0.2 -> full takes longer.
++    {
++        SignalBorder b;
++        for (int i = 0; i < 60; i++) b.update(1.0f, true, false, 1.0f / 60.0f);
++        assert(b.step() == SignalBorder::kSteps - 1);
++        float t_near = 0, t_down = 0;
++        while (b.step() > 3 && t_down < 2) {
++            b.update(0.2f, true, false, 1.0f / 60.0f);
++            t_down += 1.0f / 60.0f;
++            if (!t_near && b.step() <= 5) t_near = t_down;
++        }
++        float t_up = 0;
++        while (b.step() < SignalBorder::kSteps - 1 && t_up < 5) { b.update(1.0f, true, false, 1.0f / 60.0f); t_up += 1.0f / 60.0f; }
++        printf("response: within two steps of 0.2 in %.2f s, on it in %.2f s, back to green in %.2f s\n",
++               t_near, t_down, t_up);
++        assert(t_near < 0.35f && t_down < 0.7f && t_up > t_down);
++    }
++
++    // 5. A frozen picture is red at once; no link fades the border out.
++    {
++        SignalBorder b;
++        for (int i = 0; i < 30; i++) b.update(1.0f, true, false, 1.0f / 60.0f);
++        b.update(1.0f, true, true, 1.0f / 60.0f);
++        assert(b.step() == 0 && b.frozen());
++        bool drawn = true; int n = 0;
++        while (drawn && n < 120) { drawn = b.update(0, false, false, 1.0f / 60.0f); n++; }
++        assert(!drawn && n < 60);
++        printf("frozen: red at once; link gone: faded out in %.2f s\n", n / 60.0f);
++    }
++
++    if (argc > 1) {
++        FILE* f = fopen(argv[1], "w");
++        for (int s = 0; s < SignalBorder::kSteps; s++) {
++            const hud::BorderColor c = SignalBorder::color(s);
++            fprintf(f, "%d,%.4f,%.4f,%.4f,%.4f\n", s, c.r, c.g, c.b, c.a);
++        }
++        fclose(f);
++    }
++    printf("all ok\n");
++    return 0;
++}
+-- 
+2.43.0
+

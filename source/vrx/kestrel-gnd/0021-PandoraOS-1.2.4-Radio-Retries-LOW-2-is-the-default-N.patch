@@ -1,0 +1,1111 @@
+From 156f7657eb82a10b1d1e9308275ca1e1cb530bd7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 15:06:19 +0100
+Subject: [PATCH 21/22] PandoraOS 1.2.4: Radio Retries LOW (2) is the default,
+ NORMAL shown as 100, the safety net (OFF only) goes back to LOW; VIDEO >
+ Missing Slices GREY (default): lost strips covered in grey for that picture,
+ sky 0x49 to a grey=1 air unit; a picture stamped far ahead is held until the
+ next agrees (no false air-restart); VRX instead of goggle in every language
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ base/grey_slices.hpp        | 52 +++++++++++++++++++++++++++++++++++++
+ base/retx_link.hpp          | 10 ++++---
+ hud/hud_lang_ui.cpp         |  2 +-
+ hud/hud_menu.cpp            |  7 +++--
+ hud/hud_pandora.cpp         |  6 ++---
+ hud/hud_strip.cpp           | 21 +++++++++++++++
+ hud/lang_de.inc             | 16 +++++++-----
+ hud/lang_en.inc             |  4 +--
+ hud/lang_es.inc             | 22 +++++++++-------
+ hud/lang_it.inc             | 22 +++++++++-------
+ hud/lang_ja.inc             | 22 +++++++++-------
+ hud/lang_zh.inc             | 22 +++++++++-------
+ hud/menu_de_table.inc       |  4 +--
+ hud/osd.cpp                 |  5 ++++
+ hud/osd.hpp                 |  5 ++--
+ hud/osd_frame.cpp           | 12 ++++-----
+ hud/osd_keys.cpp            |  9 +++++++
+ hud/osd_menu_rows.cpp       | 50 +++++++++++++++++++++++------------
+ radio/ar8030_link.cpp       |  4 ++-
+ radio/ar8030_link.hpp       | 10 +++++++
+ radio/ar8030_link_air.cpp   | 24 ++++++++++++-----
+ radio/ar8030_link_stats.cpp |  7 +++++
+ radio/ar8030_link_video.cpp | 22 +++++++++++++++-
+ radio/ar8030_policy.hpp     |  4 ++-
+ radio/ar8030_sky.hpp        |  1 +
+ radio/radio.hpp             |  4 ++-
+ radio/settings.hpp          |  3 ++-
+ radio/video_out.cpp         | 12 +++++++++
+ tools/test/hud_shot.cpp     | 23 +++++++++++++---
+ 29 files changed, 305 insertions(+), 100 deletions(-)
+ create mode 100644 base/grey_slices.hpp
+
+diff --git a/base/grey_slices.hpp b/base/grey_slices.hpp
+new file mode 100644
+index 0000000..e5fca78
+--- /dev/null
++++ b/base/grey_slices.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++// PandoraOS: VIDEO > Missing Slices, between the video path, the HUD and the
++// radio link.
++//   0 GREY (default) - a strip of the picture the radio lost is covered in
++//     grey on the HUD for that one picture: a hole plain to see, not an old
++//     piece of picture standing in. A PandoraOS air unit that says grey=1 is
++//     told so (sky 0x49) and sends small strips in SOFT too, so a loss costs
++//     less of the picture.
++//   1 PICTURE - what the decoder makes of it, as before.
++// The video path publishes each picture's missing strips (0: whole) as it
++// hands it to the decoder; the HUD draws them while they are fresh.
++#include <atomic>
++#include <cstdint>
++#include <time.h>
++
++namespace kg {
++
++inline uint64_t grey_now_us() {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
++}
++
++struct GreySlices {
++    std::atomic<int> want{0};            // 0 GREY, 1 PICTURE
++    std::atomic<bool> air{false};        // the linked air unit takes it (grey=1)
++    std::atomic<uint32_t> mask{0};       // the newest picture's missing strips, bit i: strip i from the top
++    std::atomic<int> n{0};               // strips in that picture
++    std::atomic<uint64_t> at_us{0};      // when it was handed on (grey_now_us)
++    // The HUD's wake-up, set by the OSD (nothing until it is).
++    std::atomic<void (*)(void*)> wake_fn{nullptr};
++    std::atomic<void*> wake_ctx{nullptr};
++
++    bool grey() const { return want.load() == 0; }
++    // From the video path, once a picture: its missing strips.
++    void publish(uint32_t miss, int strips) {
++        if (!grey()) miss = 0;
++        if (miss) { n = strips; at_us = grey_now_us(); }
++        const uint32_t was = mask.exchange(miss);
++        if (miss != was) {
++            void (*f)(void*) = wake_fn.load();
++            if (f) f(wake_ctx.load());
++        }
++    }
++};
++
++inline GreySlices& grey_slices() {
++    static GreySlices g;
++    return g;
++}
++
++}  // namespace kg
+diff --git a/base/retx_link.hpp b/base/retx_link.hpp
+index 77746e9..ead4306 100644
+--- a/base/retx_link.hpp
++++ b/base/retx_link.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ // PandoraOS: RADIO > Radio Retries between the OSD and the radio link.
+-//   0 NORMAL (6 retries, stock), 1 LOW (2), 2 OFF (0) - the air radio's video
++//   0 NORMAL (stock: 100 on the video channel, said as 6), 1 LOW (2, the
++//   default), 2 OFF (0) - the air radio's video
+ //   retransmissions (sky 0x48, kestrel-air retx=1). The air unit's radio reads
+ //   them only when it boots: a change is saved there and takes effect when the
+ //   air unit is powered up again; until then the menu and the HUD say so.
+@@ -9,12 +10,15 @@
+ namespace kg {
+ 
+ inline int retx_count_of(int level) { return level == 1 ? 2 : level == 2 ? 0 : 6; }
++// The count as the menu says it: the air unit says 6 for stock, whose video
++// channel runs 100.
++inline int retx_shown(int count) { return count == 6 ? 100 : count; }
+ 
+ struct RetxLink {
+-    std::atomic<int> want{0};          // the level chosen (saved on the goggle)
++    std::atomic<int> want{1};          // the level chosen (saved on the VRX), LOW by default
+     std::atomic<bool> air{false};      // the linked air unit takes it (retx=1)
+     std::atomic<int> now{-1};          // retries the air unit's radio booted with, -1 unknown
+-    std::atomic<bool> reverted{false}; // its safety net put it back to NORMAL: for the OSD to save and say
++    std::atomic<bool> reverted{false}; // its safety net put OFF back to LOW: for the OSD to save and say
+     // Retries chosen but not running: the air unit must be powered up again.
+     bool restart_needed() const {
+         const int n = now.load();
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index af2136e..93a9c26 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -166,6 +166,6 @@ void OSD::draw_overlays12(Frame& f) {
+     text(n.c_str(), px + lw + 14, 424, 22, 0, pink);
+     if (blink) rect(640 - 1, 440, 2, 0, 0, cyan);
+     text(tr("Up/Down: letter \xC2\xB7 Left/Right: place \xC2\xB7 OK: save \xC2\xB7 BACK: cancel"), 640, 500, 12, 1, cyan);
+-    text(tr("Easier on a phone: join the goggle's WiFi, open its page, SETTINGS."), 640, 560, 11, 1, quiet);
++    text(tr("Easier on a phone: join the VRX's WiFi, open its page, SETTINGS."), 640, 560, 11, 1, quiet);
+     signal_render(prof::kWakeAnim);
+ }
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index 1d484f8..0a98929 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -572,10 +572,13 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+         static const char* kRetx[3] = { "NORMAL", "LOW", "OFF" };
+         const int want = kg::retx_link().want.load();
+         char b[192];
+-        snprintf(b, sizeof(b), tr("Funk-Wiederholungen: %s gespeichert."), menu_de(kRetx[want >= 0 && want <= 2 ? want : 0]));
++        const int wl = want >= 0 && want <= 2 ? want : 1;
++        char wv[64];
++        snprintf(wv, sizeof(wv), "%s (%d)", menu_de(kRetx[wl]), kg::retx_shown(kg::retx_count_of(wl)));
++        snprintf(b, sizeof(b), tr("Funk-Wiederholungen: %s gespeichert."), wv);
+         px_text(b, x + w * 0.5f, y + 252 * u0, 30 * u0, 1, white, 1.0f);
+         px_text(tr("Erst nach dem Aus- und Einschalten der Air Unit aktiv."), x + w * 0.5f, y + 300 * u0, 30 * u0, 1, white, 1.0f);
+-        snprintf(b, sizeof(b), tr("Bis dahin sendet sie weiter mit %d Wiederholungen."), kg::retx_link().now.load());
++        snprintf(b, sizeof(b), tr("Bis dahin sendet sie weiter mit %d Wiederholungen."), kg::retx_shown(kg::retx_link().now.load()));
+         px_text(b, x + w * 0.5f, y + 348 * u0, 26 * u0, 1, quiet, 1.0f);
+         px_text(tr("jede Taste schlie\xC3\x9Ft"), x + w * 0.5f, y + h - 34 * u0, 22 * u0, 1, quiet, 1.0f);
+         signal_render(prof::kWakeAnim);
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 1c81eee..3c0b9b0 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -591,15 +591,15 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     // ---- PandoraOS: Radio Retries --------------------------------------------
+     // Chosen but not running (the air unit's radio loads them only when it
+     // powers up): a red banner until it is power-cycled. Its safety net's
+-    // revert to NORMAL: an amber one for 20 s.
++    // revert from OFF to LOW: an amber one for 20 s.
+     {
+         const bool restart = kg::retx_link().restart_needed() && osd_vars.radio_link.state == gnd::kLinkUp;
+         const bool rev = retx_revert_until_us_ && now < retx_revert_until_us_;
+         if ((restart || rev) && menu_t < 0.99f) {
+             const char* msg = restart ? "AIR UNIT NEU STARTEN \xE2\x80\x93 FUNK-WIEDERHOLUNGEN"
+-                                      : "FUNK-WIEDERHOLUNGEN AUF NORMAL ZUR\xC3\x9C" "CKGESETZT";
++                                      : "FUNK-WIEDERHOLUNGEN AUF WENIG ZUR\xC3\x9C" "CKGESETZT";
+             const char* sub = restart ? "Erst nach Aus- und Einschalten der Air Unit aktiv"
+-                                      : "Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen";
++                                      : "Die Air Unit hatte mit AUS 2 Min. keine Verbindung";
+             const Rgb col = restart ? kRed : kAmber;
+             const float cap = 28.0f, cap2 = 17.0f;
+             const float w = std::max(width(msg, cap), width(sub, cap2)) + P(64.0f) + P(80.0f), h = P(104.0f);
+diff --git a/hud/hud_strip.cpp b/hud/hud_strip.cpp
+index aabe4e0..203962b 100644
+--- a/hud/hud_strip.cpp
++++ b/hud/hud_strip.cpp
+@@ -1,6 +1,7 @@
+ // What every HUD style shares: the shade behind it, the strip along the top
+ // (the clock, REC) - which also settles whether there is an aircraft - and
+ // the edge glowing as the video link weakens.
++#include "base/grey_slices.hpp"
+ #include <cmath>
+ 
+ #include "hud/osd_detail.hpp"
+@@ -291,6 +292,26 @@ void OSD::draw_link_edge(Frame& f) {
+             // 15% of the picture's height deep, at 75% strength.
+             canvas_->rail_glow(frustum_w, frustum_h, 0.30f * frustum_h, 0.75f * a, r, g, b);
+         }
++        // PandoraOS: VIDEO > Missing Slices GREY - the strips the newest
++        // picture lost, covered in grey while it is the one shown (a picture
++        // later it is replaced; after 100 ms with none, gone).
++        {
++            kg::GreySlices& gs = kg::grey_slices();
++            const uint32_t miss = gs.grey() ? gs.mask.load() : 0;
++            const int n = gs.n.load();
++            const uint64_t age = kg::grey_now_us() - gs.at_us.load();
++            if (miss && n >= 2 && n <= 31 && age < 100000) {
++                canvas_->set_transform(mvp_c);
++                for (int i = 0; i < n; i++) {
++                    if (!(miss >> i & 1u)) continue;
++                    const float yt = frustum_h - 2.0f * frustum_h * (float)i / (float)n;
++                    const float yb = frustum_h - 2.0f * frustum_h * (float)(i + 1) / (float)n;
++                    canvas_->poly({{-frustum_w, yb}, {frustum_w, yb}, {frustum_w, yt}, {-frustum_w, yt}},
++                                  0.92f, 0.50f, 0.50f, 0.50f);
++                }
++                signal_render(prof::kWakeAnim);   // gone again when it is no longer fresh
++            }
++        }
+         // HUD > Signal Border: the whole picture's edge in the link's colour.
+         if (signal_border_ > 0) {
+             const float level = hud::SignalBorder::level_of(canopy.range_norm, canopy.quality);
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index e0411f5..48e7d54 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -1,7 +1,7 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> de
+     {"PandoraOS 1.2.3 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.3 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
+     {"Language", "Sprache"},
+-    {"The language of the goggle: menu, HUD, cards and the start screen.", "Die Sprache des VRX: Menü, HUD, Karten und Startbildschirm."},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "Die Sprache des VRX: Menü, HUD, Karten und Startbildschirm."},
+     {"Pilot Name", "Pilotenname"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Dein Name im Startbildschirm. Hoch/Runter: der Buchstabe, Links/Rechts: die Stelle, OK: speichern, BACK: abbrechen. Oder am Handy auf der Webseite des VRX eintippen."},
+     {"ENTER: EDIT", "OK: BEARBEITEN"},
+@@ -16,16 +16,18 @@
+     {"max. 16 characters", "max. 16 Zeichen"},
+     {"PREVIEW", "VORSCHAU STARTBILD"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Hoch/Runter: Buchstabe · Links/Rechts: Stelle · OK: speichern · BACK: abbrechen"},
+-    {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "Bequemer am Handy: mit dem WLAN des VRX verbinden, VRX-Seite öffnen, EINSTELLUNGEN."},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "Bequemer am Handy: mit dem WLAN des VRX verbinden, VRX-Seite öffnen, EINSTELLUNGEN."},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "EIN: Solange sie unbewaffnet herumliegt, geht die Air Unit in den Stromsparmodus und beim Scharfschalten wieder auf volle Leistung. AUS: immer die eingestellte Leistung. Wird in der Air Unit gespeichert."},
+     {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Zum Fliegen im Dunkeln. Hellt die Schatten auf und gibt der Kamera ihre Nachtabstimmung: starke Rauschunterdrückung, weniger Schärfe und Farbe. S/W: wie STARK, ganz ohne Farbe – kein Farbrauschen, die Bitrate geht in die Details. Bildrate, Bitrate und Belichtung bleiben: keine zusätzliche Latenz. AUS stellt die Kamera zurück. OK übernimmt."},
+     {"Air unit not linked: switch it on and link it first.", "Air Unit nicht verbunden: erst einschalten und verbinden."},
+     {"Radio Retries", "Funk-Wiederholungen"},
+     {"LOW", "WENIG"},
+-    {"NORMAL - RESTART AIR", "NORMAL – AIR NEU STARTEN"},
+-    {"LOW - RESTART AIR", "WENIG – AIR NEU STARTEN"},
+-    {"OFF - RESTART AIR", "AUS – AIR NEU STARTEN"},
+-    {"How often the air unit's radio sends a lost video packet again. NORMAL (6): the stock value, a clean picture that lags at the edge of range. LOW (2): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With no link in 2 min it goes back to NORMAL by itself.", "Wie oft das Funkmodul der Air Unit ein verlorenes Videopaket erneut sendet. NORMAL (6): Originalwert, sauberes Bild, das am Reichweitenrand nachhängt. WENIG (2): weniger Verzögerung am Rand, etwas Bildstörung. AUS (0, experimentell): keine Wiederholungen wie bei HDZero, am wenigsten Verzögerung, am meisten Bildstörung. Erst nach Aus- und Einschalten der Air Unit aktiv! Ohne Verbindung innerhalb von 2 Min. stellt sie selbst auf NORMAL zurück."},
+-    {"Needs PandoraOS Air 1.1.4 or newer.", "Braucht PandoraOS Air 1.1.4 oder neuer."},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "Wie oft das Funkmodul der Air Unit ein verlorenes Videopaket erneut sendet. NORMAL (100): Originalwert, sauberes Bild, das am Reichweitenrand nachhängt. WENIG (2, Standard): weniger Verzögerung am Rand, etwas Bildstörung. AUS (0, experimentell): keine Wiederholungen wie bei HDZero, am wenigsten Verzögerung, am meisten Bildstörung. Erst nach Aus- und Einschalten der Air Unit aktiv! Mit AUS und ohne Verbindung innerhalb von 2 Min. stellt sie selbst auf WENIG zurück."},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "Braucht PandoraOS Air 1.1.6 oder neuer."},
+     {"WARNING: takes effect only after the air unit is powered off and on again!", "ACHTUNG: erst nach Aus- und Einschalten der Air Unit aktiv!"},
+     {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "ACHTUNG: AIR UNIT AUS- UND WIEDER EINSCHALTEN! Sie läuft noch mit dem alten Wert."},
++    {"RESTART AIR", "AIR NEU STARTEN"},
++    {"Missing Slices", "Fehlende Streifen"},
++    {"GREY", "GRAU"},
++    {"PICTURE", "BILD"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. Mit GRAU sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 3b2b7f0..5dfdf97 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -77,6 +77,6 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Takes effect only after the air unit is powered off and on again."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Until then it keeps sending with %d retries."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "RESTART THE AIR UNIT – RADIO RETRIES"},
+-    {"FUNK-WIEDERHOLUNGEN AUF NORMAL ZURÜCKGESETZT", "RADIO RETRIES SET BACK TO NORMAL"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "RADIO RETRIES SET BACK TO LOW"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Takes effect only after the air unit is powered off and on"},
+-    {"Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen", "The air unit had no link for 2 min with fewer retries"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "The air unit had no link for 2 min with OFF"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index bc90362..54e946c 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -5,7 +5,7 @@
+     {"Antenna Check", "Prueba de antenas"},
+     {"Drone Finder", "Buscador de dron"},
+     {"Find a downed quad: its distance, whether you are getting closer, and how strong the signal is against the best seen. Turn slowly on the spot: where it says HOT, it lies that way. The quad must still have power. Any key closes it.", "Encontrar un dron caído: su distancia, si te estás acercando y lo fuerte que es la señal frente al mejor valor visto. Gira despacio sobre ti mismo: donde ponga CALIENTE, está en esa dirección. El dron debe seguir con batería. Cualquier tecla cierra."},
+-    {"The signal live: SNR and the gain of each of the goggle's two receive antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. Any key closes it.", "La señal en vivo: SNR y la ganancia de cada una de las dos antenas receptoras de las gafas, 15 s de historial. Gira las gafas o cambia una antena y mira las barras. Cualquier tecla cierra."},
++    {"The signal live: SNR and the gain of each of the VRX's two receive antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. Any key closes it.", "La señal en vivo: SNR y la ganancia de cada una de las dos antenas receptoras del VRX, 15 s de historial. Gira el VRX o cambia una antena y mira las barras. Cualquier tecla cierra."},
+     {"TX Power Mode", "Modo de potencia"},
+     {"TX Power", "Potencia de emisión"},
+     {"Max MCS", "MCS máx."},
+@@ -187,7 +187,7 @@
+     {"S/W", "B/N"},
+     {"Auto", "Auto"},
+     {"Language", "Idioma"},
+-    {"The language of the goggle: menu, HUD, cards and the start screen.", "El idioma de las gafas: menú, HUD, tarjetas y pantalla de inicio."},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "El idioma del VRX: menú, HUD, tarjetas y pantalla de inicio."},
+     {"Pilot Name", "Nombre de piloto"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Tu nombre en la pantalla de inicio. Arriba/Abajo: la letra, Izquierda/Derecha: la posición, OK: guardar, BACK: cancelar. O escríbelo en el móvil, en la página web del VRX."},
+     {"ENTER: EDIT", "OK: EDITAR"},
+@@ -202,7 +202,7 @@
+     {"max. 16 characters", "máx. 16 caracteres"},
+     {"PREVIEW", "VISTA PREVIA"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Arriba/Abajo: letra · Izquierda/Derecha: posición · OK: guardar · BACK: cancelar"},
+-    {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "Más fácil en el móvil: conéctate al WiFi de las gafas, abre su página, AJUSTES."},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "Más fácil en el móvil: conéctate al WiFi del VRX, abre su página, AJUSTES."},
+     {"AKKU 3,6 V – BALD HEIMFLIEGEN", "BATERÍA 3,6 V – VUELVE PRONTO"},
+     {"AKKU NIEDRIG – LANDEN", "BATERÍA BAJA – ATERRIZA"},
+     {"AKKU", "BATERÍA"},
+@@ -289,11 +289,8 @@
+     {"Abbr.", "cortes"},
+     {"Radio Retries", "Reintentos de radio"},
+     {"LOW", "POCOS"},
+-    {"NORMAL - RESTART AIR", "NORMAL – REINICIAR AIR"},
+-    {"LOW - RESTART AIR", "POCOS – REINICIAR AIR"},
+-    {"OFF - RESTART AIR", "APAGADO – REINICIAR AIR"},
+-    {"How often the air unit's radio sends a lost video packet again. NORMAL (6): the stock value, a clean picture that lags at the edge of range. LOW (2): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With no link in 2 min it goes back to NORMAL by itself.", "Cuántas veces la radio de la air unit reenvía un paquete de vídeo perdido. NORMAL (6): valor de fábrica, imagen limpia que se retrasa al límite del alcance. POCOS (2): menos retraso al límite, algo de cortes. APAGADO (0, experimental): sin reenvíos como HDZero, el menor retraso y más cortes. ¡Solo tras apagar y encender la air unit! Sin enlace en 2 min vuelve sola a NORMAL."},
+-    {"Needs PandoraOS Air 1.1.4 or newer.", "Requiere PandoraOS Air 1.1.4 o posterior."},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "Cuántas veces la radio de la air unit reenvía un paquete de vídeo perdido. NORMAL (100): valor de fábrica, imagen limpia que se retrasa al límite del alcance. POCOS (2, por defecto): menos retraso al límite, algo de cortes. APAGADO (0, experimental): sin reenvíos como HDZero, el menor retraso y más cortes. ¡Solo tras apagar y encender la air unit! Con APAGADO y sin enlace en 2 min vuelve sola a POCOS."},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "Requiere PandoraOS Air 1.1.6 o posterior."},
+     {"WARNING: takes effect only after the air unit is powered off and on again!", "ATENCIÓN: ¡solo tras apagar y encender la air unit!"},
+     {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "ATENCIÓN: ¡APAGA Y ENCIENDE LA AIR UNIT! Aún usa el valor anterior."},
+     {"AIR UNIT NEU STARTEN!", "¡REINICIA LA AIR UNIT!"},
+@@ -301,6 +298,11 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Solo se aplica tras apagar y encender la air unit."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Hasta entonces sigue enviando con %d reintentos."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "REINICIA LA AIR UNIT – REINTENTOS DE RADIO"},
+-    {"FUNK-WIEDERHOLUNGEN AUF NORMAL ZURÜCKGESETZT", "REINTENTOS DE RADIO VUELTOS A NORMAL"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "REINTENTOS DE RADIO VUELTOS A POCOS"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Solo tras apagar y encender la air unit"},
+-    {"Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen", "La air unit estuvo 2 min sin enlace con menos reintentos"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "La air unit estuvo 2 min sin enlace con APAGADO"},
++    {"RESTART AIR", "REINICIAR AIR"},
++    {"Missing Slices", "Franjas perdidas"},
++    {"GREY", "GRIS"},
++    {"PICTURE", "IMAGEN"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Cómo se ve una franja de imagen que la radio perdió. GRIS (por defecto): esa franja se cubre de gris solo en esa imagen, así un hueco se ve claro en vez de un trozo de imagen viejo. IMAGEN: lo que muestra el decodificador, a menudo un trozo viejo. Con GRIS una air unit PandoraOS también envía franjas pequeñas en SOFT, así una pérdida cuesta menos imagen."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 5994974..ec918fc 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -5,7 +5,7 @@
+     {"Antenna Check", "Test antenne"},
+     {"Drone Finder", "Trova drone"},
+     {"Find a downed quad: its distance, whether you are getting closer, and how strong the signal is against the best seen. Turn slowly on the spot: where it says HOT, it lies that way. The quad must still have power. Any key closes it.", "Ritrovare un drone caduto: la sua distanza, se ti stai avvicinando e quanto è forte il segnale rispetto al migliore visto. Gira lentamente su te stesso: dove compare CALDO, si trova in quella direzione. Il drone deve essere ancora alimentato. Qualsiasi tasto chiude."},
+-    {"The signal live: SNR and the gain of each of the goggle's two receive antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. Any key closes it.", "Il segnale dal vivo: SNR e il guadagno di ciascuna delle due antenne riceventi del visore, 15 s di storico. Gira il visore o cambia un'antenna e guarda le barre. Qualsiasi tasto chiude."},
++    {"The signal live: SNR and the gain of each of the VRX's two receive antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. Any key closes it.", "Il segnale dal vivo: SNR e il guadagno di ciascuna delle due antenne riceventi del VRX, 15 s di storico. Gira il VRX o cambia un'antenna e guarda le barre. Qualsiasi tasto chiude."},
+     {"TX Power Mode", "Modalità potenza"},
+     {"TX Power", "Potenza di trasmissione"},
+     {"Max MCS", "MCS max"},
+@@ -187,7 +187,7 @@
+     {"S/W", "B/N"},
+     {"Auto", "Auto"},
+     {"Language", "Lingua"},
+-    {"The language of the goggle: menu, HUD, cards and the start screen.", "La lingua del visore: menu, HUD, schede e schermata di avvio."},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "La lingua del VRX: menu, HUD, schede e schermata di avvio."},
+     {"Pilot Name", "Nome pilota"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Il tuo nome nella schermata di avvio. Su/Giù: la lettera, Sinistra/Destra: la posizione, OK: salva, BACK: annulla. Oppure scrivilo dal telefono, sulla pagina web del VRX."},
+     {"ENTER: EDIT", "OK: MODIFICA"},
+@@ -202,7 +202,7 @@
+     {"max. 16 characters", "max. 16 caratteri"},
+     {"PREVIEW", "ANTEPRIMA"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Su/Giù: lettera · Sinistra/Destra: posizione · OK: salva · BACK: annulla"},
+-    {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "Più comodo dal telefono: connettiti al WiFi del visore, apri la sua pagina, IMPOSTAZIONI."},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "Più comodo dal telefono: connettiti al WiFi del VRX, apri la sua pagina, IMPOSTAZIONI."},
+     {"AKKU 3,6 V – BALD HEIMFLIEGEN", "BATTERIA 3,6 V – RIENTRA PRESTO"},
+     {"AKKU NIEDRIG – LANDEN", "BATTERIA SCARICA – ATTERRA"},
+     {"AKKU", "BATTERIA"},
+@@ -289,11 +289,8 @@
+     {"Abbr.", "cadute"},
+     {"Radio Retries", "Ritrasmissioni radio"},
+     {"LOW", "POCHE"},
+-    {"NORMAL - RESTART AIR", "NORMALE – RIAVVIA AIR"},
+-    {"LOW - RESTART AIR", "POCHE – RIAVVIA AIR"},
+-    {"OFF - RESTART AIR", "SPENTO – RIAVVIA AIR"},
+-    {"How often the air unit's radio sends a lost video packet again. NORMAL (6): the stock value, a clean picture that lags at the edge of range. LOW (2): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With no link in 2 min it goes back to NORMAL by itself.", "Quante volte la radio della air unit ritrasmette un pacchetto video perso. NORMALE (6): valore di fabbrica, immagine pulita che ritarda al limite della portata. POCHE (2): meno ritardo al limite, qualche disturbo. SPENTO (0, sperimentale): nessuna ritrasmissione come HDZero, minimo ritardo e massimi disturbi. Solo dopo aver spento e riacceso la air unit! Senza collegamento entro 2 min torna da sola a NORMALE."},
+-    {"Needs PandoraOS Air 1.1.4 or newer.", "Richiede PandoraOS Air 1.1.4 o successivo."},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "Quante volte la radio della air unit ritrasmette un pacchetto video perso. NORMALE (100): valore di fabbrica, immagine pulita che ritarda al limite della portata. POCHE (2, predefinito): meno ritardo al limite, qualche disturbo. SPENTO (0, sperimentale): nessuna ritrasmissione come HDZero, minimo ritardo e massimi disturbi. Solo dopo aver spento e riacceso la air unit! Con SPENTO e senza collegamento entro 2 min torna da sola a POCHE."},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "Richiede PandoraOS Air 1.1.6 o successivo."},
+     {"WARNING: takes effect only after the air unit is powered off and on again!", "ATTENZIONE: attivo solo dopo aver spento e riacceso la air unit!"},
+     {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "ATTENZIONE: SPEGNI E RIACCENDI LA AIR UNIT! Usa ancora il valore precedente."},
+     {"AIR UNIT NEU STARTEN!", "RIAVVIA LA AIR UNIT!"},
+@@ -301,6 +298,11 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Attivo solo dopo aver spento e riacceso la air unit."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Fino ad allora continua a trasmettere con %d ritrasmissioni."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "RIAVVIA LA AIR UNIT – RITRASMISSIONI RADIO"},
+-    {"FUNK-WIEDERHOLUNGEN AUF NORMAL ZURÜCKGESETZT", "RITRASMISSIONI RADIO RIPORTATE A NORMALE"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "RITRASMISSIONI RADIO RIPORTATE A POCHE"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Attivo solo dopo aver spento e riacceso la air unit"},
+-    {"Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen", "La air unit è rimasta 2 min senza collegamento con meno ritrasmissioni"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "La air unit è rimasta 2 min senza collegamento con SPENTO"},
++    {"RESTART AIR", "RIAVVIA AIR"},
++    {"Missing Slices", "Strisce mancanti"},
++    {"GREY", "GRIGIO"},
++    {"PICTURE", "IMMAGINE"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Come appare una striscia d'immagine persa dalla radio. GRIGIO (predefinito): quella striscia viene coperta di grigio solo per quell'immagine, così un buco si vede chiaramente invece di un vecchio pezzo d'immagine. IMMAGINE: ciò che mostra il decoder, spesso un pezzo vecchio. Con GRIGIO una air unit PandoraOS invia strisce piccole anche in SOFT, così una perdita costa meno immagine."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 554b183..4d5cacb 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -5,7 +5,7 @@
+     {"Antenna Check", "アンテナチェック"},
+     {"Drone Finder", "ドローン探索"},
+     {"Find a downed quad: its distance, whether you are getting closer, and how strong the signal is against the best seen. Turn slowly on the spot: where it says HOT, it lies that way. The quad must still have power. Any key closes it.", "墜落したドローンを探します：距離、近づいているかどうか、そして最良値と比べた信号の強さ。その場でゆっくり回ってください：「ホット」と表示される方向にドローンがあります。ドローンの電源が入っている必要があります。いずれかのキーで閉じます。"},
+-    {"The signal live: SNR and the gain of each of the goggle's two receive antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. Any key closes it.", "リアルタイムの信号：SNR とゴーグルの 2 本の受信アンテナそれぞれのゲイン、15 秒間の履歴。ゴーグルを回すかアンテナを交換してバーを見てください。いずれかのキーで閉じます。"},
++    {"The signal live: SNR and the gain of each of the VRX's two receive antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. Any key closes it.", "リアルタイムの信号：SNR と VRX の 2 本の受信アンテナそれぞれのゲイン、15 秒間の履歴。VRX を回すかアンテナを交換してバーを見てください。いずれかのキーで閉じます。"},
+     {"TX Power Mode", "出力モード"},
+     {"TX Power", "送信出力"},
+     {"Max MCS", "最大 MCS"},
+@@ -187,7 +187,7 @@
+     {"S/W", "白黒"},
+     {"Auto", "自動"},
+     {"Language", "言語"},
+-    {"The language of the goggle: menu, HUD, cards and the start screen.", "ゴーグルの言語：メニュー、HUD、カード、起動画面。"},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "VRX の言語：メニュー、HUD、カード、起動画面。"},
+     {"Pilot Name", "パイロット名"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "起動画面に表示される名前。上/下：文字、左/右：位置、OK：保存、BACK：キャンセル。スマートフォンから VRX のウェブページで入力することもできます。"},
+     {"ENTER: EDIT", "OK：編集"},
+@@ -202,7 +202,7 @@
+     {"max. 16 characters", "最大 16 文字"},
+     {"PREVIEW", "プレビュー"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "上/下：文字 · 左/右：位置 · OK：保存 · BACK：キャンセル"},
+-    {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "スマートフォンなら簡単：ゴーグルの WiFi に接続し、ページを開いて設定へ。"},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "スマートフォンなら簡単：VRX の WiFi に接続し、ページを開いて設定へ。"},
+     {"AKKU 3,6 V – BALD HEIMFLIEGEN", "バッテリー 3.6 V – まもなく帰還"},
+     {"AKKU NIEDRIG – LANDEN", "バッテリー低下 – 着陸"},
+     {"AKKU", "バッテリー"},
+@@ -289,11 +289,8 @@
+     {"Abbr.", "回切断"},
+     {"Radio Retries", "無線再送"},
+     {"LOW", "少"},
+-    {"NORMAL - RESTART AIR", "標準 – エア再起動"},
+-    {"LOW - RESTART AIR", "少 – エア再起動"},
+-    {"OFF - RESTART AIR", "オフ – エア再起動"},
+-    {"How often the air unit's radio sends a lost video packet again. NORMAL (6): the stock value, a clean picture that lags at the edge of range. LOW (2): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With no link in 2 min it goes back to NORMAL by itself.", "エアユニットの無線が失われた映像パケットを再送する回数。標準(6)：純正値、きれいな映像だが距離の限界で遅れる。少(2)：限界での遅れが少なく、多少乱れる。オフ(0、実験的)：HDZeroのように再送なし、遅延最小で乱れ最大。エアユニットの電源を入れ直してから有効！2分以内にリンクしないと自動で標準に戻ります。"},
+-    {"Needs PandoraOS Air 1.1.4 or newer.", "PandoraOS Air 1.1.4 以降が必要です。"},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "エアユニットの無線が失われた映像パケットを再送する回数。標準(100)：純正値、きれいな映像だが距離の限界で遅れる。少(2、初期値)：限界での遅れが少なく、多少乱れる。オフ(0、実験的)：HDZeroのように再送なし、遅延最小で乱れ最大。エアユニットの電源を入れ直してから有効！オフで2分以内にリンクしないと自動で少に戻ります。"},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "PandoraOS Air 1.1.6 以降が必要です。"},
+     {"WARNING: takes effect only after the air unit is powered off and on again!", "注意：エアユニットの電源を入れ直してから有効！"},
+     {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "注意：エアユニットの電源を入れ直してください！まだ古い値で動作中です。"},
+     {"AIR UNIT NEU STARTEN!", "エアユニットを再起動！"},
+@@ -301,6 +298,11 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "エアユニットの電源を入れ直してから有効になります。"},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "それまでは %d 回の再送で送信を続けます。"},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "エアユニットを再起動 – 無線再送"},
+-    {"FUNK-WIEDERHOLUNGEN AUF NORMAL ZURÜCKGESETZT", "無線再送を標準に戻しました"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "無線再送を少に戻しました"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "エアユニットの電源を入れ直してから有効"},
+-    {"Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen", "エアユニットは再送を減らした状態で2分間リンクできませんでした"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "エアユニットはオフの状態で2分間リンクできませんでした"},
++    {"RESTART AIR", "エア再起動"},
++    {"Missing Slices", "欠けたスライス"},
++    {"GREY", "グレー"},
++    {"PICTURE", "映像"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "無線が失った映像の帯の見え方。グレー(初期値)：その帯をその1フレームだけグレーで覆うので、古い映像の欠片ではなく欠けがはっきり見えます。映像：デコーダーが出すもの、多くは古い欠片。グレーではSOFTでもPandoraOSエアユニットが小さな帯で送るため、損失で失う映像が減ります。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 617785f..d729721 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -5,7 +5,7 @@
+     {"Antenna Check", "天线检测"},
+     {"Drone Finder", "寻找无人机"},
+     {"Find a downed quad: its distance, whether you are getting closer, and how strong the signal is against the best seen. Turn slowly on the spot: where it says HOT, it lies that way. The quad must still have power. Any key closes it.", "寻找坠落的无人机：显示距离、你是否在靠近，以及信号与最佳值相比有多强。原地慢慢转身：显示“热”的方向就是无人机所在方向。无人机必须仍有电。按任意键关闭。"},
+-    {"The signal live: SNR and the gain of each of the goggle's two receive antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. Any key closes it.", "实时信号：SNR 以及眼镜两根接收天线各自的增益，显示 15 秒历史。转动眼镜或更换天线并观察条形图。按任意键关闭。"},
++    {"The signal live: SNR and the gain of each of the VRX's two receive antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. Any key closes it.", "实时信号：SNR 以及 VRX 两根接收天线各自的增益，显示 15 秒历史。转动 VRX 或更换天线并观察条形图。按任意键关闭。"},
+     {"TX Power Mode", "功率模式"},
+     {"TX Power", "发射功率"},
+     {"Max MCS", "最大 MCS"},
+@@ -187,7 +187,7 @@
+     {"S/W", "黑白"},
+     {"Auto", "自动"},
+     {"Language", "语言"},
+-    {"The language of the goggle: menu, HUD, cards and the start screen.", "眼镜的语言：菜单、HUD、卡片和启动画面。"},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "VRX 的语言：菜单、HUD、卡片和启动画面。"},
+     {"Pilot Name", "飞手名称"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "显示在启动画面上的名字。上/下：字母，左/右：位置，OK：保存，BACK：取消。也可以在手机上通过 VRX 网页输入。"},
+     {"ENTER: EDIT", "OK：编辑"},
+@@ -202,7 +202,7 @@
+     {"max. 16 characters", "最多 16 个字符"},
+     {"PREVIEW", "预览"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "上/下：字母 · 左/右：位置 · OK：保存 · BACK：取消"},
+-    {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "用手机更方便：连接眼镜的 WiFi，打开其网页，进入设置。"},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "用手机更方便：连接 VRX 的 WiFi，打开其网页，进入设置。"},
+     {"AKKU 3,6 V – BALD HEIMFLIEGEN", "电池 3.6 V – 尽快返航"},
+     {"AKKU NIEDRIG – LANDEN", "电量低 – 请降落"},
+     {"AKKU", "电池"},
+@@ -289,11 +289,8 @@
+     {"Abbr.", "次中断"},
+     {"Radio Retries", "无线重传"},
+     {"LOW", "少"},
+-    {"NORMAL - RESTART AIR", "普通 – 重启天空端"},
+-    {"LOW - RESTART AIR", "少 – 重启天空端"},
+-    {"OFF - RESTART AIR", "关 – 重启天空端"},
+-    {"How often the air unit's radio sends a lost video packet again. NORMAL (6): the stock value, a clean picture that lags at the edge of range. LOW (2): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With no link in 2 min it goes back to NORMAL by itself.", "天空端无线电重发丢失视频包的次数。普通(6)：原厂值，画面干净，但在距离边缘会延迟。少(2)：边缘延迟更小，有些花屏。关(0，实验)：像 HDZero 一样不重发，延迟最小，花屏最多。须将天空端断电再上电后才生效！2 分钟内无连接会自动恢复为普通。"},
+-    {"Needs PandoraOS Air 1.1.4 or newer.", "需要 PandoraOS Air 1.1.4 或更新版本。"},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "天空端无线电重发丢失视频包的次数。普通(100)：原厂值，画面干净，但在距离边缘会延迟。少(2，默认)：边缘延迟更小，有些花屏。关(0，实验)：像 HDZero 一样不重发，延迟最小，花屏最多。须将天空端断电再上电后才生效！设为关且 2 分钟内无连接时会自动恢复为少。"},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "需要 PandoraOS Air 1.1.6 或更新版本。"},
+     {"WARNING: takes effect only after the air unit is powered off and on again!", "注意：须将天空端断电再上电后才生效！"},
+     {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "注意：请将天空端断电再上电！它仍在使用旧值。"},
+     {"AIR UNIT NEU STARTEN!", "请重启天空端！"},
+@@ -301,6 +298,11 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "须将天空端断电再上电后才生效。"},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "在此之前它仍以 %d 次重传发送。"},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "请重启天空端 – 无线重传"},
+-    {"FUNK-WIEDERHOLUNGEN AUF NORMAL ZURÜCKGESETZT", "无线重传已恢复为普通"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "无线重传已恢复为少"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "须将天空端断电再上电后才生效"},
+-    {"Die Air Unit hatte 2 Min. keine Verbindung mit weniger Wiederholungen", "天空端在较少重传下 2 分钟无连接"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "天空端设为关时 2 分钟无连接"},
++    {"RESTART AIR", "重启天空端"},
++    {"Missing Slices", "缺失条带"},
++    {"GREY", "灰色"},
++    {"PICTURE", "画面"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "无线丢失的画面条带如何显示。灰色(默认)：该条带仅在这一帧被灰色覆盖，缺口一目了然，而不是显示旧画面碎片。画面：显示解码器给出的内容，常是旧碎片。选灰色时 PandoraOS 天空端在 SOFT 下也发送小条带，丢失时损失的画面更少。"},
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+index 8716b99..488a5c4 100644
+--- a/hud/menu_de_table.inc
++++ b/hud/menu_de_table.inc
+@@ -11,8 +11,8 @@ constexpr DePair kDe[] = {
+      "the signal is against the best seen. Turn slowly on the spot: where it says HOT, "
+      "it lies that way. The quad must still have power. Any key closes it.",
+      "Drohne wiederfinden: Entfernung, ob du n\xC3\xA4her kommst, und wie stark das Signal im Vergleich zum besten Wert ist. Langsam auf der Stelle drehen: wo HEISS steht, liegt sie. Die Drohne muss noch Strom haben. Jede Taste schlie\xC3\x9Ft."},
+-    {"The signal live: SNR and the gain of each of the goggle's two receive "
+-     "antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. "
++    {"The signal live: SNR and the gain of each of the VRX's two receive "
++     "antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. "
+      "Any key closes it.", "Das Signal live: SNR und die Verst\xC3\xA4rkung jeder der zwei Empfangsantennen des VRX, 15 s Verlauf. VRX drehen oder Antenne tauschen und die Balken beobachten. Jede Taste schlie\xC3\x9Ft."},
+     {"TX Power Mode", "Leistungsmodus"},
+     {"TX Power", "Sendeleistung"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 407fc92..4fa1067 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -1,4 +1,5 @@
+ // The OSD: its construction, the HUD's thread (run) and how often it draws.
++#include "base/grey_slices.hpp"
+ #include "hud/osd_detail.hpp"
+ 
+ // ---------------------------------------------------------------------------
+@@ -40,6 +41,9 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     parts_.air_unit.watch(&hud_wake_);
+     parts_.camera.watch(&hud_wake_);
+     parts_.fc.watch(&hud_wake_);
++    // PandoraOS: a picture's missing strips (VIDEO > Missing Slices GREY).
++    kg::grey_slices().wake_ctx = this;
++    kg::grey_slices().wake_fn = [](void* c) { static_cast<OSD*>(c)->signal_render(prof::kWakeLink); };
+     tid_dvr_menu_active = false;
+     tid_dvr_menu = 0;
+     
+@@ -196,6 +200,7 @@ void OSD::on_flip() {
+ }
+ 
+ OSD::~OSD() {
++    kg::grey_slices().wake_fn = nullptr;
+     dev->set_flip_hook(nullptr, nullptr);
+     canvas_->bind_thread();   // the images go here, what it draws with with the canvas
+     canvas_->free_image(fps_tex);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 0ccd1f0..1c41e70 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -584,6 +584,7 @@ class OSD : public display::VideoListener {
+         float    serial_bps_ = 0;               // bytes a second
+         float    serial_rate_ = 0;             // frames a second
+         int menu_ar_maxbr = 0;     // index into kArMaxBrVals (0 = AUTO, no cap)
++        int menu_grey = 0;         // PandoraOS: VIDEO > Missing Slices, 0 GREY 1 PICTURE
+         int menu_lat_lim = 0;      // VIDEO > Latency Limit: index into kg::kLatLimVals (0 = OFF)
+         int menu_ar_maxexp = 3;    // index into kArMaxExpVals (3 = 4 ms)
+         int menu_ar_strips = 1;    // index into kArStripsVals (1 = 2 strips)
+@@ -603,9 +604,9 @@ class OSD : public display::VideoListener {
+         bool menu_scan_open = false;   // AR8030 > Channel: the channel page is open
+         int  menu_scan_sel = 0;        // its cursor: 0 AUTO, r + 1 the r-th channel by frequency
+         std::atomic<bool> air_standby{false};   // as REPORTED by the air unit (TLV 0x12)
+-        int  menu_ar_retx = 0;         // PandoraOS: RADIO > Radio Retries, 0 NORMAL 1 LOW 2 OFF
++        int  menu_ar_retx = 1;         // PandoraOS: RADIO > Radio Retries, 0 NORMAL 1 LOW (default) 2 OFF
+         uint64_t retx_card_until_us_ = 0;   // the "power the air unit up again" card over the menu
+-        uint64_t retx_revert_until_us_ = 0; // the HUD's note that the air unit went back to NORMAL
++        uint64_t retx_revert_until_us_ = 0; // the HUD's note that the air unit went back to LOW
+         bool menu_ar_standby = false;  // the menu's value: seeded from air_standby,
+                                        // toggled to force standby on/off (momentary,
+                                        // never persisted - the air still overrides it)
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index f1b7f35..94a7373 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -227,16 +227,16 @@ void OSD::frame_timers() {
+         if (menu_open) menu_refresh_options();   // the list's position too, not just the row's label
+         render_requested = true;
+     }
+-    // PandoraOS: the air unit's safety net put Radio Retries back to NORMAL
+-    // (no link with fewer retries): saved here too, and the HUD says so.
++    // PandoraOS: the air unit's safety net put Radio Retries back from OFF to
++    // LOW (no link with OFF): saved here too, and the HUD says so.
+     if (kg::retx_link().reverted.exchange(false)) {
+-        settings_.set(radio::setting::radio_retries, 0);
+-        kg::retx_link().want = 0;
+-        menu_ar_retx = 0;
++        settings_.set(radio::setting::radio_retries, 1);
++        kg::retx_link().want = 1;
++        menu_ar_retx = 1;
+         retx_card_until_us_ = 0;
+         retx_revert_until_us_ = get_time_us() + 20000000ULL;
+         render_requested = true;
+-        printf("menu: Radio Retries back to NORMAL - the air unit had no link with fewer retries\n");
++        printf("menu: Radio Retries back to LOW - the air unit had no link with OFF\n");
+     }
+     if (retx_card_until_us_ && get_time_us() >= retx_card_until_us_) { retx_card_until_us_ = 0; render_requested = true; }
+     // A screen mode on trial that nobody kept: back to the screen's kept mode.
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index feab4ce..5d6e800 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -1,4 +1,5 @@
+ // The keys: the menu, the canopy, the channel page and the gallery.
++#include "base/grey_slices.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
+@@ -227,6 +228,7 @@ void OSD::handle_key(int key) {
+              menu_ar_hop = rs.chan_auto;
+              menu_ar_maxbr = ar_maxbr_index(rs.max_kbps);
+              menu_lat_lim = settings_.get(radio::setting::breakup_style) == 1 ? 1 : 0;   // PandoraOS: Breakup Style
++             menu_grey = settings_.get(radio::setting::missing_slices) == 1 ? 1 : 0;      // PandoraOS: Missing Slices
+              menu_ar_maxexp = ar_maxexp_index(rs.max_exp_us);
+              menu_ar_strips = ar_strips_index(rs.strips);
+              menu_ar_maxbw = ar_maxbw_index(rs.max_bw_mhz);
+@@ -455,6 +457,13 @@ void OSD::handle_key(int key) {
+                         kg::breakup_link().want = menu_lat_lim ? 1 : 0;
+                         kg::latency_guard().set_target(0);
+                         break;
++                    // PandoraOS: Missing Slices - drawn here at once, and told to
++                    // an air unit that takes it (grey=1) by the link's stats pass.
++                    case 15:
++                        settings_.set(radio::setting::missing_slices, menu_grey ? 1 : 0);
++                        kg::grey_slices().want = menu_grey ? 1 : 0;
++                        if (menu_grey) kg::grey_slices().mask = 0;
++                        break;
+                     // Max Exposure: saved, and sent to an air unit that takes it, live.
+                     case 11:
+                         if (air_feat_.load() & kAirMaxExpFeat)
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 7add269..8fbdc2b 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -320,8 +320,9 @@ int OSD::hud_row(int shown) const {
+ int OSD::video_row(int shown) const {
+     if (shown == 0) return 0;     // Video Mode
+     if (shown == 1) return 10;    // Max Bitrate
+-    if (shown == 2) return 14;    // Latency Limit
+-    shown -= 1;                   // the rows below as they were before it
++    if (shown == 2) return 14;    // Latency Limit (PandoraOS: Breakup Style)
++    if (shown == 3) return 15;    // PandoraOS: Missing Slices
++    shown -= 2;                   // the rows below as they were before them
+     const uint16_t feat = air_feat_.load();
+     const int s = (feat & kAirStripsFeat) ? 1 : 0, e = (feat & kAirMaxExpFeat) ? 1 : 0;
+     if (s && shown == 2) return 12;          // Strips
+@@ -502,7 +503,7 @@ static const char kAirCapsHelp[] =
+     "Sensor Timing: readout and exposure, for STATS. Intra Refresh: no keyframe spikes. "
+     "Camera IMU: the camera's gyro with the video. FC IMU: the flight controller's gyro instead. "
+     "Bandwidth Cap: takes the VRX's limit. Exposure Cap: takes VIDEO > Max Exposure. "
+-    "Strips: sends pictures as strips this goggle joins (VIDEO > Strips). "
++    "Strips: sends pictures as strips this VRX joins (VIDEO > Strips). "
+     "TX Power Levels, TX Power 400mW: the levels TX Power offers it besides Caddx's. "
+     "864p120, 864p144: Video Mode offers a 1536x864 window at 120 or 144 fps. "
+     "720p90: Video Mode offers 720p at 90 fps (the P1 Air).";
+@@ -587,6 +588,15 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                    "is back at once, repaired within about 0.1 s. Less range "
+                                                    "before the picture goes. The air unit's 80 ms queue guard "
+                                                    "stays on in both."},
++                // PandoraOS: row 15, Missing Slices (base/grey_slices.hpp) - the
++                // VRX's own drawing, so any air unit; a PandoraOS one also
++                // sends small strips in SOFT for it.
++                MenuItem{"Missing Slices", 1, "What a strip of the picture the radio lost looks like. GREY "
++                                              "(default): that strip is covered in grey for that one picture, so "
++                                              "a hole is plain to see instead of an old piece of picture standing "
++                                              "in. PICTURE: what the decoder shows there, often an old piece. "
++                                              "With GREY a PandoraOS air unit sends small strips in SOFT too, so "
++                                              "a loss costs less of the picture."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -608,7 +618,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             // unit's kestrel-air takes it while it runs (maxexp=1: the P1 Air,
+             // the Lites).
+             const uint16_t feat = air_feat_.load();
+-            int at = 3;   // after Video Mode, Max Bitrate, Latency Limit
++            int at = 4;   // after Video Mode, Max Bitrate, Breakup Style, Missing Slices
+             if (feat & kAirStripsFeat)
+                 items.insert(items.begin() + at++,
+                              MenuItem{"Strips", 1, "Each picture sent as strips of rows, the top one out of the "
+@@ -643,8 +653,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "it lies that way. The quad must still have power. Any key closes it.",
+                     "ENTER: OPEN"}); break;
+                 case 18: items.push_back({it.first, 3,
+-                    "The signal live: SNR and the gain of each of the goggle's two receive "
+-                    "antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. "
++                    "The signal live: SNR and the gain of each of the VRX's two receive "
++                    "antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. "
+                     "Any key closes it.",
+                     "ENTER: OPEN"}); break;
+                 case 1: items.push_back({it.first, 1,
+@@ -655,12 +665,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "what it needs, up to that level."}); break;
+                 case 20: items.push_back(kg::retx_link().air.load()
+                     ? MenuItem{it.first, 1,
+-                        "How often the air unit's radio sends a lost video packet again. NORMAL (6): "
+-                        "the stock value, a clean picture that lags at the edge of range. LOW (2): less "
+-                        "lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, "
+-                        "the least lag and the most breakup. Only after the air unit is powered off and "
+-                        "on again! With no link in 2 min it goes back to NORMAL by itself."}
+-                    : MenuItem{it.first, 0, "Needs PandoraOS Air 1.1.4 or newer.", nullptr, true}); break;
++                        "How often the air unit's radio sends a lost video packet again. NORMAL (100): "
++                        "the stock value, a clean picture that lags at the edge of range. LOW (2, the "
++                        "default): less lag at the edge, some breakup. OFF (0, experimental): no resends "
++                        "like HDZero, the least lag and the most breakup. Only after the air unit is "
++                        "powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself."}
++                    : MenuItem{it.first, 0, "Needs PandoraOS Air 1.1.6 or newer.", nullptr, true}); break;
+                 case 8: items.push_back({it.first, 1,
+                     "ON: while it sits disarmed, the air unit drops to low power, and back to full "
+                     "power when armed. OFF: always the set power. Kept on the air unit."}); break;
+@@ -800,7 +810,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         // Help is built live by menu_help_text: name, password, channel.
+         items.push_back({"WiFi AP", 1, ""});
+         // PandoraOS 1.2. Order matches SysRow in osd.hpp.
+-        items.push_back({"Language", 1, "The language of the goggle: menu, HUD, cards and the start screen."});
++        items.push_back({"Language", 1, "The language of the VRX: menu, HUD, cards and the start screen."});
+         items.push_back({"Pilot Name", 3, "Your name on the start screen. Up/Down: the letter, Left/Right: the place, "
+                                           "OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "ENTER: EDIT"});
+         items.push_back({"Animations", 1, "How much moves in the menu, the cards and the start screen. FULL, LIGHT "
+@@ -1166,6 +1176,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+            case 9: menu_cam_focus = menu_step(menu_cam_focus ? 1 : 0, dir, 2) != 0; break;
+            case 10: menu_ar_maxbr = menu_step(menu_ar_maxbr, dir, kArMaxBrCount); break;
+            case 14: menu_lat_lim = menu_step(menu_lat_lim, dir, 2); break;   // PandoraOS: Breakup Style
++           case 15: menu_grey = menu_step(menu_grey, dir, 2); break;         // PandoraOS: Missing Slices
+            case 11:
+                if (air_feat_.load() & kAirMaxExpFeat)
+                    menu_ar_maxexp = menu_step(menu_ar_maxexp, dir, kArMaxExpCount);
+@@ -1482,6 +1493,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 if (air_stock_) snprintf(val_buf, cap, "PANDORA AIR ONLY");
+                 else snprintf(val_buf, cap, "< %s >", menu_lat_lim ? "GLITCH (EXP)" : "SOFT");
+                 break;
++            case 15:   // PandoraOS: Missing Slices
++                snprintf(val_buf, cap, "< %s >", menu_grey ? "PICTURE" : "GREY");
++                break;
+                 if (air_stock_) { snprintf(val_buf, cap, "PANDORA AIR ONLY"); break; }
+                 // The guard at work: its cap now, or that the bitrate is not
+                 // what keeps the latency up (the frame mode, the exposure).
+@@ -1558,14 +1572,16 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s >", menu_ar_standby ? "ON" : "OFF");
+                     break;
+                 case 20: {  // PandoraOS: Radio Retries
++                    // The count with it, as the radio runs it (NORMAL: 100), in
++                    // the menu's language already (the word translated here).
+                     static const char* kRetx[3] = { "NORMAL", "LOW", "OFF" };
+-                    static const char* kRetxRestart[3] = { "NORMAL - RESTART AIR", "LOW - RESTART AIR",
+-                                                           "OFF - RESTART AIR" };
+                     if (!kg::retx_link().air.load()) { snprintf(val_buf, cap, "PANDORA AIR ONLY"); break; }
+-                    const int r = menu_ar_retx >= 0 && menu_ar_retx <= 2 ? menu_ar_retx : 0;
++                    const int r = menu_ar_retx >= 0 && menu_ar_retx <= 2 ? menu_ar_retx : 1;
+                     const bool restart = !menu_stepping_ && menu_focus != 2 && r == kg::retx_link().want.load() &&
+                                          kg::retx_link().restart_needed();
+-                    snprintf(val_buf, cap, "< %s >", restart ? kRetxRestart[r] : kRetx[r]);
++                    const int n = kg::retx_shown(kg::retx_count_of(r));
++                    if (restart) snprintf(val_buf, cap, "< %s (%d) - %s >", menu_de(kRetx[r]), n, menu_de("RESTART AIR"));
++                    else snprintf(val_buf, cap, "< %s (%d) >", menu_de(kRetx[r]), n);
+                     break;
+                 }
+                 case 11:    // Max Bandwidth
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 993f646..1dd0179 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -225,7 +225,8 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the new value instead of a second going behind it - a weak link holds
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+-    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP || field == CAM_RETX)
++    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP || field == CAM_RETX ||
++        field == CAM_GREY)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+@@ -397,6 +398,7 @@ void Ar8030Link::run() {
+                         // keyframe from the new link.
+                         drop_pictures();
+                         live_cap_valid_  = false;   // a new link may be a new clock
++                        jump_cand_valid_ = false;
+                         hdr_stale_       = false;
+                         resync_          = true;
+                         resync_live_     = 0;
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index b2b4fd7..26a9fd5 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -575,6 +575,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
+         std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
+         std::atomic<int> retx_sent_{-1};           // the Radio Retries level it was told, -1: not this run
++        std::atomic<int> grey_sent_{-1};           // the Missing Slices GREY it was told, -1: not this run
+         std::atomic<int> breakup_sent_{-1};        // the Breakup Style it was told, -1: not this run
+         // PandoraOS 1.1.2: the video at 65% of the link this end measures
+         // (BB_GET_MCS), sent as the bitrate cap with the menu's/guard's under
+@@ -666,6 +667,15 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         bool     live_cap_valid_ = false;
+         uint32_t stale_prev_cap_ = 0;    // the last picture refused, and how many
+         int      stale_run_ = 0;         // refused in a row that run forward
++        // PandoraOS 1.2.4: a picture far ahead of the newest (more than
++        // kJumpConfirmUs) is held until the next picture agrees with it: with
++        // fewer radio retries a damaged header gets through now and then, and
++        // one stamp from the future made every live picture "stale" (and then
++        // "a restart") for a moment.
++        uint32_t jump_cand_ = 0;
++        bool     jump_cand_valid_ = false;
++        unsigned long long jump_held_ = 0;
++        static constexpr int32_t kJumpConfirmUs = 200000;
+         bool     hdr_stale_ = false;     // the NALs after the last header are stale
+         uint16_t hdr_seq_ = 0;           // the last header's counter, stale or not
+         bool     hdr_seq_valid_ = false;
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index fdc5ffd..dbcdfb6 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -5,6 +5,7 @@
+ #include "base/night_link.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
++#include "base/grey_slices.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "system/air/encoder.hpp"
+ 
+@@ -61,6 +62,7 @@ void Ar8030Link::clear_air_info() {
+     lat_sent_ = -1;
+     night_sent_ = -1;   // kg::night_link().air is kept: the same air unit comes back
+     breakup_sent_ = -1;
++    grey_sent_ = -1;
+     retx_sent_ = -1;
+     kg::retx_link().now = -1;   // said again in the next link's info
+     share_cap_ = 0; share_sent_ = -1; share_up_ms_ = 0;   // the next link's own share
+@@ -848,6 +850,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_NIGHT:     cmd = sky::CMD_KA_NIGHT;       name = "air night mode"; break;
+             case CAM_BREAKUP:   cmd = sky::CMD_KA_BREAKUP;     name = "air breakup style"; break;
+             case CAM_RETX:      cmd = sky::CMD_KA_RETX;        name = "air radio retries level"; break;
++            case CAM_GREY:      cmd = sky::CMD_KA_GREY;        name = "air small strips for grey"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -875,6 +878,7 @@ void Ar8030Link::apply_pending_settings() {
+         if (item.first == CAM_NIGHT && !kg::night_link().air.load()) { night_sent_ = -1; continue; }
+         if (item.first == CAM_BREAKUP && !kg::breakup_link().air.load()) { breakup_sent_ = -1; continue; }
+         if (item.first == CAM_RETX && !kg::retx_link().air.load()) { retx_sent_ = -1; continue; }
++        if (item.first == CAM_GREY && !kg::grey_slices().air.load()) { grey_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -905,7 +909,8 @@ void Ar8030Link::apply_pending_settings() {
+             f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
+                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
+-                   item.first == CAM_NIGHT || item.first == CAM_BREAKUP || item.first == CAM_RETX) {
++                   item.first == CAM_NIGHT || item.first == CAM_BREAKUP || item.first == CAM_RETX ||
++                   item.first == CAM_GREY) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+@@ -1061,9 +1066,13 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             bool brk = false;
+             for (const auto &e : kv) if (e.first == "breakup" && e.second == "1") brk = true;
+             if (kg::breakup_link().air.exchange(brk) != brk) breakup_sent_ = -1;
++            bool gry = false;
++            for (const auto &e : kv) if (e.first == "grey" && e.second == "1") gry = true;
++            if (kg::grey_slices().air.exchange(gry) != gry) grey_sent_ = -1;
+             // PandoraOS: Radio Retries (retx=1, retx_now=N, retx_reverted=1).
+-            // A revert by its safety net first: the goggle's choice goes back
+-            // to NORMAL before anything else is sent, the OSD saves it and says so.
++            // A revert by its safety net first (it watches OFF only): the VRX's
++            // choice goes back to LOW before anything else is sent, the OSD
++            // saves it and says so.
+             {
+                 bool rx = false, rev = false;
+                 int rnow = -1;
+@@ -1073,13 +1082,13 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                     if (e.first == "retx_reverted" && e.second == "1") rev = true;
+                 }
+                 kg::RetxLink &rl = kg::retx_link();
+-                if (rx && rev && rl.want.load() != 0) {
+-                    rl.want = 0;
++                if (rx && rev && rl.want.load() != 1) {
++                    rl.want = 1;
+                     retx_sent_ = -1;
+                     rl.reverted = true;
+-                    printf("ar8030: the air unit put Radio Retries back to NORMAL itself (no link with fewer retries)\n");
++                    printf("ar8030: the air unit put Radio Retries back to LOW itself (no link with OFF)\n");
+                 } else if (rx && rev) {
+-                    retx_sent_ = -1;   // NORMAL again, which clears its note
++                    retx_sent_ = -1;   // LOW again, which clears its note
+                     rl.reverted = true;
+                 }
+                 if (rx && rnow != rl.now.load())
+@@ -1157,6 +1166,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 lat_sent_ = -1;              // and its Latency Limit
+                 night_sent_ = -1;            // and its Night Mode
+                 breakup_sent_ = -1;
++                grey_sent_ = -1;
+                 retx_sent_ = -1;
+             }
+             air_run_ = it->second;
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 697f5c3..1791054 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -5,6 +5,7 @@
+ #include "base/night_link.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
++#include "base/grey_slices.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ 
+ using namespace radio;
+@@ -443,6 +444,12 @@ void Ar8030Link::stats_run() {
+                 const int b = kg::breakup_link().want.load();
+                 if (b != breakup_sent_.load()) { breakup_sent_ = b; request_setting(CAM_BREAKUP, b); }
+             }
++            // PandoraOS: Missing Slices GREY to an air unit that takes it
++            // (grey=1): small strips in SOFT too while it is on.
++            if (kg::grey_slices().air.load() && link_state_.load() == 2) {
++                const int g = kg::grey_slices().grey() ? 1 : 0;
++                if (g != grey_sent_.load()) { grey_sent_ = g; request_setting(CAM_GREY, g); }
++            }
+             // PandoraOS: Radio Retries to an air unit that takes it (retx=1):
+             // saved there, live at its next power-up.
+             if (kg::retx_link().air.load() && link_state_.load() == 2) {
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 6268ae4..df30da7 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -365,12 +365,32 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+ // picture, and after kStaleAdopt of those it is taken as the live stream.
+ bool Ar8030Link::stale_picture(uint32_t cap32) {
+     // Differences in wrapping 32-bit microseconds: good for 35 minutes either way.
+-    if (!live_cap_valid_ || (int32_t)(cap32 - live_cap_) > 0) {
++    if (!live_cap_valid_) {
+         live_cap_ = cap32;
+         live_cap_valid_ = true;
+         stale_run_ = 0;
++        jump_cand_valid_ = false;
+         return false;
+     }
++    const int32_t ahead = (int32_t)(cap32 - live_cap_);
++    if (ahead > 0) {
++        // A frame interval or a short gap: live. Further ahead: only once the
++        // next picture runs on from it (a real gap in the video), else it was
++        // a damaged stamp and the picture is dropped.
++        const int32_t from_cand = (int32_t)(cap32 - jump_cand_);
++        if (ahead <= kJumpConfirmUs || (jump_cand_valid_ && from_cand >= 0 && from_cand < 1000000)) {
++            live_cap_ = cap32;
++            stale_run_ = 0;
++            jump_cand_valid_ = false;
++            return false;
++        }
++        jump_cand_ = cap32;
++        jump_cand_valid_ = true;
++        if (++jump_held_ <= 3 || (jump_held_ % 1000) == 0)
++            printf("ar8030: a picture stamped %.3f s ahead of the newest - held until the next one agrees "
++                   "(%llu so far)\n", (double)ahead / 1e6, jump_held_);
++        return true;
++    }
+     const int32_t step = (int32_t)(cap32 - stale_prev_cap_);
+     stale_run_ = (stale_run_ > 0 && step > 0 && step < 1000000) ? stale_run_ + 1 : 1;
+     stale_prev_cap_ = cap32;
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index ebf9293..63483d2 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -2,6 +2,7 @@
+ // Apply the same persisted link policy in both receiver launchers.
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
++#include "base/grey_slices.hpp"
+ #include "radio/ar8030_config.hpp"
+ #include "system/air/bandwidth.hpp"
+ #include "radio/settings.hpp"
+@@ -25,9 +26,10 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     (void)lim;
+     kg::latency_guard().set_target(0);   // v6: no goggle guard; the air unit's edge guard (sky 0x45) instead
+     kg::breakup_link().want = settings.get(radio::setting::breakup_style) == 1 ? 1 : 0;
++    kg::grey_slices().want = settings.get(radio::setting::missing_slices) == 1 ? 1 : 0;
+     {
+         const int r = settings.get(radio::setting::radio_retries);
+-        kg::retx_link().want = r >= 0 && r <= 2 ? r : 0;
++        kg::retx_link().want = r >= 0 && r <= 2 ? r : 1;
+     }
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+ }
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index e6e2b3c..884bd3b 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -91,6 +91,7 @@ enum Cmd : uint8_t {
+                                    // strips=N/M in its info
+     CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
+                                    // latq=1 in its info bounds its video queue to it (ours)
++    CMD_KA_GREY           = 0x49,  // u8: Missing Slices GREY 1 (small strips in SOFT too) / 0 - PandoraOS air (grey=1)
+     CMD_KA_RETX           = 0x48,  // u8: Radio Retries 0 NORMAL(6) / 1 LOW(2) / 2 OFF(0), at the next air power-up (retx=1)
+     CMD_KA_BREAKUP        = 0x47,  // u8: Breakup Style 0 SOFT / 1 GLITCH - PandoraOS air (breakup=1)
+     CMD_KA_NIGHT          = 0x46,  // u8: DISPLAY > Night Mode 0/1/2 - kestrel-air that says night=1 lifts
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index 3d08ff0..cebbece 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -90,7 +90,9 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 // PandoraOS: VIDEO > Breakup Style, sky cmd 0x47 (breakup=1).
+                 CAM_BREAKUP,
+                 // PandoraOS: RADIO > Radio Retries, sky cmd 0x48 (retx=1).
+-                CAM_RETX };
++                CAM_RETX,
++                // PandoraOS: VIDEO > Missing Slices GREY, sky cmd 0x49 (grey=1).
++                CAM_GREY };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index 71a4615..bf4d5c9 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -22,7 +22,8 @@ inline constexpr Setting<int> latency_limit_ms{"latency_limit_ms", 0};
+ // PandoraOS: VIDEO > Breakup Style, 0 SOFT, 1 GLITCH (base/breakup_link.hpp).
+ inline constexpr Setting<int> breakup_style{"breakup_style", 0};
+ // PandoraOS: RADIO > Radio Retries, 0 NORMAL, 1 LOW, 2 OFF (base/retx_link.hpp).
+-inline constexpr Setting<int> radio_retries{"radio_retries", 0};
++inline constexpr Setting<int> radio_retries{"radio_retries", 1};
++inline constexpr Setting<int> missing_slices{"missing_slices", 0};   // PandoraOS: 0 GREY, 1 PICTURE
+ // VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none).
+ inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 4000};
+ // VIDEO > Strips: the strips a kestrel-air that has them encodes each picture
+diff --git a/radio/video_out.cpp b/radio/video_out.cpp
+index 60c7b1a..2364d5f 100644
+--- a/radio/video_out.cpp
++++ b/radio/video_out.cpp
+@@ -1,3 +1,4 @@
++#include "base/grey_slices.hpp"
+ #include "radio/video_out.hpp"
+ 
+ #include <algorithm>
+@@ -868,6 +869,17 @@ void VideoOut::flush_access_unit(uint64_t recv_us) {
+         au_pic_->pts = au_cap_us_ ? au_cap_us_ : au_first_recv_us_;
+         au_pic_->whole = au_idx_unsaid_ ? -1
+                        : au_idx_last_ >= 0 && au_idx_seen_ == (uint32_t)((2ull << au_idx_last_) - 1) ? 1 : 0;
++        // PandoraOS: VIDEO > Missing Slices GREY - the strips this picture
++        // lost, for the HUD to cover. Its count: the one it said was its last,
++        // else (its last strip lost) the count pictures were learned with.
++        // Nothing where a strip came without a number.
++        {
++            const int strips = au_idx_last_ >= 0 ? au_idx_last_ + 1 : last_slice_count_;
++            uint32_t miss = 0;
++            if (!au_idx_unsaid_ && strips >= 2 && strips <= 31)
++                miss = ((1u << strips) - 1u) & ~au_idx_seen_;
++            kg::grey_slices().publish(miss, strips);
++        }
+         for (bus::VideoSink* k : sinks_) k->on_picture(au_pic_);
+         // A sink that needs a keyframe (a recording starts on one) has it
+         // asked of the air unit.
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index b6f0d8b..6ba5ad0 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1,3 +1,4 @@
++#include "base/grey_slices.hpp"
+ #include "base/retx_link.hpp"
+ #include <atomic>
+ #include <cmath>
+@@ -477,18 +478,34 @@ int main(int argc, char** argv) {
+                 step(25);
+                 osd.test_name_editor(false, 0);
+             } else if (k == "retx") {
+-                // PandoraOS: LINK > Radio Retries - LOW chosen, the card, the banner.
+-                kg::retx_link().air = true; kg::retx_link().now = 6; kg::retx_link().want = 0;
++                // PandoraOS: LINK > Radio Retries - OFF chosen from LOW (the
++                // default), the card, the banner, its safety net back to LOW.
++                kg::retx_link().air = true; kg::retx_link().now = 2; kg::retx_link().want = 1;
+                 step(8);
+                 osd.handle_key(kOk); step(20);                  // open
+                 osd.test_retx_row(); step(12);
+                 osd.handle_key(kOk); step(10);                  // edit
+-                osd.handle_key(kRight); step(14);               // LOW
++                osd.handle_key(kRight); step(14);               // OFF
+                 osd.handle_key(kOk); step(40);                  // applied: the card
+                 osd.handle_key(kOk); step(14);                  // any key closes it
+                 step(10);                                       // the row says RESTART AIR
+                 osd.handle_key(kBack); step(4); osd.handle_key(kBack); step(30);   // closed: the banner
+                 kg::retx_link().reverted = true; step(40);      // its safety net's note
++            } else if (k == "grey") {
++                // PandoraOS: VIDEO > Missing Slices - the row, then lost strips covered.
++                step(8);
++                osd.handle_key(kOk); step(20);                  // open
++                for (int i = 0; i < 5; i++) { osd.handle_key(kUp); step(6); }   // the rail to VIDEO
++                osd.handle_key(kRight); step(12);               // into the rows
++                for (int i = 0; i < 3; i++) { osd.handle_key(kDown); step(8); }
++                osd.handle_key(kOk); step(10);                  // edit Missing Slices
++                osd.handle_key(kRight); step(14); osd.handle_key(kLeft); step(14);
++                osd.handle_key(kOk); step(8);
++                osd.handle_key(kBack); step(4); osd.handle_key(kBack); step(30);   // closed
++                kg::grey_slices().publish(0x4u, 4); step(2);    // the third of four lost
++                kg::grey_slices().publish(0x0u, 4); step(4);
++                kg::grey_slices().publish(0x30u, 8); step(2);   // two of eight
++                kg::grey_slices().publish(0x0u, 8); step(6);
+             } else if (k == "lang") {
+                 osd.test_lang_pick(true, 0);
+                 step(15);
+-- 
+2.43.0
+

@@ -1,0 +1,369 @@
+From d8bafb400cb46168eeb3fbb9fc2c35498e6793ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:30:34 +0100
+Subject: [PATCH 09/22] PandoraOS 1.0 goggle: Breakup Style (row 14, sky 0x47,
+ GLITCH resync without keyframe), Refresh Sync OFF again, air crash note in
+ the log
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ app/options.cpp             |  2 +-
+ base/breakup_link.hpp       | 23 +++++++++++++++++++++++
+ display/settings.hpp        |  4 ++--
+ hud/osd_keys.cpp            |  9 ++++++---
+ hud/osd_menu_rows.cpp       | 19 +++++++++++++------
+ radio/ar8030_link.cpp       |  2 +-
+ radio/ar8030_link.hpp       |  1 +
+ radio/ar8030_link_air.cpp   | 12 +++++++++++-
+ radio/ar8030_link_stats.cpp |  6 ++++++
+ radio/ar8030_link_video.cpp |  9 ++++++++-
+ radio/ar8030_policy.hpp     |  2 ++
+ radio/ar8030_sky.hpp        |  1 +
+ radio/radio.hpp             |  4 +++-
+ radio/settings.hpp          |  2 ++
+ 14 files changed, 80 insertions(+), 16 deletions(-)
+ create mode 100644 base/breakup_link.hpp
+
+diff --git a/app/options.cpp b/app/options.cpp
+index 8067545..8c0774d 100644
+--- a/app/options.cpp
++++ b/app/options.cpp
+@@ -167,7 +167,7 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions&
+ 	// every time (the menu still turns it on for the run).
+ 	{
+ 		// Mod: a screen with no EDID ID (an HDMI goggle such as the BoxPro+)
+-		// takes the shared "display_lock" setting, FOLLOW by default.
++		// takes the shared "display_lock" setting (OFF by default).
+ 		const int v = settings.get(display::setting::display_lock(have_screen_id ? screen_id_buf : ""));
+ 		o.sync_mode = v >= 0 && v <= 2 ? v : 0;   // OFF, NUDGE, FOLLOW
+ 	}
+diff --git a/base/breakup_link.hpp b/base/breakup_link.hpp
+new file mode 100644
+index 0000000..290326f
+--- /dev/null
++++ b/base/breakup_link.hpp
+@@ -0,0 +1,23 @@
++#pragma once
++// PandoraOS: VIDEO > Breakup Style between the OSD and the radio link.
++//   0 SOFT   - as fpvOS: the bitrate goes down early, the picture gets soft.
++//   1 GLITCH - experimental: the air unit keeps more of the link and cuts
++//              late (sky 0x47, kestrel-air breakup=1), and after a link drop
++//              the picture comes back without waiting for a keyframe (the
++//              air unit's intra refresh repairs it within ~0.1 s): breakup
++//              instead of mush and freezes.
++#include <atomic>
++
++namespace kg {
++
++struct BreakupLink {
++    std::atomic<int> want{0};
++    std::atomic<bool> air{false};   // the linked air unit takes it (breakup=1)
++};
++
++inline BreakupLink& breakup_link() {
++    static BreakupLink b;
++    return b;
++}
++
++}  // namespace kg
+diff --git a/display/settings.hpp b/display/settings.hpp
+index f95b63a..ebb1ef5 100644
+--- a/display/settings.hpp
++++ b/display/settings.hpp
+@@ -21,11 +21,11 @@ inline MadeSetting<std::string> screen_mode(const std::string& screen_id) {
+ inline constexpr Setting<std::string> screen_mode_try{"screen_mode_try", ""};
+ // DISPLAY > Refresh Sync, the screen's own too: 0 OFF, 1 NUDGE (was ON), 2 FOLLOW (was FREE).
+ inline MadeSetting<int> display_lock(const std::string& screen_id) {
+-    return {screen_id.empty() ? std::string("display_lock") : "display_lock_" + screen_id, 2};   // mod: FOLLOW
++    return {screen_id.empty() ? std::string("display_lock") : "display_lock_" + screen_id, 0};   // PandoraOS: OFF (FOLLOW/NUDGE blanked the BoxPro+)
+ }
+ // DISPLAY > Sync To: 1 the first slice, 2 the last. Sync Margin, ms.
+ inline constexpr Setting<int> display_lock_slice{"display_lock_slice", 1};
+-inline constexpr Setting<int> display_lock_margin_ms{"display_lock_margin_ms", 1};   // mod: 1 ms
++inline constexpr Setting<int> display_lock_margin_ms{"display_lock_margin_ms", 0};
+ // The camera's own frame period as measured, one per video mode
+ // ("camera_period_us_1080p100"): Screen Mode Auto trims the screen's clock
+ // to it (DrmDevice), straight away for a mode seen before.
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 7c81535..b74594d 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -1,5 +1,6 @@
+ // The keys: the menu, the canopy, the channel page and the gallery.
+ #include "hud/osd_detail.hpp"
++#include "base/breakup_link.hpp"
+ 
+ 
+ void OSD::handle_key(int key) {
+@@ -194,7 +195,7 @@ void OSD::handle_key(int key) {
+              menu_ar_standby = air_standby;   // start the row at the air's real state
+              menu_ar_hop = rs.chan_auto;
+              menu_ar_maxbr = ar_maxbr_index(rs.max_kbps);
+-             menu_lat_lim = kg::lat_lim_index(settings_.get(radio::setting::latency_limit_ms));
++             menu_lat_lim = settings_.get(radio::setting::breakup_style) == 1 ? 1 : 0;   // PandoraOS: Breakup Style
+              menu_ar_maxexp = ar_maxexp_index(rs.max_exp_us);
+              menu_ar_strips = ar_strips_index(rs.strips);
+              menu_ar_maxbw = ar_maxbw_index(rs.max_bw_mhz);
+@@ -413,8 +414,10 @@ void OSD::handle_key(int key) {
+                     // Latency Limit: saved, and the guard on it at once (the
+                     // link's stats pass sends its cap within 35 ms).
+                     case 14:
+-                        settings_.set(radio::setting::latency_limit_ms, kg::kLatLimVals[menu_lat_lim]);
+-                        kg::latency_guard().set_target(0);   // v6: no goggle guard (the air's edge guard instead)
++                        // PandoraOS: row 14 is Breakup Style (base/breakup_link.hpp).
++                        settings_.set(radio::setting::breakup_style, menu_lat_lim ? 1 : 0);
++                        kg::breakup_link().want = menu_lat_lim ? 1 : 0;
++                        kg::latency_guard().set_target(0);
+                         break;
+                     // Max Exposure: saved, and sent to an air unit that takes it, live.
+                     case 11:
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index a7f4b0d..377b40b 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -556,10 +556,16 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                 // bitrate on a clean link for a latency the bitrate does not
+                 // set. What stays is the air unit's own edge guard (kestrel-air
+                 // latq=1, sent at every link-up): its queue held under 80 ms.
+-                MenuItem{"Latency Limit", 0, "Replaced: an fpvOS air unit of this mod keeps its own video "
+-                                             "queue under 80 ms at the edge of range (always on, nothing to "
+-                                             "set). On a good link the bitrate is never capped for latency.",
+-                         nullptr, true},
++                // PandoraOS: row 14 is Breakup Style now (base/breakup_link.hpp).
++                air_stock_
++                    ? MenuItem{"Breakup Style", 0, "Needs a PandoraOS air unit.", nullptr, true}
++                    : MenuItem{"Breakup Style", 1, "What a weak link looks like. SOFT: the bitrate goes down "
++                                                   "early, the picture gets soft but stays clean. GLITCH "
++                                                   "(experimental): more bitrate held longer, so blocks and "
++                                                   "smears instead of mush, and after a short drop the picture "
++                                                   "is back at once, repaired within about 0.1 s. Less range "
++                                                   "before the picture goes. The air unit's 80 ms queue guard "
++                                                   "stays on in both."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -1096,7 +1102,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+            case 8: menu_cam_3dnr    = menu_step(menu_cam_3dnr, dir, kDnrCount); break;
+            case 9: menu_cam_focus = menu_step(menu_cam_focus ? 1 : 0, dir, 2) != 0; break;
+            case 10: menu_ar_maxbr = menu_step(menu_ar_maxbr, dir, kArMaxBrCount); break;
+-           case 14: menu_lat_lim = menu_step(menu_lat_lim, dir, kg::kLatLimCount); break;
++           case 14: menu_lat_lim = menu_step(menu_lat_lim, dir, 2); break;   // PandoraOS: Breakup Style
+            case 11:
+                if (air_feat_.load() & kAirMaxExpFeat)
+                    menu_ar_maxexp = menu_step(menu_ar_maxexp, dir, kArMaxExpCount);
+@@ -1397,7 +1403,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 else snprintf(val_buf, cap, "< %s >", kArMaxBrLabels[menu_ar_maxbr]);
+                 break;
+             case 14: {
+-                snprintf(val_buf, cap, air_stock_ ? "FPVOS AIR ONLY" : "AIR EDGE GUARD");
++                if (air_stock_) snprintf(val_buf, cap, "PANDORA AIR ONLY");
++                else snprintf(val_buf, cap, "< %s >", menu_lat_lim ? "GLITCH (EXP)" : "SOFT");
+                 break;
+                 if (air_stock_) { snprintf(val_buf, cap, "FPVOS AIR ONLY"); break; }
+                 // The guard at work: its cap now, or that the bitrate is not
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 728fcea..97822a0 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -205,7 +205,7 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the new value instead of a second going behind it - a weak link holds
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+-    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT)
++    if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 2f235f0..87b57b6 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -573,6 +573,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<bool> air_latq_{false};        // its info says latq=1 (Latency Limit on the air side)
+         std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
+         std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
++        std::atomic<int> breakup_sent_{-1};        // the Breakup Style it was told, -1: not this run
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index ffdd291..d230c25 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -3,6 +3,7 @@
+ // and the settings sent to it.
+ #include "base/latency_guard.hpp"
+ #include "base/night_link.hpp"
++#include "base/breakup_link.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "system/air/encoder.hpp"
+ 
+@@ -58,6 +59,7 @@ void Ar8030Link::clear_air_info() {
+     air_latq_ = false;
+     lat_sent_ = -1;
+     night_sent_ = -1;   // kg::night_link().air is kept: the same air unit comes back
++    breakup_sent_ = -1;
+     air_strips_now_ = air_strips_max_ = 0;
+     air_run_.clear();
+     if (air_cam_ != air::kCamAll) {
+@@ -839,6 +841,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
+             case CAM_LAT_MS:    cmd = sky::CMD_KA_LAT_MS;      name = "air latency limit ms"; break;
+             case CAM_NIGHT:     cmd = sky::CMD_KA_NIGHT;       name = "air night mode"; break;
++            case CAM_BREAKUP:   cmd = sky::CMD_KA_BREAKUP;     name = "air breakup style"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -864,6 +867,7 @@ void Ar8030Link::apply_pending_settings() {
+         // The Latency Limit only to one that says latq=1 (sent again when it does).
+         if (item.first == CAM_LAT_MS && !air_latq_) { lat_sent_ = -1; continue; }
+         if (item.first == CAM_NIGHT && !kg::night_link().air.load()) { night_sent_ = -1; continue; }
++        if (item.first == CAM_BREAKUP && !kg::breakup_link().air.load()) { breakup_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -889,7 +893,7 @@ void Ar8030Link::apply_pending_settings() {
+             f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
+                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
+-                   item.first == CAM_NIGHT) {
++                   item.first == CAM_NIGHT || item.first == CAM_BREAKUP) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
+@@ -1039,6 +1043,11 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+         {
+             bool night = false;
+             for (const auto &e : kv) if (e.first == "night" && e.second == "1") night = true;
++            bool brk = false;
++            for (const auto &e : kv) if (e.first == "breakup" && e.second == "1") brk = true;
++            if (kg::breakup_link().air.exchange(brk) != brk) breakup_sent_ = -1;
++            for (const auto &e : kv)
++                if (e.first == "lastcrash") printf("ar8030: the air unit's last crash note: %s\n", e.second.c_str());
+             if (kg::night_link().air.exchange(night) != night) {
+                 printf("ar8030: the air unit %s Night Mode itself (night=%d)\n", night ? "applies" : "does not apply", night);
+                 night_sent_ = -1;
+@@ -1104,6 +1113,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+                 lat_sent_ = -1;              // and its Latency Limit
+                 night_sent_ = -1;            // and its Night Mode
++                breakup_sent_ = -1;
+             }
+             air_run_ = it->second;
+         } else { ++it; continue; }
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 49eca4c..23e2a99 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -2,6 +2,7 @@
+ // scan, and the air delay by the radio clock.
+ #include "base/latency_guard.hpp"
+ #include "base/night_link.hpp"
++#include "base/breakup_link.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ 
+ using namespace radio;
+@@ -435,6 +436,11 @@ void Ar8030Link::stats_run() {
+             // target (sky 0x45) whenever it differs from what it last heard;
+             // the guard's brake is then only a backstop.
+             g.set_air_bounds(air_latq_.load());
++            // PandoraOS: Breakup Style to an air unit that takes it (breakup=1).
++            if (kg::breakup_link().air.load() && link_state_.load() == 2) {
++                const int b = kg::breakup_link().want.load();
++                if (b != breakup_sent_.load()) { breakup_sent_ = b; request_setting(CAM_BREAKUP, b); }
++            }
+             // DISPLAY > Night Mode to an air unit that applies it (night=1).
+             if (kg::night_link().air.load() && link_state_.load() == 2) {
+                 const int n = kg::night_link().want.load();
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index c80570f..19130ac 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -1,6 +1,7 @@
+ // The AR8030 link's video: the stream from the baseband (or a replay) split
+ // into slices for VideoOut, the pictures' timing and keyframes.
+ #include "radio/ar8030_link_detail.hpp"
++#include "base/breakup_link.hpp"
+ 
+ using namespace radio;
+ 
+@@ -285,10 +286,16 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+             const uint64_t held = now_ms() - resync_start_ms_;
+             const bool timed_out = held > kResyncMaxMs;
+             const bool caught_up = resync_live_ >= kResyncLive || timed_out;
+-            if (is_vcl && key && caught_up) {
++            // PandoraOS GLITCH: back at once on an intra-refresh air unit -
++            // whatever is wrong in the picture is repaired as the refresh
++            // sweeps (~0.1 s); SOFT waits for a keyframe, as fpvOS.
++            const bool glitch_now = kg::breakup_link().want.load() == 1 && air_kestrel_ &&
++                                    (air_feat_ & kAirFeatIntraRefresh) && held >= 100;
++            if (is_vcl && (key || glitch_now) && (caught_up || glitch_now)) {
+                 resync_ = false;
+                 printf("ar8030: resync - live after %llums (%s), video resumes\n",
+                        (unsigned long long)held,
++                       !key ? "GLITCH: no keyframe waited for" :
+                        timed_out ? "timed out, showing it anyway" : "arriving at capture rate");
+             } else {
+                 // Intra refresh has no keyframes to join on, and the ones the
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 3fea0be..fef9ec5 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ // Apply the same persisted link policy in both receiver launchers.
++#include "base/breakup_link.hpp"
+ #include "radio/ar8030_config.hpp"
+ #include "system/air/bandwidth.hpp"
+ #include "radio/settings.hpp"
+@@ -22,5 +23,6 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     const int lim = settings.get(radio::setting::latency_limit_ms);
+     (void)lim;
+     kg::latency_guard().set_target(0);   // v6: no goggle guard; the air unit's edge guard (sky 0x45) instead
++    kg::breakup_link().want = settings.get(radio::setting::breakup_style) == 1 ? 1 : 0;
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+ }
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index dc51066..4ef745c 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -91,6 +91,7 @@ enum Cmd : uint8_t {
+                                    // strips=N/M in its info
+     CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
+                                    // latq=1 in its info bounds its video queue to it (ours)
++    CMD_KA_BREAKUP        = 0x47,  // u8: Breakup Style 0 SOFT / 1 GLITCH - PandoraOS air (breakup=1)
+     CMD_KA_NIGHT          = 0x46,  // u8: DISPLAY > Night Mode 0/1/2 - kestrel-air that says night=1 lifts
+                                    // the shadows in its ISP, before the encoder (ours)
+ };
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index 843ff34..90cfef8 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -86,7 +86,9 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 CAM_LAT_MS,
+                 // Ours: DISPLAY > Night Mode (0/1/2), sky cmd 0x46 - a
+                 // kestrel-air that says night=1 applies it in its ISP.
+-                CAM_NIGHT };
++                CAM_NIGHT,
++                // PandoraOS: VIDEO > Breakup Style, sky cmd 0x47 (breakup=1).
++                CAM_BREAKUP };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index c4c3fed..c21fe35 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -19,6 +19,8 @@ inline constexpr Setting<int> ar8030_max_kbps{"ar8030_max_kbps", 0};
+ // OFF, the default). base/latency_guard.hpp: a cap below Max Bitrate, sent
+ // live, never saved over it.
+ inline constexpr Setting<int> latency_limit_ms{"latency_limit_ms", 0};
++// PandoraOS: VIDEO > Breakup Style, 0 SOFT, 1 GLITCH (base/breakup_link.hpp).
++inline constexpr Setting<int> breakup_style{"breakup_style", 0};
+ // VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none).
+ inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 4000};
+ // VIDEO > Strips: the strips a kestrel-air that has them encodes each picture
+-- 
+2.43.0
+

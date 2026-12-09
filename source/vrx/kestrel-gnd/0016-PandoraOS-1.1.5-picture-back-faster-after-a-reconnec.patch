@@ -1,0 +1,818 @@
+From f025e4fdda0415ec9c81a4d5e6e45913d553496b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 23:14:26 +0100
+Subject: [PATCH 16/22] PandoraOS 1.1.5: picture back faster after a reconnect
+ (intra-refresh air units: two sweeps after catching up, no keyframe wait;
+ resync cap 1.5 s), day 3D DNR High left by 1.1.2/1.1.3 put back to Auto once,
+ LINK > Antenna Check (SNR and both receive chains' gain, live and 15 s back),
+ flight report with max distance, link profile and the SNR over the flight,
+ saved to <DVR>/flights and listed on the web page /flights with the link
+ profiles compared
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ hud/hud_idle.cpp            |   4 +-
+ hud/hud_pandora.cpp         | 231 +++++++++++++++++++++++++++++++++++-
+ hud/menu_de_table.inc       |   8 +-
+ hud/osd.hpp                 |  13 +-
+ hud/osd_keys.cpp            |  15 +++
+ hud/osd_menu_rows.cpp       |  11 +-
+ hud/osd_night.cpp           |  15 +++
+ hud/settings.hpp            |   2 +
+ radio/ar8030_link.hpp       |   3 +-
+ radio/ar8030_link_video.cpp |  19 ++-
+ tools/test/hud_shot.cpp     |  17 ++-
+ web/webstream.cpp           | 129 +++++++++++++++++++-
+ 12 files changed, 450 insertions(+), 17 deletions(-)
+
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index c55f25d..7371c6b 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -217,7 +217,7 @@ void OSD::draw_idle_title(Frame& f) {
+             const char* wait = "Warte auf Air Unit \xE2\x80\xA6";
+             const float pad_x = 45.0f * u, pad_y = 40.0f * u, gap = 26.0f * u;
+             const float h = pad_y * 2 + cap_sm * u + gap + name_cap + gap + 2.0f * u + (ready_a > 0.003f ? cap_sm * 1.2f * u + gap * 0.4f : 0.0f);
+-            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.4", sc(cap_sm))) + pad_x * 2;
++            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.5", sc(cap_sm))) + pad_x * 2;
+             const float top = frustum_h - 225.0f * u, y0 = top - h;
+             auto rr = [&](float x, float y, float rw, float rh, float r, float a, float cr, float cg, float cb) {
+                 std::vector<math::Vec2> pts;
+@@ -243,7 +243,7 @@ void OSD::draw_idle_title(Frame& f) {
+                 canvas_->set_fade(1.0f);
+             };
+             float base = top - pad_y - cap_sm * u;
+-            text_at("\x01PANDORA//OS 1.1.4", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
++            text_at("\x01PANDORA//OS 1.1.5", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
+             base -= gap + name_cap;
+             text_at(pilot, x0 + pad_x, base, name_sc, TT.text, 1.0f);
+             if (ready_a > 0.003f) {
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 035306d..50e2e66 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -18,6 +18,12 @@
+ #include "render/software/canopy.hpp"
+ #include "base/time_util.h"
+ #include "base/flight_stats.hpp"
++#include "dvr/dvr_library.hpp"
++#include <thread>
++#include <ctime>
++#include <sys/stat.h>
++#include <dirent.h>
++#include <unistd.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
+@@ -74,6 +80,7 @@ void OSD::flight_report_track(const CanopyIn& in) {
+         f.pics0 = fs.pictures.load();       f.lost0 = parts_.radio.state().frames_lost;
+         f.was_up = in.link_up;
+         f.snr.reserve(6000);
++        f.profile = link_->link_profile;
+         if (in.bf.have_mah) f.mah0 = in.bf.mah_drawn;
+         if (cell_of(in.bf) > 0) f.cell_start = cell_of(in.bf);   // resting, before the throttle
+         printf("flight: armed - the flight report counts from now\n");
+@@ -84,6 +91,13 @@ void OSD::flight_report_track(const CanopyIn& in) {
+         if (now - f.last_sample_us >= 100000) {
+             f.last_sample_us = now;
+             if (in.link_up && in.snr_db >= 0) f.snr.push_back(in.snr_db);
++            // 1.1.5: the series for the card's graph and the web page - SNR
++            // (-1 no link) and distance in step, one a 100 ms (an hour at most).
++            if (f.snr_series.size() < 36000) {
++                f.snr_series.push_back(in.link_up && in.snr_db >= 0 ? in.snr_db : -1.0f);
++                f.dist.push_back((short)std::min(32000, in.dist_m));
++            }
++            if (in.dist_m > f.dist_max) f.dist_max = in.dist_m;
+             if (in.link_up && in.mbps > 0) { f.mbps_sum += in.mbps; f.mbps_n++; }
+             if (in.link_up && in.have_lat && in.lat_med_ms > 0) { f.lat_sum += in.lat_med_ms; f.lat_n++; }
+             const int mcs = osd_vars.radio_link.rx_mcs_val;
+@@ -167,9 +181,75 @@ void OSD::flight_report_track(const CanopyIn& in) {
+     printf("flight: battery - cell %.2f V at arm, %.2f V lowest under load (pack %.2f V), %.2f V at disarm,"
+            " current max %.1f A avg %.1f A, %d mAh used, height max %.1f m\n",
+            f.cell_start, f.cell_min, f.pack_min, f.cell_end, f.amps_max, f.amps_avg, f.mah_used, f.alt_max);
++    printf("flight: max distance %d m, link profile %d\n", f.dist_max, f.profile);
++    flight_report_save();
+     signal_render(prof::kWakeAnim);
+ }
+ 
++// 1.1.5: each report to the card as one small JSON file, <DVR folder>/flights/,
++// for the goggle's web page (FLUGBERICHTE). Written on a thread of its own:
++// the card can take a moment, the HUD may not.
++void OSD::flight_report_save() {
++    const FlightReport& f = flight_;
++    std::string j;
++    char b[256];
++    const time_t t = time(nullptr);
++    struct tm tmv; localtime_r(&t, &tmv);
++    const bool clock_set = tmv.tm_year + 1900 >= 2024;   // no RTC: the clock may be 1970
++    char when[32] = "";
++    if (clock_set) strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tmv);
++    snprintf(b, sizeof(b), "{\"v\":1,\"when\":\"%s\",\"secs\":%u,\"grade\":%d,\"profile\":%d,", when, f.secs, f.grade, f.profile);
++    j += b;
++    snprintf(b, sizeof(b), "\"flagged_pct\":%.2f,\"lost\":%llu,\"lost_pct\":%.2f,\"freezes\":%d,\"freeze_s\":%.1f,\"drops\":%d,",
++             f.flagged_pct, (unsigned long long)f.lost, f.lost_pct, f.freezes, f.freeze_us / 1e6, f.drops);
++    j += b;
++    snprintf(b, sizeof(b), "\"snr_low\":%.1f,\"snr_avg\":%.1f,\"mbps\":%.1f,\"lat_ms\":%.1f,\"mcs_min\":%d,\"dist_max\":%d,",
++             f.snr_low, f.snr_avg, f.mbps_avg, f.lat_avg, f.mcs_min == 99 ? -9 : f.mcs_min, f.dist_max);
++    j += b;
++    snprintf(b, sizeof(b), "\"cell_start\":%.2f,\"cell_end\":%.2f,\"cell_min\":%.2f,\"amps_max\":%.1f,\"amps_avg\":%.1f,\"mah\":%d,\"alt_max\":%.1f,\"speed_max\":%.1f,",
++             f.cell_start, f.cell_end, f.cell_min, f.amps_max, f.amps_avg, f.mah_used, f.alt_max, f.speed_max);
++    j += b;
++    // The series a second each: the SNR's lowest of the second (-1 no link
++    // the whole second), the distance's highest.
++    std::string js = "\"snr\":[", jd = "\"dist\":[";
++    for (size_t i = 0; i < f.snr_series.size(); i += 10) {
++        float lo = 1e9f; int dm = -1;
++        for (size_t k = i; k < i + 10 && k < f.snr_series.size(); ++k) {
++            if (f.snr_series[k] >= 0 && f.snr_series[k] < lo) lo = f.snr_series[k];
++            if (f.dist[k] > dm) dm = f.dist[k];
++        }
++        if (i) { js += ','; jd += ','; }
++        snprintf(b, sizeof(b), "%.1f", lo > 1e8f ? -1.0f : lo); js += b;
++        snprintf(b, sizeof(b), "%d", dm); jd += b;
++    }
++    j += js + "]," + jd + "]}\n";
++    const std::string dir = dvr_lib::dir() + "/flights";
++    std::thread([j, dir, clock_set, t]() {
++        mkdir(dir.c_str(), 0755);
++        // Named so they sort: the date where the clock is set, else the
++        // number after the last one on the card.
++        char name[64];
++        if (clock_set) {
++            struct tm tmv; localtime_r(&t, &tmv);
++            strftime(name, sizeof(name), "flight_%Y%m%d_%H%M%S.json", &tmv);
++        } else {
++            int last = 0;
++            if (DIR* d = opendir(dir.c_str())) {
++                while (dirent* e = readdir(d)) { int n = 0; if (sscanf(e->d_name, "flight_n%d.json", &n) == 1 && n > last) last = n; }
++                closedir(d);
++            }
++            snprintf(name, sizeof(name), "flight_n%05d.json", last + 1);
++        }
++        const std::string path = dir + "/" + name;
++        FILE* fp = fopen((path + ".tmp").c_str(), "w");
++        if (!fp) { printf("flight: could not save the report to %s\n", dir.c_str()); return; }
++        fwrite(j.data(), 1, j.size(), fp);
++        fflush(fp); fsync(fileno(fp)); fclose(fp);
++        rename((path + ".tmp").c_str(), path.c_str());
++        printf("flight: report saved - %s\n", path.c_str());
++    }).detach();
++}
++
+ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     const HudTheme& TH = hud_theme_current();
+     const Rgb acc{TH.accent[0], TH.accent[1], TH.accent[2]};
+@@ -483,6 +563,87 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         text("!", tx + ts * 0.5f, ty + P(3.0f), cap * 0.62f, 1, ground);
+         text(msg, tx + ts + P(18.0f), base, cap, 0, batt_c, stage == 2 ? (0.55f + 0.45f * a) : 1.0f);
+     }
++    // ---- 1.1.5: LINK > Antenna Check ---------------------------------------
++    // The link's SNR and the gain of each of the goggle's two receive chains
++    // (the radio's AGC: it turns a chain up when its antenna hears less, so
++    // a lower figure is more signal). Live, and 15 s back as lines.
++    if (ant_open_) {
++        const gnd::LinkStats& L = osd_vars.radio_link;
++        const bool up = L.state == gnd::kLinkUp;
++        if (now - ant_last_us_ >= 100000) {
++            ant_last_us_ = now;
++            auto push = [](std::vector<float>& v, float x) { v.push_back(x); if (v.size() > 150) v.erase(v.begin()); };
++            push(ant_snr_, up ? L.snr : 0.0f);
++            push(ant_a_, up ? (float)L.gains_cur : 0.0f);
++            push(ant_b_, up ? (float)L.gains_max : 0.0f);
++        }
++        const float w = P(1100.0f), h = P(560.0f);
++        const float x0 = -w * 0.5f, y0 = -h * 0.5f + P(20.0f);
++        glass(x0, y0, w, h, P(26.0f), 1.3f);
++        const float pad = P(40.0f);
++        const float l = x0 + pad, r = x0 + w - pad;
++        char b[64];
++        float yb = y0 + h - P(58.0f);
++        text("ANTENNEN-CHECK", l, yb, 22.0f, 0, acc);
++        text(up ? "jede Taste schlie\xC3\x9Ft" : "keine Verbindung", r, yb, 18.0f, 2, up ? quiet : kRed);
++        yb -= P(30.0f);
++        canvas_->poly({{l, yb}, {r, yb}, {r, yb + P(1.5f)}, {l, yb + P(1.5f)}}, 0.25f * dim, 1, 1, 1);
++        // SNR, large.
++        yb -= P(70.0f);
++        text("SNR", l, yb + P(4.0f), 19.0f, 0, quiet);
++        snprintf(b, sizeof(b), "%.1f dB", up ? L.snr : 0.0f);
++        for (char* c = b; *c; ++c) if (*c == '.') *c = ',';
++        const Rgb sc = !up ? kRed : L.snr < 6 ? kRed : L.snr < 12 ? kAmber : acc;
++        text(b, l + P(110.0f), yb, 40.0f, 0, sc);
++        // The two chains: bars, longer = more signal (the gain turned down).
++        // The radio's gain runs ~40 (strong) to ~100 (nothing heard).
++        auto strength = [](int g) { float s = (100.0f - (float)g) / 55.0f; return s < 0 ? 0.0f : s > 1 ? 1.0f : s; };
++        const float bx = l + P(250.0f), bw = r - bx - P(150.0f), bh = P(26.0f);
++        const int ga = L.gains_cur, gb2 = L.gains_max;
++        const Rgb ca{0.30f, 0.80f, 1.00f}, cb{1.00f, 0.55f, 0.85f};
++        auto bar = [&](const char* name, int g, Rgb c, float y) {
++            text(name, l, y + P(4.0f), 19.0f, 0, quiet);
++            rrect(bx, y, bw, bh, P(8.0f), 0.18f, kWhite);
++            if (up) rrect(bx, y, std::max(bh, bw * strength(g)), bh, P(8.0f), 0.85f, c);
++            snprintf(b, sizeof(b), "%d", up ? g : 0);
++            std::string m = std::string("\x01") + b;
++            text(m.c_str(), r, y + P(4.0f), 22.0f, 2, kWhite);
++        };
++        yb -= P(62.0f);
++        bar("Antenne A", ga, ca, yb);
++        yb -= P(46.0f);
++        bar("Antenne B", gb2, cb, yb);
++        yb -= P(36.0f);
++        if (up) {
++            const int d = ga - gb2;   // positive: B hears more
++            if (std::abs(d) <= 3) snprintf(b, sizeof(b), "beide etwa gleich (Unterschied %d)", std::abs(d));
++            else snprintf(b, sizeof(b), "Antenne %s empf\xC3\xA4ngt st\xC3\xA4rker (%d Stufen)", d > 0 ? "B" : "A", std::abs(d));
++            text(b, bx, yb, 17.0f, 0, std::abs(d) > 10 ? kAmber : quiet);
++            text("Zahl = Verst\xC3\xA4rkung, weniger ist besser", bx, yb - P(30.0f), 15.0f, 0, quiet);
++        }
++        // 15 s back: SNR (white) and the two chains' strength.
++        const float gx0 = l, gx1 = r, gy0 = y0 + pad, gy1 = gy0 + P(120.0f);
++        rrect(gx0, gy0, gx1 - gx0, gy1 - gy0, P(10.0f), 0.10f, kWhite);
++        auto line = [&](const std::vector<float>& v, auto map, Rgb c, float a) {
++            if (v.size() < 2) return;
++            const float dx = (gx1 - gx0) / 149.0f;
++            const float xs = gx1 - dx * (float)(v.size() - 1);
++            for (size_t i = 1; i < v.size(); ++i) {
++                const float xa = xs + dx * (float)(i - 1), xb = xs + dx * (float)i;
++                const float ya = gy0 + (gy1 - gy0) * map(v[i - 1]), yb3 = gy0 + (gy1 - gy0) * map(v[i]);
++                const float t = P(1.6f);
++                canvas_->poly({{xa, ya - t}, {xb, yb3 - t}, {xb, yb3 + t}, {xa, ya + t}}, a * dim, c.r, c.g, c.b);
++            }
++        };
++        auto snr_map = [](float x) { float s = x / 30.0f; return s < 0 ? 0.0f : s > 1 ? 1.0f : s; };
++        auto g_map = [&](float g) { return g <= 0 ? 0.0f : strength((int)g); };
++        line(ant_a_, g_map, ca, 0.8f);
++        line(ant_b_, g_map, cb, 0.8f);
++        line(ant_snr_, snr_map, kWhite, 0.95f);
++        text("15 s", gx0 + P(10.0f), gy1 - P(24.0f), 14.0f, 0, quiet);
++        text("SNR", gx1 - P(10.0f), gy1 - P(24.0f), 14.0f, 2, kWhite);
++        signal_render(prof::kWakeAnim);
++    }
+     // ---- 1.1.3: the flight report, after disarm ------------------------------
+     // Two columns: the video link (FUNK) and the battery (AKKU); the link's
+     // grade at the foot.
+@@ -490,8 +651,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         const FlightReport& f = flight_;
+         static const char* kGrade[6] = {"", "SEHR GUT", "GUT", "MITTEL", "SCHLECHT", "SEHR SCHLECHT"};
+         const Rgb gc = f.grade <= 2 ? acc : f.grade == 3 ? kAmber : kRed;
+-        const float w = P(1240.0f), h = P(490.0f);
+-        const float x0 = -w * 0.5f, y0 = -h * 0.5f;   // the middle (the battery banner gives way)
++        const float w = P(1240.0f), h = P(640.0f);
++        const float x0 = -w * 0.5f, y0 = -h * 0.5f + P(70.0f);   // the middle, clear of the panels (the battery banner gives way)
+         const uint64_t left = f.show_until_us - now;
+         const float fade = left < 1000000ULL ? left / 1e6f : 1.0f;
+         dim = base_dim * fade;
+@@ -533,6 +694,11 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+             else snprintf(b, sizeof(b), "%.0f Mbit/s", f.mbps_avg);
+             row(l0, r0, "Bitrate \xC2\xB7 Latenz", b, kWhite);
+         }
++        if (f.dist_max >= 0) {
++            if (f.dist_max >= 1000) { snprintf(b, sizeof(b), "%.2f km", f.dist_max / 1000.0f); dec(b); }
++            else snprintf(b, sizeof(b), "%d m", f.dist_max);
++            row(l0, r0, "Distanz max", b, kWhite);
++        }
+         // AKKU
+         head("AKKU", l1);
+         bool any = false;
+@@ -552,10 +718,58 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         if (f.alt_max >= 0) { snprintf(b, sizeof(b), "%.0f m", f.alt_max); row(l1, r1, "H\xC3\xB6he max", b, kWhite); any = true; }
+         if (f.speed_max > 0) { snprintf(b, sizeof(b), "%.0f km/h", f.speed_max); row(l1, r1, "Tempo max", b, kWhite); any = true; }
+         if (!any) row(l1, r1, "keine Daten vom FC", "\xE2\x80\x93", quiet);
++        // 1.1.5: the flight's SNR, start to end (gaps: no link), and the
++        // distance faint behind it.
++        {
++            const float gx0 = l0, gx1 = r1, gy0 = y0 + P(118.0f), gy1 = y0 + P(208.0f);
++            rrect(gx0, gy0, gx1 - gx0, gy1 - gy0, P(10.0f), 0.10f, kWhite);
++            const std::vector<float>& sv = f.snr_series;
++            const size_t n = sv.size();
++            const int cols = 240;
++            if (n >= 2) {
++                int dmax = 1; for (short d : f.dist) dmax = std::max(dmax, (int)d);
++                const float cw = (gx1 - gx0) / cols;
++                float px = 0, py = 0; bool have = false;
++                for (int c = 0; c < cols; ++c) {
++                    const size_t a = n * c / cols, e = std::max(a + 1, n * (c + 1) / cols);
++                    float lo = 1e9f; int dm = -1; bool gap = false;
++                    for (size_t k = a; k < e && k < n; ++k) {
++                        if (sv[k] >= 0 && sv[k] < lo) lo = sv[k];
++                        if (sv[k] < 0) gap = true;
++                        if (f.dist[k] > dm) dm = f.dist[k];
++                    }
++                    const float xa = gx0 + cw * c, xb = xa + cw, xm = xa + cw * 0.5f;
++                    if (gap && lo <= 1e8f)   // the link lost within this stretch
++                        canvas_->poly({{xa, gy0}, {xb, gy0}, {xb, gy0 + P(10.0f)}, {xa, gy0 + P(10.0f)}}, 0.9f * dim, kRed.r, kRed.g, kRed.b);
++                    if (dm > 0) {
++                        const float yd = gy0 + (gy1 - gy0) * (float)dm / dmax;
++                        canvas_->poly({{xa, gy0}, {xb, gy0}, {xb, yd}, {xa, yd}}, 0.10f * dim, 1, 1, 1);
++                    }
++                    if (lo > 1e8f) {   // no link: a red tick at the floor, and the line breaks
++                        canvas_->poly({{xa, gy0}, {xb, gy0}, {xb, gy0 + P(10.0f)}, {xa, gy0 + P(10.0f)}}, 0.9f * dim, kRed.r, kRed.g, kRed.b);
++                        have = false;
++                        continue;
++                    }
++                    const float yv = gy0 + (gy1 - gy0) * std::min(1.0f, lo / 30.0f);
++                    const Rgb c2 = lo < 6 ? kRed : lo < 10 ? kAmber : acc;
++                    const float t = P(2.0f);
++                    if (have) canvas_->poly({{px, py - t}, {xm, yv - t}, {xm, yv + t}, {px, py + t}}, 0.95f * dim, c2.r, c2.g, c2.b);
++                    else canvas_->poly({{xa, yv - t}, {xm, yv - t}, {xm, yv + t}, {xa, yv + t}}, 0.95f * dim, c2.r, c2.g, c2.b);
++                    px = xm; py = yv; have = true;
++                }
++            }
++            text("SIGNAL \xC3\xBC" "ber den Flug", gx0, gy1 + P(8.0f), 14.0f, 0, quiet);
++            if (f.dist_max > 0) text("grau: Distanz", gx1, gy1 + P(8.0f), 14.0f, 2, quiet);
++        }
+         // The link's grade, large, at the foot.
+         const float gb = y0 + P(34.0f);
+         canvas_->poly({{l0, y0 + P(100.0f)}, {r1, y0 + P(100.0f)}, {r1, y0 + P(101.5f)}, {l0, y0 + P(101.5f)}}, 0.25f * dim, 1, 1, 1);
+         text("SIGNALNOTE", l0, gb + P(8.0f), 19.0f, 0, quiet);
++        static const char* kProf[3] = {"Low Latency", "Balanced", "Quality"};
++        if (f.profile >= 0 && f.profile <= 2) {
++            snprintf(b, sizeof(b), "Profil %s", kProf[f.profile]);
++            text(b, l0 + P(200.0f), gb + P(8.0f), 17.0f, 0, quiet);
++        }
+         text(kGrade[f.grade], r1, gb, 44.0f, 2, gc);
+         dim = base_dim;
+         signal_render(prof::kWakeAnim);      // the fade, and the card's end
+@@ -565,7 +779,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+ void OSD::test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, uint64_t pics, int freezes, int drops,
+                         float snr_low, float snr_avg, float mbps, float lat, int grade,
+                         float cell_start, float cell_end, float cell_min, float amps_max,
+-                        float amps_avg, int mah, float alt_max) {
++                        float amps_avg, int mah, float alt_max, int dist_max) {
+     FlightReport& f = flight_;
+     f = FlightReport();
+     f.secs = secs; f.flagged_pct = flagged_pct; f.lost = lost; f.pics = pics;
+@@ -574,5 +788,16 @@ void OSD::test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, u
+     f.grade = grade; f.show_until_us = secs ? get_time_us() + 15000000ULL : 0;
+     f.cell_start = cell_start; f.cell_end = cell_end; f.cell_min = cell_min; f.amps_max = amps_max;
+     f.amps_avg = amps_avg; f.mah_used = mah; f.alt_max = alt_max;
++    f.dist_max = dist_max; f.profile = 1;
++    // A made-up flight for the graph: out to dist_max and back, the SNR
++    // falling with the distance, dips where the grade says.
++    for (unsigned i = 0; i < secs * 10; ++i) {
++        const float ph = (float)i / (secs * 10);
++        const float d = dist_max > 0 ? dist_max * std::sin(ph * 3.14159f) : 0;
++        float snrv = snr_avg + 8.0f - (dist_max > 0 ? 14.0f * d / dist_max : 0) + 2.0f * std::sin(i * 0.37f);
++        if (grade >= 4 && (i % 700) > 690) snrv = -1;
++        f.snr_series.push_back(snrv < 0 ? -1.0f : std::max(0.5f, snrv));
++        f.dist.push_back((short)d);
++    }
+     flight_test_ = secs != 0;
+ }
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+index 922b8f4..ad32025 100644
+--- a/hud/menu_de_table.inc
++++ b/hud/menu_de_table.inc
+@@ -5,6 +5,10 @@ constexpr DePair kDe[] = {
+     {"Bind", "Koppeln"},
+     {"VRX Radio Firmware", "VRX-Funkfirmware"},
+     {"Channel", "Kanal"},
++    {"Antenna Check", "Antennen-Check"},
++    {"The signal live: SNR and the gain of each of the goggle's two receive "
++     "antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. "
++     "Any key closes it.", "Das Signal live: SNR und die Verst\xC3\xA4rkung jeder der zwei Empfangsantennen der Brille, 15 s Verlauf. Brille drehen oder Antenne tauschen und die Balken beobachten. Jede Taste schlie\xC3\x9Ft."},
+     {"TX Power Mode", "Leistungsmodus"},
+     {"TX Power", "Sendeleistung"},
+     {"Max MCS", "Max. MCS"},
+@@ -190,8 +194,8 @@ constexpr DePair kDe[] = {
+     // ---- SYSTEM ----
+     {"Build", "Build"},
+     {"Version", "Version"},
+-    {"PandoraOS 1.1.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.",
+-     "PandoraOS 1.1.1 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
++    {"PandoraOS 1.1.5 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.",
++     "PandoraOS 1.1.5 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
+     {"Decoder", "Decoder"},
+     {"WiFi AP", "WLAN-Hotspot"},
+     {"WHERE YOU FLY", "WO DU FLIEGST"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index fa43f7f..4ee6850 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -488,8 +488,18 @@ class OSD : public display::VideoListener {
+             float    amps_max = 0; double amps_sum = 0; int amps_n = 0; float amps_avg = 0;
+             int      mah0 = -1, mah_used = -1;
+             float    alt_max = -1, speed_max = -1;
++            // 1.1.5: the distance, and the link profile flown with.
++            int      dist_max = -1, profile = -1;
++            std::vector<float> snr_series;   // one a 100 ms, -1 no link
++            std::vector<short> dist;         // one a 100 ms, metres (-1 none), beside snr_series
+         } flight_;
++        void flight_report_save();           // 1.1.5: to the card, for the web page's FLUGBERICHTE
+         bool flight_test_ = false;           // hud_shot drives the card itself
++        // PandoraOS 1.1.5: LINK > Antenna Check - the link's SNR and the two
++        // receive chains' gain (AGC: lower = more signal), live and 15 s back.
++        bool     ant_open_ = false;
++        uint64_t ant_last_us_ = 0;
++        std::vector<float> ant_snr_, ant_a_, ant_b_;   // one a 100 ms, the newest last
+         bool     bg_stopped_for_link_ = false;
+         uint64_t nokey_since_us_ = 0;   // pictures decoding with no keyframe yet (osd_video.cpp)   // the idle clip stopped at link-up (osd_frame.cpp)
+         uint64_t canopy_link_down_  = 0;   // when CONNECTED was last left
+@@ -1235,10 +1245,11 @@ class OSD : public display::VideoListener {
+         // hook reads them, glReadPixels).
+         void test_init();
+         // hud_shot: a flight report on screen, as at a disarm (1.1.3).
++        void test_antenna_check(bool on) { ant_open_ = on; }
+         void test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, uint64_t pics, int freezes, int drops,
+                                 float snr_low, float snr_avg, float mbps, float lat, int grade,
+                                 float cell_start = 0, float cell_end = 0, float cell_min = 0, float amps_max = 0,
+-                                float amps_avg = 0, int mah = -1, float alt_max = -1);
++                                float amps_avg = 0, int mah = -1, float alt_max = -1, int dist_max = -1);
+         void test_frame();
+         void set_frame_hook(std::function<void(int w, int h)> fn) { frame_hook_ = std::move(fn); }
+ 
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 8f615c4..c7ac99f 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -84,6 +84,15 @@ void OSD::handle_key(int key) {
+         pthread_mutex_unlock(&osd_mutex);
+         return;
+     }
++    // 1.1.5: the antenna check takes any key to close.
++    if (ant_open_) {
++        ant_open_ = false;
++        printf("menu: antenna check closed\n");
++        render_requested = true;
++        hud_wake_.poke();
++        pthread_mutex_unlock(&osd_mutex);
++        return;
++    }
+     if (menu_open && menu_scan_open) {
+         chan_key(key);
+         render_requested = true;
+@@ -448,6 +457,12 @@ void OSD::handle_key(int key) {
+                         case 5:
+                             chan_open();
+                             break;
++                        case 18:     // 1.1.5: Antenna Check, over the video with the menu closed
++                            ant_open_ = true;
++                            ant_snr_.clear(); ant_a_.clear(); ant_b_.clear();
++                            menu_open = false;
++                            printf("menu: antenna check open\n");
++                            break;
+                         case 1:     // the level and the mode are one value: saved per air unit
+                         case 16: {  // there; nothing before it is known
+                             const int prj = air_radio_.prj;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 82c55e9..de9ee51 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -28,6 +28,7 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+     // on that page now. Every consumer switches on the item id (.second), not the
+     // row index, so this order is free to change.
+     if (rf_caps & 16) v.push_back({"Channel",   5});  // RF_CHAN, RF_HOP
++    v.push_back({"Antenna Check", 18});                // PandoraOS 1.1.5: the receive chains, live
+     // TX Power Mode (16) and TX Power (1) are one setting in two rows: FIXED or AUTO,
+     // and the level (AUTO's top). The value on the wire is stock's, N or N + 1.
+     if (rf_caps & 1)  v.push_back({"TX Power Mode", 16});  // RF_TX_POWER
+@@ -620,6 +621,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "country allows. With SYSTEM > Time Zone set: AUTO takes the quietest "
+                     "allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.",
+                     "ENTER: OPEN"}); break;
++                case 18: items.push_back({it.first, 3,
++                    "The signal live: SNR and the gain of each of the goggle's two receive "
++                    "antennas, 15 s back. Turn the goggle or swap an antenna and watch the bars. "
++                    "Any key closes it.",
++                    "ENTER: OPEN"}); break;
+                 case 1: items.push_back({it.first, 1,
+                     "Radio output. More reaches further and runs hotter. In AUTO, the most "
+                     "it may use: the air unit asks for no more than this."}); break;
+@@ -757,7 +763,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0, "PandoraOS 1.1.4 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++            {"Version", 0, "PandoraOS 1.1.5 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
+                            "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+@@ -1457,6 +1463,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     // animation's.
+                     val_buf[0] = '\0';
+                     break;
++                case 18: val_buf[0] = '\0'; break;   // Antenna Check: an action
+                 case 5: {   // Channel: where the link is, and whether it hops.
+                     // No chevrons, so it does not look adjustable; Enter opens
+                     // the channel page, where it is moved.
+@@ -1654,7 +1661,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "PandoraOS 1.1.4");
++                snprintf(val_buf, cap, "PandoraOS 1.1.5");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+index b3bd75b..67f250e 100644
+--- a/hud/osd_night.cpp
++++ b/hud/osd_night.cpp
+@@ -104,6 +104,21 @@ void OSD::night_sync_camera() {
+         // reset): the day settings go back now, once a link.
+         if (!night_leftover_checked_ && c0.camera_n != 0) {
+             night_leftover_checked_ = true;
++            // 1.1.5: once, the 3D DNR High that 1.1.2/1.1.3 kept as the day
++            // value (from a night profile) goes back to Auto - and on the
++            // camera too if it runs day with it now. A High chosen after
++            // this in the menu stays.
++            if (!settings_.get(hud::setting::night_dnr_fixed)) {
++                settings_.set(hud::setting::night_dnr_fixed, 1);
++                if (settings_.get(hud::setting::night_day_dnr) == 4) {
++                    settings_.set(hud::setting::night_day_dnr, kDayDnr);
++                    printf("night: the day's 3D DNR was the night profile's High - Auto again\n");
++                }
++                if (want == 0 && c0.dnr3d == 4) {
++                    if (cam_row_ok(8)) parts_.camera.set(air::CameraField::DNR3D, kDayDnr);
++                    printf("night: the camera runs day with 3D DNR High from a night profile - Auto\n");
++                }
++            }
+             if (want == 0 && looks_like_night(c0.scene, c0.sat, c0.sharp, c0.dnr3d)) {
+                 printf("night: OFF, but the camera still runs a night profile (scene %d, sat %d, sharp %d, dnr %d) - day settings back\n",
+                        c0.scene, c0.sat, c0.sharp, c0.dnr3d);
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index fec9ab9..70418aa 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -52,6 +52,8 @@ inline constexpr Setting<int> night_day_ev{"night_day_ev", 0};
+ inline constexpr Setting<int> night_day_sat{"night_day_sat", 0};
+ inline constexpr Setting<int> night_day_sharp{"night_day_sharp", 0};
+ inline constexpr Setting<int> night_day_dnr{"night_day_dnr", 5};
++// PandoraOS 1.1.5: the 3D DNR High that 1.1.2/1.1.3 left as the day value, put back to Auto once.
++inline constexpr Setting<int> night_dnr_fixed{"night_dnr_fixed", 0};
+ // The pilot's name on the idle screen, under the wordmark ("" for none).
+ inline constexpr Setting<std::string> pilot_name{"pilot_name", "PandorasBuechse"};
+ // The menu's background clip, the canopy's antialiased edges, 4x MSAA.
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 22b47fe..46206dc 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -418,6 +418,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // header.
+         bool     resync_          = false;
+         int      resync_live_     = 0;   // consecutive pictures at real-time pace
++        uint64_t resync_caught_ms_ = 0;  // 1.1.5: when it last caught up (0 = not)
+         uint64_t resync_start_ms_ = 0;
+         uint64_t resync_prev_us_  = 0;   // arrival of the previous picture
+         uint32_t resync_prev_cap_ = 0;   // air-side capture stamp of the same
+@@ -427,7 +428,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // picture rather than leaving the goggle on the lock screen for good.
+         // 2.5 s (it was 5): a picture that is not yet at real-time pace is
+         // still better than none when the link has just come back in flight.
+-        static constexpr uint64_t kResyncMaxMs = 2500;
++        static constexpr uint64_t kResyncMaxMs = 1500;   // PandoraOS 1.1.5: 2500 before
+         // During a resync, a keyframe asked again after this long (0.8 s; the
+         // live stream's own asks keep their 1.5 s): back on a weak link, every
+         // tenth of a second without a picture counts.
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 01d17e3..0a913bf 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -291,7 +291,20 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+             // sweeps (~0.1 s); SOFT waits for a keyframe, as fpvOS.
+             const bool glitch_now = kg::breakup_link().want.load() == 1 && air_kestrel_ &&
+                                     (air_feat_ & kAirFeatIntraRefresh) && held >= 100;
+-            if (is_vcl && (key || glitch_now) && (caught_up || glitch_now)) {
++            // PandoraOS 1.1.5: an intra-refresh air unit repairs a picture
++            // joined anywhere within one sweep (4 columns a picture: ~0.1 s),
++            // so no keyframe is needed. Its keyframe at a new link (5 MHz)
++            // took so long that the stream was never "caught up" when it
++            // came: 3.7 s to a picture after every reconnect. Now live on a
++            // keyframe 0.3 s in, caught up or not, or 0.2 s (two sweeps)
++            // after catching up without one.
++            const bool ir_air = air_kestrel_ && (air_feat_ & kAirFeatIntraRefresh);
++            if (resync_live_ >= kResyncLive) { if (!resync_caught_ms_) resync_caught_ms_ = now_ms(); }
++            else resync_caught_ms_ = 0;
++            const bool ir_key  = ir_air && key && held >= 300;
++            const bool ir_swept = ir_air && resync_caught_ms_ && now_ms() - resync_caught_ms_ >= 200;
++            if (is_vcl && ((key && caught_up) || glitch_now || ir_key || ir_swept)) {
++                resync_caught_ms_ = 0;
+                 resync_ = false;
+                 // PandoraOS 1.1.1: GLITCH shows the stream at once, but still
+                 // asks for one keyframe - the goggle's reveal into live video
+@@ -303,7 +316,9 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+                 }
+                 printf("ar8030: resync - live after %llums (%s), video resumes\n",
+                        (unsigned long long)held,
+-                       !key ? "GLITCH: no keyframe waited for" :
++                       !key && glitch_now ? "GLITCH: no keyframe waited for" :
++                       !key ? "intra refresh: two sweeps after catching up, no keyframe needed" :
++                       ir_key && !caught_up ? "intra refresh: its keyframe, not yet at capture pace" :
+                        timed_out ? "timed out, showing it anyway" : "arriving at capture rate");
+             } else {
+                 // Intra refresh has no keyframes to join on, and the ones the
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 0da8d9f..0ffd12c 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1,3 +1,4 @@
++#include <cmath>
+ #include "hud/osd_detail.hpp"
+ // The HUD's screens drawn off the goggle: an OSD on a PC's GPU (a render
+ // node, no display), given parts of its own (a link, an air unit) and a
+@@ -367,13 +368,25 @@ int main(int argc, char** argv) {
+     r.shot((style + "_low35").c_str());
+     // 1.1.3: the flight report at disarm - a clean flight, then a rough one.
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
+-    osd.test_flight_report(151, 0.52, 0, 15000, 0, 0, 11.2f, 16.8f, 14.6f, 24.0f, 2, 4.15f, 3.78f, 3.52f, 31.0f, 4.6f, 312, 4.4f);
++    osd.test_flight_report(151, 0.52, 0, 15000, 0, 0, 11.2f, 16.8f, 14.6f, 24.0f, 2, 4.15f, 3.78f, 3.52f, 31.0f, 4.6f, 312, 4.4f, 640);
+     r.video(1200);
+     r.shot((style + "_report_gut").c_str());
+-    osd.test_flight_report(312, 7.8, 412, 30000, 5, 1, 4.1f, 9.5f, 6.2f, 31.0f, 5, 4.20f, 3.55f, 3.21f, 62.0f, 14.8f, 1120, 38.0f);
++    osd.test_flight_report(312, 7.8, 412, 30000, 5, 1, 4.1f, 9.5f, 6.2f, 31.0f, 5, 4.20f, 3.55f, 3.21f, 62.0f, 14.8f, 1120, 38.0f, 1450);
+     r.video(1200);
+     r.shot((style + "_report_schlecht").c_str());
+     osd.test_flight_report(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
++    // 1.1.5: LINK > Antenna Check, the link wobbling while the goggle turns.
++    osd.test_antenna_check(true);
++    for (int i = 0; i < 30; ++i) {
++        r.st.link.snr = 20.0f + 6.0f * std::sin(i * 0.4f);
++        r.st.link.gains_cur = 52 + (int)(10 * std::sin(i * 0.3f));
++        r.st.link.gains_max = 60 + (int)(8 * std::cos(i * 0.25f));
++        r.publish();
++        r.video(110);
++    }
++    r.shot((style + "_antenna").c_str());
++    osd.test_antenna_check(false);
++    r.st.link.snr = 24.5f;
+     auto weak_link = [&] {
+         // A weaker link: MCS 5 on 10 MHz, half the range left - the amber
+         // edge and the VIDEO track's colour.
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index f4a9cb5..2d62ab9 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -128,7 +128,7 @@ section{display:none}section.on{display:block}
+ #pv{width:100%;max-height:78vh;background:#000;border-radius:10px}
+ </style></head><body>
+ <header><div class="brand">fpv<b>OS</b></div>
+-<nav><button id="tl" class="on">LIVE</button><button id="tg">GALLERY</button></nav></header>
++<nav><button id="tl" class="on">LIVE</button><button id="tg">GALLERY</button><button onclick="location.href='/flights'">FLÜGE</button></nav></header>
+ <main>
+ <section id="live" class="on">
+   <div class="frame"><video id="v" muted playsinline autoplay disableremoteplayback></video>
+@@ -452,6 +452,90 @@ show(location.hash === '#gallery' ? 'gallery' : 'live');
+ </script></body></html>
+ )HTML";
+ 
++// PandoraOS 1.1.5: the flight reports the HUD saved at each disarm
++// (<DVR folder>/flights/*.json), listed with their signal over the flight,
++// and the link profiles compared.
++static const char kFlightsPage[] = R"HTML(<!doctype html>
++<html lang="de"><head><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
++<title>PandoraOS - Flugberichte</title>
++<style>
++@font-face{font-family:Chakra;src:url(/font/ChakraPetch-Medium.ttf);font-weight:500}
++@font-face{font-family:Chakra;src:url(/font/ChakraPetch-SemiBold.ttf);font-weight:600}
++:root{--ground:#06202f;--text:#ffffff;--data:#00e5ff;--accent:#b3ff00;--quiet:#8c9eb3}
++*{box-sizing:border-box}
++html,body{margin:0;background:var(--ground);color:var(--text);font:500 15px Chakra,-apple-system,system-ui,sans-serif}
++header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 16px;
++  background:var(--ground);border-bottom:1px solid color-mix(in srgb,var(--quiet) 25%,transparent)}
++.brand{font-weight:600;font-size:22px}.brand b{color:var(--accent)}
++header a{margin-left:auto;font:600 13px Chakra;letter-spacing:.14em;padding:8px 14px;border-radius:8px;
++  border:1px solid color-mix(in srgb,var(--quiet) 40%,transparent);color:var(--quiet);text-decoration:none}
++main{max-width:980px;margin:0 auto;padding:16px}
++h2{font-size:13px;letter-spacing:.16em;color:var(--quiet);margin:18px 0 8px}
++.card{background:color-mix(in srgb,var(--text) 6%,transparent);border-radius:14px;padding:14px 16px;margin-bottom:12px}
++.top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
++.top .w{font-weight:600;font-size:17px}.top .q{color:var(--quiet)}
++.g{margin-left:auto;font-weight:600;letter-spacing:.06em}
++.g1,.g2{color:var(--accent)}.g3{color:#ffb020}.g4,.g5{color:#ff4d4d}
++.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 22px;margin:10px 0}
++.kv div{display:flex;justify-content:space-between;gap:8px}.kv span{color:var(--quiet)}
++svg{width:100%;height:110px;display:block}
++table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;text-align:right}th{color:var(--quiet);font-weight:500}
++td:first-child,th:first-child{text-align:left}
++.empty{color:var(--quiet);padding:30px 0;text-align:center}
++.leg{font-size:12px;color:var(--quiet)}
++</style></head><body>
++<header><div class="brand">Pandora<b>OS</b> &middot; Flugberichte</div><a href="/">ZUR&Uuml;CK</a></header>
++<main><div id="cmp"></div><div id="list"><div class="empty">l&auml;dt &hellip;</div></div></main>
++<script>
++const G=['','SEHR GUT','GUT','MITTEL','SCHLECHT','SEHR SCHLECHT'];
++const P=['Low Latency','Balanced','Quality'];
++const n1=x=>(x==null||x<0)?'–':(+x).toFixed(1).replace('.',',');
++const n2=x=>(x==null||x<=0)?'–':(+x).toFixed(2).replace('.',',');
++const pc=x=>(x==null||x<0)?'\u2013':(+x).toFixed(2).replace('.',',');
++const km=m=>m<0?'–':m>=1000?(m/1000).toFixed(2).replace('.',',')+' km':m+' m';
++const mm=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' min';
++function chart(f){
++  const s=f.snr||[],d=f.dist||[],n=s.length;if(n<2)return '';
++  const W=900,H=110,dm=Math.max(1,...d);let area='',segs=[],cur='';
++  for(let i=0;i<n;i++){const x=(i/(n-1)*W).toFixed(1);
++    if(d[i]>0)area+=`${x},${(H-d[i]/dm*(H-6)).toFixed(1)} `;
++    if(s[i]<0){if(cur)segs.push(cur);cur='';continue}
++    cur+=`${x},${(H-Math.min(1,s[i]/30)*(H-6)).toFixed(1)} `}
++  if(cur)segs.push(cur);
++  let o=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
++  for(const y of [6,10])o+=`<line x1="0" x2="${W}" y1="${H-y/30*(H-6)}" y2="${H-y/30*(H-6)}" stroke="#ff4d4d" stroke-opacity=".35" stroke-dasharray="6 6"/>`;
++  if(area)o+=`<polygon points="0,${H} ${area}${W},${H}" fill="var(--quiet)" fill-opacity=".18"/>`;
++  for(const g of segs)o+=`<polyline points="${g}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
++  for(let i=0;i<n;i++)if(s[i]<0){const x=i/(n-1)*W;o+=`<rect x="${x-1}" y="${H-8}" width="3" height="8" fill="#ff4d4d"/>`}
++  return o+'</svg><div class="leg">gr&uuml;n: SNR (Linien bei 10 und 6 dB) &middot; grau: Distanz (max '+km(dm)+') &middot; rot: kein Signal</div>'}
++function kv(l,v){return `<div><span>${l}</span>${v}</div>`}
++(async()=>{
++  try{const t=await(await fetch('/api/theme',{cache:'no-store'})).json();
++    for(const k of['ground','text','data','accent','quiet'])document.documentElement.style.setProperty('--'+k,t[k])}catch(e){}
++  let fl=[];try{fl=(await(await fetch('/api/flights',{cache:'no-store'})).json()).flights}catch(e){}
++  if(!fl.length){document.getElementById('list').innerHTML='<div class="empty">Noch keine Flugberichte. Jeder Flug ab 5 s wird beim Disarmen gespeichert.</div>';return}
++  // Link profiles compared.
++  const by={};for(const f of fl){const k=f.profile;(by[k]=by[k]||[]).push(f)}
++  const ks=Object.keys(by);
++  if(ks.length){let t='<h2>LINK-PROFILE IM VERGLEICH</h2><div class="card"><table><tr><th>Profil</th><th>Fl&uuml;ge</th><th>&Oslash; Note</th><th>&Oslash; Signal min</th><th>&Oslash; Bilder verloren</th><th>max Distanz</th></tr>';
++    for(const k of ks){const a=by[k],av=f=>a.reduce((s,x)=>s+f(x),0)/a.length;
++      t+=`<tr><td>${P[k]||'unbekannt'}</td><td>${a.length}</td><td>${av(x=>x.grade).toFixed(1).replace('.',',')}</td><td>${n1(av(x=>x.snr_low))} dB</td><td>${pc(av(x=>x.lost_pct))} %</td><td>${km(Math.max(...a.map(x=>x.dist_max)))}</td></tr>`}
++    document.getElementById('cmp').innerHTML=t+'</table></div>'}
++  let h='<h2>FL&Uuml;GE</h2>';
++  for(const f of fl){
++    h+=`<div class="card"><div class="top"><span class="w">${f.when||('Flug '+f.file.replace(/\D/g,'').replace(/^0+/,''))}</span><span class="q">${mm(f.secs)} &middot; ${P[f.profile]||''}</span><span class="g g${f.grade}">${G[f.grade]||''}</span></div><div class="kv">`
++     +kv('Pakete fehlerhaft',f.flagged_pct<0?'–':n1(f.flagged_pct)+' %')+kv('Bilder verloren',f.lost+' ('+pc(f.lost_pct)+' %)')
++     +kv('Bildh&auml;nger',f.freezes+(f.drops?' &middot; '+f.drops+' Abbr.':''))+kv('Signal min &middot; &Oslash;',n1(f.snr_low)+' &middot; '+n1(f.snr_avg)+' dB')
++     +kv('Bitrate &middot; Latenz',n1(f.mbps)+' Mbit/s &middot; '+n1(f.lat_ms)+' ms')+kv('Distanz max',km(f.dist_max))
++     +kv('Zelle Start / Ende',n2(f.cell_start)+' → '+n2(f.cell_end)+' V')+kv('Zelle minimal',n2(f.cell_min)+' V')
++     +kv('Strom max &middot; &Oslash;',n1(f.amps_max)+' &middot; '+n1(f.amps_avg)+' A')+kv('Verbraucht',f.mah<0?'–':f.mah+' mAh')
++     +kv('H&ouml;he max',f.alt_max<0?'–':n1(f.alt_max)+' m')+kv('Tempo max',f.speed_max<=0?'–':n1(f.speed_max)+' km/h')
++     +'</div>'+chart(f)+'</div>'}
++  document.getElementById('list').innerHTML=h})();
++</script></body></html>
++)HTML";
++
+ // ---- server -------------------------------------------------------------------
+ 
+ namespace {
+@@ -654,6 +738,7 @@ struct WebStream::Impl {
+     void serve_file(Client* c, const std::string& method, const std::string& path,
+                     const char* type, const std::string& req, const char* extra);
+     std::string recordings_json();
++    std::string flights_json();
+     void flush(Client* c);
+     void mux_item(Client* c, const Item& it,
+                   const std::vector<std::vector<uint8_t>>& ps_now, int w_now, int h_now,
+@@ -1083,6 +1168,10 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+         }
+         j += "\",\"phone\":\"" + std::string(pz >= 0 ? zones::zone(pz).name : "") + "\"}";
+         reply("200 OK", "application/json", j);
++    } else if (path == "/flights") {
++        reply("200 OK", "text/html; charset=utf-8", kFlightsPage);
++    } else if (path == "/api/flights") {
++        submit(c, false, "@flights");          // the worker's: it reads the card
+     } else if (path == "/api/recordings") {
+         submit(c, false, "");                  // the worker's: it reads every recording's length
+     } else if (path.compare(0, 5, "/dvr/") == 0) {
+@@ -1224,7 +1313,9 @@ void WebStream::Impl::work() {
+             jobs.pop_front();
+         }
+         std::string r;
+-        if (!j.del) {
++        if (!j.del && j.name == "@flights") {
++            r = http_reply("200 OK", "application/json", flights_json());
++        } else if (!j.del) {
+             r = http_reply("200 OK", "application/json", recordings_json());
+         } else {
+             // dvr_lib's delete, the goggle gallery's: the recording and its
+@@ -1251,6 +1342,40 @@ void WebStream::Impl::work() {
+     }
+ }
+ 
++// 1.1.5: the flight reports, newest first (the 200 newest), each file's JSON
++// as the HUD wrote it plus its name. On the worker.
++std::string WebStream::Impl::flights_json() {
++    const std::string dir = dvr_dir() + "/flights";
++    std::vector<std::string> names;
++    if (DIR* d = opendir(dir.c_str())) {
++        while (dirent* e = readdir(d)) {
++            const std::string n = e->d_name;
++            if (n.compare(0, 7, "flight_") == 0 && ends_with(n, ".json") && safe_name(n)) names.push_back(n);
++        }
++        closedir(d);
++    }
++    // Dated names after numbered ones (the clock got set later): by mtime.
++    std::vector<std::pair<time_t, std::string>> by;
++    for (auto& n : names) { struct stat st; if (stat((dir + "/" + n).c_str(), &st) == 0) by.push_back({st.st_mtime, n}); }
++    std::sort(by.begin(), by.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second > b.second; });
++    if (by.size() > 200) by.resize(200);
++    std::string j = "{\"flights\":[";
++    bool first = true;
++    for (auto& [t, n] : by) {
++        FILE* fp = fopen((dir + "/" + n).c_str(), "r");
++        if (!fp) continue;
++        std::string body; char buf[4096]; size_t k;
++        while ((k = fread(buf, 1, sizeof(buf), fp)) > 0 && body.size() < 512 * 1024) body.append(buf, k);
++        fclose(fp);
++        while (!body.empty() && (body.back() == '\n' || body.back() == ' ')) body.pop_back();
++        if (body.size() < 2 || body.front() != '{' || body.back() != '}') continue;
++        j += first ? "" : ",";
++        first = false;
++        j += "{\"file\":\"" + n + "\"," + body.substr(1);
++    }
++    return j + "]}";
++}
++
+ // The DVR folder, newest first. Only names the server would also serve. On
+ // the worker (it reads every recording's length).
+ std::string WebStream::Impl::recordings_json() {
+-- 
+2.43.0
+

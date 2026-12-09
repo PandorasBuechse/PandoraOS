@@ -1,0 +1,523 @@
+From 3a43afe6e5a0441e59faf81de71768e6975f04fa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 11:58:15 +0100
+Subject: [PATCH 19/22] PandoraOS 1.2.2: Breakup Style GLITCH no longer capped
+ at SOFT's 65% (85% of the link) and live at once after a drop; audit fixes -
+ Auto Standby help says what it does, the web page's pilot name no longer lost
+ to the HUD's write-back, Language/Animations not saved while their values are
+ walked, the unlinked hint and the flight report's drops translated, Night
+ Mode help without Latency Limit, PANDORA AIR ONLY, recordings and logs named
+ PandoraOS_, web page title PandoraOS, version 1.2.2
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ base/pilot_link.hpp                 | 10 ++++++++--
+ base/sd_log.cpp                     |  4 ++--
+ dvr/dvr.cpp                         |  2 +-
+ dvr/format_card.hpp                 |  2 +-
+ dvr/stream_recorder.cpp             |  2 +-
+ dvr/writer.cpp                      |  2 +-
+ hud/hud_boot.cpp                    |  4 ++--
+ hud/hud_pandora.cpp                 |  2 +-
+ hud/lang_de.inc                     |  5 ++++-
+ hud/lang_en.inc                     |  1 +
+ hud/lang_es.inc                     |  8 +++++---
+ hud/lang_it.inc                     |  8 +++++---
+ hud/lang_ja.inc                     |  8 +++++---
+ hud/lang_zh.inc                     |  8 +++++---
+ hud/osd_menu_rows.cpp               | 29 +++++++++++++++++------------
+ radio/ar8030_link_stats.cpp         |  8 ++++++--
+ radio/ar8030_link_video.cpp         |  3 ++-
+ tools/test/sd_log_test.cpp          |  2 +-
+ tools/test/stream_recorder_test.cpp |  2 +-
+ web/webstream.cpp                   |  2 +-
+ 20 files changed, 70 insertions(+), 42 deletions(-)
+
+diff --git a/base/pilot_link.hpp b/base/pilot_link.hpp
+index 5a7dd78..fe8bba2 100644
+--- a/base/pilot_link.hpp
++++ b/base/pilot_link.hpp
+@@ -14,8 +14,14 @@ struct PilotLink {
+     std::string name;                // the name in force (HUD) or asked for (web)
+     std::atomic<unsigned> asked{0};  // moves when the web page asks for a name
+     unsigned taken = 0;              // the HUD's: the last ask it took
+-    void set_from_web(const std::string& n) { { std::lock_guard<std::mutex> l(m); name = n; } asked++; }
+-    void set_from_hud(const std::string& n) { std::lock_guard<std::mutex> l(m); name = n; }
++    // PandoraOS 1.2.2: the name and the ask move together, under the lock, and
++    // the HUD writes its name back only while no ask is waiting - a name posted
++    // between the HUD's look at `asked` and its write-back used to be lost.
++    void set_from_web(const std::string& n) { std::lock_guard<std::mutex> l(m); name = n; asked++; }
++    void set_from_hud(const std::string& n, unsigned seen) {
++        std::lock_guard<std::mutex> l(m);
++        if (asked.load() == seen) name = n;
++    }
+     std::string get() { std::lock_guard<std::mutex> l(m); return name; }
+ };
+ 
+diff --git a/base/sd_log.cpp b/base/sd_log.cpp
+index 39685ef..1e6a884 100644
+--- a/base/sd_log.cpp
++++ b/base/sd_log.cpp
+@@ -84,7 +84,7 @@ unsigned prune(const std::string& dir) {
+     std::vector<std::pair<unsigned, std::string>> logs;
+     while (struct dirent* e = readdir(d)) {
+         const std::string n = e->d_name;
+-        if (n.rfind("fpvOS_", 0) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".log") == 0)
++        if ((n.rfind("PandoraOS_", 0) == 0 || n.rfind("fpvOS_", 0) == 0) && n.size() > 4 && n.compare(n.size() - 4, 4, ".log") == 0)
+             logs.emplace_back(log_number(dir + "/" + n), n);
+     }
+     closedir(d);
+@@ -225,7 +225,7 @@ void set_enabled(bool on) {
+     std::string path;
+     int fd = -1;
+     for (int k = 0; k < 100 && fd < 0; k++) {
+-        path = log_dir + "/fpvOS_" + stamp + (k ? "_" + std::to_string(k) : "") + ".log";
++        path = log_dir + "/PandoraOS_" + stamp + (k ? "_" + std::to_string(k) : "") + ".log";
+         fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0644);
+         if (fd < 0 && errno != EEXIST) break;
+     }
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index ba9c810..a3cc169 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -956,7 +956,7 @@ bool DvrRecorder::start_recording() {
+     // DVR::timestamped() turns "<dir>/fpvOS.mp4" into
+     // "<dir>/fpvOS_YYYYMMDD_HHMMSS.mp4".
+     const char* ext = (fmt == DvrFormat::RAW) ? ".h265" : ".mp4";
+-    const std::string path = DVR::timestamped(dir + "/fpvOS" + ext);
++    const std::string path = DVR::timestamped(dir + "/PandoraOS" + ext);   // PandoraOS 1.2.2: was fpvOS_
+     // The gallery must not take the new file for a finished one, nor the web
+     // view delete it, while it is being set up: it is the current file before
+     // it exists.
+diff --git a/dvr/format_card.hpp b/dvr/format_card.hpp
+index 4cf2499..c545c2f 100644
+--- a/dvr/format_card.hpp
++++ b/dvr/format_card.hpp
+@@ -31,7 +31,7 @@ struct Result {
+ namespace detail {
+ inline Result run(const char* verb) {
+     Result r;
+-    if (access(kHelper, X_OK) != 0) { r.text = "Needs updated fpvOS firmware"; return r; }
++    if (access(kHelper, X_OK) != 0) { r.text = "Needs an updated PandoraOS image"; return r; }
+     // run_shell, not popen: the helper's worker outlives this process and
+     // starts the next kestrel-gnd, and must hold none of our descriptors (the
+     // decoder's buffers, the screen, a file on the card it is about to unmount).
+diff --git a/dvr/stream_recorder.cpp b/dvr/stream_recorder.cpp
+index 635955f..4967ac0 100644
+--- a/dvr/stream_recorder.cpp
++++ b/dvr/stream_recorder.cpp
+@@ -196,7 +196,7 @@ void StreamRecorder::run() {
+                 for(int suffix=0;suffix<1000;++suffix) {
+                     // The VRX Pro's names: the gallery, the web view and the
+                     // card's clean-up (purge_oldest_recordings) take them as recordings.
+-                    file=directory_+"/fpvOS_"+stamp+(suffix?"_"+std::to_string(suffix):"")+".mp4";
++                    file=directory_+"/PandoraOS_"+stamp+(suffix?"_"+std::to_string(suffix):"")+".mp4";
+                     fd=open(file.c_str(),O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC,0644);
+                     if(fd>=0 || errno!=EEXIST) break;
+                 }
+diff --git a/dvr/writer.cpp b/dvr/writer.cpp
+index 50f3539..c9d385f 100644
+--- a/dvr/writer.cpp
++++ b/dvr/writer.cpp
+@@ -15,7 +15,7 @@ namespace {
+ using dvr_lib::ends_with;
+ // A recording purge_oldest_recordings may delete.
+ bool purgeable(const std::string& name, const std::string& keep) {
+-    if (name.rfind("fpvOS_", 0) != 0 && name.rfind("kestrel_", 0) != 0 && name.rfind("recording_", 0) != 0) return false;
++    if (name.rfind("PandoraOS_", 0) != 0 && name.rfind("fpvOS_", 0) != 0 && name.rfind("kestrel_", 0) != 0 && name.rfind("recording_", 0) != 0) return false;
+     return (ends_with(name, ".mp4") || ends_with(name, ".h265")) && name != keep;
+ }
+ uint64_t size_of(const std::string& path) {
+diff --git a/hud/hud_boot.cpp b/hud/hud_boot.cpp
+index be98a22..3503ff5 100644
+--- a/hud/hud_boot.cpp
++++ b/hud/hud_boot.cpp
+@@ -74,7 +74,7 @@ void OSD::pilot_link_sync() {
+         printf("hud: pilot name \"%s\" from the web page\n", pilot_name_.c_str());
+         render_requested = true;
+     }
+-    pl.set_from_hud(pilot_name_);
++    pl.set_from_hud(pilot_name_, pl.taken);
+ }
+ 
+ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+@@ -426,7 +426,7 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+     }
+ 
+     // ---- the corners ----
+-    text("\x01PandoraOS v1.2.1", 60, 690, 10, 0, kViolet, 1.0f);
++    text("\x01PandoraOS v1.2.2", 60, 690, 10, 0, kViolet, 1.0f);
+     text("\x01" "ASCENT VRX PRO", 1220, 690, 10, 2, kViolet, 1.0f);
+ }
+ 
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index af95b85..4cf5317 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -844,7 +844,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         else row(l0, r0, "Pakete fehlerhaft", "\xE2\x80\x93", kWhite);
+         { char p2[24]; snprintf(p2, sizeof(p2), "%.1f %%", f.lost_pct); snprintf(b, sizeof(b), "%llu (%s)", (unsigned long long)f.lost, dec(p2));
+           row(l0, r0, "Bilder verloren", b, f.lost_pct > 2 ? kRed : f.lost_pct > 0.5 ? kAmber : kWhite); }
+-        if (f.drops) snprintf(b, sizeof(b), "%d \xC2\xB7 %d Abbr.", f.freezes, f.drops); else snprintf(b, sizeof(b), "%d", f.freezes);
++        if (f.drops) snprintf(b, sizeof(b), "%d \xC2\xB7 %d %s", f.freezes, f.drops, tr("Abbr.")); else snprintf(b, sizeof(b), "%d", f.freezes);
+         row(l0, r0, "Bildh\xC3\xA4nger", b, f.freezes + f.drops > 3 ? kRed : f.freezes + f.drops > 0 ? kAmber : kWhite);
+         if (!f.snr.empty()) {
+             snprintf(b, sizeof(b), "%.0f \xC2\xB7 \xC3\x98 %.0f dB", f.snr_low, f.snr_avg);
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 2461c00..2d9bdc6 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -1,5 +1,5 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> de
+-    {"PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.1 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
++    {"PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.2 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
+     {"Language", "Sprache"},
+     {"The language of the goggle: menu, HUD, cards and the start screen.", "Die Sprache der Brille: Menü, HUD, Karten und Startbildschirm."},
+     {"Pilot Name", "Pilotenname"},
+@@ -17,3 +17,6 @@
+     {"PREVIEW", "VORSCHAU STARTBILD"},
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Hoch/Runter: Buchstabe · Links/Rechts: Stelle · OK: speichern · BACK: abbrechen"},
+     {"Easier on a phone: join the goggle's WiFi, open its page, SETTINGS.", "Bequemer am Handy: mit dem WLAN der Brille verbinden, Brillenseite öffnen, EINSTELLUNGEN."},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "EIN: Solange sie unbewaffnet herumliegt, geht die Air Unit in den Stromsparmodus und beim Scharfschalten wieder auf volle Leistung. AUS: immer die eingestellte Leistung. Wird in der Air Unit gespeichert."},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Zum Fliegen im Dunkeln. Hellt die Schatten auf und gibt der Kamera ihre Nachtabstimmung: starke Rauschunterdrückung, weniger Schärfe und Farbe. S/W: wie STARK, ganz ohne Farbe – kein Farbrauschen, die Bitrate geht in die Details. Bildrate, Bitrate und Belichtung bleiben: keine zusätzliche Latenz. AUS stellt die Kamera zurück. OK übernimmt."},
++    {"Air unit not linked: switch it on and link it first.", "Air Unit nicht verbunden: erst einschalten und verbinden."},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index c1b6c77..f510f95 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -71,3 +71,4 @@
+     {"abbrechen", "cancel"},
+     {"Geändert: %s -> %s. OK übernimmt.", "Changed: %s -> %s. OK applies."},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · best %.1f dB"},
++    {"Abbr.", "drops"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 771d0f0..944211a 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -16,7 +16,6 @@
+     {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.", "Dónde está el enlace, qué hay en cada canal y qué permite tu país. Con SISTEMA > Zona horaria configurada: AUTO toma el canal permitido más tranquilo al conectar, AUTO HOP deja que la unidad aérea salte sola."},
+     {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.", "Potencia de radio. Más llega más lejos y calienta más. En AUTO, lo máximo que puede usar: la unidad aérea no pide más que esto."},
+     {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.", "FIJO mantiene el nivel de potencia. AUTO deja que el enlace pida a la unidad aérea lo que necesita, hasta ese nivel."},
+-    {"Force the air unit's low-power standby on or off for now.", "Fuerza el reposo de bajo consumo de la unidad aérea, activado o desactivado, por ahora."},
+     {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.", "Hasta qué ancho puede llegar el enlace de vídeo; por debajo, el enlace elige su ancho según la señal. 40 con buena señal: más bitrate, trama de radio más corta, menos alcance. Más estrecho llega más lejos. OK lo aplica, sin reinicio."},
+     {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.", "Hasta qué ancho puede llegar el enlace de vídeo. 40 lo amplía con buena señal: más bitrate, trama de radio más corta, menos alcance. 20 llega más lejos. OK lo aplica: la radio se reinicia, la imagen vuelve en ~10 s."},
+     {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.", "El firmware de radio propio de este VRX: STOCK, u OPEN8030 (código abierto) si está instalado. El de la unidad aérea no cambia. OK lo aplica: la radio se reinicia, la imagen vuelve en ~10 s."},
+@@ -79,7 +78,6 @@
+     {"Brightness", "Brillo"},
+     {"Panel backlight. Lifts video and HUD together.", "Retroiluminación del panel. Aclara vídeo y HUD a la vez."},
+     {"Night Mode", "Modo nocturno"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.", "Para volar de noche. Aclara las sombras en la pantalla y da a la cámara su ajuste nocturno: fuerte reducción de ruido, menos nitidez y menos color. Frecuencia de imagen, bitrate, límite de latencia y exposición no cambian: sin latencia extra. APAGADO restaura los ajustes de la cámara. OK aplica."},
+     {"ADVANCED", "AVANZADO"},
+     {"Screen Mode", "Modo de pantalla"},
+     {"Refresh Sync", "Sincronización de refresco"},
+@@ -142,7 +140,7 @@
+     {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD: enable that element there.", "Batería, modo de vuelo y GPS vienen de la controladora de vuelo (consultada por MSP) y el movimiento del HUD de la IMU de la cámara.\nLa calidad del enlace aún se lee del OSD de Betaflight: activa allí ese elemento."},
+     {"Build", "Compilación"},
+     {"Version", "Versión"},
+-    {"PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.1 de PandorasBuechse. Basado en fpvOS, software libre bajo la GPL v3: el código fuente acompaña a este firmware."},
++    {"PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.2 de PandorasBuechse. Basado en fpvOS, software libre bajo la GPL v3: el código fuente acompaña a este firmware."},
+     {"Decoder", "Decodificador"},
+     {"WiFi AP", "Punto de acceso WiFi"},
+     {"WHERE YOU FLY", "DÓNDE VUELAS"},
+@@ -285,3 +283,7 @@
+     {"abbrechen", "cancelar"},
+     {"Geändert: %s -> %s. OK übernimmt.", "Cambiado: %s -> %s. OK lo aplica."},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · mejor valor %.1f dB"},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "ACTIVADO: mientras está desarmada, la unidad aérea pasa a bajo consumo y vuelve a plena potencia al armar. APAGADO: siempre la potencia ajustada. Se guarda en la unidad aérea."},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Para volar de noche. Aclara las sombras en la pantalla y da a la cámara su ajuste nocturno: fuerte reducción de ruido, menos nitidez y menos color. Frecuencia de imagen, bitrate y exposición no cambian: sin latencia extra. B/N: como FUERTE, sin nada de color. APAGADO restaura los ajustes de la cámara. OK aplica."},
++    {"Air unit not linked: switch it on and link it first.", "Unidad aérea no conectada: enciéndela y conéctala primero."},
++    {"Abbr.", "cortes"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 91ea758..f89b480 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -16,7 +16,6 @@
+     {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.", "Dove si trova il link, cosa c'è su ogni canale e cosa consente il tuo paese. Con SISTEMA > Fuso orario impostato: AUTO sceglie il canale consentito più tranquillo alla connessione, AUTO HOP lascia saltare l'unità aerea da sola."},
+     {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.", "Potenza radio. Di più arriva più lontano e scalda di più. In AUTO, il massimo utilizzabile: l'unità aerea non chiede più di questo."},
+     {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.", "FISSO mantiene il livello di potenza. AUTO lascia che il link chieda all'unità aerea ciò che serve, fino a quel livello."},
+-    {"Force the air unit's low-power standby on or off for now.", "Forza per ora lo standby a basso consumo dell'unità aerea, attivo o no."},
+     {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.", "Fino a quale larghezza può arrivare il link video; sotto, il link sceglie la larghezza in base al segnale. 40 con segnale forte: più bitrate, frame radio più corto, meno portata. Più stretto arriva più lontano. OK applica, senza riavvio."},
+     {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.", "Fino a quale larghezza può arrivare il link video. 40 lo allarga con segnale forte: più bitrate, frame radio più corto, meno portata. 20 arriva più lontano. OK applica: la radio si riavvia, l'immagine torna in ~10 s."},
+     {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.", "Il firmware radio di questo VRX: STOCK, oppure OPEN8030 (open source) se installato. Quello dell'unità aerea non cambia. OK applica: la radio si riavvia, l'immagine torna in ~10 s."},
+@@ -79,7 +78,6 @@
+     {"Brightness", "Luminosità"},
+     {"Panel backlight. Lifts video and HUD together.", "Retroilluminazione del pannello. Schiarisce insieme video e HUD."},
+     {"Night Mode", "Modalità notte"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.", "Per volare al buio. Schiarisce le ombre sullo schermo e dà alla camera la sua taratura notturna: forte riduzione del rumore, meno nitidezza e meno colore. Frame rate, bitrate, limite di latenza ed esposizione restano invariati: nessuna latenza in più. SPENTO ripristina le impostazioni della camera. OK applica."},
+     {"ADVANCED", "AVANZATE"},
+     {"Screen Mode", "Modalità schermo"},
+     {"Refresh Sync", "Sincronizzazione refresh"},
+@@ -142,7 +140,7 @@
+     {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD: enable that element there.", "Batteria, modalità di volo e GPS arrivano dal controllore di volo (interrogato via MSP) e il movimento dell'HUD dall'IMU della camera.\nLa qualità del link si legge ancora dall'OSD di Betaflight: attiva lì quell'elemento."},
+     {"Build", "Build"},
+     {"Version", "Versione"},
+-    {"PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.1 di PandorasBuechse. Basato su fpvOS, software libero sotto GPL v3: il codice sorgente accompagna questo firmware."},
++    {"PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.2 di PandorasBuechse. Basato su fpvOS, software libero sotto GPL v3: il codice sorgente accompagna questo firmware."},
+     {"Decoder", "Decoder"},
+     {"WiFi AP", "Access point WiFi"},
+     {"WHERE YOU FLY", "DOVE VOLI"},
+@@ -285,3 +283,7 @@
+     {"abbrechen", "annulla"},
+     {"Geändert: %s -> %s. OK übernimmt.", "Modificato: %s -> %s. OK applica."},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · valore migliore %.1f dB"},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "ATTIVO: finché è disarmata, l'unità aerea passa a basso consumo e torna a piena potenza quando viene armata. SPENTO: sempre la potenza impostata. Salvato nell'unità aerea."},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Per volare al buio. Schiarisce le ombre sullo schermo e dà alla camera la sua taratura notturna: forte riduzione del rumore, meno nitidezza e meno colore. Frame rate, bitrate ed esposizione restano invariati: nessuna latenza in più. B/N: come FORTE, senza alcun colore. SPENTO ripristina le impostazioni della camera. OK applica."},
++    {"Air unit not linked: switch it on and link it first.", "Unità aerea non collegata: prima accendila e collegala."},
++    {"Abbr.", "cadute"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index c9bbb45..68e8df9 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -16,7 +16,6 @@
+     {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.", "リンクの位置、各チャンネルの状況、国の規定。システム > タイムゾーン を設定すると：AUTO は接続時に許可された最も静かなチャンネルを選び、AUTO HOP はエアユニットに自動でホップさせます。"},
+     {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.", "無線出力。高いほど遠くまで届き、発熱も増えます。AUTO では使える最大値：エアユニットはこれ以上を要求しません。"},
+     {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.", "FIXED は出力レベルを固定します。AUTO はリンクが必要な分をエアユニットに要求します（そのレベルまで）。"},
+-    {"Force the air unit's low-power standby on or off for now.", "エアユニットの低消費電力スタンバイを一時的に強制オン/オフします。"},
+     {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.", "映像リンクの最大幅。それ以下ではリンクが信号に応じて幅を選びます。信号が強いと 40：ビットレート増、無線フレーム短縮、距離減。狭いほど遠くまで届きます。OK で適用、再起動なし。"},
+     {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.", "映像リンクの最大幅。40 は信号が強いときに広げます：ビットレート増、無線フレーム短縮、距離減。20 はより遠くまで届きます。OK で適用：無線が再起動し、約 10 秒で映像が戻ります。"},
+     {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.", "この VRX 自身の無線ファームウェア：STOCK、またはインストール済みなら OPEN8030（オープンソース）。エアユニット側は変わりません。OK で適用：無線が再起動し、約 10 秒で映像が戻ります。"},
+@@ -79,7 +78,6 @@
+     {"Brightness", "明るさ"},
+     {"Panel backlight. Lifts video and HUD together.", "パネルのバックライト。映像と HUD を一緒に明るくします。"},
+     {"Night Mode", "ナイトモード"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.", "暗い場所での飛行用。画面の暗部を持ち上げ、カメラを夜間チューニング（強いノイズ低減、シャープネスと色を抑える）にします。フレームレート、ビットレート、遅延制限、露出は変わらず：遅延は増えません。オフでカメラの設定に戻します。OK で適用。"},
+     {"ADVANCED", "詳細設定"},
+     {"Screen Mode", "画面モード"},
+     {"Refresh Sync", "リフレッシュ同期"},
+@@ -142,7 +140,7 @@
+     {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD: enable that element there.", "バッテリー、フライトモード、GPS はフライトコントローラーから（MSP で取得）、HUD の動きはカメラの IMU から。\nリンク品質は引き続き Betaflight OSD から読み取ります：その要素を有効にしてください。"},
+     {"Build", "ビルド"},
+     {"Version", "バージョン"},
+-    {"PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.1 by PandorasBuechse。fpvOS をベースにした GPL v3 のフリーソフトウェア：ソースコードはこのファームウェアに同梱されています。"},
++    {"PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.2 by PandorasBuechse。fpvOS をベースにした GPL v3 のフリーソフトウェア：ソースコードはこのファームウェアに同梱されています。"},
+     {"Decoder", "デコーダー"},
+     {"WiFi AP", "WiFi アクセスポイント"},
+     {"WHERE YOU FLY", "飛行場所"},
+@@ -285,3 +283,7 @@
+     {"abbrechen", "キャンセル"},
+     {"Geändert: %s -> %s. OK übernimmt.", "変更：%s -> %s。OK で適用。"},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · 最良値 %.1f dB"},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "オン：ディスアーム中はエアユニットが低消費電力になり、アームでフルパワーに戻ります。オフ：常に設定した出力。エアユニットに保存されます。"},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "暗い場所での飛行用。画面の暗部を持ち上げ、カメラを夜間チューニング（強いノイズ低減、シャープネスと色を抑える）にします。フレームレート、ビットレート、露出は変わらず：遅延は増えません。白黒：「強」と同じで色なし。オフでカメラの設定に戻します。OK で適用。"},
++    {"Air unit not linked: switch it on and link it first.", "エアユニット未接続：先に電源を入れて接続してください。"},
++    {"Abbr.", "回切断"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 239f416..a559f1b 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -16,7 +16,6 @@
+     {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.", "链路所在位置、每个频道的情况以及你所在国家允许的范围。设置 系统 > 时区 后：AUTO 在连接时选择最安静的允许频道，AUTO HOP 让天空端自行跳频。"},
+     {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.", "无线发射功率。越高传得越远，发热也越多。在 AUTO 下为可用的最大值：天空端不会请求超过此值。"},
+     {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.", "FIXED 保持发射功率等级。AUTO 让链路按需向天空端请求功率，最高到该等级。"},
+-    {"Force the air unit's low-power standby on or off for now.", "暂时强制开启或关闭天空端的低功耗待机。"},
+     {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.", "视频链路可使用的最大带宽；低于此值时链路根据信号选择带宽。信号强时 40：码率更高、无线帧更短、距离更近。越窄传得越远。按 OK 应用，无需重启。"},
+     {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.", "视频链路可使用的最大带宽。40 在信号强时加宽：码率更高、无线帧更短、距离更近。20 传得更远。按 OK 应用：无线模块重启，约 10 秒后恢复画面。"},
+     {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.", "此 VRX 自身的无线固件：STOCK，或已安装时的 OPEN8030（开源）。天空端的不会改变。按 OK 应用：无线模块重启，约 10 秒后恢复画面。"},
+@@ -79,7 +78,6 @@
+     {"Brightness", "亮度"},
+     {"Panel backlight. Lifts video and HUD together.", "面板背光。同时提亮视频和 HUD。"},
+     {"Night Mode", "夜间模式"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.", "用于夜间飞行。提亮屏幕暗部，并为摄像头启用夜间调校：强降噪、降低锐化和色彩。帧率、码率、延迟限制和曝光保持不变：不增加延迟。关闭则恢复摄像头原设置。按 OK 应用。"},
+     {"ADVANCED", "高级"},
+     {"Screen Mode", "屏幕模式"},
+     {"Refresh Sync", "刷新同步"},
+@@ -142,7 +140,7 @@
+     {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD: enable that element there.", "电池、飞行模式和 GPS 来自飞控（通过 MSP 轮询），HUD 的运动来自摄像头的 IMU。\n链路质量仍从 Betaflight OSD 读取：请在那里启用该元素。"},
+     {"Build", "构建"},
+     {"Version", "版本"},
+-    {"PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.1，作者 PandorasBuechse。基于 fpvOS，GPL v3 自由软件：源代码随固件提供。"},
++    {"PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS 1.2.2，作者 PandorasBuechse。基于 fpvOS，GPL v3 自由软件：源代码随固件提供。"},
+     {"Decoder", "解码器"},
+     {"WiFi AP", "WiFi 热点"},
+     {"WHERE YOU FLY", "飞行地点"},
+@@ -285,3 +283,7 @@
+     {"abbrechen", "取消"},
+     {"Geändert: %s -> %s. OK übernimmt.", "已更改：%s -> %s。按 OK 应用。"},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · 最佳值 %.1f dB"},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "开启：天空端未解锁时进入低功耗，解锁后恢复全功率。关闭：始终使用设定功率。设置保存在天空端。"},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "用于夜间飞行。提亮屏幕暗部，并为摄像头启用夜间调校：强降噪、降低锐化和色彩。帧率、码率和曝光保持不变：不增加延迟。黑白：同“强”，完全无色彩。关闭则恢复摄像头原设置。按 OK 应用。"},
++    {"Air unit not linked: switch it on and link it first.", "天空端未连接：请先开机并连接。"},
++    {"Abbr.", "次中断"},
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 88d6353..abcc7d6 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -482,7 +482,7 @@ void OSD::menu_plain_value(int tab, int i, char* out, size_t cap) {
+ 
+ // AIR UNIT > INFO's capabilities rows: their help, which also marks them.
+ static const char kAirCapsHelp[] =
+-    "What this air unit's kestrel-air has on. Air Timing: its times in each slice. "
++    "What this air unit's air app has on. Air Timing: its times in each slice. "
+     "Radio Clock: pictures stamped on the radio's clock. Frame Clock: its radio's frame, for exact latency. "
+     "Sensor Timing: readout and exposure, for STATS. Intra Refresh: no keyframe spikes. "
+     "Camera IMU: the camera's gyro with the video. FC IMU: the flight controller's gyro instead. "
+@@ -639,7 +639,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "FIXED holds the TX Power level. AUTO lets the link ask the air unit for "
+                     "what it needs, up to that level."}); break;
+                 case 8: items.push_back({it.first, 1,
+-                    "Force the air unit's low-power standby on or off for now."}); break;
++                    "ON: while it sits disarmed, the air unit drops to low power, and back to full "
++                    "power when armed. OFF: always the set power. Kept on the air unit."}); break;
+                 case 11: items.push_back({it.first, 1, link_->radio_fw == 1
+                     ? "How wide the video link may go; below it the link picks its width from "
+                       "the signal. 40 on a strong link: more bitrate, a shorter radio frame, "
+@@ -694,8 +695,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Brightness", 1, "Panel backlight. Lifts video and HUD together."},
+             {"Night Mode", 1, "For flying in the dark. Lifts the shadows on the screen, and gives the camera "
+                               "its night tuning, strong noise reduction, less sharpening and less colour. "
+-                              "Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra "
+-                              "latency. OFF puts the camera's own settings back. ENTER applies."},
++                              "Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like "
++                              "STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies."},
+             // How pictures are timed onto the screen: worth leaving alone
+             // unless chasing latency or smoothness. The screen's mode first,
+             // as Refresh Sync can only hold one that suits the camera.
+@@ -769,7 +770,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0, "PandoraOS 1.2.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++            {"Version", 0, "PandoraOS 1.2.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
+                            "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+@@ -814,7 +815,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             it.type = 0;
+             it.off = true;
+             it.hint = nullptr;
+-            it.help = "Air Unit nicht verbunden: erst einschalten und verbinden.";
++            it.help = "Air unit not linked: switch it on and link it first.";
+         }
+     }
+     return items;
+@@ -1367,11 +1368,15 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // pending state, whose help line is the antenna warning.
+             menu_wifi_ap = menu_step(menu_wifi_ap ? 1 : 0, dir, 2) != 0;
+         } else if (menu_index == kSysLang) {
+-            set_language(menu_step(ui_lang(), dir, kUiLangs), true);
++            // PandoraOS 1.2.2: a walk of the row's values (menu_stepping_) only
++            // reads them - nothing saved, nothing said.
++            set_language(menu_step(ui_lang(), dir, kUiLangs), !menu_stepping_);
+         } else if (menu_index == kSysAnim) {
+             anim_level_ = menu_step(anim_level_, dir, 3);
+-            settings_.set(hud::setting::anim_level, anim_level_);
+-            printf("menu: animations %d\n", anim_level_);
++            if (!menu_stepping_) {
++                settings_.set(hud::setting::anim_level, anim_level_);
++                printf("menu: animations %d\n", anim_level_);
++            }
+         } else if (menu_index == kSysLicence) {
+             menu_licence_ = menu_step(menu_licence_, dir, 2);
+             if (!menu_stepping_) { zones::set_licensed(menu_licence_ != 0); parts_.radio.region_changed(); }
+@@ -1444,14 +1449,14 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             case 8: snprintf(val_buf, cap, "< %s >", kDnrLabels[menu_cam_3dnr]); break;
+             case 9: snprintf(val_buf, cap, "< %s >", menu_cam_focus ? "On" : "Off"); break;
+             case 10:
+-                if (air_stock_) snprintf(val_buf, cap, "FPVOS AIR ONLY");
++                if (air_stock_) snprintf(val_buf, cap, "PANDORA AIR ONLY");
+                 else snprintf(val_buf, cap, "< %s >", kArMaxBrLabels[menu_ar_maxbr]);
+                 break;
+             case 14: {
+                 if (air_stock_) snprintf(val_buf, cap, "PANDORA AIR ONLY");
+                 else snprintf(val_buf, cap, "< %s >", menu_lat_lim ? "GLITCH (EXP)" : "SOFT");
+                 break;
+-                if (air_stock_) { snprintf(val_buf, cap, "FPVOS AIR ONLY"); break; }
++                if (air_stock_) { snprintf(val_buf, cap, "PANDORA AIR ONLY"); break; }
+                 // The guard at work: its cap now, or that the bitrate is not
+                 // what keeps the latency up (the frame mode, the exposure).
+                 const kg::LatencyGuardStatus g = kg::latency_guard().status();
+@@ -1680,7 +1685,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "PandoraOS 1.2.1");
++                snprintf(val_buf, cap, "PandoraOS 1.2.2");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index fe63527..c61c98d 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -457,9 +457,13 @@ void Ar8030Link::stats_run() {
+             }
+             // PandoraOS 1.1.2: the video at 65% of the link we measure. A drop
+             // goes at once; a raise once the link has held a second.
++            // PandoraOS 1.2.2: 85% with Breakup Style GLITCH on an air unit that
++            // takes it - the share the air unit itself runs then, which this
++            // cap used to hold at SOFT's 65% (GLITCH looked like SOFT).
+             if (air_kestrel_.load() && link_state_.load() == 2) {
+                 const int lk = last_link_kbps.load();
+-                int sh = lk > 0 ? lk * 65 / 100 / 250 * 250 : 0;
++                const int pct = (kg::breakup_link().air.load() && kg::breakup_link().want.load() == 1) ? 85 : 65;
++                int sh = lk > 0 ? lk * pct / 100 / 250 * 250 : 0;
+                 if (sh > 0 && sh < 1000) sh = 1000;
+                 const uint64_t t = now_ms();
+                 const int cur = share_sent_;
+@@ -475,7 +479,7 @@ void Ar8030Link::stats_run() {
+                     share_cap_ = sh;
+                     share_sent_ = sh;
+                     share_up_ms_ = 0;
+-                    printf("ar8030: video at 65%% of the link: %d kbps (link %d)\n", sh, lk);
++                    printf("ar8030: video at %d%% of the link: %d kbps (link %d)\n", pct, sh, lk);
+                     request_setting(CAM_MAX_KBPS, cap_raw_.load() > 0 ? cap_raw_.load() : max_kbps.load());
+                 }
+             }
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 0a913bf..6268ae4 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -289,8 +289,9 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+             // PandoraOS GLITCH: back at once on an intra-refresh air unit -
+             // whatever is wrong in the picture is repaired as the refresh
+             // sweeps (~0.1 s); SOFT waits for a keyframe, as fpvOS.
++            // 1.2.2: at once - the first picture of the new link is shown.
+             const bool glitch_now = kg::breakup_link().want.load() == 1 && air_kestrel_ &&
+-                                    (air_feat_ & kAirFeatIntraRefresh) && held >= 100;
++                                    (air_feat_ & kAirFeatIntraRefresh);
+             // PandoraOS 1.1.5: an intra-refresh air unit repairs a picture
+             // joined anywhere within one sweep (4 columns a picture: ~0.1 s),
+             // so no keyframe is needed. Its keyframe at a new link (5 MHz)
+diff --git a/tools/test/sd_log_test.cpp b/tools/test/sd_log_test.cpp
+index 1eaebcf..fc9d71a 100644
+--- a/tools/test/sd_log_test.cpp
++++ b/tools/test/sd_log_test.cpp
+@@ -49,7 +49,7 @@ static std::set<std::string> logs_in(const std::string &dir) {
+     if (DIR *d = opendir(dir.c_str())) {
+         while (struct dirent *e = readdir(d)) {
+             const std::string n = e->d_name;
+-            if (n.rfind("fpvOS_", 0) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".log") == 0)
++            if ((n.rfind("PandoraOS_", 0) == 0 || n.rfind("fpvOS_", 0) == 0) && n.size() > 4 && n.compare(n.size() - 4, 4, ".log") == 0)
+                 out.insert(n);
+         }
+         closedir(d);
+diff --git a/tools/test/stream_recorder_test.cpp b/tools/test/stream_recorder_test.cpp
+index 3195c70..6d6f535 100644
+--- a/tools/test/stream_recorder_test.cpp
++++ b/tools/test/stream_recorder_test.cpp
+@@ -62,7 +62,7 @@ int main(int argc,char** argv) {
+         const double before=double(gt.duration[4])/scale, after=double(gt.duration[5])/scale;
+         check(before>.51 && before<.52 && after>.016 && after<.018,"The picture before a gap holds through it, the one after does not");
+         MP4D_close(&gm);fclose(g);
+-        check(std::filesystem::path(files[0]).filename().string().rfind("fpvOS_",0)==0,"Recordings take the VRX Pro's names");
++        check(std::filesystem::path(files[0]).filename().string().rfind("PandoraOS_",0)==0,"Recordings take the VRX Pro's names");
+     }
+     {
+         dvr::StreamRecorder missing(std::string(dir)+"/missing",VideoCodec::H265,64,64,60);
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 6c5fcdc..4b96f75 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -53,7 +53,7 @@
+ static const char kPage[] = R"HTML(<!doctype html>
+ <html><head><meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+-<title>fpvOS</title>
++<title>PandoraOS</title>
+ <style>
+ @font-face{font-family:Chakra;src:url(/font/ChakraPetch-Medium.ttf);font-weight:500}
+ @font-face{font-family:Chakra;src:url(/font/ChakraPetch-SemiBold.ttf);font-weight:600}
+-- 
+2.43.0
+

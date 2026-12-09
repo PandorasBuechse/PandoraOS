@@ -1,0 +1,509 @@
+From 0b6f6ac4a656fba48d45e538a2fcc5e4e2a6413d Mon Sep 17 00:00:00 2001
+From: night <night@local>
+Date: Mon, 7 Dec 2026 06:56:51 +0100
+Subject: [PATCH 02/22] DISPLAY > Night Mode, pilot name on the idle screen
+
+---
+ CMakeLists.txt        |   2 +-
+ display/display.hpp   |   5 ++
+ display/drm.cpp       |  86 +++++++++++++++++++++++++++++++++
+ display/drm.hpp       |   6 +++
+ hud/hud_idle.cpp      |  28 +++++++++++
+ hud/osd.cpp           |   1 +
+ hud/osd.hpp           |  15 +++++-
+ hud/osd_detail.hpp    |   2 +
+ hud/osd_keys.cpp      |   2 +
+ hud/osd_menu_rows.cpp |  12 ++++-
+ hud/osd_night.cpp     | 107 ++++++++++++++++++++++++++++++++++++++++++
+ hud/osd_radio.cpp     |   1 +
+ hud/settings.hpp      |  16 +++++++
+ 13 files changed, 280 insertions(+), 3 deletions(-)
+ create mode 100644 hud/osd_night.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ff7fc8e..50a6216 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -189,7 +189,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+             dvr/dvr_library.cpp dvr/dvr_recover.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+-            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
++            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_strip.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+diff --git a/display/display.hpp b/display/display.hpp
+index f36f70b..d0b3a54 100644
+--- a/display/display.hpp
++++ b/display/display.hpp
+@@ -109,6 +109,11 @@ public:
+     // contrast, saturation, hue - 0..100, default 50): the video and the HUD
+     // together.
+     virtual bool set_display_property(const char* name, uint64_t value) = 0;
++    // A tone curve on the whole screen, out = in^exponent per channel, in the
++    // display controller's gamma table: below 1 lifts the shadows (Night
++    // Mode), 1 takes the table off. No latency - the controller applies it at
++    // scanout. False where the screen has no gamma table.
++    virtual bool set_gamma_curve(float exponent) { (void)exponent; return false; }
+     // Refresh Sync changed (FOLLOW wants the fastest mode): Screen Mode Auto
+     // chooses again.
+     virtual void refollow() = 0;
+diff --git a/display/drm.cpp b/display/drm.cpp
+index e8ff9e2..26a123a 100644
+--- a/display/drm.cpp
++++ b/display/drm.cpp
+@@ -4,6 +4,10 @@
+ #include <iostream>
+ #include <algorithm>
+ #include <cstring>
++#include <cerrno>
++#include <cmath>
++#include <mutex>
++#include <vector>
+ #include <poll.h>
+ #include <chrono>
+ #include <unistd.h>
+@@ -1278,6 +1282,88 @@ void DrmDevice::cond_signal() {
+ 	ret = pthread_mutex_unlock(&video_mutex);
+ 	assert(!ret);	
+ }
++// Night Mode's tone curve (Display::set_gamma_curve). The atomic GAMMA_LUT
++// blob where the CRTC has one, else the legacy gamma table; exponent 1 takes
++// the curve off. The display controller applies it at scanout: no latency.
++bool DrmDevice::set_gamma_curve(float exponent) {
++    if (!output_list || !output_list->crtc.id || drm_fd < 0) return false;
++    if (!(exponent > 0.2f && exponent < 3.0f)) exponent = 1.0f;
++    const bool identity = fabsf(exponent - 1.0f) < 0.001f;
++    const uint32_t crtc_id = output_list->crtc.id;
++    std::lock_guard<std::mutex> lk(gamma_m_);
++
++    uint32_t lut_prop = 0;
++    uint64_t lut_size = 0;
++    if (drmModeObjectProperties* props = drmModeObjectGetProperties(drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC)) {
++        for (uint32_t i = 0; i < props->count_props; i++) {
++            drmModePropertyRes* p = drmModeGetProperty(drm_fd, props->props[i]);
++            if (!p) continue;
++            if (!strcmp(p->name, "GAMMA_LUT")) lut_prop = p->prop_id;
++            else if (!strcmp(p->name, "GAMMA_LUT_SIZE")) lut_size = props->prop_values[i];
++            drmModeFreeProperty(p);
++        }
++        drmModeFreeObjectProperties(props);
++    }
++
++    auto curve = [exponent](uint32_t i, uint32_t n) -> uint16_t {
++        const double x = n > 1 ? (double)i / (double)(n - 1) : 0.0;
++        const double y = pow(x, (double)exponent);
++        return (uint16_t)std::lround(std::min(1.0, std::max(0.0, y)) * 65535.0);
++    };
++
++    if (lut_prop && lut_size >= 2 && lut_size <= 65536) {
++        uint32_t blob = 0;
++        if (!identity) {
++            std::vector<drm_color_lut> lut((size_t)lut_size);
++            for (uint32_t i = 0; i < (uint32_t)lut_size; i++) {
++                const uint16_t v = curve(i, (uint32_t)lut_size);
++                lut[i].red = lut[i].green = lut[i].blue = v;
++                lut[i].reserved = 0;
++            }
++            if (drmModeCreatePropertyBlob(drm_fd, lut.data(), lut.size() * sizeof(drm_color_lut), &blob) != 0) {
++                printf("drm: gamma: cannot make the LUT blob (%s)\n", strerror(errno));
++                return false;
++            }
++        }
++        // A page flip in flight can make the driver answer EBUSY: try again
++        // for a moment rather than drop the curve.
++        int ret = -1;
++        for (int t = 0; t < 20; t++) {
++            ret = drmModeObjectSetProperty(drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC, lut_prop, blob);
++            if (ret == 0 || (errno != EBUSY && ret != -EBUSY)) break;
++            usleep(2000);
++        }
++        if (ret != 0) {
++            printf("drm: gamma: GAMMA_LUT refused (%d, %s)\n", ret, strerror(errno));
++            if (blob) drmModeDestroyPropertyBlob(drm_fd, blob);
++            return false;
++        }
++        if (gamma_blob_id_) drmModeDestroyPropertyBlob(drm_fd, gamma_blob_id_);
++        gamma_blob_id_ = blob;
++        printf("drm: gamma curve %.2f on CRTC %u (%llu entries)\n", exponent, crtc_id,
++               (unsigned long long)lut_size);
++        return true;
++    }
++
++    // The legacy table.
++    drmModeCrtc* crtc = drmModeGetCrtc(drm_fd, crtc_id);
++    const int n = crtc ? crtc->gamma_size : 0;
++    if (crtc) drmModeFreeCrtc(crtc);
++    if (n < 2) {
++        printf("drm: gamma: CRTC %u has no gamma table\n", crtc_id);
++        return false;
++    }
++    std::vector<uint16_t> ramp((size_t)n);
++    for (int i = 0; i < n; i++) ramp[i] = identity ? (uint16_t)std::lround(65535.0 * i / (n - 1)) : curve(i, n);
++    const int ret = drmModeCrtcSetGamma(drm_fd, crtc_id, n, ramp.data(), ramp.data(), ramp.data());
++    if (ret != 0) {
++        printf("drm: gamma: legacy table refused (%d)\n", ret);
++        return false;
++    }
++    printf("drm: gamma curve %.2f on CRTC %u (legacy, %d entries)\n", exponent, crtc_id, n);
++    return true;
++}
++
+ bool DrmDevice::set_display_property(const char* name, uint64_t value) {
+     if (!output_list) return false;
+     uint32_t conn_id = output_list->connector.id;
+diff --git a/display/drm.hpp b/display/drm.hpp
+index da293b5..00f370d 100644
+--- a/display/drm.hpp
++++ b/display/drm.hpp
+@@ -270,6 +270,9 @@ public:
+     // saturation, hue - all 0..100, default 50). These act on the whole display
+     // pipeline, so they lift the video and the OSD together.
+     bool set_display_property(const char* name, uint64_t value) override;
++    // Night Mode's tone curve in the CRTC's GAMMA_LUT (or the legacy gamma
++    // table where the driver has only that). See Display::set_gamma_curve.
++    bool set_gamma_curve(float exponent) override;
+ 
+     // FrontBuffer mode never waits for a vblank - the frame is memcpy'd straight
+     // into the scanout buffer and is live as soon as the copy lands. Record the
+@@ -350,6 +353,9 @@ public:
+     // modeset), and by the display lock (display_lock.hpp) around its register
+     // writes: never one over the other's.
+     std::mutex crtc_mode_m;
++    // The GAMMA_LUT blob on the CRTC now (0: none), freed when it is replaced.
++    uint32_t gamma_blob_id_ = 0;
++    std::mutex gamma_m_;
+     // Guards output_list->mode for current_mode(). Taken inside crtc_mode_m by
+     // set_crtc_mode, and never held across anything else: a leaf.
+     mutable std::mutex mode_copy_m_;
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 13bddcb..e91c9b8 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -175,6 +175,30 @@ void OSD::draw_idle_title(Frame& f) {
+         float cx = title_dx - base_w * 0.5f;
+         float cy = -base_h * 0.5f + frustum_h * 0.08f; // slightly above centre
+ 
++        // The pilot's name (pilot_name), under the wordmark: in the type
++        // colour with the same soft shadow as "Ready", centred where the
++        // wordmark is, and never wider than the space a blade leaves.
++        auto draw_pilot_name = [&](float alpha) {
++            if (pilot_name_.empty() || alpha <= 0.003f) return;
++            const char* name = pilot_name_.c_str();
++            float scale = 0.21f * osd_vars.ui_scale;
++            const float room = (1.0f - kPanel * std::max(open_l, open_r)) * 2.0f * frustum_w * 0.8f;
++            float w = canvas_->text_width(name, scale);
++            if (w > room && w > 0.0f) { scale *= room / w; w = room; }
++            const float x = title_dx - w * 0.5f;
++            const float y = -frustum_h * 0.30f - scale * 0.5f;
++            const float nsh = scale * 0.035f;
++            const struct { float dx, dy, a; } name_shadow[] = {
++                { nsh * 2.0f, -nsh * 2.0f, 0.35f }, { nsh, -nsh, 0.60f } };
++            for (auto& p : name_shadow) {
++                canvas_->set_fade(p.a * alpha);
++                canvas_->text(name, x + p.dx, y + p.dy, scale, false, 0.0f, 0.0f, 0.04f);
++            }
++            canvas_->set_fade(alpha);
++            canvas_->text(name, x, y, scale, false, TT.text[0], TT.text[1], TT.text[2]);
++            canvas_->set_fade(1.0f);
++        };
++
+         if (vs == VideoState::BACKGROUND) {
+             canvas_->set_transform(mvp_c);
+ 
+@@ -197,6 +221,7 @@ void OSD::draw_idle_title(Frame& f) {
+                       TT.text[0],   TT.text[1],   TT.text[2]);
+             canvas_->icon(idle_title_os_tex_, cx, cy, base_w, base_h,
+                       TT.accent[0], TT.accent[1], TT.accent[2]);
++            draw_pilot_name(1.0f);
+ 
+             // "Ready" in the theme's accent, sitting where the boot splash's
+             // progress bar does (splash.c: 85% down the frame) - so the
+@@ -275,6 +300,9 @@ void OSD::draw_idle_title(Frame& f) {
+             for (int k = 0; k < 2; k++)
+                 if (parts[k]) canvas_->image_quad(parts[k], verts, cols[k][0], cols[k][1], cols[k][2], 1.0f);
+             canvas_->set_fade(1.0f);
++            // The name goes with the word, fading as it stretches away.
++            canvas_->set_transform(mvp_c);
++            draw_pilot_name(title_alpha);
+         }
+     }
+ }
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 7fea7b9..407fc92 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -78,6 +78,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     dvr_dir_ = settings_.get(dvr::setting::dvr_dir);
+     menu_brightness = settings_.get(hud::setting::brightness);
+     if (dev) dev->set_display_property("brightness", menu_brightness);
++    night_init();   // DISPLAY > Night Mode: the screen's curve now, the camera once linked
+     menu_dvr_source = dvr_source_now();
+     show_all_adapters = true;
+     bg_video_enabled = settings_.get(hud::setting::bg_video_enabled);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 3a37ecf..7bec80b 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -625,7 +625,7 @@ class OSD : public display::VideoListener {
+         // so a listed index goes through disp_row(). Screen Mode, before them,
+         // never moves (its pending choice is menu_dirty[3][kDispScreenMode]).
+         enum DisplayRow {
+-            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness,
++            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight,
+             kDispHdrAdvanced, kDispScreenMode, kDispRefreshSync, kDispSyncMargin, kDispFrameMode,
+             kDispSyncSlice
+         };
+@@ -1158,6 +1158,19 @@ class OSD : public display::VideoListener {
+                                  int scene, int awb, int angle,
+                                  int dnr3d, int focus);
+         void apply_camera_dnr(int dnr3d);
++        // DISPLAY > Night Mode (hud/osd_night.cpp): 0 OFF, 1 NORMAL, 2 STRONG.
++        // The tone curve goes on the screen at once (night_set); the camera's
++        // night settings go to the air unit from sync_radio once it is linked
++        // and has reported its own (night_sync_camera), the day ones kept to
++        // be put back. Nothing here touches the video mode, the bitrate, the
++        // radio or the exposure cap: Latency Limit keeps the latency.
++        std::atomic<int> night_mode_{0};
++        int  night_cam_applied_ = 0;    // the profile the camera was last given (0: day)
++        int  menu_night_ = 0;           // the row's staged value, applied on Enter
++        std::string pilot_name_;        // under the idle wordmark ("" for none)
++        void night_init();
++        void night_set(int mode);
++        void night_sync_camera();       // under osd_mutex, from sync_radio
+         void apply_chan_scan(const gnd::ScanSample& sc);
+         void log_csv_row();                        // a link CSV row, each second (under osd_mutex)
+         void* csv_fp = nullptr;                    // FILE* for /tmp/kestrel-adapt.csv (lazy-opened)
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index d1a95b3..9fad2a7 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -33,6 +33,8 @@
+ 
+ // An idle-screen asset's path (osd_set_assets_dir).
+ std::string osd_asset(const char* name);
++// DISPLAY > Night Mode's values, by night_mode (hud/osd_night.cpp).
++extern const char* const kNightLabels[3];
+ #include "base/restart.hpp"
+ #include "hud/hud_theme.hpp"
+ #include "dvr/dvr.hpp"
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 87ea16d..aec7c35 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -174,6 +174,7 @@ void OSD::handle_key(int key) {
+              menu_ui_scale = osd_vars.ui_scale;
+              menu_picture_scale = dev->picture_scale();
+              menu_bg_video = bg_video_enabled;
++             menu_night_ = night_mode_.load();
+              menu_frame_mode = g_frame_mode.load();
+              {
+                  const display::RefreshSync rs = refresh_sync();
+@@ -494,6 +495,7 @@ void OSD::handle_key(int key) {
+                 // save as they are nudged. Background Video is the one row
+                 // here Enter still owns, because switching it starts or stops
+                 // a player rather than changing a number.
++                if (disp_row(menu_index) == kDispNight) night_set(menu_night_);
+                 if (disp_row(menu_index) == kDispBgVideo) {
+                     bg_video_enabled = menu_bg_video;
+                     settings_.set(hud::setting::bg_video_enabled, bg_video_enabled);
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 39d56a0..2895243 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -670,6 +670,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
+             {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
+             {"Brightness", 1, "Panel backlight. Lifts video and HUD together."},
++            {"Night Mode", 1, "For flying in the dark. Lifts the shadows on the screen, and gives the camera "
++                              "its night tuning, strong noise reduction, less sharpening and less colour. "
++                              "Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra "
++                              "latency. OFF puts the camera's own settings back. ENTER applies."},
+             // How pictures are timed onto the screen: worth leaving alone
+             // unless chasing latency or smoothness. The screen's mode first,
+             // as Refresh Sync can only hold one that suits the camera.
+@@ -1027,7 +1031,7 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // Mode, which restarts the app (both before the rows that come and go,
+     // so listed where their DisplayRow says).
+     if (tab == 3)
+-        return index != kDispBgVideo && index != kDispScreenMode;
++        return index != kDispBgVideo && index != kDispScreenMode && index != kDispNight;
+     // SYSTEM: WiFi AP waits for Enter, after its antenna warning has been
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
+@@ -1207,6 +1211,10 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // Only stages the choice: the display is set up once, at start,
+             // so Enter saves it and restarts kestrel (osd_keys.cpp).
+             menu_screen_mode = menu_step(screen_mode_menu(), dir, (int)screen_modes().size() + 1);
++        } else if (row == kDispNight) {
++            // Only stages the choice: Enter applies it (osd_keys.cpp), as it
++            // tells the air unit.
++            menu_night_ = menu_step(menu_night_, dir, 3);
+         } else if (row == kDispBrightness) {
+             // Hardware picture control on the HDMI connector: lifts the
+             // video and the OSD together, which is what made the grid
+@@ -1507,6 +1515,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s >", screen_mode_label(screen_mode_menu()).c_str());
+             } else if (row == kDispBrightness) {
+                 snprintf(val_buf, cap, "< %d >", menu_brightness);
++            } else if (row == kDispNight) {
++                snprintf(val_buf, cap, "< %s >", kNightLabels[menu_night_ < 0 || menu_night_ > 2 ? 0 : menu_night_]);
+             } else if (row == kDispUiScale) {
+                 snprintf(val_buf, cap, "< %.1fx >", menu_ui_scale);
+             } else if (row == kDispBgVideo) {
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+new file mode 100644
+index 0000000..880f641
+--- /dev/null
++++ b/hud/osd_night.cpp
+@@ -0,0 +1,107 @@
++// DISPLAY > Night Mode: a picture for flying in the dark, without giving up
++// a millisecond of latency.
++//
++// Two halves:
++//   - the screen: a tone curve in the display controller's gamma table that
++//     lifts the shadows (Display::set_gamma_curve). Applied at scanout, so it
++//     costs no latency. It lifts the HUD's dark tones a little too.
++//   - the camera: the air unit's night tuning (Scene "Standard" loads the
++//     camera's *_night.bin ISP tables), strong 3D noise reduction, less
++//     sharpening (which only sharpens the noise) and less saturation (colour
++//     noise is most of the grain at night, and the encoder spends bits on
++//     it). Sent like the VIDEO tab's camera rows, once the air unit is
++//     linked and has said what it runs; its day settings are kept and put
++//     back when Night Mode goes off.
++//
++// Deliberately NOT touched: the video mode (100 fps stays 100 fps), Max
++// Bitrate, Latency Limit, Max Exposure (a longer exposure would make the
++// light older), Strips, the radio. Everything that sets the latency stays
++// where the pilot put it.
++#include "hud/osd_detail.hpp"
++
++namespace {
++
++// Values as the wire carries them (system/air/camera.hpp): scene 2 =
++// "Standard" (the night tables), EV in tenths, saturation and sharpness
++// 1..10 (0 would be Auto), 3D DNR 4 = High.
++struct NightProfile {
++    int scene, ev_x10, sat, sharp, dnr;
++    float gamma;   // out = in^gamma on the screen; 1 = off
++};
++constexpr NightProfile kNight[3] = {
++    { 0, 0, 0, 0, 0, 1.00f },   // OFF: not used for the camera (the day settings go back)
++    { 2, 3, 3, 2, 4, 0.80f },   // NORMAL
++    { 2, 7, 1, 1, 4, 0.65f },   // STRONG: nearly black and white, shadows lifted hard
++};
++
++int night_clamp(int m) { return m < 0 || m > 2 ? 0 : m; }
++
++}  // namespace
++
++const char* const kNightLabels[3] = { "OFF", "NORMAL", "STRONG" };
++
++void OSD::night_init() {
++    night_mode_ = night_clamp(settings_.get(hud::setting::night_mode));
++    night_cam_applied_ = night_clamp(settings_.get(hud::setting::night_cam_applied));
++    menu_night_ = night_mode_;
++    pilot_name_ = settings_.get(hud::setting::pilot_name);
++    // Always set: a table left on the CRTC by an earlier run goes when it is off.
++    if (dev && !dev->set_gamma_curve(kNight[night_mode_].gamma) && night_mode_ > 0)
++        printf("night: this screen has no gamma table - the camera half only\n");
++    if (night_mode_ > 0) printf("night: %s at start\n", kNightLabels[night_mode_.load()]);
++}
++
++void OSD::night_set(int mode) {
++    mode = night_clamp(mode);
++    night_mode_ = mode;
++    menu_night_ = mode;
++    settings_.set(hud::setting::night_mode, mode);
++    const bool screen = dev && dev->set_gamma_curve(kNight[mode].gamma);
++    printf("night: %s (screen curve %s, camera %s)\n", kNightLabels[mode],
++           screen ? "set" : "not available",
++           mode == night_cam_applied_ ? "as it is" : "at the next link-up or now if linked");
++}
++
++void OSD::night_sync_camera() {
++    const int want = night_mode_.load();
++    if (want == night_cam_applied_) return;
++    if (osd_vars.radio_link.state != 2) return;          // not linked: when it is
++    const air::CameraState c = parts_.camera.state();
++    if (c.camera_n == 0) return;                          // its own settings not reported yet
++
++    // Going from day to a night profile: keep what the camera runs now.
++    if (night_cam_applied_ == 0) {
++        settings_.set(hud::setting::night_day_scene, c.scene);
++        settings_.set(hud::setting::night_day_ev, c.ev_x10);
++        settings_.set(hud::setting::night_day_sat, c.sat);
++        settings_.set(hud::setting::night_day_sharp, c.sharp);
++        settings_.set(hud::setting::night_day_dnr, c.dnr3d);
++        printf("night: day settings kept (scene %d, ev %d, sat %d, sharp %d, dnr %d)\n",
++               c.scene, c.ev_x10, c.sat, c.sharp, c.dnr3d);
++    }
++
++    int scene, ev, sat, sharp, dnr;
++    if (want > 0) {
++        const NightProfile& p = kNight[want];
++        scene = p.scene; ev = p.ev_x10; sat = p.sat; sharp = p.sharp; dnr = p.dnr;
++    } else {
++        scene = settings_.get(hud::setting::night_day_scene);
++        ev    = settings_.get(hud::setting::night_day_ev);
++        sat   = settings_.get(hud::setting::night_day_sat);
++        sharp = settings_.get(hud::setting::night_day_sharp);
++        dnr   = settings_.get(hud::setting::night_day_dnr);
++    }
++    // Only the rows this air unit applies (cam_row_ok: the VIDEO tab's own
++    // test - 2 Scene, 3 EV, 5 Saturation, 7 Sharpness, 8 3D DNR). Each goes
++    // through the radio's settings queue, one ack at a time.
++    if (cam_row_ok(2)) parts_.camera.set(air::CameraField::SCENE, scene);
++    if (cam_row_ok(3)) parts_.camera.set(air::CameraField::EV, ev);
++    if (cam_row_ok(5)) parts_.camera.set(air::CameraField::SAT, sat);
++    if (cam_row_ok(7)) parts_.camera.set(air::CameraField::SHARPNESS, sharp);
++    if (cam_row_ok(8)) parts_.camera.set(air::CameraField::DNR3D, dnr);
++    printf("night: camera %s (scene %d, ev %d, sat %d, sharp %d, dnr %d)\n",
++           want > 0 ? kNightLabels[want] : "back to day", scene, ev, sat, sharp, dnr);
++
++    night_cam_applied_ = want;
++    settings_.set(hud::setting::night_cam_applied, want);
++}
+diff --git a/hud/osd_radio.cpp b/hud/osd_radio.cpp
+index 581f044..346872b 100644
+--- a/hud/osd_radio.cpp
++++ b/hud/osd_radio.cpp
+@@ -75,6 +75,7 @@ void OSD::sync_radio() {
+     vtx_cpu_c = as.vtx_cpu_c;
+     handshake_sent_us_ = as.handshake_sent_us;
+     follow_air(parts_.camera.state());
++    night_sync_camera();   // DISPLAY > Night Mode's camera half, once there is a camera to tell
+ 
+     const gnd::TimingState vt = parts_.timing.state();
+     air_delay_ms = vt.air_delay_ms;
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index cad8d43..7820aa2 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -35,6 +35,22 @@ inline constexpr Setting<bool> show_clock{"show_clock", true};
+ inline constexpr Setting<int> brightness{"brightness", 50};
+ inline constexpr Setting<int> picture_scale{"picture_scale", 100};
+ inline constexpr Setting<float> ui_scale{"ui_scale", 1.0f};
++// DISPLAY > Night Mode: 0 OFF, 1 NORMAL, 2 STRONG (hud/osd_night.cpp). It
++// never touches the video mode, the bitrate, the radio or the exposure cap,
++// so the latency stays what the rest of the settings make it.
++inline constexpr Setting<int> night_mode{"night_mode", 0};
++// The night profile the camera was last given (0: none, the day settings).
++// Differs from night_mode while the air unit has not been told yet.
++inline constexpr Setting<int> night_cam_applied{"night_cam_applied", 0};
++// The camera's day settings, taken when a night profile goes on and put back
++// when it goes off - values as the wire carries them.
++inline constexpr Setting<int> night_day_scene{"night_day_scene", 0};
++inline constexpr Setting<int> night_day_ev{"night_day_ev", 0};
++inline constexpr Setting<int> night_day_sat{"night_day_sat", 0};
++inline constexpr Setting<int> night_day_sharp{"night_day_sharp", 0};
++inline constexpr Setting<int> night_day_dnr{"night_day_dnr", 5};
++// The pilot's name on the idle screen, under the wordmark ("" for none).
++inline constexpr Setting<std::string> pilot_name{"pilot_name", "PandorasBuechse"};
+ // The menu's background clip, the canopy's antialiased edges, 4x MSAA.
+ inline constexpr Setting<bool> bg_video_enabled{"bg_video_enabled", true};
+ inline constexpr Setting<bool> hud_feather{"hud_feather", true};
+-- 
+2.43.0
+

@@ -1,0 +1,929 @@
+From 738cdf9f74e3d669959e263a8aafe00bf8656811 Mon Sep 17 00:00:00 2001
+From: fix <fix@local>
+Date: Mon, 7 Dec 2026 11:02:11 +0100
+Subject: [PATCH 03/22] Latency Limit: steps aside on a weak link; faster video
+ after a link-up; newest bitrate cap only
+
+---
+ base/latency_guard.cpp            | 123 +++++++-----
+ base/latency_guard.hpp            |  81 +++++---
+ hud/osd_menu_rows.cpp             |  15 +-
+ radio/ar8030_link.cpp             |   7 +
+ radio/ar8030_link.hpp             |   8 +-
+ radio/ar8030_link_air.cpp         |  46 ++++-
+ radio/ar8030_link_stats.cpp       |   5 +-
+ radio/ar8030_link_video.cpp       |   2 +-
+ tools/test/latency_guard_test.cpp | 309 ++++++++++++++++++++----------
+ 9 files changed, 402 insertions(+), 194 deletions(-)
+
+diff --git a/base/latency_guard.cpp b/base/latency_guard.cpp
+index 3e3e05d..dff6d3d 100644
+--- a/base/latency_guard.cpp
++++ b/base/latency_guard.cpp
+@@ -16,10 +16,12 @@ void LatencyGuard::set_target(int ms) {
+     if (ms < 0) ms = 0;
+     if (ms == target_ms_) return;
+     target_ms_ = ms;
+-    if (!ms) lift_locked();
+-    over_windows_ = 0;
+-    under_since_us_ = floor_over_since_us_ = 0;
+-    limit_ = false;
++    lift_locked();
++    // Switched on: the link proves itself clean first, as on a new link.
++    aside_ = true;
++    dirty_since_us_ = 0;
++    win_.clear();
++    max_gap_us_ = 0;
+     dirty_ = true;
+ }
+ 
+@@ -35,6 +37,8 @@ void LatencyGuard::feed(uint64_t now_us, float total_ms, bool timed) {
+     if (!timed || total_ms <= 0.0f || total_ms > 1000.0f) return;
+     std::lock_guard<std::mutex> lk(mu_);
+     if (!target_ms_) return;
++    if (last_feed_us_ && now_us > last_feed_us_) max_gap_us_ = std::max(max_gap_us_, now_us - last_feed_us_);
++    last_feed_us_ = now_us;
+     if (win_.empty()) win_start_us_ = now_us;
+     if (win_.size() < 512) win_.push_back(total_ms);
+ }
+@@ -46,35 +50,24 @@ void LatencyGuard::rate(int video_kbps) {
+ 
+ void LatencyGuard::capacity(int link_kbps) {
+     std::lock_guard<std::mutex> lk(mu_);
+-    const int prev = link_kbps_;
+     link_kbps_ = std::max(0, link_kbps);
+-    // Worth a new cap only when it moves the feed-forward by a tenth.
+-    if (target_ms_ && std::abs(link_kbps_ - prev) * 10 > std::max(prev, 1)) dirty_ = true;
+-    // The link came back (half as much again, or more) while the latency is
+-    // within the limit: the guard's own cap goes straight up to what the
+-    // feed-forward allows, instead of climbing back in steps.
+-    if (target_ms_ && cap_ && prev > 0 && link_kbps_ * 2 >= prev * 3 && p90_ >= 0.0f && p90_ <= (float)target_ms_) {
+-        const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
+-        const int ff = (int)(link_kbps_ * t_.ff_share);
+-        if (ff > cap_) {
+-            cap_ = ff >= ceiling ? 0 : ff;
+-            dirty_ = true;
+-        }
+-    }
+ }
+ 
+ void LatencyGuard::link(bool up) {
+     std::lock_guard<std::mutex> lk(mu_);
+     if (up == link_up_) return;
+     link_up_ = up;
+-    if (!up) {
+-        // A new link starts from the menu's value: the old link's cap says
+-        // nothing about the next (another channel, another distance).
+-        lift_locked();
+-        win_.clear();
+-        p90_ = -1.0f;
+-        sent_ = -1;           // sent again at link-up (the air unit may have restarted)
+-    }
++    // Either way the guard starts over aside: a new link proves itself first,
++    // and its cap is the menu's (another channel, another distance).
++    lift_locked();
++    aside_ = true;
++    dirty_since_us_ = 0;
++    win_.clear();
++    max_gap_us_ = 0;
++    last_feed_us_ = 0;
++    link_hist_.clear();
++    p90_ = -1.0f;
++    if (!up) sent_ = -1;      // sent again at link-up (the air unit may have restarted)
+     dirty_ = true;
+ }
+ 
+@@ -86,35 +79,71 @@ void LatencyGuard::resend() {
+ }
+ 
+ void LatencyGuard::lift_locked() {
++    if (cap_) dirty_ = true;
+     cap_ = 0;
+     over_windows_ = 0;
+     under_since_us_ = floor_over_since_us_ = 0;
+     limit_ = false;
+ }
+ 
++void LatencyGuard::not_clean_locked(uint64_t now_us) {
++    dirty_since_us_ = now_us;
++    aside_ = true;
++    lift_locked();           // the air unit's own control has the video now
++}
++
+ int LatencyGuard::effective_locked() const {
+-    int eff = !cap_ ? user_cap_ : (user_cap_ ? std::min(cap_, user_cap_) : cap_);
+-    if (target_ms_ && link_kbps_ > 0) {
+-        // Feed-forward on the radio's figure, in steps of 500 kbps so a
+-        // wobbling MCS does not send a cap a pass.
+-        int ff = (int)(link_kbps_ * t_.ff_share) / 500 * 500;
+-        ff = std::max(ff, t_.floor_kbps);
+-        const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
+-        if (ff < ceiling) eff = eff ? std::min(eff, ff) : ff;
+-    }
+-    return eff;
++    if (!cap_) return user_cap_;
++    return user_cap_ ? std::min(cap_, user_cap_) : cap_;
+ }
+ 
+ bool LatencyGuard::poll(uint64_t now_us, int& kbps) {
+     std::lock_guard<std::mutex> lk(mu_);
+-    if (target_ms_ && link_up_ && !win_.empty() &&
+-        now_us - win_start_us_ >= (uint64_t)t_.window_ms * 1000) {
+-        if ((int)win_.size() >= t_.min_samples) {
+-            std::vector<float> w = win_;
+-            const size_t k = (w.size() * 9) / 10;
+-            std::nth_element(w.begin(), w.begin() + (long)std::min(k, w.size() - 1), w.end());
+-            p90_ = w[std::min(k, w.size() - 1)];
++    if (target_ms_ && link_up_) {
++        // The radio's figure, a sample every 200 ms, for its recent best.
++        if (link_kbps_ > 0 && (link_hist_.empty() || now_us - link_hist_.back().first >= 200000))
++            link_hist_.push_back({now_us, link_kbps_});
++        while (!link_hist_.empty() && now_us - link_hist_.front().first > (uint64_t)t_.link_peak_ms * 1000)
++            link_hist_.pop_front();
++        int peak = 0;
++        for (const auto& s : link_hist_) peak = std::max(peak, s.second);
++
++        bool clean = last_feed_us_ != 0;   // no picture yet on this link: nothing to go on
++        const uint64_t gap = (uint64_t)t_.gap_ms * 1000;
++        if (last_feed_us_ && now_us > last_feed_us_ && now_us - last_feed_us_ > gap) clean = false;
++        if (max_gap_us_ > gap) clean = false;
++        if (link_kbps_ > 0 && peak > 0 && (float)link_kbps_ < (float)peak * t_.link_drop_share) clean = false;
++
++        const bool window_done = !win_.empty() && now_us - win_start_us_ >= (uint64_t)t_.window_ms * 1000;
++        bool have_p90 = false;
++        if (window_done) {
++            // A window's count against a full one's: the best of the recent
++            // windows, sinking slowly (a lower frame rate chosen in the menu).
++            const float n = (float)win_.size();
++            full_win_n_ = std::max(n, full_win_n_ * 0.995f);
++            if ((int)win_.size() < t_.min_samples || n < full_win_n_ * t_.min_share) {
++                clean = false;
++            } else {
++                std::vector<float> w = win_;
++                const size_t k = std::min((w.size() * 9) / 10, w.size() - 1);
++                std::nth_element(w.begin(), w.begin() + (long)k, w.end());
++                p90_ = w[k];
++                have_p90 = true;
++            }
++            win_.clear();
++            max_gap_us_ = 0;
++        }
+ 
++        if (!clean) {
++            not_clean_locked(now_us);
++        } else if (aside_) {
++            if (!dirty_since_us_) dirty_since_us_ = now_us;
++            if (now_us - dirty_since_us_ >= (uint64_t)t_.clean_after_ms * 1000) {
++                aside_ = false;              // clean long enough: the guard has it again
++                over_windows_ = 0;
++                under_since_us_ = floor_over_since_us_ = 0;
++            }
++        } else if (have_p90) {
+             const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
+             int now_kbps = cap_ ? cap_ : (video_kbps_ > 0 ? std::min(video_kbps_, ceiling) : ceiling);
+             if (sent_ > 0) now_kbps = std::min(now_kbps, sent_);
+@@ -122,10 +151,8 @@ bool LatencyGuard::poll(uint64_t now_us, int& kbps) {
+                 under_since_us_ = 0;
+                 ++over_windows_;
+                 const bool hard = p90_ > (float)(target_ms_ + t_.hard_over_ms);
+-                // A cap takes a few hundred ms to show (the air unit's ack, its
+-                // rate control): two windows between steps, one when far over.
+-                const uint64_t gap_us = (uint64_t)t_.window_ms * 1000 * (hard ? 1 : 2);
+-                if ((over_windows_ >= t_.down_after_windows || hard) && now_us - last_change_us_ >= gap_us) {
++                if (over_windows_ >= t_.down_after_windows &&
++                    now_us - last_change_us_ >= (uint64_t)t_.down_gap_ms * 1000) {
+                     const int next = std::max(t_.floor_kbps, (int)(now_kbps * (hard ? t_.down_hard : t_.down)));
+                     if (next < now_kbps) {
+                         cap_ = next;
+@@ -158,7 +185,6 @@ bool LatencyGuard::poll(uint64_t now_us, int& kbps) {
+                 }
+             }
+         }
+-        win_.clear();
+     }
+     if (!link_up_ || !dirty_) return false;
+     // Off and never sent anything: the menu's value is the link-up's own.
+@@ -179,6 +205,7 @@ LatencyGuardStatus LatencyGuard::status() const {
+     s.cap_kbps = cap_;
+     s.p90_ms = p90_;
+     s.limit_reached = limit_;
++    s.stepped_aside = target_ms_ && aside_;
+     s.changes = changes_;
+     s.sent_kbps = sent_;
+     return s;
+diff --git a/base/latency_guard.hpp b/base/latency_guard.hpp
+index 6c65ca7..ad8049a 100644
+--- a/base/latency_guard.hpp
++++ b/base/latency_guard.hpp
+@@ -1,38 +1,48 @@
+ #pragma once
+-// Latency Limit (RADIO > Latency Limit): keeps the picture's latency under a
++// Latency Limit (VIDEO > Latency Limit): keeps the picture's latency under a
+ // ceiling by capping the air unit's video bitrate, and gives the bitrate back
+ // once there is room again.
+ //
+ // Why the bitrate: a picture is on the air for its size over the link's rate.
+-// Near, at a high MCS, a 40 Mbit/s picture is out in a few milliseconds; far
+-// away, at a low MCS or with resends, the same picture takes many times that
+-// and the ones behind it queue - the latency climbs long before the picture
+-// breaks up. kestrel-air's AUTO already follows the link's rate, but not the
+-// latency it costs; this closes that loop on what the pilot sees.
++// Near, at a high MCS, a 40 Mbit/s picture is out in a few milliseconds; with
++// a busy channel the same picture takes longer and the ones behind it queue.
++// Capping the bitrate there trades a little sharpness for a steady latency.
+ //
+-// What is measured: each shown picture's capture -> lit (the renderer's total,
+-// encoder + radio + decode + display; the exposure before the capture is not
+-// in it), only where the radio clock is known (a kestrel-air air unit).
++// The rule that matters most: NEVER WORSE THAN WITHOUT IT. A weak link is not
++// a bitrate problem the guard can solve - the pictures that still arrive come
++// late because others went missing, and cutting on that figure drove the
++// bitrate to the floor in two seconds and held it there (the encoder then
++// drops pictures: the picture stuttered where plain fpvOS only went soft -
++// flight 2026-12-07). So while the link is not clean the guard STEPS ASIDE:
++// its cap goes, the air unit's own rate control (which follows the link, as
++// with the limit off) has the video alone. It takes over again only after
++// the link has been clean for a while. "Not clean" is any of:
++//   - a gap between shown pictures over gap_ms (pictures lost or frozen)
++//   - a 500 ms window with too few pictures in it (under 85 % of what a clean
++//     one holds: single pictures lost, here and there)
++//   - the radio's throughput figure below a share of its recent best
++//     (range, a wall, interference: the MCS stepping down)
++//   - a new link (it has to prove itself first)
+ //
+-// The rule, every 500 ms window (90th percentile of its pictures):
+-//   over the limit two windows running  -> cap = 80 % of the rate now sent; 15+ ms
+-//                                          over: 65 %, at once and every window
+-//                                          (not below the floor)
++// With the link clean, every 500 ms window (90th percentile of its pictures):
++//   over the limit two windows running  -> cap = 85 % of the rate now sent (75 % when
++//                                          15+ ms over), at most once a second, never
++//                                          below the floor
+ //   under the limit by the margin, 3 s  -> cap + 15 % (+40 % after 1.5 s when twice
+ //                                          the margin under); at the menu's Max Bitrate
+ //                                          (or 20 Mbit/s for AUTO) the cap is lifted
+-//   always (the limit on)               -> at most 75 % of what the radio says the link
+-//                                          carries now: a link that drops (range, a
+-//                                          wall) is followed at once, not after the
+-//                                          latency has climbed
+-//   at the floor and still over, 3 s    -> limit_reached: not the bitrate (the
+-//                                          frame mode, exposure or display), shown on the HUD
+-// The link going away lifts the cap: a new link starts from the menu's value.
++//   at the floor and still over, 3 s    -> limit_reached: not the bitrate (the frame
++//                                          mode, exposure or display), shown in the menu
++// No feed-forward on the radio's figure: it moved the cap with every wobble of
++// the MCS, and each lower cap makes kestrel-air drop to 70 % of it at once.
+ //
+-// Threads: feed() from the renderer, rate()/link() from the radio, poll() from
+-// the radio's stats thread (the one that sends the cap), status() from the HUD.
++// Threads: feed() from the renderer, rate()/capacity()/link() from the radio,
++// poll() from the radio's stats thread (the one that sends the cap), status()
++// from the HUD.
+ #include <cstdint>
++#include <deque>
+ #include <mutex>
++#include <utility>
+ #include <vector>
+ 
+ namespace kg {
+@@ -43,24 +53,31 @@ struct LatencyGuardStatus {
+     int sent_kbps = -1;       // what the air unit was last told (0: AUTO), -1: nothing yet
+     float p90_ms = -1.0f;     // the last window's, -1: no figures (no link, or no radio clock)
+     bool limit_reached = false;
++    bool stepped_aside = false;   // on, but the link is not clean: the air unit's own control
+     int changes = 0;          // caps sent so far
+ };
+ 
+ class LatencyGuard {
+ public:
+     struct Tuning {
+-        int floor_kbps = 4000;          // never below: the picture would break up first
++        int floor_kbps = 6000;          // the guard never caps lower (below it the encoder drops pictures)
+         int auto_ceiling_kbps = 20000;  // what AUTO lets kestrel-air reach
+         int window_ms = 500;
+-        int min_samples = 8;            // fewer pictures in a window: no decision
++        int min_samples = 20;           // fewer pictures in a window: pictures are going missing
++        float min_share = 0.85f;        // ...or fewer than this share of a clean window's count
+         int margin_ms = 6;              // "under" = more than this below the limit
+         int up_after_ms = 3000;
+         int fast_up_after_ms = 1500;    // far below the limit (2 x margin): bigger steps, sooner
+         int down_after_windows = 2;
++        int down_gap_ms = 1000;         // between two cuts: a cap takes a while to show
+         int limit_after_ms = 3000;
+-        float down = 0.80f, down_hard = 0.65f, up = 1.15f, fast_up = 1.4f;
++        float down = 0.85f, down_hard = 0.75f, up = 1.15f, fast_up = 1.4f;
+         int hard_over_ms = 15;
+-        float ff_share = 0.75f;         // feed-forward: video at most this share of the link
++        // Stepping aside.
++        int gap_ms = 80;                // a hole this long between shown pictures: not clean
++        float link_drop_share = 0.65f;  // throughput under this share of its best of the last...
++        int link_peak_ms = 5000;        // ...this long: not clean
++        int clean_after_ms = 3000;      // clean this long before the guard acts again
+     };
+ 
+     LatencyGuard() = default;
+@@ -72,8 +89,7 @@ public:
+     void feed(uint64_t now_us, float total_ms, bool timed);   // one shown picture
+     void rate(int video_kbps);          // the video rate measured last second
+     // The radio's own figure for what the link carries now (BB_GET_MCS
+-    // throughput, kbps; 0: not known). With the limit on, the video is kept
+-    // under ff_share of it at once - before the queue, and the latency, build.
++    // throughput, kbps; 0: not known): only to tell a weakening link.
+     void capacity(int link_kbps);
+     void link(bool up);
+     // The air unit was told the menu's value behind our back (its link-up
+@@ -81,7 +97,7 @@ public:
+     void resend();
+ 
+     // The cap to send to the air unit when it changed: true and kbps (0: AUTO,
+-    // i.e. the menu's value is 0). Call often; decides once a window.
++    // i.e. the menu's value is 0). Call often (every ~35 ms).
+     bool poll(uint64_t now_us, int& kbps);
+ 
+     LatencyGuardStatus status() const;
+@@ -89,6 +105,7 @@ public:
+ private:
+     int effective_locked() const;       // what the air unit should run at
+     void lift_locked();
++    void not_clean_locked(uint64_t now_us);
+ 
+     Tuning t_;
+     mutable std::mutex mu_;
+@@ -100,8 +117,14 @@ private:
+     bool link_up_ = false;
+     std::vector<float> win_;
+     uint64_t win_start_us_ = 0;
++    uint64_t last_feed_us_ = 0;         // the last shown picture, 0: none on this link
++    uint64_t max_gap_us_ = 0;           // the window's longest hole between pictures
++    float full_win_n_ = 0.0f;           // pictures in a full window (the frame rate's), learnt
++    std::deque<std::pair<uint64_t, int>> link_hist_;   // (when, kbps) for the recent best
+     uint64_t last_change_us_ = 0;
+     uint64_t under_since_us_ = 0, floor_over_since_us_ = 0;
++    uint64_t dirty_since_us_ = 0;       // the last time the link was not clean (0: never)
++    bool aside_ = true;                 // a new link starts aside
+     int over_windows_ = 0;
+     float p90_ = -1.0f;
+     bool limit_ = false;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 2895243..fd3b9f2 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -555,11 +555,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                 air_stock_
+                     ? MenuItem{"Latency Limit", 0, "Needs an fpvOS air unit: it works through the bitrate "
+                                                    "cap, which the stock air app ignores.", nullptr, true}
+-                    : MenuItem{"Latency Limit", 1, "Keeps the picture's latency (capture to screen) under this: "
+-                                                   "past it, the video bitrate is capped - at once to what the "
+-                                                   "link carries, then step by step - and given back up to Max "
+-                                                   "Bitrate when there is room. Best picture near, steady latency "
+-                                                   "far. OFF: Max Bitrate alone."},
++                    : MenuItem{"Latency Limit", 1, "Keeps the picture's latency (capture to screen) under this on a "
++                                                   "clean link: past it, the video bitrate is capped step by step, "
++                                                   "and given back up to Max Bitrate when there is room. On a weak "
++                                                   "link (pictures missing, the signal dropping) it PAUSES and the "
++                                                   "air unit's own rate control has the video, exactly as with it "
++                                                   "OFF; it takes over again after 3 s clean. OFF: Max Bitrate alone."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -1398,7 +1399,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 // The guard at work: its cap now, or that the bitrate is not
+                 // what keeps the latency up (the frame mode, the exposure).
+                 const kg::LatencyGuardStatus g = kg::latency_guard().status();
+-                if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.limit_reached)
++                if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.stepped_aside)
++                    snprintf(val_buf, cap, "< %s > PAUSED", kg::kLatLimLabels[menu_lat_lim]);
++                else if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.limit_reached)
+                     snprintf(val_buf, cap, "< %s > NOT BITRATE", kg::kLatLimLabels[menu_lat_lim]);
+                 else if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.cap_kbps)
+                     snprintf(val_buf, cap, "< %s > %d MBPS", kg::kLatLimLabels[menu_lat_lim], (g.cap_kbps + 500) / 1000);
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index d502ebd..c7334ff 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -201,6 +201,13 @@ void Ar8030Link::request_rf(int field, int value) {
+ 
+ void Ar8030Link::request_setting(int field, int value) {
+     std::lock_guard<std::mutex> lk(pending_mtx);
++    // The bitrate cap: only the newest counts. One still waiting here takes
++    // the new value instead of a second going behind it - a weak link holds
++    // the queue up on acks, and stale caps arriving seconds late made the
++    // bitrate jump about (2026-12-07).
++    if (field == CAM_MAX_KBPS)
++        for (auto& p : pending_settings)
++            if (p.first == CAM_MAX_KBPS) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+ }
+ 
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 266e3c1..7402157 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -425,7 +425,13 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         static constexpr int      kResyncLive  = 3;
+         // ...and a ceiling, so a stream that never settles still shows a
+         // picture rather than leaving the goggle on the lock screen for good.
+-        static constexpr uint64_t kResyncMaxMs = 5000;
++        // 2.5 s (it was 5): a picture that is not yet at real-time pace is
++        // still better than none when the link has just come back in flight.
++        static constexpr uint64_t kResyncMaxMs = 2500;
++        // During a resync, a keyframe asked again after this long (0.8 s; the
++        // live stream's own asks keep their 1.5 s): back on a weak link, every
++        // tenth of a second without a picture counts.
++        static constexpr uint64_t kResyncIdrMs = 800;
+ 
+         // The radio queries behind the HUD run on a thread of their own, so
+         // the video never waits for a radio reply: on the video thread the
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 8fb8166..4c10da9 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -274,6 +274,32 @@ void Ar8030Link::send_air_handshake(bool link_up) {
+             else move_to = region_auto_target(cur, freqs, power, n, want, true);
+         }
+     }
++    // A link-up (in flight: the link came back): the air unit holds its video
++    // paused until a "start the video" (0x28), which stock's frames carry only
++    // fourth, 0.75 s in. It goes first now, on its own sequence number (the
++    // air app ignores only a frame that repeats the one before it), so the
++    // encoder is running again while the rest of the handshake goes out.
++    if (link_up) {
++        // 0xFE: not 0 (stock never sends it) and not the 0x01 of frame 0 next.
++        sky_proto.set_seq(0xFE);
++        const std::vector<uint8_t> f = sky_proto.build_u8(0x28, 0);
++        const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
++        printf("ar8030: handshake[-] seq=0x%02X len=%zu -> %d   (start the video, first)\n", f[3], f.size(), w);
++    }
++    // Between the frames: the video socket emptied rather than left to fill
++    // (2.5 s of a restarting stream piled up in the radio's ring, overflowing
++    // it and played back at many times real time before the picture was live).
++    // The resync after a link-up drops what arrives meanwhile anyway.
++    // Only at a link-up: any other handshake keeps stock's plain wait.
++    auto hs_gap = [&](int ms) {
++        if (!link_up) { usleep((useconds_t)ms * 1000); return; }
++        const uint64_t until = now_ms() + (uint64_t)ms;
++        while (now_ms() < until && !*should_stop) {
++            drain_video_socket();
++            usleep(5000);
++        }
++    };
++    if (link_up) hs_gap(250);   // the PA burst spacing, after the frame above
+     for (size_t i = 0; i < ar_handshake_n; i++) {
+         const uint8_t *data = ar_handshake[i].data;
+         size_t         len  = ar_handshake[i].len;
+@@ -305,7 +331,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
+         int w = bb_socket_write(ctrl_sockfd, data, (uint32_t)len, 500);
+         printf("ar8030: handshake[%zu] seq=0x%02X len=%zu -> %d%s\n",
+                i, data[3], len, w, from);
+-        usleep(250000);  // spread the PA burst: back-to-back TX appears to brown the board out
++        hs_gap(250);     // spread the PA burst: back-to-back TX appears to brown the board out
+         if (*should_stop) { printf("ar8030: handshake aborted (stopping)\n"); return; }
+     }
+ 
+@@ -355,6 +381,9 @@ void Ar8030Link::send_air_handshake(bool link_up) {
+         region_hop_told_ = false;   // 0x21 hop off
+         region_hop_n = 0;
+     }
++    // The resync's first keyframe ask goes as soon as the stream is live, not
++    // up to 1.5 s after an ask from the link before.
++    if (link_up) idr_asked_ms_ = 0;
+     if (probe_rf) probe_rf_ioctls();
+     if (probe_modes) probe_video_modes();
+     // The resolution is the handshake's (this air unit's stored mode): no
+@@ -739,6 +768,14 @@ void Ar8030Link::apply_pending_settings() {
+         settings_q_.insert(settings_q_.end(), pending_settings.begin(), pending_settings.end());
+         pending_settings.clear();
+     }
++    // The bitrate cap: only the newest one queued goes (see request_setting).
++    {
++        int last = -1;
++        for (int i = 0; i < (int)settings_q_.size(); i++) if (settings_q_[i].first == CAM_MAX_KBPS) last = i;
++        if (last >= 0)
++            for (int i = last - 1; i >= 0; i--)
++                if (settings_q_[i].first == CAM_MAX_KBPS) { settings_q_.erase(settings_q_.begin() + i); last--; }
++    }
+     if (ctrl_sockfd < 0) {               // no link: dropped, as they always were
+         settings_q_.clear();
+         region_q_lists_.clear();
+@@ -753,7 +790,12 @@ void Ar8030Link::apply_pending_settings() {
+     if (link_state_.load() != 2) return;
+     if (sky_ack_.field >= 0) {
+         if (now_ms() < sky_ack_.until_ms) return;
+-        if (sky_ack_.sends < kSkySends) {
++        const bool newer_cap = sky_ack_.field == CAM_MAX_KBPS &&
++            std::any_of(settings_q_.begin(), settings_q_.end(),
++                        [](const std::pair<int,int>& q) { return q.first == CAM_MAX_KBPS; });
++        if (newer_cap) {
++            printf("ar8030: no ack for the bitrate cap %d - a newer one goes instead\n", sky_ack_.value);
++        } else if (sky_ack_.sends < kSkySends) {
+             // Again, at the front, a fresh sequence number (the air app takes
+             // a repeated one for the same frame again and ignores it).
+             printf("ar8030: no ack for cmd 0x%02X within %d ms - sending it again (%d/%d)\n",
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 3ba3f67..5687099 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -433,8 +433,9 @@ void Ar8030Link::stats_run() {
+             int kbps = 0;
+             if (g.poll(now_us(), kbps)) {
+                 const kg::LatencyGuardStatus st = g.status();
+-                printf("ar8030: latency limit %d ms: p90 %.1f ms, video cap %d kbps%s\n", st.target_ms, st.p90_ms,
+-                       kbps, kbps == max_kbps.load() ? " (the menu's)" : "");
++                printf("ar8030: latency limit %d ms: p90 %.1f ms, video cap %d kbps%s%s\n", st.target_ms, st.p90_ms,
++                       kbps, kbps == max_kbps.load() ? " (the menu's)" : "",
++                       st.stepped_aside ? " - paused, the link is not clean" : "");
+                 request_setting(CAM_MAX_KBPS, kbps);
+             }
+         }
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 172d860..c80570f 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -297,7 +297,7 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+                 // on a new link (5 MHz, low MCS) takes longer than half a
+                 // second to arrive, and each ask meant another one.
+                 if (is_vcl && !key && resync_live_ >= kResyncLive && air_kestrel_ &&
+-                    (air_feat_ & kAirFeatIntraRefresh) && now_ms() - idr_asked_ms_ >= 1500) {
++                    (air_feat_ & kAirFeatIntraRefresh) && now_ms() - idr_asked_ms_ >= kResyncIdrMs) {
+                     idr_asked_ms_ = now_ms();
+                     request_air_idr();
+                 }
+diff --git a/tools/test/latency_guard_test.cpp b/tools/test/latency_guard_test.cpp
+index 58d250b..10e9051 100644
+--- a/tools/test/latency_guard_test.cpp
++++ b/tools/test/latency_guard_test.cpp
+@@ -2,11 +2,17 @@
+ // against a link model, the guard off and on.
+ //
+ // The model (per picture, 100 fps): latency = encoder + decode + display (the
+-// fixed part, 22 ms - fpvOS's measured P1/VRX Pro stages are in this range)
+-// + the picture's air time (its bits over the link rate) + queueing as the
+-// video rate nears the link's (M/D/1-like: air * rho / (2 (1 - rho)))
+-// + resend jitter under interference. kestrel-air's AUTO follows the link up
+-// to 20 Mbit/s; a higher menu cap lets it go to 90 % of the link at most.
++// fixed part, 22 ms) + the picture's air time (its bits over the link rate)
++// + queueing as the video rate nears the link's + resend jitter. It also has
++// what the first version of this test left out, and what made the first guard
++// stutter in the field (2026-12-07):
++//   - kestrel-air's own rate control (src/video/video.c): it aims at a share
++//     of the link by MCS, climbs 512 kbps at a time (every ~48 pictures) and,
++//     when the target (its own or the goggle's cap) falls below what it runs,
++//     drops to 70 % of the target AT ONCE;
++//   - a weak link LOSES pictures: bursts of them never shown, the ones around
++//     them late;
++//   - below ~4 kbit a picture (1080p) the encoder drops pictures itself.
+ // A cap sent takes 150 ms to show (radio ack + the encoder's rate control).
+ #include <cassert>
+ #include <cmath>
+@@ -19,73 +25,136 @@
+ 
+ using kg::LatencyGuard;
+ 
++// Feeds a run of pictures, 100 fps, all at `ms`, from t (us); returns the end.
++static uint64_t pics(LatencyGuard& g, uint64_t t, int n, float ms) {
++    for (int i = 0; i < n; i++) { g.feed(t, ms, true); t += 10000; }
++    return t;
++}
++// Polls every 35 ms over [t, t+dur); returns the last value sent (or -1).
++static int polls(LatencyGuard& g, uint64_t t, uint64_t dur, int* nsent = nullptr) {
++    int last = -1, k;
++    for (uint64_t u = t; u < t + dur; u += 35000) if (g.poll(u, k)) { last = k; if (nsent) ++*nsent; }
++    return last;
++}
++// Clean pictures at `ms` and polls together for `dur` us from t; returns the last sent.
++static int clean_run(LatencyGuard& g, uint64_t& t, uint64_t dur, float ms, int link_kbps = 50000) {
++    int last = -1, k;
++    const uint64_t end = t + dur;
++    uint64_t next_poll = t;
++    for (; t < end; t += 10000) {
++        g.feed(t, ms, true);
++        g.capacity(link_kbps);
++        if (t >= next_poll) { if (g.poll(t, k)) last = k; next_poll += 35000; }
++    }
++    return last;
++}
++
+ static void unit() {
+-    LatencyGuard g;
+     int k = -1;
+-    // off: never sends anything of its own
+-    g.link(true);
+-    g.set_user_cap(40000);
+-    for (int i = 0; i < 200; i++) g.feed(i * 10000ull, 80.0f, true);
+-    assert(!g.poll(3000000, k));
+-    // on: over the limit for two windows -> a cap below what is sent
+-    g.set_target(40);
+-    g.rate(30000);
+-    uint64_t t = 3000000;
+-    bool sent = false;
+-    for (int w = 0; w < 6 && !sent; w++) {
+-        for (int i = 0; i < 50; i++) g.feed(t + i * 10000ull, 55.0f, true);
+-        t += 500000;
+-        if (g.poll(t, k) && k > 0 && k < 30000) sent = true;
++    {   // off: never sends anything of its own
++        LatencyGuard g;
++        g.link(true);
++        g.set_user_cap(40000);
++        pics(g, 0, 300, 80.0f);
++        assert(!g.poll(3000000, k));
+     }
+-    assert(sent);
+-    printf("unit: over the limit -> cap %d kbps\n", k);
+-    // untimed pictures (no radio clock) are ignored
+-    LatencyGuard h; h.set_target(40); h.link(true); h.set_user_cap(0);
+-    int k2;
+-    h.poll(0, k2);
+-    for (int i = 0; i < 100; i++) h.feed(i * 10000ull, 90.0f, false);
+-    assert(!h.poll(2000000, k2));
+-    // the link going away lifts the cap; the menu's value is sent at link-up
+-    g.link(false);
+-    assert(g.status().cap_kbps == 0);
+-    g.link(true);
+-    assert(g.poll(t + 100, k) && k == 40000);
+-    // the menu's value below the guard's cap wins
+-    {
+-        LatencyGuard m; int v;
++    {   // on, clean link, over the limit: a cap - but only after the link proved itself
++        LatencyGuard g;
++        g.link(true); g.set_user_cap(40000); g.set_target(40); g.rate(30000);
++        uint64_t t = 0;
++        int got = clean_run(g, t, 2500000, 55.0f);
++        assert(g.status().stepped_aside);                  // < 3 s clean: still aside
++        assert(got == -1 || got == 40000);                 // only the menu's value so far
++        got = clean_run(g, t, 3000000, 55.0f);
++        assert(!g.status().stepped_aside);
++        assert(got > 0 && got < 30000);
++        printf("unit: clean link, over the limit -> cap %d kbps\n", got);
++        // never below the floor, however long it stays over
++        clean_run(g, t, 30000000, 90.0f);
++        assert(g.status().cap_kbps >= 6000);
++        assert(g.status().limit_reached);
++        // pictures go missing: the cap goes at once, the menu's value goes to the air unit
++        t += 300000;                                       // a 300 ms hole
++        got = polls(g, t, 100000);
++        assert(got == 40000);
++        assert(g.status().stepped_aside && g.status().cap_kbps == 0);
++        printf("unit: pictures missing -> stepped aside, %d kbps (the menu's)\n", got);
++        // and it does not cut again until 3 s clean
++        int n = 0;
++        uint64_t t2 = t + 100000;
++        for (int i = 0; i < 250; i++) { g.feed(t2, 90.0f, true); g.capacity(50000); if (i % 3 == 0 && g.poll(t2, k)) n++; t2 += 10000; }
++        assert(n == 0 && g.status().stepped_aside);
++    }
++    {   // the radio's throughput falling (range, a wall): aside, even with pictures still coming
++        LatencyGuard g;
++        g.link(true); g.set_user_cap(40000); g.set_target(40); g.rate(30000);
++        uint64_t t = 0;
++        clean_run(g, t, 8000000, 55.0f, 50000);
++        assert(g.status().cap_kbps > 0);
++        int got = clean_run(g, t, 600000, 55.0f, 20000);
++        assert(got == 40000 && g.status().stepped_aside);
++        printf("unit: link weakening -> stepped aside\n");
++    }
++    {   // too few pictures in a window (a third of them lost): aside
++        LatencyGuard g;
++        g.link(true); g.set_user_cap(0); g.set_target(40);
++        uint64_t t = 0;
++        clean_run(g, t, 5000000, 30.0f);
++        assert(!g.status().stepped_aside);
++        int k2;
++        for (int i = 0; i < 200; i++) { if (i % 3) g.feed(t, 30.0f, true); if (i % 4 == 0) g.poll(t, k2); t += 10000; }
++        assert(g.status().stepped_aside);
++    }
++    {   // untimed pictures (no radio clock) are ignored: aside for good, nothing of its own sent
++        LatencyGuard h; h.set_target(40); h.link(true); h.set_user_cap(0);
++        int n = 0;
++        for (int i = 0; i < 500; i++) { h.feed(i * 10000ull, 90.0f, false); if (h.poll(i * 10000ull, k)) { n++; assert(k == 0); } }
++        assert(h.status().cap_kbps == 0 && n <= 1);
++    }
++    {   // the link going away lifts the cap; the menu's value is sent at link-up
++        LatencyGuard g;
++        g.link(true); g.set_user_cap(40000); g.set_target(40); g.rate(30000);
++        uint64_t t = 0;
++        clean_run(g, t, 8000000, 60.0f);
++        assert(g.status().cap_kbps > 0);
++        g.link(false);
++        assert(g.status().cap_kbps == 0);
++        g.link(true);
++        assert(g.poll(t + 100, k) && k == 40000);
++        assert(g.status().stepped_aside);
++    }
++    {   // the menu's value below the guard's cap wins; switched off, the menu's value goes back
++        LatencyGuard m;
+         m.set_target(40); m.link(true); m.set_user_cap(40000); m.rate(30000);
+-        m.poll(0, v);
+-        uint64_t tt = 0;
+-        for (int w = 0; w < 2; w++) { for (int i = 0; i < 50; i++) m.feed(tt + i * 10000ull, 70.0f, true); tt += 500000; m.poll(tt, v); }
+-        assert(m.status().cap_kbps > 8000);
+-        m.set_user_cap(8000);
+-        assert(m.poll(tt + 1, v) && v == 8000);
+-        // switched off: the menu's value goes back to the air unit
++        uint64_t t = 0;
++        clean_run(m, t, 8000000, 50.0f);
++        assert(m.status().cap_kbps > 6000);
++        m.set_user_cap(6000);
++        assert(m.poll(t + 1, k) && k == 6000);
+         m.set_user_cap(40000);
+-        m.poll(tt + 2, v);
+-        for (int w = 0; w < 2; w++) { for (int i = 0; i < 50; i++) m.feed(tt + i * 10000ull, 70.0f, true); tt += 500000; m.poll(tt, v); }
+-        assert(m.status().cap_kbps > 0 && v < 40000);
++        clean_run(m, t, 3000000, 50.0f);
+         m.set_target(0);
+-        assert(m.poll(tt + 3, v) && v == 40000);
++        assert(m.poll(t + 3, k) && k == 40000);
+         assert(m.status().cap_kbps == 0);
+     }
+-    // the radio's throughput falling: capped at once, before any latency figure
+-    {
+-        LatencyGuard f; int v;
+-        f.set_target(40); f.link(true); f.set_user_cap(40000);
+-        f.poll(0, v);
+-        f.capacity(60000); f.poll(1, v);
+-        f.capacity(12000);
+-        assert(f.poll(2, v) && v == 9000);   // 75 % of 12 Mbit/s
+-    }
+     printf("unit: all ok\n");
+ }
+ 
+-struct Phase { const char* name; double t0, t1, cap_kbps; double jitter_ms; };
++// ---- the flight ------------------------------------------------------------
+ 
+-struct Result { double p90, over_pct, avg_kbps, max_ms; };
++struct Phase { const char* name; double t0, t1, link_kbps; double jitter_ms; double loss; };
++struct Result { double p90, avg_kbps, shown_pct, stall_ms, frozen_s; };
+ 
+-static std::vector<Result> fly(bool guard_on, int user_cap, std::vector<Phase>& ph, int* changes, bool use_ff = true) {
++// kestrel-air's target: a share of the link by its MCS (here by the link
++// rate), x0.82 (strategy 0), under the goggle's cap.
++static int air_target(double link, int cap) {
++    const double share = link >= 12000 ? 0.70 : link >= 6000 ? 0.50 : 0.35;
++    int k = (int)(link * share * 0.82);
++    if (cap > 0 && k > cap) k = cap;
++    return std::min(k, 40000);
++}
++
++static std::vector<Result> fly(bool guard_on, int user_cap, const std::vector<Phase>& ph, int* changes) {
+     LatencyGuard g;
+     g.set_user_cap(user_cap);
+     g.set_target(guard_on ? 40 : 0);
+@@ -93,41 +162,54 @@ static std::vector<Result> fly(bool guard_on, int user_cap, std::vector<Phase>&
+     std::mt19937 rng(7);
+     std::normal_distribution<double> n01(0.0, 1.0);
+     std::exponential_distribution<double> ex(1.0);
++    std::uniform_real_distribution<double> u01(0.0, 1.0);
+     const double fps = 100.0, fixed_ms = 22.0;
+-    int eff = user_cap;                // what the air unit runs at
+-    std::vector<std::pair<double,int>> pending;   // (when it applies, kbps)
++    int cap = user_cap;                // the goggle's cap the air unit holds
++    int cur = 4000;                    // what the encoder runs at
++    int climb = 0;
++    std::vector<std::pair<double,int>> pending;
+     std::vector<std::vector<double>> lat(ph.size()), rate(ph.size());
+-    double kbps_meas_acc = 0; int kbps_meas_n = 0; double next_rate = 1.0, next_poll = 0, next_cap = 0;
+-    const double t_end = ph.back().t1;
+-    for (int f = 0; f / fps < t_end; f++) {
++    std::vector<int> shown(ph.size()), total(ph.size());
++    std::vector<double> stall(ph.size()), frozen(ph.size());
++    double kbps_acc = 0; int kbps_n = 0; double next_rate = 1.0, next_poll = 0, next_cap = 0;
++    double last_shown = 0;
++    int burst = 0;                     // pictures still to lose in a burst
++    for (int f = 0; f / fps < ph.back().t1; f++) {
+         const double t = f / fps;
+         size_t p = 0;
+         while (p + 1 < ph.size() && t >= ph[p].t1) p++;
+-        // link rate: the phase's, smoothly varying a little
+-        double C = ph[p].cap_kbps * (1.0 + 0.05 * std::sin(t * 1.7));
++        const double C = ph[p].link_kbps * (1.0 + 0.05 * std::sin(t * 1.7));
+         for (auto it = pending.begin(); it != pending.end();)
+-            if (it->first <= t) { eff = it->second; it = pending.erase(it); } else ++it;
+-        const double ceiling = eff ? eff : 20000.0;
+-        double B = std::min(ceiling, eff > 20000 || eff == 0 ? 0.9 * C : 1e9);
+-        if (eff && eff <= 20000) B = std::min((double)eff, 0.9 * C);
+-        if (!eff) B = std::min(20000.0, 0.8 * C);   // AUTO
+-        const double bits = B * 1000.0 / fps;
+-        const double air_ms = bits / (C * 1000.0) * 1000.0;
+-        const double rho = std::min(0.97, B / C);
+-        const double queue_ms = air_ms * rho / (2.0 * (1.0 - rho));
+-        double jit = ph[p].jitter_ms > 0 ? ph[p].jitter_ms * ex(rng) * (B / 20000.0) : 0.0;
+-        double L = fixed_ms + air_ms + queue_ms + jit + 0.8 * n01(rng);
+-        lat[p].push_back(L);
+-        rate[p].push_back(B);
+-        g.feed((uint64_t)(t * 1e6), (float)L, true);
+-        kbps_meas_acc += B; kbps_meas_n++;
+-        if (t >= next_rate) { g.rate((int)(kbps_meas_acc / kbps_meas_n)); kbps_meas_acc = 0; kbps_meas_n = 0; next_rate += 1.0; }
+-        // The radio's throughput figure: read every 500 ms, 10 % noise; under
+-        // interference it does not see the resends (it reads the MCS only).
+-        if (t >= next_cap) {
+-            if (use_ff) g.capacity((int)(ph[p].cap_kbps * (ph[p].jitter_ms > 0 ? 1.3 : 1.0) * (1.0 + 0.1 * n01(rng))));
+-            next_cap += 0.5;
++            if (it->first <= t) { cap = it->second; it = pending.erase(it); } else ++it;
++        // kestrel-air's rate control
++        const int want = air_target(C, cap);
++        if (cur < want) { if (++climb >= 48) { cur = std::min(want, cur + 512); climb = 0; } }
++        else if (want < cur) { cur = std::max(256, (int)(want * 0.7)); climb = 0; }
++        total[p]++;
++        // pictures lost: bursts on a lossy link, more so the closer the video is to the link
++        const double rho = std::min(0.97, cur / C);
++        if (!burst && u01(rng) < ph[p].loss * (0.5 + rho)) burst = 3 + (int)(ex(rng) * 6.0);
++        // the encoder drops pictures itself when they get too small (1080p)
++        const bool enc_drop = cur < 4000 && u01(rng) < (4000.0 - cur) / 4000.0;
++        const bool lost = burst > 0 || enc_drop;
++        if (burst) burst--;
++        if (!lost) {
++            const double bits = cur * 1000.0 / fps;
++            const double air_ms = bits / (C * 1000.0) * 1000.0;
++            const double queue_ms = air_ms * rho / (2.0 * (1.0 - rho));
++            const double jit = ph[p].jitter_ms > 0 ? ph[p].jitter_ms * ex(rng) * (cur / 20000.0) : 0.0;
++            const double L = fixed_ms + air_ms + queue_ms + jit + 0.8 * n01(rng);
++            lat[p].push_back(L);
++            g.feed((uint64_t)(t * 1e6), (float)L, true);
++            const double gap = (t - last_shown) * 1000.0;
++            if (gap > 50.0) { stall[p] = std::max(stall[p], gap); frozen[p] += gap / 1000.0; }
++            last_shown = t;
++            shown[p]++;
+         }
++        rate[p].push_back(cur);
++        kbps_acc += cur; kbps_n++;
++        if (t >= next_rate) { g.rate((int)(kbps_acc / kbps_n)); kbps_acc = 0; kbps_n = 0; next_rate += 1.0; }
++        if (t >= next_cap) { g.capacity((int)(ph[p].link_kbps * (1.0 + 0.1 * n01(rng)))); next_cap += 0.1; }
+         if (t >= next_poll) {
+             int k;
+             if (g.poll((uint64_t)(t * 1e6), k)) pending.push_back({t + 0.15, k});
+@@ -140,11 +222,12 @@ static std::vector<Result> fly(bool guard_on, int user_cap, std::vector<Phase>&
+         auto v = lat[p];
+         std::sort(v.begin(), v.end());
+         Result r;
+-        r.p90 = v[(v.size() * 9) / 10];
+-        r.max_ms = v.back();
+-        r.over_pct = 100.0 * std::count_if(v.begin(), v.end(), [](double x) { return x > 40.0; }) / v.size();
++        r.p90 = v.empty() ? 0 : v[(v.size() * 9) / 10];
+         double s = 0; for (double x : rate[p]) s += x;
+         r.avg_kbps = s / rate[p].size();
++        r.shown_pct = 100.0 * shown[p] / std::max(1, total[p]);
++        r.stall_ms = stall[p];
++        r.frozen_s = frozen[p];
+         out.push_back(r);
+     }
+     return out;
+@@ -152,27 +235,43 @@ static std::vector<Result> fly(bool guard_on, int user_cap, std::vector<Phase>&
+ 
+ int main() {
+     unit();
+-    std::vector<Phase> ph = {
+-        {"near (60 Mbit/s link)",           0, 20, 60000, 0.0},
+-        {"far (14 Mbit/s link)",           20, 45, 14000, 0.0},
+-        {"far + interference (9, resends)", 45, 60,  9000, 6.0},
+-        {"back near",                      60, 80, 60000, 0.0},
++    const std::vector<Phase> ph = {
++        {"near (60 Mbit/s link)",             0, 20, 60000, 0.0, 0.000},
++        {"near, busy channel (resends)",     20, 40, 40000, 8.0, 0.000},
++        {"far (14 Mbit/s link)",             40, 60, 14000, 0.0, 0.002},
++        {"edge (5 Mbit/s, losing pictures)", 60, 80,  5000, 3.0, 0.030},
++        {"back near",                        80, 100, 60000, 0.0, 0.000},
+     };
+-    struct Run { const char* name; bool on; int cap; bool ff; } runs[] = {
+-        {"fpvOS AUTO (20 Mbit/s), no limit", false, 0, false},
+-        {"fpvOS 40 Mbit/s cap, no limit",    false, 40000, false},
+-        {"40 Mbit/s cap + Latency Limit 40, latency loop only", true, 40000, false},
+-        {"40 Mbit/s cap + Latency Limit 40, loop + feed-forward", true, 40000, true},
+-        {"AUTO + Latency Limit 40, loop + feed-forward", true, 0, true},
++    struct Run { const char* name; bool on; int cap; } runs[] = {
++        {"fpvOS 40 Mbit/s cap, no limit",       false, 40000},
++        {"40 Mbit/s cap + Latency Limit 40",     true, 40000},
++        {"fpvOS AUTO, no limit",                false, 0},
++        {"AUTO + Latency Limit 40",              true, 0},
+     };
++    std::vector<std::vector<Result>> all;
+     for (auto& r : runs) {
+         int ch = 0;
+-        auto res = fly(r.on, r.cap, ph, &ch, r.ff);
++        auto res = fly(r.on, r.cap, ph, &ch);
++        all.push_back(res);
+         printf("\n%s (caps sent: %d)\n", r.name, ch);
+-        printf("  %-34s %9s %9s %10s %12s\n", "phase", "p90 ms", "max ms", ">40ms %", "avg Mbit/s");
++        printf("  %-34s %8s %11s %8s %10s %9s\n", "phase", "p90 ms", "avg Mbit/s", "shown %", "stall ms", "frozen s");
+         for (size_t p = 0; p < ph.size(); p++)
+-            printf("  %-34s %9.1f %9.1f %10.1f %12.1f\n", ph[p].name, res[p].p90, res[p].max_ms, res[p].over_pct,
+-                   res[p].avg_kbps / 1000.0);
++            printf("  %-34s %8.1f %11.1f %8.1f %10.0f %9.2f\n", ph[p].name, all.back()[p].p90,
++                   all.back()[p].avg_kbps / 1000.0, all.back()[p].shown_pct, all.back()[p].stall_ms,
++                   all.back()[p].frozen_s);
++        assert(ch < 40);   // a handful of caps over 100 s, not one per MCS wobble
++    }
++    // Never worse than without it where the link is weak: as many pictures
++    // shown and no longer freezes, in the far and edge phases.
++    for (int pair = 0; pair < 2; pair++) {
++        const auto& off = all[pair * 2], &on = all[pair * 2 + 1];
++        for (size_t p = 2; p <= 3; p++) {
++            assert(on[p].shown_pct >= off[p].shown_pct - 0.5);
++            assert(on[p].frozen_s <= off[p].frozen_s * 1.1 + 0.05);
++        }
++        // and where it is meant to help (a busy channel near), it does
++        assert(on[1].p90 <= off[1].p90);
+     }
++    printf("\nflight: never worse than without the limit on a weak link - ok\n");
+     return 0;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,100 @@
+From 56e3be440103f7773e2c230df85f942df3301470 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 13:46:43 +0100
+Subject: [PATCH 07/22] Mod v6: goggle latency guard off; the air unit's edge
+ guard (160 ms target) always
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ hud/osd_keys.cpp            |  2 +-
+ hud/osd_menu_rows.cpp       | 23 ++++++++++-------------
+ radio/ar8030_link_stats.cpp |  4 +++-
+ radio/ar8030_policy.hpp     |  3 ++-
+ 4 files changed, 16 insertions(+), 16 deletions(-)
+
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index aec7c35..7c81535 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -414,7 +414,7 @@ void OSD::handle_key(int key) {
+                     // link's stats pass sends its cap within 35 ms).
+                     case 14:
+                         settings_.set(radio::setting::latency_limit_ms, kg::kLatLimVals[menu_lat_lim]);
+-                        kg::latency_guard().set_target(kg::kLatLimVals[menu_lat_lim]);
++                        kg::latency_guard().set_target(0);   // v6: no goggle guard (the air's edge guard instead)
+                         break;
+                     // Max Exposure: saved, and sent to an air unit that takes it, live.
+                     case 11:
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 8939c2c..09ebfde 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -552,19 +552,14 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                  "air per frame. fpvOS air units only."},
+                 // Under Max Bitrate, its partner: the latency the bitrate is
+                 // held under (base/latency_guard.hpp), handled as row 14.
+-                air_stock_
+-                    ? MenuItem{"Latency Limit", 0, "Needs an fpvOS air unit: it works through the bitrate "
+-                                                   "cap, which the stock air app ignores.", nullptr, true}
+-                    : MenuItem{"Latency Limit", 1, "Keeps the picture's latency (capture to screen) under this on a "
+-                                                   "clean link: past it, the video bitrate is capped step by step, "
+-                                                   "and given back up to Max Bitrate when there is room. On a weak "
+-                                                   "link (pictures missing, the signal dropping) it PAUSES and the "
+-                                                   "air unit's own rate control has the video, exactly as with it "
+-                                                   "OFF; it takes over again after 3 s clean. Its BRAKE works even "
+-                                                   "then: when pictures arrive more than 150 ms late (a queue in the "
+-                                                   "air unit at the edge of range), the bitrate is cut hard until they "
+-                                                   "are current again - a very soft picture, but not a second old. "
+-                                                   "OFF: Max Bitrate alone, as fpvOS."},
++                // Mod v6: the goggle's latency guard is gone - it capped the
++                // bitrate on a clean link for a latency the bitrate does not
++                // set. What stays is the air unit's own edge guard (kestrel-air
++                // latq=1, sent at every link-up): its queue held under 80 ms.
++                MenuItem{"Latency Limit", 0, "Replaced: an fpvOS air unit of this mod keeps its own video "
++                                             "queue under 80 ms at the edge of range (always on, nothing to "
++                                             "set). On a good link the bitrate is never capped for latency.",
++                         nullptr, true},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -1402,6 +1397,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 else snprintf(val_buf, cap, "< %s >", kArMaxBrLabels[menu_ar_maxbr]);
+                 break;
+             case 14: {
++                snprintf(val_buf, cap, air_stock_ ? "FPVOS AIR ONLY" : "AIR EDGE GUARD");
++                break;
+                 if (air_stock_) { snprintf(val_buf, cap, "FPVOS AIR ONLY"); break; }
+                 // The guard at work: its cap now, or that the bitrate is not
+                 // what keeps the latency up (the frame mode, the exposure).
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index f09cc36..49eca4c 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -444,7 +444,9 @@ void Ar8030Link::stats_run() {
+                 }
+             }
+             if (air_latq_.load() && link_state_.load() == 2) {
+-                const int t = g.status().target_ms;
++                // v6: the air unit's edge guard, always: 160 ms -> its queue
++                // budget 80 ms (target / 2), whatever the menu says.
++                const int t = 160;
+                 if (t != lat_sent_.load()) {
+                     lat_sent_ = t;
+                     request_setting(CAM_LAT_MS, t);
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 447be8f..3fea0be 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -20,6 +20,7 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     cfg.link_profile = profile >= 0 && profile <= 2 ? profile : 1;
+     // VIDEO > Latency Limit: the guard the renderer feeds and the link sends.
+     const int lim = settings.get(radio::setting::latency_limit_ms);
+-    kg::latency_guard().set_target(lim >= 20 && lim <= 100 ? lim : 0);
++    (void)lim;
++    kg::latency_guard().set_target(0);   // v6: no goggle guard; the air unit's edge guard (sky 0x45) instead
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+ }
+-- 
+2.43.0
+

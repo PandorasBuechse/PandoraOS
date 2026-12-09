@@ -1,0 +1,1371 @@
+From 837ce35920ea432844b04dd1f14a82c12b1e996b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 18:16:33 +0100
+Subject: [PATCH 11/22] PandoraOS 1.1: cockpit menu (one menu, rail Up/Down,
+ Right in, Left out, values Left/Right), German menu text, air rows greyed
+ without a link, Pandora Sans/Mono/Display faces
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ CMakeLists.txt          |   2 +-
+ hud/hud_betaflight.cpp  |   4 +-
+ hud/hud_idle.cpp        |   8 +-
+ hud/hud_menu.cpp        | 326 ++++++++++++++++++++++------------------
+ hud/hud_pandora.cpp     |  35 +++--
+ hud/menu_de.cpp         |  21 +++
+ hud/menu_de_table.inc   | 241 +++++++++++++++++++++++++++++
+ hud/osd.hpp             |   3 +-
+ hud/osd_detail.hpp      |   4 +
+ hud/osd_frame.cpp       |   2 +-
+ hud/osd_images.cpp      |   4 +-
+ hud/osd_keys.cpp        |  68 +++++----
+ hud/osd_menu_rows.cpp   |  36 +++--
+ render/text_cache.cpp   |  31 +++-
+ splash/splash.c         |   4 +-
+ tools/test/hud_shot.cpp |  67 +++++----
+ 16 files changed, 606 insertions(+), 250 deletions(-)
+ create mode 100644 hud/menu_de.cpp
+ create mode 100644 hud/menu_de_table.inc
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1095b55..8ec48c9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -191,7 +191,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_strip.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+-            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_lock.cpp hud/hud_theme.cpp
++            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+diff --git a/hud/hud_betaflight.cpp b/hud/hud_betaflight.cpp
+index 702762d..a75c600 100644
+--- a/hud/hud_betaflight.cpp
++++ b/hud/hud_betaflight.cpp
+@@ -64,7 +64,7 @@ void OSD::draw_betaflight(Frame& f) {
+                 // width - not one cell apiece.
+                 cairo_surface_t *m = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 4, 4);
+                 cairo_t *mc = cairo_create(m);
+-                cairo_select_font_face(mc, "Space Grotesk", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++                cairo_select_font_face(mc, "Pandora Mono", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+                 cairo_set_font_size(mc, 0.84 * th);
+                 cairo_text_extents(mc, buf, &extents);
+                 cairo_destroy(mc);
+@@ -82,7 +82,7 @@ void OSD::draw_betaflight(Frame& f) {
+             if (icon) {
+                 BetaflightGlyphs::draw_glyph(cr, char_idx, tw, th);
+             } else {
+-                cairo_select_font_face(cr, "Space Grotesk", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++                cairo_select_font_face(cr, "Pandora Mono", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+                 cairo_set_font_size(cr, 0.84 * th);
+                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
+                 cairo_move_to(cr, 1.0, 0.78 * th);              // the pen, as in any line of text
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 0bc3172..7a77934 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -208,16 +208,16 @@ void OSD::draw_idle_title(Frame& f) {
+             const float x0 = -frustum_w + 108.0f * u + title_dx * 0.0f + (open_l > 0.0f ? open_l * 0.34f * 2.0f * frustum_w : 0.0f);
+             const float cap_name = 64.0f, cap_sm = 15.0f;
+             const char* pilot = pilot_name_.empty() ? "PandoraOS" : pilot_name_.c_str();
+-            auto sc = [&](float cap) { return cap * u / (0.7f * 40.0f / 64.0f); };
++            auto sc = [&](float cap) { return cap * u / (0.73f * 40.0f / 64.0f); };
+             float name_sc = sc(cap_name);
+             const float room = (1.0f - 0.34f * std::max(open_l, open_r)) * 2.0f * frustum_w - 260.0f * u;
+             float name_w = canvas_->text_width(pilot, name_sc);
+             if (name_w > room && name_w > 0.0f) { name_sc *= room / name_w; name_w = room; }
+-            const float name_cap = name_sc * 0.7f * 40.0f / 64.0f;
++            const float name_cap = name_sc * 0.73f * 40.0f / 64.0f;
+             const char* wait = "Warte auf Air Unit \xE2\x80\xA6";
+             const float pad_x = 45.0f * u, pad_y = 40.0f * u, gap = 26.0f * u;
+             const float h = pad_y * 2 + cap_sm * u + gap + name_cap + gap + 2.0f * u + (ready_a > 0.003f ? cap_sm * 1.2f * u + gap * 0.4f : 0.0f);
+-            const float w = std::max(name_w, canvas_->text_width("PANDORAOS 1.0", sc(cap_sm))) + pad_x * 2;
++            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1", sc(cap_sm))) + pad_x * 2;
+             const float top = frustum_h - 225.0f * u, y0 = top - h;
+             auto rr = [&](float x, float y, float rw, float rh, float r, float a, float cr, float cg, float cb) {
+                 std::vector<math::Vec2> pts;
+@@ -243,7 +243,7 @@ void OSD::draw_idle_title(Frame& f) {
+                 canvas_->set_fade(1.0f);
+             };
+             float base = top - pad_y - cap_sm * u;
+-            text_at("PANDORAOS 1.0", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
++            text_at("\x01PANDORA//OS 1.1", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
+             base -= gap + name_cap;
+             text_at(pilot, x0 + pad_x, base, name_sc, TT.text, 1.0f);
+             if (ready_a > 0.003f) {
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index 3f43f51..225ca41 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -82,44 +82,55 @@ const Qr& qr_for(Qr& q, const std::string& text) {
+ 
+ }  // namespace
+ 
+-// side: 0 the goggle's blade, 1 the air unit's. x, y, w, h: the unfolded
+-// blade, in pixels. u: pixels per 1080p pixel, with the UI scale in it.
+-void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u) {
++// PandoraOS cockpit menu. x, y, w, h: the whole panel, in pixels. u: pixels
++// per 1080p pixel, with the UI scale in it. Rail on the left (sections, Up/
++// Down), rows on the right; the column with the keys is the lit one.
++void OSD::draw_side_panel(int /*side*/, float x, float y, float w, float h, float u) {
+     const HudTheme& T = hud_theme_current();
+     const float amber[3] = { 0.95f, 0.79f, 0.30f };
+-    const float lit_bg[3] = { std::fmin(1.0f, T.ground[0] * 1.6f), std::fmin(1.0f, T.ground[1] * 1.6f),
+-                              std::fmin(1.0f, T.ground[2] * 1.6f) };
+     float tmp[3];
+     auto scaled = [&](const float* c, float f) { tmp[0] = c[0] * f; tmp[1] = c[1] * f; tmp[2] = c[2] * f; return (const float*)tmp; };
++    // Faces (render/text_cache.cpp): \x01 Pandora Mono, \x02 Pandora Display.
++    std::string fbuf[4];
++    int fi = 0;
++    auto mono = [&](const char* t) { std::string& b = fbuf[fi++ & 3]; b = std::string("\x01") + (t ? t : ""); return b.c_str(); };
+ 
+-    const float pad = 22 * u;
+-    const float f_row = 23 * u, f_val = 20 * u, f_hdr = 15 * u, f_help = 18 * u, f_tab = 21 * u;
+-    const float row_h = 50 * u;
+-    const float ring = 3 * u;
++    const float pad = 28 * u;
++    const float f_row = 30 * u, f_val = 26 * u, f_hdr = 18 * u, f_help = 21 * u, f_tab = 30 * u, f_nr = 18 * u;
++    const float row_h = 80 * u;
+ 
+-    // ---- whose settings, and its sections: PandoraOS's rail down the left ----
+-    static constexpr const char* kRailNames[8] = { "VIDEO", "LINK", "HUD", "SCREEN", "DVR", "SYSTEM", "INFO", "SERIAL" };
+-    const float rail_w = 168 * u;
+-    px_text("PandoraOS", x + pad, y + pad + 16 * u, 15 * u, 0, T.accent, 1.0f);
+-    px_text(side == 0 ? "GOGGLE" : "AIR UNIT", x + pad, y + pad + 40 * u, 13 * u, 0, T.quiet, 0.9f);
+-    const std::vector<int> tabs = ui_side_tabs(side);
+-    float ty = y + pad + 70 * u;
+-    const float tab_h = 50 * u;
++    // ---- the rail ----
++    const std::vector<int> tabs = ui_side_tabs(0);
++    static constexpr const char* kRailDe[8] = { "Video", "Link", "HUD", "Display", "Aufnahme", "System", "Info", "Serial" };
++    const float rail_w = 360 * u;
++    px_text(mono("PANDORA//OS"), x + 44 * u, y + 66 * u, 21 * u, 0, T.accent, 1.0f);
++    const bool rail_focus = (menu_focus == 0);
++    const bool linked = (osd_vars.radio_link.state == 2);
++    float ty = y + 108 * u;
++    const float tab_h = 78 * u;
++    int nr = 1;
+     for (int t : tabs) {
+         const bool on = (t == menu_tab);
++        const bool air_only = (t == 0 || t == kTabAirInfo || t == kTabAirSerial);
+         if (on) {
+-            px_rrect(x + pad * 0.5f, ty, rail_w - pad * 0.75f, tab_h - 6 * u, 12 * u, T.accent, 0.16f);
+-            px_rrect(x + pad * 0.5f, ty + 10 * u, 4 * u, tab_h - 26 * u, 2 * u, T.accent, 1.0f);
++            // A glow that fades to the right, and the accent spine.
++            for (int k = 0; k < 24; k++)
++                px_fill(x + rail_w * k / 24.0f, ty, rail_w / 24.0f + 0.5f, tab_h, T.accent,
++                        (rail_focus ? 0.24f : 0.11f) * (1.0f - k / 24.0f));
++            px_fill(x, ty + 12 * u, 6 * u, tab_h - 24 * u, T.accent, rail_focus ? 1.0f : 0.55f);
+         }
+-        px_text(kRailNames[t], x + pad + 10 * u, ty + (tab_h - 6 * u) * 0.5f + f_tab * 0.36f, f_tab * 0.9f, 0,
+-                on ? T.text : T.quiet, on ? 1.0f : 0.8f);
++        char nb[8];
++        snprintf(nb, sizeof(nb), "%02d", nr++);
++        const float base = ty + tab_h * 0.5f + f_tab * 0.36f;
++        px_text(mono(nb), x + 44 * u, base - 2 * u, f_nr, 0, on ? T.accent : T.quiet, on ? 1.0f : 0.6f);
++        const float* tc = on ? T.text : T.quiet;
++        px_text(kRailDe[t], x + 92 * u, base, f_tab, 0, tc, on ? 1.0f : ((air_only && !linked) ? 0.4f : 0.75f));
+         ty += tab_h;
+     }
+-    // A hairline between the rail and the rows; the rows have the rest.
+-    px_fill(x + rail_w, y + pad, 1.2f * u, h - 2 * pad, T.text, 0.10f);
+-    x += rail_w;
+-    w -= rail_w;
+-    const float list_top = y + pad + 10 * u;
++    px_fill(x + rail_w, y + 1.5f * u, 1.5f * u, h - 3 * u, T.text, 0.08f);
++    x += rail_w + 32 * u;
++    w -= rail_w + 32 * u + 28 * u;
++    const float list_top = y + 40 * u;
+ 
+     std::vector<MenuItem> items = menu_items(menu_tab);
+     const int n = (int)items.size();
+@@ -127,15 +138,17 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+     if (sel < 0) sel = 0;
+     if (sel > n - 1) sel = n > 0 ? n - 1 : 0;
+     const bool editing = (menu_focus == 2);
++    const bool rows_lit = (menu_focus >= 1);
+ 
+     // ---- what the selected row does, at the foot (worked out first: the list stops above it) ----
+-    enum { kHelpLines = 10 };
+-    char line[kHelpLines][96];
++    enum { kHelpLines = 6 };
++    char line[kHelpLines][256];
+     const float* line_col[kHelpLines];
+     int nlines = 0;
+-    const float avail = w - 2 * pad;
++    // A text cell is at most 2048 px wide (text_cache.cpp): keep each line under it.
++    const float avail = std::fmin(w - 2 * pad, 980 * u);
+     auto wrap = [&](const char* text, const float* col) {
+-        char cur[96]; cur[0] = '\0';
++        char cur[256]; cur[0] = '\0';
+         const char* p = text;
+         while (*p && nlines < kHelpLines) {
+             const char* sp = strpbrk(p, " \n");
+@@ -143,7 +156,7 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+             char word[64];
+             if (wlen >= sizeof(word)) wlen = sizeof(word) - 1;
+             memcpy(word, p, wlen); word[wlen] = '\0';
+-            char trial[96];
++            char trial[256];
+             snprintf(trial, sizeof(trial), "%s%s%s", cur, cur[0] ? " " : "", word);
+             if (cur[0] && px_text_w(trial, f_help) > avail) {
+                 line_col[nlines] = col;
+@@ -159,31 +172,31 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+         }
+         if (cur[0] && nlines < kHelpLines) { line_col[nlines] = col; snprintf(line[nlines++], sizeof(line[0]), "%s", cur); }
+     };
+-    const float help_col[3] = { T.text[0] * 0.70f, T.text[1] * 0.70f, T.text[2] * 0.70f };
+-    if (n) {
+-        // What the arrows changed and OK has not sent, as "from -> to".
+-        char pending[80] = {0};
++    const float help_col[3] = { T.text[0] * 0.62f, T.text[1] * 0.62f, T.text[2] * 0.62f };
++    if (n && rows_lit) {
++        char pending[96] = {0};
+         if (menu_tab >= 0 && menu_tab < kMenuTabs && sel < kMenuRows &&
+             menu_dirty[menu_tab][sel] && menu_pending_from[menu_tab][sel][0]) {
+             char to[32];
+             menu_plain_value(menu_tab, sel, to, sizeof(to));
+-            snprintf(pending, sizeof(pending), "Pending: %s -> %s. OK sends it.", menu_pending_from[menu_tab][sel], to);
++            snprintf(pending, sizeof(pending), "Geändert: %s -> %s. OK übernimmt.",
++                     menu_de(menu_pending_from[menu_tab][sel]), menu_de(to));
+         }
+         if (pending[0]) wrap(pending, T.accent);
+         if (items[sel].type == 3) {                    // how an action is going
+             char hint[32], status[48];
+             menu_action_status(menu_tab, sel, hint, sizeof(hint), status, sizeof(status));
+-            if (status[0]) wrap(status, T.accent);
++            if (status[0]) wrap(menu_de(status), T.accent);
+         }
+-        const char* d = menu_help_text(menu_tab, sel, items[sel].help);
+-        if (d && d[0]) wrap(d, help_col);
++        const char* d = items[sel].off ? items[sel].help : menu_help_text(menu_tab, sel, items[sel].help);
++        if (d && d[0]) wrap(menu_de(d), help_col);
+         const char* warn = menu_help_warning(menu_tab, sel);
+-        if (warn && warn[0]) wrap(warn, amber);
++        if (warn && warn[0]) wrap(menu_de(warn), amber);
+     }
+-    const float lh = f_help * 1.4f;
+-    const float help_top = y + h - pad - lh * (float)nlines;
++    const float lh = f_help * 1.45f;
++    const float help_top = y + h - 34 * u - lh * (float)nlines;
+     if (nlines) {
+-        px_fill(x + pad, help_top - 10 * u, w - 2 * pad, 1.2f * u, T.quiet, 0.35f);
++        px_fill(x + pad, help_top - 16 * u, w - 2 * pad, 1.5f * u, T.text, 0.08f);
+         for (int k = 0; k < nlines; k++)
+             px_text(line[k], x + pad, help_top + lh * (float)k + f_help * 0.9f, f_help, 0, line_col[k], 1.0f);
+     }
+@@ -243,30 +256,25 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+     }
+ 
+     // ---- the rows ----
+-    const float open_extra = editing ? row_h * 1.6f : 0.0f;    // the row being changed opens up
+-    int visible = (int)((list_bottom - list_top - open_extra) / row_h);
++    int visible = (int)((list_bottom - list_top) / row_h);
+     if (visible < 3) visible = 3;
+     if (visible > kVisibleMax) visible = kVisibleMax;
+     const int start = window_start(sel, n, visible);
+ 
+-    char cur_txt[64];
+-    if (n) menu_value_text(menu_tab, sel, cur_txt, sizeof(cur_txt));
+-    else cur_txt[0] = '\0';
+-    tidy_value(cur_txt, false);
+-
+     float ry = list_top;
+     for (int k = 0; k < visible && start + k < n; k++) {
+         const int idx = start + k;
+         const MenuItem& it = items[idx];
+         if (it.type == 2) {                            // a group's name, not a row
+-            px_text(it.label, x + pad, ry + row_h * 0.72f, f_hdr, 0, T.quiet, 0.9f);
+-            px_fill(x + pad, ry + row_h * 0.86f, w - 2 * pad, 1.2f * u, T.quiet, 0.3f);
+-            ry += row_h;
++            char hb[64];
++            snprintf(hb, sizeof(hb), "// %s", menu_de(it.label));
++            px_text(mono(hb), x + 4 * u, ry + row_h * 0.70f, f_hdr, 0, T.quiet, 0.75f);
++            ry += row_h * 0.85f;
+             continue;
+         }
+-        const bool on = (idx == sel);
++        const bool on = (idx == sel) && rows_lit;
+         if (it.type == 4) {                            // a list, wrapped where ", " allows
+-            const float lh = f_row * 1.4f, room = w - 2 * pad;
++            const float lh2 = f_row * 1.3f, room = w - 2 * pad;
+             std::vector<std::string> lines(1);
+             const std::string text = it.label;
+             for (size_t p = 0; p < text.size();) {
+@@ -274,82 +282,123 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+                 const std::string part = text.substr(p, e == std::string::npos ? std::string::npos : e + 1 - p);
+                 p = e == std::string::npos ? text.size() : e + 2;
+                 const std::string trial = lines.back().empty() ? part : lines.back() + " " + part;
+-                if (!lines.back().empty() && px_text_w(trial.c_str(), f_row) > room) lines.push_back(part);
++                if (!lines.back().empty() && px_text_w(trial.c_str(), f_val) > room) lines.push_back(part);
+                 else lines.back() = trial;
+             }
+-            const float rh = std::fmax(row_h, lh * (float)lines.size() + (row_h - lh));
+-            if (ry + rh > list_bottom + 6 * u) break;  // no room for all of it: stop above the help
++            const float rh = std::fmax(row_h, lh2 * (float)lines.size() + (row_h - lh2));
++            if (ry + rh > list_bottom + 6 * u) break;
+             if (on) {
+-                px_rrect(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, 12 * u, T.accent, 0.14f);
+-                px_rrect(x + pad * 0.5f, ry + 10 * u, 4 * u, rh - 20 * u, 2 * u, T.accent, 1.0f);
++                px_rrect(x, ry + 3 * u, w, rh - 6 * u, 10 * u, T.accent, 0.55f);
++                px_rrect(x + 1.5f * u, ry + 4.5f * u, w - 3 * u, rh - 9 * u, 9 * u, T.ground, 0.92f);
++                px_rrect(x + 1.5f * u, ry + 4.5f * u, w - 3 * u, rh - 9 * u, 9 * u, T.accent, 0.08f);
+             }
+             for (size_t l = 0; l < lines.size(); l++)
+-                px_text(lines[l].c_str(), x + pad, ry + (row_h - lh) * 0.5f + lh * (float)l + lh * 0.5f + f_row * 0.36f,
+-                        f_row, 0, scaled(T.text, on ? 1.0f : 0.82f), 1.0f);
++                px_text(mono(lines[l].c_str()), x + pad, ry + (row_h - lh2) * 0.5f + lh2 * (float)l + lh2 * 0.5f + f_val * 0.36f,
++                        f_val, 0, scaled(T.text, on ? 1.0f : 0.8f), 1.0f);
+             ry += rh;
+             continue;
+         }
+-        const bool open_row = on && editing;
+-        const float rh = open_row ? row_h + open_extra : row_h;
++        const float rh = row_h;
+         if (on) {
+-            px_rrect(x + pad * 0.5f, ry + 2 * u, w - pad, rh - 4 * u, 12 * u, T.accent, 0.14f);
+-            px_rrect(x + pad * 0.5f, ry + 10 * u, 4 * u, rh - 20 * u, 2 * u, T.accent, 1.0f);
++            // Selected: an accent outline, the ground faintly tinted.
++            px_rrect(x, ry + 3 * u, w, rh - 6 * u, 10 * u, T.accent, editing ? 0.95f : 0.65f);
++            px_rrect(x + 1.5f * u, ry + 4.5f * u, w - 3 * u, rh - 9 * u, 9 * u, T.ground, 0.94f);
++            px_rrect(x + 1.5f * u, ry + 4.5f * u, w - 3 * u, rh - 9 * u, 9 * u, T.accent, editing ? 0.14f : 0.07f);
++        } else {
++            px_fill(x, ry + rh - 1.5f * u, w, 1.2f * u, T.text, 0.06f);
+         }
+-        const float base = ry + row_h * 0.5f + f_row * 0.36f;
+-        // A row the air unit does not take: dimmed, selected or not.
+-        px_text(it.label, x + pad, base, f_row, 0, it.off ? T.quiet : scaled(T.text, on ? 1.0f : 0.82f), 1.0f);
++        const float base = ry + rh * 0.5f + f_row * 0.36f;
++        px_text(menu_de(it.label), x + pad, base, f_row, 0, it.off ? scaled(T.quiet, 0.75f) : scaled(T.text, on ? 1.0f : 0.85f), 1.0f);
+ 
+-        if (open_row) {
+-            // The values either side of the one in force, as in the old value
+-            // column: earlier above, later below, fading with distance.
+-            const bool have = (menu_lad_tab_ == menu_tab && menu_lad_idx_ == sel);
+-            const int nlad = have ? menu_lad_n_ : 0, c = have ? menu_lad_cur_ : 0;
+-            const float cy = ry + rh * 0.5f, vx = x + w - pad;
+-            const float f_cur = 30 * u, f_nb = 18 * u, step = 34 * u;
+-            for (int d = -1; d <= 1; d++) {
+-                const int k2 = c + d;
+-                if (d != 0 && (k2 < 0 || k2 >= nlad)) continue;
+-                const char* txt = d == 0 ? cur_txt : menu_lad_[k2];
+-                const float fs = d == 0 ? f_cur : f_nb;
+-                px_text(txt, vx, cy + d * step + fs * 0.36f, fs, 2, d == 0 ? T.accent : T.quiet, d == 0 ? 1.0f : 0.8f);
+-            }
++        char v[64];
++        if (on && it.type == 3) {
++            char hint[32], status[48];
++            menu_action_status(menu_tab, idx, hint, sizeof(hint), status, sizeof(status));
++            snprintf(v, sizeof(v), "%s", menu_de(hint));
+         } else {
+-            char v[64];
+-            if (on && it.type == 3) {
+-                char hint[32], status[48];
+-                menu_action_status(menu_tab, idx, hint, sizeof(hint), status, sizeof(status));
+-                snprintf(v, sizeof(v), "%s", hint);
+-            } else {
+-                menu_value_text(menu_tab, idx, v, sizeof(v));
+-                tidy_value(v, true);                   // "*": changed, not sent yet
+-            }
+-            if (v[0]) {
+-                float vs = f_val;
+-                const float room = w - 2 * pad - px_text_w(it.label, f_row) - 16 * u;
+-                const float vw = px_text_w(v, vs);
+-                if (vw > room && room > 0) vs = std::fmax(vs * room / vw, f_val * 0.6f);
+-                const float* vc = it.off ? T.quiet : on ? T.accent : (it.type == 0 ? T.quiet : T.text);
+-                if (on && !it.off && it.type != 0) {
+-                    // The value in force on a pill, as in the mockup.
+-                    const float pw2 = px_text_w(v, vs) + 24 * u, ph2 = vs * 1.55f;
+-                    px_rrect(x + w - pad - pw2 + 12 * u - 6 * u, base - vs * 0.36f - ph2 * 0.5f - vs * 0.0f,
+-                             pw2, ph2, ph2 * 0.5f, T.accent, 0.20f);
+-                    px_text(v, x + w - pad - 6 * u, base, vs, 2, vc, 1.0f);
+-                } else
+-                    px_text(v, x + w - pad, base, vs, 2, vc, on ? 1.0f : 0.85f);
++            menu_value_text(menu_tab, idx, v, sizeof(v));
++            tidy_value(v, true);                   // "*": changed, not sent yet
++            size_t vn = strlen(v);
++            const bool mark = vn >= 2 && v[vn - 1] == '*' && v[vn - 2] == ' ';
++            if (mark) v[vn - 2] = '\0';
++            char t2[64];
++            snprintf(t2, sizeof(t2), "%s%s", menu_de(v), mark ? " *" : "");
++            snprintf(v, sizeof(v), "%s", t2);
++        }
++        if (v[0]) {
++            float vs = f_val;
++            const float arrows = (on && editing) ? 44 * u : 0.0f;
++            const float room = w - 2 * pad - px_text_w(menu_de(it.label), f_row) - 24 * u - arrows;
++            const float vw = px_text_w(mono(v), vs);
++            if (vw > room && room > 0) vs = std::fmax(vs * room / vw, f_val * 0.55f);
++            const float* vc = it.off ? scaled(T.quiet, 0.75f) : on ? T.accent : (it.type == 0 ? T.quiet : T.text);
++            const float vx = x + w - pad - arrows * 0.5f;
++            px_text(mono(v), vx, base, vs, 2, vc, 1.0f);
++            if (on && editing) {
++                // The value steps with Left/Right: say so either side of it.
++                const float tw = px_text_w(mono(v), vs), cy = base - vs * 0.36f, s2 = 7 * u;
++                const float lx = vx - tw - 18 * u, rx = vx + 18 * u;
++                const float pl[8] = { lx - s2, cy, lx + s2 * 0.7f, cy - s2, lx + s2 * 0.7f, cy + s2, lx - s2, cy };
++                const float pr[8] = { rx + s2, cy, rx - s2 * 0.7f, cy - s2, rx - s2 * 0.7f, cy + s2, rx + s2, cy };
++                px_quad(pl, T.accent, 0.9f);
++                px_quad(pr, T.accent, 0.9f);
+             }
+         }
+         ry += rh;
+     }
+     // Say when there is more above or below.
+     auto arrow = [&](float cx, float cy, bool up) {
+-        const float s = 6 * u;
++        const float s = 7 * u;
+         const float p[8] = { cx - s, up ? cy + s * 0.5f : cy - s * 0.5f,  cx + s, up ? cy + s * 0.5f : cy - s * 0.5f,
+                              cx, up ? cy - s * 0.5f : cy + s * 0.5f,  cx, up ? cy - s * 0.5f : cy + s * 0.5f };
+-        px_quad(p, T.quiet, 0.8f);
++        px_quad(p, T.accent, 0.8f);
++    };
++    if (start > 0) arrow(x + w * 0.5f, list_top - 12 * u, true);
++    if (start + visible < n) arrow(x + w * 0.5f, list_bottom + 8 * u, false);
++}
++
++// The keys at the foot of the menu, for the column that has them: drawn
++// caps (the faces have no arrow glyphs), each followed by what it does.
++void OSD::draw_menu_keys(float cx, float base, float u) {
++    const HudTheme& T = hud_theme_current();
++    struct K { const char* cap; const char* what; };
++    std::vector<K> ks;
++    if (menu_focus == 0)      ks = { {"UD", "Bereich"}, {"R", "öffnen"}, {"BACK", "schließen"} };
++    else if (menu_focus == 1) ks = { {"UD", "Zeile"}, {"R", "ändern"}, {"L", "zurück"} };
++    else                      ks = { {"LR", "Wert"}, {"OK", "übernehmen"}, {"BACK", "abbrechen"} };
++    const float f = 20 * u, cap_h = 36 * u, gap = 14 * u, sep = 40 * u;
++    auto cap_w = [&](const char* c) {
++        if (!strcmp(c, "UD") || !strcmp(c, "LR")) return 64 * u;
++        if (!strcmp(c, "R") || !strcmp(c, "L")) return 40 * u;
++        return px_text_w(c, f * 0.85f) + 22 * u;
+     };
+-    if (start > 0) arrow(x + w * 0.5f, list_top + 2 * u, true);
+-    if (start + visible < n) arrow(x + w * 0.5f, list_bottom + 6 * u, false);
++    float total = 0;
++    for (auto& k : ks) total += cap_w(k.cap) + gap + px_text_w(k.what, f) + sep;
++    total -= sep;
++    float x = cx - total * 0.5f;
++    const float white[3] = { 1, 1, 1 };
++    for (auto& k : ks) {
++        const float cw = cap_w(k.cap), top = base - cap_h * 0.5f - f * 0.36f;
++        px_rrect(x, top, cw, cap_h, 8 * u, white, 0.35f);
++        px_rrect(x + 1.5f * u, top + 1.5f * u, cw - 3 * u, cap_h - 3 * u, 7 * u, T.ground, 0.85f);
++        const float my = top + cap_h * 0.5f, s = 7 * u;
++        auto tri = [&](float tx, float tyy, int dir) {   // 0 up 1 down 2 left 3 right
++            float p[8];
++            if (dir == 0)      { float q[8] = { tx - s, tyy + s * 0.6f, tx + s, tyy + s * 0.6f, tx, tyy - s * 0.6f, tx, tyy - s * 0.6f }; memcpy(p, q, sizeof p); }
++            else if (dir == 1) { float q[8] = { tx - s, tyy - s * 0.6f, tx + s, tyy - s * 0.6f, tx, tyy + s * 0.6f, tx, tyy + s * 0.6f }; memcpy(p, q, sizeof p); }
++            else if (dir == 2) { float q[8] = { tx + s * 0.6f, tyy - s, tx + s * 0.6f, tyy + s, tx - s * 0.6f, tyy, tx - s * 0.6f, tyy }; memcpy(p, q, sizeof p); }
++            else               { float q[8] = { tx - s * 0.6f, tyy - s, tx - s * 0.6f, tyy + s, tx + s * 0.6f, tyy, tx + s * 0.6f, tyy }; memcpy(p, q, sizeof p); }
++            px_quad(p, T.text, 0.9f);
++        };
++        if (!strcmp(k.cap, "UD"))      { tri(x + cw * 0.32f, my, 0); tri(x + cw * 0.68f, my, 1); }
++        else if (!strcmp(k.cap, "LR")) { tri(x + cw * 0.32f, my, 2); tri(x + cw * 0.68f, my, 3); }
++        else if (!strcmp(k.cap, "R"))  tri(x + cw * 0.5f, my, 3);
++        else if (!strcmp(k.cap, "L"))  tri(x + cw * 0.5f, my, 2);
++        else px_text(k.cap, x + cw * 0.5f, base - 1 * u, f * 0.85f, 1, T.text, 0.95f);
++        x += cw + gap;
++        px_text(k.what, x, base, f, 0, T.text, 0.8f);
++        x += px_text_w(k.what, f) + sep;
++    }
+ }
+ 
+ // The canopy awake, drawn over the HUD: a light dimming, the two blades'
+@@ -357,14 +406,7 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
+ // right blade unfolded into the channel band. fh is the frustum's half height.
+ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+     const float fh = geo.frustum_h;
+-    // VIDEO needs a link: unlinked, the air unit's side holds RADIO (Bind) only.
+-    // Under the lock the keys take, the clamp too: menu_tab and menu_index are theirs as well.
+     pthread_mutex_lock(&osd_mutex);
+-    if (osd_vars.radio_link.state != 2 && menu_tab == 0) {
+-        menu_tab = ui_side_tab_[1] = 1;
+-        menu_index = menu_first_selectable_row(menu_tab);
+-        menu_refresh_options();
+-    }
+     if (menu_index < 0) menu_index = 0;
+     pthread_mutex_unlock(&osd_mutex);
+ 
+@@ -372,7 +414,7 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+     int px, py, pw, ph;
+     dev->picture_rect(W, H, px, py, pw, ph);
+     const float u0 = ph / 1080.0f;
+-    const float u = u0 * osd_vars.ui_scale;
++    const float u = u0 * osd_vars.ui_scale; (void)u;
+     auto ease = [](float t) { return t * t * (3.0f - 2.0f * t); };
+     auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+     const float open_any = std::max(ui_open_[0], ui_open_[1]);
+@@ -381,42 +423,30 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+     // The picture stays the thing to look at: dimmed only a little.
+     px_fill(px, py, pw, ph, T.ground, ui_wake_ * 0.10f + open_any * 0.06f);
+ 
+-    // Picking: each blade's name over it, slanted and in depth with it
+-    // (draw_canopy_pick), between the dimming and anything unfolding.
+-    const float pick = ui_wake_ * (1.0f - open_any) * (1.0f - ui_band_);
+-    if (pick > 0.003f) {
+-        px_flush();
+-        draw_canopy_pick(geo, pick);
+-        px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
+-    }
+-
+-    // A blade unfolded up its side into its settings.
+-    for (int side = 0; side < 2; side++) {
+-        const float t = ui_open_[side];
+-        if (t <= 0.003f) continue;
+-        float bx, by, bw, bh;
+-        ui_blade_rect(side, W, H, fh, bx, by, bw, bh);
+-        // PandoraOS: a glass sheet floating off the edge, not a slab against it.
+-        const float m = 32 * u0;
+-        const float ow = 0.42f * pw, oy = py + 0.07f * ph, oh = 0.86f * ph;
+-        const float ox = side == 0 ? px + m : px + pw - ow - m;
+-        const float e = ease(t);
+-        const float x = mix(bx, ox, e), y = mix(by, oy, e), w = mix(bw, ow, e), h = mix(bh, oh, e);
+-        const float fa = std::min(1.0f, t * 1.6f), r = 26 * u0;
+-        const float white[3] = { 1.0f, 1.0f, 1.0f };
+-        px_rrect(x, y, w, h, r, white, 0.16f * fa);
+-        px_rrect(x + 1.6f * u0, y + 1.6f * u0, w - 3.2f * u0, h - 3.2f * u0, r - 1.6f * u0, T.ground, 0.88f * fa);
+-        if (t > 0.5f) {
+-            px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, (t - 0.5f) * 2.0f);
+-            draw_side_panel(side, x, y, w, h, u);
+-            px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++    // PandoraOS: one cockpit panel, centred. It rises a little as it fades in.
++    {
++        const float t = ui_open_[0];
++        if (t > 0.003f) {
++            const float e = ease(t);
++            const float w = 1680 * u0, h = 820 * u0;
++            const float x = px + (pw - w) * 0.5f, y = py + 110 * u0 + (1.0f - e) * 30 * u0;
++            const float fa = std::min(1.0f, t * 1.4f), r = 20 * u0;
++            px_rrect(x, y, w, h, r, T.accent, 0.40f * fa);
++            px_rrect(x + 1.5f * u0, y + 1.5f * u0, w - 3 * u0, h - 3 * u0, r - 1.5f * u0, T.ground, 0.90f * fa);
++            if (t > 0.35f) {
++                px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, std::min(1.0f, (t - 0.35f) / 0.5f));
++                draw_side_panel(0, x, y, w, h, u0 * std::min(osd_vars.ui_scale, 1.0f));
++                draw_menu_keys(px + pw * 0.5f, y + h + 64 * u0, u0);
++                px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++            }
+         }
+     }
++    (void)mix; (void)fh;
+ 
+     // The right blade unfolded along the bottom, into the channel band.
+     if (ui_band_ > 0.003f) {
+         const float t = ui_band_, e = ease(t);
+-        const float ow = 0.42f * pw, fx = px + pw - ow - 32 * u0, fy = py + 0.07f * ph, fh2 = 0.86f * ph;   // from the unfolded blade
++        const float ow = 1680 * u0, fx = px + (pw - ow) * 0.5f, fy = py + 110 * u0, fh2 = 820 * u0;   // from the panel
+         const float bx = (float)px, by = py + 0.59f * ph, bw = (float)pw, bh = 0.41f * ph;
+         const float x = mix(fx, bx, e), y = mix(fy, by, e), w = mix(ow, bw, e), h = mix(fh2, bh, e);
+         // Soft at the top, so the picture runs into it.
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 9931bfb..71f10c8 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -1,4 +1,4 @@
+-// PandoraOS 1.0 - the flight HUD, style A ("glass").
++// PandoraOS 1.1 - the flight HUD, style A ("glass").
+ //
+ // Four quiet chips along the top, two glass blocks at the bottom corners, no
+ // crosshair. The battery is the figure that matters most, so it is the
+@@ -22,6 +22,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <vector>
++#include <string>
+ 
+ namespace {
+ 
+@@ -33,9 +34,9 @@ constexpr Rgb kAmber{1.00f, 0.72f, 0.16f};
+ constexpr Rgb kRed{1.00f, 0.27f, 0.25f};
+ constexpr Rgb kWhite{1.0f, 1.0f, 1.0f};
+ 
+-// Space Grotesk's cap height is 0.7 em, and the text cell puts 40 px of em in
++// Pandora Sans/Mono cap height is 0.73 em, and the text cell puts 40 px of em in
+ // a 64 px quad with the baseline a quarter of the way up.
+-constexpr float kCapPerScale = 0.7f * 40.0f / 64.0f;
++constexpr float kCapPerScale = 0.73f * 40.0f / 64.0f;
+ constexpr float kBaseInCell  = 16.0f / 64.0f;
+ 
+ }  // namespace
+@@ -62,7 +63,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     canvas_->set_feather(0.0f);
+     // Linked once, not now: everything stays, dimmed, holding the last
+     // reading. The sweep in brings it up from nothing.
+-    const float dim = lv.idle_dim * (lv.block > 0.0f ? (0.35f + 0.65f * lv.block) : 1.0f);
++    const float base_dim = lv.idle_dim * (lv.block > 0.0f ? (0.35f + 0.65f * lv.block) : 1.0f);
++    float dim = base_dim;
+ 
+     // ---- drawing helpers ---------------------------------------------------
+     auto rrect = [&](float x, float y, float w, float h, float r, float a, Rgb c) {
+@@ -86,9 +88,16 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     };
+     // Text by its cap height, placed on its baseline.
+     auto scale_for = [&](float cap_px) { return P(cap_px) / kCapPerScale; };
+-    auto width = [&](const char* t, float cap_px) { return canvas_->text_width(t, scale_for(cap_px)); };
+-    auto text = [&](const char* t, float x, float base, float cap_px, int align, Rgb c, float a = 1.0f) {
+-        if (!t || !t[0]) return 0.0f;
++    // Figures in Pandora Mono, words in Pandora Sans (text_cache.cpp markers).
++    std::string mono_buf;
++    auto face = [&](const char* t) -> const char* {
++        if (t && ((t[0] >= '0' && t[0] <= '9') || t[0] == '-')) { mono_buf = std::string("\x01") + t; return mono_buf.c_str(); }
++        return t;
++    };
++    auto width = [&](const char* t, float cap_px) { return canvas_->text_width(face(t), scale_for(cap_px)); };
++    auto text = [&](const char* t0, float x, float base, float cap_px, int align, Rgb c, float a = 1.0f) {
++        if (!t0 || !t0[0]) return 0.0f;
++        const char* t = face(t0);
+         const float sc = scale_for(cap_px);
+         const float w = canvas_->text_width(t, sc);
+         const float tx = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
+@@ -147,6 +156,10 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     const float M = P(54.0f);                // inset from the picture's edge
+     char buf[64];
+ 
++    // The settings panel covers the middle: chips and blocks give way to it.
++    const float menu_t = std::clamp(ui_open_[0] + ui_band_, 0.0f, 1.0f);
++    dim = base_dim * (1.0f - menu_t);
++    if (dim > 0.004f) {
+     // ---- top chips ---------------------------------------------------------
+     const float chip_h = P(46.0f), chip_r = P(14.0f), chip_cap = 17.0f, pad = P(18.0f);
+     const float chip_y = fh - M - chip_h;
+@@ -315,6 +328,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         else if (in.vtx_pwr[0]) text(in.vtx_pwr, rx, row_base, 18.0f, 2, kWhite);
+     }
+ 
++    }
++    dim = base_dim;
+     // ---- the warning banner ------------------------------------------------
+     if (stage) {
+         const char* msg = stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
+@@ -322,8 +337,10 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+         const float cap = 30.0f;
+         const float w = width(msg, cap) + P(64.0f) + P(34.0f), h = P(74.0f);
+         // Clear of a settings sheet that is open on either side.
+-        const float shift = (ui_open_[0] - ui_open_[1]) * fw * 0.44f;
+-        const float x0 = shift - w * 0.5f, y0 = fh * 0.42f - h * 0.5f;
++        const float shift = 0.0f;
++        const float x0 = shift - w * 0.5f;
++        // Over the open menu it moves up into the chips' row, clear of the panel.
++        const float y0 = (fh * 0.42f - h * 0.5f) * (1.0f - menu_t) + (fh - M * 0.4f - h) * menu_t;
+         const float a = stage == 2 ? (blink_on ? 1.0f : 0.35f) : 1.0f;
+         rrect(x0, y0, w, h, P(20.0f), 0.30f * a, batt_c);
+         rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.72f, ground);
+diff --git a/hud/menu_de.cpp b/hud/menu_de.cpp
+new file mode 100644
+index 0000000..5396811
+--- /dev/null
++++ b/hud/menu_de.cpp
+@@ -0,0 +1,21 @@
++// PandoraOS: the menu in German. The English text stays the key everywhere
++// else (rows are found by label), so this only ever changes what is drawn.
++#include "hud/osd_detail.hpp"
++#include <cstring>
++#include <string>
++#include <unordered_map>
++
++namespace {
++#include "hud/menu_de_table.inc"
++}
++
++const char* menu_de(const char* en) {
++    if (!en || !en[0]) return en;
++    static const std::unordered_map<std::string, const char*> map = [] {
++        std::unordered_map<std::string, const char*> m;
++        for (const auto& p : kDe) m.emplace(p.en, p.de);
++        return m;
++    }();
++    auto it = map.find(en);
++    return it == map.end() ? en : it->second;
++}
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+new file mode 100644
+index 0000000..87f6298
+--- /dev/null
++++ b/hud/menu_de_table.inc
+@@ -0,0 +1,241 @@
++// PandoraOS German menu text: English as the code has it -> German shown.
++struct DePair { const char* en; const char* de; };
++constexpr DePair kDe[] = {
++    // ---- LINK ----
++    {"Bind", "Koppeln"},
++    {"VRX Radio Firmware", "VRX-Funkfirmware"},
++    {"Channel", "Kanal"},
++    {"TX Power Mode", "Leistungsmodus"},
++    {"TX Power", "Sendeleistung"},
++    {"Max MCS", "Max. MCS"},
++    {"Max Bandwidth", "Max. Bandbreite"},
++    {"Link Profile", "Link-Profil"},
++    {"Auto Standby", "Auto-Standby"},
++    {"Pairs this VRX with an air unit. Put the air unit in its pairing mode first: hold its bind button until the LED turns red.",
++     "Koppelt diesen VRX mit einer Air Unit. Die Air Unit zuerst in den Koppelmodus bringen: Bind-Taste halten, bis die LED rot leuchtet."},
++    {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.",
++     "Wo der Link liegt, was auf jedem Kanal los ist und was dein Land erlaubt. Mit gesetzter Zeitzone (System): AUTO nimmt beim Verbinden den ruhigsten erlaubten Kanal, AUTO HOP lässt die Air Unit selbst wechseln."},
++    {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.",
++     "Sendeleistung. Mehr reicht weiter und wird wärmer. Bei AUTO das Maximum: Die Air Unit fordert nie mehr an."},
++    {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.",
++     "FIXED hält die eingestellte Sendeleistung. AUTO lässt den Link so viel anfordern, wie er braucht, bis zu dieser Stufe."},
++    {"Force the air unit's low-power standby on or off for now.",
++     "Schaltet den Stromspar-Standby der Air Unit jetzt ein oder aus."},
++    {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.",
++     "Wie breit der Videolink werden darf; darunter wählt der Link die Breite nach Signal. 40 bei starkem Signal: mehr Bitrate, weniger Reichweite. Schmaler reicht weiter. OK übernimmt, ohne Neustart."},
++    {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.",
++     "Wie breit der Videolink werden darf. 40 bei starkem Signal: mehr Bitrate, weniger Reichweite. 20 reicht weiter. OK übernimmt: Das Funkmodul startet neu, das Bild ist nach ca. 10 s zurück."},
++    {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.",
++     "Die Funkfirmware dieses VRX: STOCK oder OPEN8030 (Open Source), wenn installiert. Die Air Unit bleibt unverändert. OK übernimmt: Das Funkmodul startet neu, das Bild ist nach ca. 10 s zurück."},
++    {"How this VRX's radio trades picture for steady latency.", "Wie das Funkmodul Bildqualität gegen gleichmäßige Latenz abwägt."},
++    {"The radio drops its rate at the first errored frames, so few resends and steady latency; indoors the picture can get soft. Enter applies it, no restart.",
++     "Das Funkmodul senkt die Rate schon bei den ersten Fehlern: wenig Wiederholungen, gleichmäßige Latenz; drinnen kann das Bild weich werden. OK übernimmt, ohne Neustart."},
++    {"The rate follows the signal and resends repair what is lost: the most picture, latency varies more. Enter applies it, no restart.",
++     "Die Rate folgt dem Signal, Wiederholungen reparieren Verluste: das meiste Bild, die Latenz schwankt mehr. OK übernimmt, ohne Neustart."},
++    {"The rate follows the signal, at most MCS 8 at 40 MHz, and resends repair what is lost: more picture than LOW LATENCY, steadier than QUALITY. The default. Enter applies it, no restart.",
++     "Die Rate folgt dem Signal, höchstens MCS 8 bei 40 MHz, Wiederholungen reparieren Verluste: mehr Bild als LOW LATENCY, ruhiger als QUALITY. Standard. OK übernimmt, ohne Neustart."},
++    {"Each block the air radio has to send again takes the link one MCS lower at once, and it climbs back only after 5 s without one: steadier latency, less bitrate. OFF, the default: the MCS follows the signal.",
++     "Jede Wiederholung senkt den Link sofort um eine MCS-Stufe, hoch geht es erst nach 5 s ohne: gleichmäßigere Latenz, weniger Bitrate. AUS (Standard): Die MCS folgt dem Signal."},
++    {"How long the radio's frame is. SHORT gets each slice out sooner; STANDARD is stock's, with a longer, sturdier uplink, and what a stock air unit always gets. HUD > Debug Info shows the frame in use.",
++     "Wie lang der Funkrahmen ist. SHORT schickt jeden Bildstreifen früher; STANDARD ist der Originalwert mit robusterem Rückkanal."},
++    {"ENTER: BIND", "OK: KOPPELN"},
++    {"ENTER: OPEN", "OK: ÖFFNEN"},
++    {"ENTER", "OK"},
++    {"ENTER: RETRY", "OK: NOCHMAL"},
++    {"ENTER: CANCEL", "OK: ABBRECHEN"},
++    {"NO AIR UNIT FOUND", "KEINE AIR UNIT GEFUNDEN"},
++
++    // ---- VIDEO ----
++    {"Video Mode", "Videomodus"},
++    {"Max Bitrate", "Max. Bitrate"},
++    {"Breakup Style", "Bild bei Störung"},
++    {"Rotate", "Drehen"},
++    {"Scene", "Szene"},
++    {"EV", "Belichtung"},
++    {"White Balance", "Weißabgleich"},
++    {"Saturation", "Sättigung"},
++    {"Contrast", "Kontrast"},
++    {"Sharpness", "Schärfe"},
++    {"3D DNR", "3D-Rauschfilter"},
++    {"Focus Mode", "Fokusmodus"},
++    {"Strips", "Streifen"},
++    {"Max Exposure", "Max. Belichtungszeit"},
++    {"This air unit lists no video mode this VRX has.", "Diese Air Unit bietet keinen Videomodus, den dieser VRX kann."},
++    {"Not on this air unit: its camera has no such setting.", "Nicht bei dieser Air Unit: Die Kamera hat diese Einstellung nicht."},
++    {"Needs a PandoraOS air unit: this one runs the stock air app, which ignores the cap.",
++     "Braucht eine PandoraOS-Air-Unit: Diese läuft mit der Original-App, die den Deckel ignoriert."},
++    {"Cap on the video bitrate. AUTO follows the link. A cap below it gives a steadier picture and less time on the air per frame. PandoraOS air units only.",
++     "Obergrenze der Video-Bitrate. AUTO folgt dem Link. Ein Deckel darunter gibt ein ruhigeres Bild und kürzere Sendezeit pro Bild. Nur PandoraOS-Air-Units."},
++    {"Needs a PandoraOS air unit.", "Braucht eine PandoraOS-Air-Unit."},
++    {"What a weak link looks like. SOFT: the bitrate goes down early, the picture gets soft but stays clean. GLITCH (experimental): more bitrate held longer, so blocks and smears instead of mush, and after a short drop the picture is back at once, repaired within about 0.1 s. Less range before the picture goes. The air unit's 80 ms queue guard stays on in both.",
++     "Wie ein schwacher Link aussieht. SOFT: Die Bitrate sinkt früh, das Bild wird weich, bleibt aber sauber. GLITCH (experimentell): mehr Bitrate länger gehalten, dadurch Blöcke und Schlieren statt Matsch, und nach kurzem Aussetzer ist das Bild sofort zurück (in ca. 0,1 s repariert). Etwas weniger Reichweite. Der 80-ms-Schutz der Air Unit bleibt in beiden an."},
++    {"Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: lower latency. More strips: lower still, but less detail in each and more joins where they meet. OFF: whole pictures.",
++     "Jedes Bild wird in Streifen geschickt, der obere kommt früher aus dem Encoder: weniger Latenz. Mehr Streifen: noch weniger, aber weniger Details und mehr Nahtstellen. AUS: ganze Bilder."},
++    {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).",
++     "Längste Belichtungszeit der Automatik. Kürzer: weniger Bewegungsunschärfe, dafür mehr Rauschen bei Dunkelheit. AUS: Einstellung der Kamera."},
++
++    // ---- HUD ----
++    {"HUD Style", "HUD-Stil"},
++    {"Which overlay is drawn over the video.", "Welches Overlay über dem Bild liegt."},
++    {"Betaflight OSD", "Betaflight-OSD"},
++    {"Draw Betaflight's own OSD across the screen.", "Zeigt das OSD von Betaflight über dem Bild."},
++    {"Canopy Voltage", "Spannungsanzeige"},
++    {"The canopy's headline voltage: per cell reads the same on any pack size.", "Spannung pro Zelle oder als Pack (das PandoraOS-HUD zeigt beides)."},
++    {"Clock", "Uhr"},
++    {"When the time is shown at the top of the screen, and how it is written.", "Wann die Uhrzeit oben angezeigt wird und wie."},
++    {"Dynamic HUD", "Bewegtes HUD"},
++    {"Let the panels move with the aircraft.", "Lässt die Anzeigen mit der Drohne mitschwingen."},
++    {"Signal Border", "Signalrahmen"},
++    {"A faint coloured border around the picture: how much link is left, in 16 steps from green over yellow and orange to red. Breathes red when the picture freezes. Replaces the amber/red edge warning while on.",
++     "Farbiger Rahmen ums Bild: wie viel Link noch übrig ist, in 16 Stufen von Grün über Gelb und Orange bis Rot. Pulsiert rot, wenn das Bild steht."},
++    {"Debug Info", "Debug-Info"},
++    {"A line of radio details under the right panel, for field tests: the radio's frame, and the mode it means.",
++     "Eine Zeile Funkdetails unter dem rechten Block, für Feldtests."},
++
++    // ---- DISPLAY ----
++    {"Accent", "Akzentfarbe"},
++    {"The colour of the border, bars and live values.", "Farbe für Rahmen, Balken und aktive Werte."},
++    {"Background Video", "Startbild-Animation"},
++    {"Play the idle scene when nothing is linked.", "Spielt die Bando-Animation, solange nichts verbunden ist."},
++    {"Picture Size", "Bildgröße"},
++    {"Shrink the whole picture if your optics clip the edges.", "Verkleinert das ganze Bild, falls die Optik die Ränder abschneidet."},
++    {"UI Scaling", "Schriftgröße"},
++    {"Size of the HUD's type. The panels stay put.", "Größe der HUD-Schrift. Die Blöcke bleiben, wo sie sind."},
++    {"Brightness", "Helligkeit"},
++    {"Panel backlight. Lifts video and HUD together.", "Hintergrundbeleuchtung. Hebt Bild und HUD zusammen an."},
++    {"Night Mode", "Nachtmodus"},
++    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.",
++     "Zum Fliegen im Dunkeln. Hellt die Schatten auf und gibt der Kamera ihre Nachtabstimmung: starke Rauschunterdrückung, weniger Schärfe und Farbe. Bildrate, Bitrate und Belichtung bleiben: keine zusätzliche Latenz. AUS stellt die Kamera zurück. OK übernimmt."},
++    {"ADVANCED", "ERWEITERT"},
++    {"Screen Mode", "Bildschirmmodus"},
++    {"Refresh Sync", "Bildsynchronisation"},
++    {"Sync Margin", "Sync-Puffer"},
++    {"Refresh Sync's refresh this much later. Fewer pictures miss their refresh (a hitch each), for that much latency: 2 MS, about a third fewer.",
++     "So viel später synchronisieren. Weniger Bilder verpassen ihren Refresh (je ein Ruckler), dafür so viel mehr Latenz: 2 MS, etwa ein Drittel weniger."},
++    {"Frame Mode", "Bildübergabe"},
++    {"How pictures go from the radio to the screen.", "Wie die Bilder vom Funk zum Bildschirm kommen."},
++    {"Enter tries it: the app restarts, then asks whether to keep it.", "OK probiert es aus: Die App startet neu und fragt dann, ob es bleiben soll."},
++    {"Lowest latency: the top of the picture goes up before the bottom.\nMay tear in the middle on fast motion. No gain on a screen that buffers frames.",
++     "Geringste Latenz: Der obere Bildteil erscheint vor dem unteren.\nKann bei schneller Bewegung in der Mitte reißen."},
++    {"Highest latency, the most conservative: the decoder only gets\nwhole pictures.", "Höchste Latenz, am vorsichtigsten: Der Decoder bekommt nur\nganze Bilder."},
++    {"Low latency, whole pictures: slices are decoded as they land, and\nonly whole pictures go up. No tearing. The default.",
++     "Geringe Latenz, ganze Bilder: Streifen werden beim Eintreffen dekodiert,\nangezeigt werden nur ganze Bilder. Kein Reißen. Standard."},
++    {"Nudges the refresh a line at a time to just after each picture: for screens that\nblank when the timing changes. Needs a refresh in step with the camera.",
++     "Schiebt den Refresh zeilenweise direkt hinter jedes Bild: für Bildschirme, die\nbei Timing-Wechseln schwarz werden."},
++    {"The screen follows the camera, each frame as long as the camera's: for screens that\nshow their refresh change (118, 100 Hz...) without blanking. Lowest latency.",
++     "Der Bildschirm folgt der Kamera, jedes Bild so lang wie das der Kamera: für Bildschirme,\ndie das ohne Schwarzbild mitmachen. Geringste Latenz."},
++    {"The screen refreshes on its own timing. NUDGE or FOLLOW hold it in step with\nthe pictures - FOLLOW only for a screen that takes any frame length.",
++     "Der Bildschirm läuft im eigenen Takt (empfohlen). NUDGE oder FOLLOW koppeln ihn\nan die Bilder; FOLLOW nur für Bildschirme, die jede Bildlänge können."},
++    {"Warning: Before enabling, plug an external antenna to the wifi uFL connector.",
++     "Achtung: Vor dem Einschalten eine Antenne an den WLAN-uFL-Anschluss stecken."},
++
++    // ---- AUFNAHME ----
++    {"Source", "Quelle"},
++    {"What REC captures: the FPV stream, or the screen.", "Was REC aufnimmt: den FPV-Stream oder den Bildschirm."},
++    {"Folder", "Ordner"},
++    {"Where recordings are written.", "Wo die Aufnahmen gespeichert werden."},
++    {"Space Left", "Freier Speicher"},
++    {"Room remaining on the recordings partition.", "Freier Platz auf der Aufnahme-Partition."},
++    {"Format DVR", "DVR formatieren"},
++    {"Erases the recordings partition and formats it again (exFAT). The system, settings and pairing on the card are not touched. Enter, then Enter again within 5 s. The VRX restarts when it is done.",
++     "Löscht die Aufnahme-Partition und formatiert sie neu (exFAT). System, Einstellungen und Kopplung bleiben. OK, dann innerhalb von 5 s nochmal OK. Der VRX startet danach neu."},
++    {"ENTER: FORMAT", "OK: FORMATIEREN"},
++    {"ENTER: ERASE ALL", "OK: ALLES LÖSCHEN"},
++    {"PRESS AGAIN", "NOCHMAL DRÜCKEN"},
++    {"FORMATTING", "FORMATIERE"},
++    {"Records the screen - video and HUD, as you see them - 60 times a second.\nAdds about 1 ms to the FPV feed's latency while recording.",
++     "Nimmt den Bildschirm auf (Bild und HUD, wie du es siehst), 60-mal pro Sekunde.\nKostet beim Aufnehmen etwa 1 ms Latenz."},
++    {"Records the FPV stream as the air unit sends it: full quality, no HUD.\nNo impact on the FPV feed's latency.",
++     "Nimmt den FPV-Stream auf, wie die Air Unit ihn sendet: volle Qualität, ohne HUD.\nKeine zusätzliche Latenz."},
++
++    // ---- INFO ----
++    {"AIR UNIT", "AIR UNIT"},
++    {"Model", "Modell"},
++    {"The air unit on the other end of the link, as it reports itself.", "Die Air Unit am anderen Ende des Links, wie sie sich meldet."},
++    {"HW Version", "HW-Version"},
++    {"As stock shows it: the board's version, then the RF board's.", "Wie im Original: Version der Platine, dann der Funkplatine."},
++    {"SN", "Seriennr."},
++    {"As stock shows it: the model, then the radio chip's ID. Caddx's air app always reports 0 there, so an Ascent reads H_Sky_000000.",
++     "Wie im Original: Modell, dann die ID des Funkchips."},
++    {"SW Version", "SW-Version"},
++    {"The Caddx firmware on the air unit, as stock shows it. With PandoraOS it is the stock firmware PandoraOS runs on.",
++     "Die Caddx-Firmware der Air Unit, auf der PandoraOS läuft."},
++    {"PANDORAOS", "PANDORAOS"},
++    {"Air Image", "Air-Image"},
++    {"The air image the unit was flashed with (PandoraOS is built on fpvOS).", "Das geflashte Air-Image (PandoraOS basiert auf fpvOS)."},
++    {"Air App", "Air-App"},
++    {"The air app: it runs the camera and the radio in place of Caddx's.", "Die Air-App: Sie steuert Kamera und Funk anstelle der Caddx-App."},
++    {"Radio Driver", "Funktreiber"},
++    {"What drives the AR8030 radio on the air unit.", "Was den AR8030-Funkchip der Air Unit steuert."},
++    {"Radio Firmware", "Funkfirmware"},
++    {"What runs on the air unit's AR8030 radio chip: the stock firmware, or Open8030, the open one (Lite and Lite+).",
++     "Was auf dem AR8030-Chip der Air Unit läuft: Original oder Open8030 (Lite und Lite+)."},
++    {"Kernel", "Kernel"},
++    {"The air unit's Linux kernel (the stock one).", "Der Linux-Kernel der Air Unit (Original)."},
++    {"Camera", "Kamera"},
++    {"The camera's image sensor.", "Der Bildsensor der Kamera."},
++    {"CAPABILITIES", "FÄHIGKEITEN"},
++
++    // ---- SERIAL ----
++    {"FLIGHT CONTROLLER", "FLUGCONTROLLER"},
++    {"Receiving", "Empfang"},
++    {"Whether MSP frames from the flight controller are coming in now.", "Ob gerade MSP-Daten vom Flugcontroller ankommen."},
++    {"Frames", "Pakete"},
++    {"MSP frames received and understood, with the rate.", "Empfangene und verstandene MSP-Pakete, mit Rate."},
++    {"Data", "Daten"},
++    {"Flight controller frames arriving, in bytes a second. Measured while this tab is open.", "Daten vom Flugcontroller in Byte pro Sekunde, gemessen solange dieser Bereich offen ist."},
++    {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD: enable that element there.",
++     "Akku, Flugmodus und GPS kommen vom Flugcontroller (über MSP).\nDie Link-Qualität wird aus dem Betaflight-OSD gelesen: Element dort aktivieren."},
++
++    // ---- SYSTEM ----
++    {"Build", "Build"},
++    {"Version", "Version"},
++    {"PandoraOS 1.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.",
++     "PandoraOS 1.1 von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
++    {"Decoder", "Decoder"},
++    {"WiFi AP", "WLAN-Hotspot"},
++    {"WHERE YOU FLY", "WO DU FLIEGST"},
++    {"Amateur Licence", "Amateurfunklizenz"},
++    {"Whether you hold an amateur radio licence. With it, the amateur band of your country's ITU region reads OK on the channel page; your licence sets the power.",
++     "Ob du eine Amateurfunklizenz hast. Dann gilt das Amateurband deiner ITU-Region auf der Kanalseite als erlaubt; die Leistung bestimmt deine Lizenz."},
++    {"Area", "Region"},
++    {"Where you fly, starting with the part of the world. Sets the clock and which channels the channel page allows. Or set it from a phone, on the VRX's web page.",
++     "Wo du fliegst, beginnend mit dem Erdteil. Bestimmt die Uhr und die erlaubten Kanäle. Geht auch per Handy über die Webseite des VRX."},
++    {"Country", "Land"},
++    {"The country you fly in: its rules for the radio's channels.", "Das Land, in dem du fliegst: seine Regeln für die Funkkanäle."},
++    {"Timezone", "Zeitzone"},
++    {"Which of the country's time zones the clock shows. The channel rules are the country's either way.", "Welche Zeitzone des Landes die Uhr zeigt."},
++    {"1  JOIN THE WIFI", "1  WLAN VERBINDEN"},
++    {"2  WATCH", "2  ANSEHEN"},
++
++    // ---- values ----
++    {"OFF", "AUS"},
++    {"ON", "AN"},
++    {"On", "An"},
++    {"Off", "Aus"},
++    {"YES", "JA"},
++    {"NO", "NEIN"},
++    {"N/A", "-"},
++    {"NOTHING", "NICHTS"},
++    {"< NOT SET >", "NICHT GESETZT"},
++    {"NOT SET", "NICHT GESETZT"},
++    {"NOT ON THIS UNIT", "NICHT VERFÜGBAR"},
++    {"IDLE ONLY 12H", "NUR IM LEERLAUF 12H"},
++    {"IDLE ONLY 24H", "NUR IM LEERLAUF 24H"},
++    {"ON 12H", "AN 12H"},
++    {"ON 24H", "AN 24H"},
++    {"FPVOS AIR ONLY", "NUR PANDORA AIR"},
++    {"PANDORA AIR ONLY", "NUR PANDORA AIR"},
++    {"PACK", "PACK"},
++    {"PER CELL", "PRO ZELLE"},
++    {"SMALL", "KLEIN"},
++    {"MEDIUM", "MITTEL"},
++    {"EXTREME", "EXTREM"},
++    {"THICK", "DICK"},
++    {"THIN", "DÜNN"},
++    {"FULL", "VOLL"},
++    {"< FULL >", "VOLL"},
++    {"SCREEN", "BILDSCHIRM"},
++    {"GLASS", "GLAS"},
++    {"Auto", "Auto"},
++};
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index b08d722..1c7713d 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -828,6 +828,7 @@ class OSD : public display::VideoListener {
+         void  px_poly(const float* p, int n, const float* c, float a);
+         void  px_quad(const float* p, const float* c, float a);
+         void  px_frame(float x, float y, float w, float h, float t, const float* c, float a);
++        void  draw_menu_keys(float cx, float base, float u);
+         // A rounded rectangle, corner radius r (PandoraOS glass).
+         void  px_rrect(float x, float y, float w, float h, float r, const float* c, float a);
+         void  px_hatch(float x, float y, float w, float h, const float* c, float a, float pitch, float stripe);
+@@ -943,7 +944,7 @@ class OSD : public display::VideoListener {
+             bool  wifi_on    = false;
+         };
+         void draw_canopy_hud(const CanopyIn& in);
+-        // PandoraOS 1.0 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
++        // PandoraOS 1.1 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         // The canopy awake (osd.cpp), and the blades' names while a side is
+         // being picked (hud_canopy.cpp), in the blades' own slanted space.
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index 9fad2a7..33f5c94 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -65,6 +65,10 @@ extern const char* const kNightLabels[3];
+ #include "platform/platform.hpp"
+ 
+ // The menu's sections, by menu_tab: drawn on the tab strip, named in the log.
++// PandoraOS: the German menu text for an English label, value or help text
++// (hud/menu_de.cpp); anything not in its table comes back as it is.
++const char* menu_de(const char* en);
++
+ inline constexpr const char* kTabNames[8] = { "VIDEO", "RADIO", "HUD", "DISPLAY", "DVR", "SYSTEM", "INFO", "SERIAL" };
+ 
+ // AR8030 RF menu. The rows are Channel (the channel page, where AUTO is the
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 1fca38f..f1fb21a 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -378,7 +378,7 @@ void OSD::frame_take(Frame& f) {
+         for (int i = 0; i < 2; i++) {
+             const bool picking = menu_open && ui_stage_ == 0;
+             follow(ui_lift_[i], picking ? (ui_side_ == i ? 1.0f : -0.6f) : 0.0f, 0.08f);
+-            follow(ui_open_[i], (menu_open && ui_stage_ == 1 && ui_side_ == i && !(band && i == 1)) ? 1.0f : 0.0f, 0.09f);
++            follow(ui_open_[i], (menu_open && ui_stage_ == 1 && ui_side_ == i && !band) ? 1.0f : 0.0f, 0.09f);
+         }
+         follow(ui_band_, band ? 1.0f : 0.0f, 0.09f);
+     }
+diff --git a/hud/osd_images.cpp b/hud/osd_images.cpp
+index ac1ead5..0ebc7e5 100644
+--- a/hud/osd_images.cpp
++++ b/hud/osd_images.cpp
+@@ -60,8 +60,8 @@ static void render_idle_title(cairo_surface_t* surf, int part) {
+     cairo_t* cr = cairo_create(surf);
+     // The face the rest of the OSD is drawn in, so the app's name is set in
+     // the same voice as everything it says.
+-    cairo_select_font_face(cr, "Space Grotesk",
+-                           CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++    cairo_select_font_face(cr, "Pandora Display",
++                           CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+ 
+     char full[16];
+     snprintf(full, sizeof(full), "%s%s", kTitleHead, kTitleTail);
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index b74594d..8f615c4 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -103,9 +103,10 @@ void OSD::handle_key(int key) {
+         }
+         // The canopy folds one step at a time: a value being changed (its
+         // pending change stays, as it always has), then the blade.
+-        if (ui_stage_ == 1) {
+-            if (menu_focus == 2) menu_focus = 1;
+-            else ui_stage_ = 0;
++        // PandoraOS: Back steps out one column at a time - the value, the
++        // rows, then the menu closes from the section rail.
++        if (menu_focus > 0) {
++            menu_focus = menu_focus == 2 ? 1 : 0;
+             menu_refresh_options();
+             render_requested = true;
+             hud_wake_.poke();
+@@ -120,9 +121,9 @@ void OSD::handle_key(int key) {
+     if (key == 'm' || key == 'M') {
+         menu_open = !menu_open;
+         if (menu_open) {
+-             // The canopy wakes with a blade picked - the one used last - and
+-             // nothing unfolded yet.
+-             ui_stage_ = 0;
++             // PandoraOS: one menu, opened straight onto its section rail.
++             ui_stage_ = 1;
++             ui_side_ = 0;
+              // DISPLAY > Screen Mode lists what the connector offers at this
+              // open: a display plugged in since brings modes of its own. A
+              // choice staged against the old list goes with it.
+@@ -232,39 +233,44 @@ void OSD::handle_key(int key) {
+             hud_wake_.poke();
+             pthread_mutex_unlock(&osd_mutex);
+         };
+-        if (ui_stage_ == 0) {
+-            if (left) ui_side_ = 0;
+-            else if (right) ui_side_ = 1;
+-            else if (enter) {
+-                const std::vector<int> tabs = ui_side_tabs(ui_side_);
+-                int t = ui_side_tab_[ui_side_];
+-                if (std::find(tabs.begin(), tabs.end(), t) == tabs.end()) t = tabs[0];
+-                ui_side_tab_[ui_side_] = menu_tab = t;
++        // PandoraOS cockpit menu. Rail (focus 0): Up/Down pick the section,
++        // Right or OK go into its rows. Rows (1): Up/Down move, Left goes back
++        // to the rail, Right or OK start changing a setting (or do an
++        // action). Value (2): Left/Right (and Up/Down) step it, OK applies,
++        // Back leaves it pending.
++        ui_stage_ = 1;
++        ui_side_ = 0;
++        if (menu_focus == 0) {
++            const std::vector<int> tabs = ui_side_tabs(0);
++            int i = (int)(std::find(tabs.begin(), tabs.end(), menu_tab) - tabs.begin());
++            if (i >= (int)tabs.size()) i = 0;
++            if (up || down) {
++                i = (i + (down ? 1 : -1) + (int)tabs.size()) % (int)tabs.size();
++                ui_side_tab_[0] = menu_tab = tabs[i];
+                 menu_index = menu_first_selectable_row(menu_tab);
+-                menu_focus = 1;
+-                ui_stage_ = 1;
+-                menu_refresh_options();
++            } else if (right || enter) {
++                if (menu_tab != tabs[i]) { menu_tab = tabs[i]; }
++                menu_index = menu_first_selectable_row(menu_tab);
++                if (menu_index >= 0) menu_focus = 1;
+             }
+-            (void)up; (void)down;
++            menu_refresh_options();
+             done();
+             return;
+         }
+-        if (left || right) {
+-            if (menu_focus == 2) {
+-                if (left) menu_focus = 1;            // out of the value, the change stays pending
+-            } else {
+-                const std::vector<int> tabs = ui_side_tabs(ui_side_);
+-                int i = (int)(std::find(tabs.begin(), tabs.end(), menu_tab) - tabs.begin());
+-                if (i >= (int)tabs.size()) i = 0;
+-                i = std::max(0, std::min((int)tabs.size() - 1, i + (right ? 1 : -1)));
+-                ui_side_tab_[ui_side_] = menu_tab = tabs[i];
+-                menu_index = menu_first_selectable_row(menu_tab);
+-            }
++        if (menu_focus == 1 && left) {
++            menu_focus = 0;
+             menu_refresh_options();
+             done();
+             return;
+         }
+-        if (enter && menu_focus == 1) {
++        if (menu_focus == 2 && (left || right)) {
++            // Stepped as Up/Down do below: Right is the next entry, Left the one before.
++            key = right ? KEY_DOWN : KEY_UP;
++        } else if (menu_focus == 1 && right) {
++            key = 13;   // Right goes in, as OK does
++        }
++        const bool go = (key == 13 || key == '\n');
++        if (go && menu_focus == 1) {
+             std::vector<MenuItem> rows = menu_items(menu_tab);
+             const int type = (menu_index >= 0 && menu_index < (int)rows.size()) ? rows[menu_index].type : 0;
+             if (type == 1) {                          // a setting: start changing it
+@@ -278,7 +284,7 @@ void OSD::handle_key(int key) {
+             }
+             if (type != 3) { done(); return; }        // a reading or a group's name
+             // An action: Enter below does it.
+-        } else if (enter && menu_focus == 2) {
++        } else if (go && menu_focus == 2) {
+             menu_focus = 1;                           // OK applies (below) and the row closes
+             if (!menu_edit_row_intact()) {            // ...unless the row went: OK only closes it
+                 menu_refresh_options();
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 08c1236..4b593f1 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -17,6 +17,10 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+         v.push_back({"Bind", 9});
+         // Also unlinked: a firmware that does not link is the time to switch.
+         v.push_back({"VRX Radio Firmware", 13});
++        // PandoraOS: what needs the air unit stays in view, greyed (menu_items).
++        v.push_back({"Channel", 5});
++        v.push_back({"TX Power Mode", 16});
++        v.push_back({"TX Power", 1});
+         return v;
+     }
+     // Channel opens the channel page. Channel Hop (id 7) was the other half of
+@@ -753,7 +757,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0, "PandoraOS 1.0 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++            {"Version", 0, "PandoraOS 1.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
+                            "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+@@ -779,6 +783,22 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                 "The channel rules are the country's either way."});
+         }
+     }
++    // PandoraOS: without a link, what the air unit has to answer is shown
++    // greyed rather than hidden - it reads as there, just not reachable now.
++    if (osd_vars.radio_link.state != 2) {
++        const bool air_tab = (tab == 0 || tab == kTabAirInfo || tab == kTabAirSerial);
++        for (auto& it : items) {
++            if (it.type == 2) continue;
++            const bool air_row = air_tab ||
++                (tab == 1 && it.label && (!strcmp(it.label, "Channel") || !strcmp(it.label, "TX Power Mode") ||
++                                          !strcmp(it.label, "TX Power")));
++            if (!air_row) continue;
++            it.type = 0;
++            it.off = true;
++            it.hint = nullptr;
++            it.help = "Air Unit nicht verbunden: erst einschalten und verbinden.";
++        }
++    }
+     return items;
+ }
+ 
+@@ -1634,7 +1654,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "PandoraOS 1.0");
++                snprintf(val_buf, cap, "PandoraOS 1.1");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+@@ -1669,14 +1689,10 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+ 
+ // The sections each blade holds, as menu_tab numbers, in the order its tabs
+ // are listed. VIDEO is the air unit's camera and needs a link to reach.
+-std::vector<int> OSD::ui_side_tabs(int side) const {
+-    if (side == 0) return { 2, 3, kTabDvr, kTabSystem };
+-    std::vector<int> v;
+-    if (osd_vars.radio_link.state == 2) v.push_back(0);
+-    v.push_back(1);
+-    v.push_back(+kTabAirSerial);   // by value: a static const int has no definition to bind to
+-    v.push_back(+kTabAirInfo);
+-    return v;
++std::vector<int> OSD::ui_side_tabs(int) const {
++    // PandoraOS: one menu, every section in the rail. Air unit sections stay
++    // listed without a link; their rows are greyed (menu_items).
++    return { 0, 1, 2, 3, kTabDvr, kTabSystem, +kTabAirInfo, +kTabAirSerial };
+ }
+ 
+ // Where a folded blade is, in pixels from the top left: its side of the
+diff --git a/render/text_cache.cpp b/render/text_cache.cpp
+index d4adc32..bf88a7a 100644
+--- a/render/text_cache.cpp
++++ b/render/text_cache.cpp
+@@ -8,6 +8,19 @@
+ 
+ namespace render {
+ 
++// PandoraOS faces. A string may start with a marker byte that picks the face
++// and is not drawn: \x01 Pandora Mono (values, labels), \x02 Pandora Display
++// (headings). Anything else is Pandora Sans. All three are static instances
++// of OFL fonts (Sora, JetBrains Mono), renamed as the OFL asks.
++static const char* face_for(const char*& text) {
++    if (text[0] == '\x01') { text++; return "Pandora Mono"; }
++    if (text[0] == '\x02') { text++; return "Pandora Display"; }
++    return "Pandora Sans";
++}
++static void select_face(cairo_t* c, const char* face) {
++    cairo_select_font_face(c, face, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
++}
++
+ // A cairo context set up exactly as ensure() renders, for
+ // measuring strings without rasterising them.
+ static cairo_t* text_measure_context() {
+@@ -18,8 +31,7 @@ static cairo_t* text_measure_context() {
+     if (m && cairo_status(m) != CAIRO_STATUS_SUCCESS) { cairo_destroy(m); m = nullptr; }
+     if (!m) {
+         m = cairo_create(surf);
+-        cairo_select_font_face(m, "Space Grotesk",
+-                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++        select_face(m, "Pandora Sans");
+         cairo_matrix_t fm;
+         cairo_matrix_init_scale(&fm, 40.0, 40.0);
+         cairo_set_font_matrix(m, &fm);
+@@ -42,7 +54,10 @@ void TextCache::ensure(const char* text) {
+         // much as for a sentence - so the GPU blended, and the upload moved,
+         // mostly transparent pixels: 512 KB per string. Measure first, then
+         // make the surface just wide enough (the glyphs start at x = 2).
++        const char* key = text;
++        const char* face = face_for(text);
+         cairo_t* measure = text_measure_context();
++        select_face(measure, face);
+         cairo_text_extents_t ext;
+         cairo_text_extents(measure, text, &ext);
+         double right = std::max(ext.x_advance, ext.x_bearing + ext.width);
+@@ -64,8 +79,7 @@ void TextCache::ensure(const char* text) {
+         // silently fell back to DejaVu and nobody noticed for a long time. The
+         // family name below is the one fontconfig reports, so a missing font
+         // shows up as a visibly wrong face rather than an invisible fallback.
+-        cairo_select_font_face(cr, "Space Grotesk",
+-                               CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++        select_face(cr, face);
+ 
+         // Use shared OSD font configuration
+         cairo_matrix_t font_matrix;
+@@ -108,7 +122,7 @@ void TextCache::ensure(const char* text) {
+         if (text_cache.size() >= cap_) {
+             auto victim = text_cache.end();
+             for (auto it = text_cache.begin(); it != text_cache.end(); ++it) {
+-                if (it->first == text) continue;   // never evict what we are adding
++                if (it->first == key) continue;    // never evict what we are adding
+                 if (victim == text_cache.end() ||
+                     it->second.last_used < victim->second.last_used)
+                     victim = it;
+@@ -119,7 +133,7 @@ void TextCache::ensure(const char* text) {
+             }
+         }
+ 
+-        text_cache[text] = {tex, w, h, (float)extents.x_advance, std::string(text),
++        text_cache[key] = {tex, w, h, (float)extents.x_advance, std::string(key),
+                             ++text_cache_clock};
+         cairo_surface_destroy(surface);
+     }
+@@ -131,8 +145,11 @@ float TextCache::width(const char* text, float scale) {
+     // rendered - the menu's word wrap tries many strings it never draws.
+     auto it = text_cache.find(text);
+     if (it != text_cache.end()) return (it->second.text_w / 64.0f) * scale;
++    const char* face = face_for(text);
++    cairo_t* m = text_measure_context();
++    select_face(m, face);
+     cairo_text_extents_t ext;
+-    cairo_text_extents(text_measure_context(), text, &ext);
++    cairo_text_extents(m, text, &ext);
+     return ((float)ext.x_advance / 64.0f) * scale;
+ }
+ 
+diff --git a/splash/splash.c b/splash/splash.c
+index 3d93dc8..fc69767 100644
+--- a/splash/splash.c
++++ b/splash/splash.c
+@@ -207,8 +207,8 @@ static double draw_title(cairo_t* cr, int W, int H) {
+     char full[16]; snprintf(full, sizeof(full), "%s%s", head, tail);
+ 
+     cairo_text_extents_t ext;
+-    cairo_select_font_face(cr, "Space Grotesk",
+-                            CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++    cairo_select_font_face(cr, "Pandora Display",
++                            CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+     double fs = 200.0;
+     cairo_set_font_size(cr, fs);
+     cairo_text_extents(cr, full, &ext);
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index a63ad19..071bfef 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -383,34 +383,26 @@ int main(int argc, char** argv) {
+     // The menu: OK wakes the canopy, OK unfolds the blade picked, Left and
+     // Right go between its tabs, Down walks a tab's rows, Back folds it.
+     const int kUp = 0x101, kDown = 0x102, kRight = 0x103, kLeft = 0x104, kOk = 13, kBack = OSD::kKeyBack;
++    // PandoraOS cockpit menu: OK opens it on the rail (SYSTEM the first time),
++    // Up/Down walk the rail, Right goes into the rows, OK edits a value,
++    // Left/Right step it, Back leaves it, Left goes back to the rail.
+     r.key(kOk);
+-    r.shot("menu_awake");
+-    r.key(kOk);                     // on RADIO, the side's first open
++    r.shot("menu_rail_system");
++    for (int i = 0; i < 5; i++) r.key(kUp);     // SYSTEM -> VIDEO
++    r.shot("menu_rail_video");
++    r.key(kRight);
++    r.key(kDown);
++    r.key(kDown);
++    r.shot("menu_video_rows");
++    r.key(kOk);
++    r.key(kRight);
++    r.shot("menu_video_edit");
++    r.key(kBack);
+     r.key(kLeft);
+-    // A P1 Air: its info's cam_ctrl (Scene and Focus greyed), White Balance
+-    // held at Lock; Max Exposure taken, Strips listed.
+-    r.air.cam_settings = air::cam_settings_of("rotate,ev,wb,wb_lock,sat,contrast,sharpness,3dnr");
+-    r.air.features = 0x1000 | 0x2000;
+-    r.camera.s.awb = -1;
+-    r.camera.s.camera_n++;
+-    r.camera.publish();
+-    r.shot("menu_air_video_p1");
+-    r.camera.s.awb = 0;
+-    r.camera.s.camera_n++;
+-    r.camera.publish();
+-    r.air.cam_settings = air::kCamAll;
+-    r.air.features = 0;                 // tab0: no Strips or Max Exposure row
+-    for (int i = 0; i < 4; i++) {   // the air unit's: VIDEO, RADIO, SERIAL, INFO
+-        char name[32];
+-        snprintf(name, sizeof(name), "menu_air_tab%d", i);
+-        r.shot(name);
+-        r.key(kRight);
+-    }
+-    for (int i = 0; i < 2; i++) r.key(kLeft);   // RADIO
+-    for (int i = 0; i < 3; i++) r.key(kDown);
+-    r.shot("menu_radio_rows");
+-    for (int i = 0; i < 3; i++) r.key(kUp);
+-    // RADIO > Channel: the channel page, over a scan of the band.
++    r.key(kDown);                               // LINK
++    r.key(kRight);
++    r.shot("menu_link_rows");
++    // LINK > Channel: the channel page, over a scan of the band.
+     {
+         gnd::ScanSample sc;
+         sc.chan_num = 8;
+@@ -426,16 +418,27 @@ int main(int argc, char** argv) {
+     r.key(kOk, 800);
+     r.shot("channel_page");
+     r.key(kBack);
+-    r.key(kBack);
+     r.key(kLeft);
+-    r.shot("menu_ground_picked");
+-    r.key(kOk);
+-    for (int i = 0; i < 4; i++) {   // the goggle's: HUD, DISPLAY, DVR, SYSTEM
++    for (int i = 0; i < 6; i++) {               // HUD ... SERIAL
++        r.key(kDown);
+         char name[32];
+-        snprintf(name, sizeof(name), "menu_ground_tab%d", i);
++        snprintf(name, sizeof(name), "menu_tab%d", i + 2);
+         r.shot(name);
+-        r.key(kRight);
+     }
++    // The air unit gone: its rows greyed, not hidden.
++    r.st.link.state = 0;
++    r.publish();
++    r.frames(200);
++    for (int i = 0; i < 2; i++) r.key(kDown);   // SERIAL -> VIDEO (wraps)
++    r.key(kRight);
++    r.shot("menu_video_noair");
++    r.key(kLeft);
++    r.key(kDown);
++    r.key(kRight);
++    r.shot("menu_link_noair");
++    r.st.link.state = gnd::kLinkUp;
++    r.publish();
++    r.key(kBack);
+     r.key(kBack);
+     r.key(kBack);
+     r.shot("live_after_menu");
+-- 
+2.43.0
+

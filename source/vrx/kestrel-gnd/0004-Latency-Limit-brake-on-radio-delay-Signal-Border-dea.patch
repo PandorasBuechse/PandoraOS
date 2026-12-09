@@ -1,0 +1,381 @@
+From f9e49cdad8184a94b233a2c3f055eb4234949fbb Mon Sep 17 00:00:00 2001
+From: fix <fix@local>
+Date: Mon, 7 Dec 2026 11:31:16 +0100
+Subject: [PATCH 04/22] Latency Limit brake on radio delay; Signal Border
+ deadlock fixed
+
+---
+ base/latency_guard.cpp            | 68 ++++++++++++++++++++++++
+ base/latency_guard.hpp            | 41 ++++++++++++++
+ hud/osd_menu_rows.cpp             | 15 ++++--
+ radio/ar8030_link_stats.cpp       |  6 +++
+ tools/test/latency_guard_test.cpp | 88 +++++++++++++++++++++++++++++++
+ 5 files changed, 215 insertions(+), 3 deletions(-)
+
+diff --git a/base/latency_guard.cpp b/base/latency_guard.cpp
+index dff6d3d..a8663a0 100644
+--- a/base/latency_guard.cpp
++++ b/base/latency_guard.cpp
+@@ -22,6 +22,10 @@ void LatencyGuard::set_target(int ms) {
+     dirty_since_us_ = 0;
+     win_.clear();
+     max_gap_us_ = 0;
++    brake_ = false;
++    brake_cap_ = 0;
++    brake_calm_since_us_ = 0;
++    rd_win_.clear();
+     dirty_ = true;
+ }
+ 
+@@ -67,10 +71,69 @@ void LatencyGuard::link(bool up) {
+     last_feed_us_ = 0;
+     link_hist_.clear();
+     p90_ = -1.0f;
++    brake_ = false;
++    brake_cap_ = 0;
++    brake_calm_since_us_ = 0;
++    rd_win_.clear();
++    rd_med_ = -1.0f;
+     if (!up) sent_ = -1;      // sent again at link-up (the air unit may have restarted)
+     dirty_ = true;
+ }
+ 
++void LatencyGuard::radio_delay(uint64_t now_us, float ms) {
++    if (ms < 0.0f || ms > 5000.0f) return;
++    std::lock_guard<std::mutex> lk(mu_);
++    if (!target_ms_ || !link_up_) return;
++    if (rd_win_.empty()) rd_win_start_us_ = now_us;
++    if (rd_win_.size() < 2048) rd_win_.push_back(ms);
++}
++
++// Each 500 ms of slices: the brake's decision on their median delay.
++void LatencyGuard::brake_window_locked(uint64_t now_us) {
++    if (rd_win_.empty() || now_us - rd_win_start_us_ < (uint64_t)t_.window_ms * 1000) return;
++    if ((int)rd_win_.size() < t_.brake_min_samples) { rd_win_.clear(); return; }
++    std::vector<float> w = rd_win_;
++    rd_win_.clear();
++    const size_t k = w.size() / 2;
++    std::nth_element(w.begin(), w.begin() + (long)k, w.end());
++    rd_med_ = w[k];
++    const int ceiling = user_cap_ ? user_cap_ : t_.auto_ceiling_kbps;
++    if (rd_med_ > (float)t_.brake_on_ms) {
++        brake_calm_since_us_ = 0;
++        if (!brake_) {
++            // On: half of what is sent now - the measured rate is the truth
++            // here (the air unit runs well under any cap at this point).
++            const int now_kbps = video_kbps_ > 0 ? video_kbps_ : ceiling;
++            brake_ = true;
++            brake_cap_ = std::max(t_.brake_floor_kbps, now_kbps / 2);
++            brake_last_us_ = now_us;
++            dirty_ = true;
++        } else if (now_us - brake_last_us_ >= (uint64_t)t_.brake_again_ms * 1000 &&
++                   brake_cap_ > t_.brake_floor_kbps) {
++            brake_cap_ = std::max(t_.brake_floor_kbps, brake_cap_ / 2);
++            brake_last_us_ = now_us;
++            dirty_ = true;
++        }
++    } else if (brake_) {
++        if (rd_med_ < (float)t_.brake_off_ms) {
++            if (!brake_calm_since_us_) brake_calm_since_us_ = now_us;
++        } else if (rd_med_ > (float)t_.brake_hold_ms) {
++            brake_calm_since_us_ = 0;   // not calm: hold where it is
++        }
++        if (brake_calm_since_us_ && now_us - brake_calm_since_us_ >= (uint64_t)t_.brake_calm_ms * 1000 &&
++            now_us - brake_last_us_ >= (uint64_t)t_.brake_step_ms * 1000) {
++            brake_cap_ = (int)(brake_cap_ * 1.5f) + 1;
++            brake_last_us_ = now_us;
++            if (brake_cap_ >= t_.brake_release_kbps || brake_cap_ >= ceiling) {
++                brake_ = false;          // off: the air unit climbs back on its own
++                brake_cap_ = 0;
++                brake_calm_since_us_ = 0;
++            }
++            dirty_ = true;
++        }
++    }
++}
++
+ void LatencyGuard::resend() {
+     std::lock_guard<std::mutex> lk(mu_);
+     if (sent_ < 0) return;   // nothing of ours was ever sent
+@@ -93,6 +156,7 @@ void LatencyGuard::not_clean_locked(uint64_t now_us) {
+ }
+ 
+ int LatencyGuard::effective_locked() const {
++    if (brake_) return user_cap_ ? std::min(brake_cap_, user_cap_) : brake_cap_;
+     if (!cap_) return user_cap_;
+     return user_cap_ ? std::min(cap_, user_cap_) : cap_;
+ }
+@@ -100,6 +164,7 @@ int LatencyGuard::effective_locked() const {
+ bool LatencyGuard::poll(uint64_t now_us, int& kbps) {
+     std::lock_guard<std::mutex> lk(mu_);
+     if (target_ms_ && link_up_) {
++        brake_window_locked(now_us);
+         // The radio's figure, a sample every 200 ms, for its recent best.
+         if (link_kbps_ > 0 && (link_hist_.empty() || now_us - link_hist_.back().first >= 200000))
+             link_hist_.push_back({now_us, link_kbps_});
+@@ -206,6 +271,9 @@ LatencyGuardStatus LatencyGuard::status() const {
+     s.p90_ms = p90_;
+     s.limit_reached = limit_;
+     s.stepped_aside = target_ms_ && aside_;
++    s.braking = target_ms_ && brake_;
++    s.brake_kbps = brake_ ? brake_cap_ : 0;
++    s.radio_ms = rd_med_;
+     s.changes = changes_;
+     s.sent_kbps = sent_;
+     return s;
+diff --git a/base/latency_guard.hpp b/base/latency_guard.hpp
+index ad8049a..e82a74b 100644
+--- a/base/latency_guard.hpp
++++ b/base/latency_guard.hpp
+@@ -36,6 +36,22 @@
+ // No feed-forward on the radio's figure: it moved the cap with every wobble of
+ // the MCS, and each lower cap makes kestrel-air drop to 70 % of it at once.
+ //
++// THE BRAKE - the one thing it does on a weak link. At the edge of range the
++// air unit's video can be nearly all the link still carries: pictures keep
++// coming, smooth, but a queue builds in the air unit's radio and each picture
++// arrives up to a second old (2026-12-07, 5 MHz MCS -1: 0.25-0.3 Mbit/s of
++// video on a 0.49 link, 0.8-0.9 s behind). kestrel-air's own control does not
++// go low enough to empty it. So, measured by the radio clock on every slice
++// (encoder out -> here, which no lost picture hides), whatever else is going on:
++//   radio delay (median, 500 ms) over brake_on_ms -> cap at half the video
++//       rate now (never under brake_floor_kbps), at once; still over a second
++//       later -> half again
++//   under brake_off_ms for brake_calm_ms -> the cap x1.5 every brake_step_ms
++//       (held while over brake_hold_ms); past brake_release_kbps, or the
++//       menu's value, the brake comes off and the air unit climbs back itself
++// A very soft picture, but a current one: the pilot's choice over a sharp one
++// a second late. The link going away releases it.
++//
+ // Threads: feed() from the renderer, rate()/capacity()/link() from the radio,
+ // poll() from the radio's stats thread (the one that sends the cap), status()
+ // from the HUD.
+@@ -54,6 +70,9 @@ struct LatencyGuardStatus {
+     float p90_ms = -1.0f;     // the last window's, -1: no figures (no link, or no radio clock)
+     bool limit_reached = false;
+     bool stepped_aside = false;   // on, but the link is not clean: the air unit's own control
++    bool braking = false;         // the brake is on (radio delay too high): brake_kbps holds
++    int brake_kbps = 0;
++    float radio_ms = -1.0f;       // the last window's median radio delay, -1: none
+     int changes = 0;          // caps sent so far
+ };
+ 
+@@ -78,6 +97,16 @@ public:
+         float link_drop_share = 0.65f;  // throughput under this share of its best of the last...
+         int link_peak_ms = 5000;        // ...this long: not clean
+         int clean_after_ms = 3000;      // clean this long before the guard acts again
++        // The brake.
++        int brake_on_ms = 150;          // radio delay median over this: brake
++        int brake_off_ms = 40;          // under this...
++        int brake_calm_ms = 2000;       // ...this long: give back a step
++        int brake_hold_ms = 80;         // over this while giving back: hold
++        int brake_step_ms = 1500;       // between two steps back up
++        int brake_again_ms = 1000;      // still over brake_on after a cut: cut again after this
++        int brake_floor_kbps = 150;     // never lower (a picture still forms)
++        int brake_release_kbps = 4000;  // given back past this: the brake is off
++        int brake_min_samples = 10;     // slices in a 500 ms window to decide on
+     };
+ 
+     LatencyGuard() = default;
+@@ -92,6 +121,9 @@ public:
+     // throughput, kbps; 0: not known): only to tell a weakening link.
+     void capacity(int link_kbps);
+     void link(bool up);
++    // One slice's delay by the radio clock, from the air unit's encoder handing
++    // it out to its arrival here (ms) - for the brake.
++    void radio_delay(uint64_t now_us, float ms);
+     // The air unit was told the menu's value behind our back (its link-up
+     // handshake, its announcement): ours goes again at the next poll.
+     void resend();
+@@ -131,6 +163,15 @@ private:
+     int sent_ = -1;                     // the last value sent, -1: none yet
+     bool dirty_ = false;
+     int changes_ = 0;
++    // The brake.
++    std::vector<float> rd_win_;
++    uint64_t rd_win_start_us_ = 0;
++    float rd_med_ = -1.0f;
++    bool brake_ = false;
++    int brake_cap_ = 0;
++    uint64_t brake_last_us_ = 0;        // the last cut or step
++    uint64_t brake_calm_since_us_ = 0;
++    void brake_window_locked(uint64_t now_us);
+ };
+ 
+ // VIDEO > Latency Limit's choices, ms (0: OFF).
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index fd3b9f2..8939c2c 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -560,7 +560,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                    "and given back up to Max Bitrate when there is room. On a weak "
+                                                    "link (pictures missing, the signal dropping) it PAUSES and the "
+                                                    "air unit's own rate control has the video, exactly as with it "
+-                                                   "OFF; it takes over again after 3 s clean. OFF: Max Bitrate alone."},
++                                                   "OFF; it takes over again after 3 s clean. Its BRAKE works even "
++                                                   "then: when pictures arrive more than 150 ms late (a queue in the "
++                                                   "air unit at the edge of range), the bitrate is cut hard until they "
++                                                   "are current again - a very soft picture, but not a second old. "
++                                                   "OFF: Max Bitrate alone, as fpvOS."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+                 cam_item("EV", 3), cam_item("White Balance", 4),
+@@ -1195,7 +1199,10 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 signal_border_ = menu_signal_border;
+                 settings_.set(hud::setting::signal_border, signal_border_);
+                 sig_border_.reset();
+-                signal_render(prof::kWakeAnim);
++                // No signal_render() here: the keys call this with osd_mutex
++                // held, and signal_render(kWakeAnim) takes it again - the
++                // goggle froze on the first change (2026-12-07). The key
++                // handler asks for a new frame itself right after.
+             }
+         } else if (hud_row(menu_index) == kHudRowDebug) {
+             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
+@@ -1399,7 +1406,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 // The guard at work: its cap now, or that the bitrate is not
+                 // what keeps the latency up (the frame mode, the exposure).
+                 const kg::LatencyGuardStatus g = kg::latency_guard().status();
+-                if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.stepped_aside)
++                if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.braking)
++                    snprintf(val_buf, cap, "< %s > BRAKE", kg::kLatLimLabels[menu_lat_lim]);
++                else if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.stepped_aside)
+                     snprintf(val_buf, cap, "< %s > PAUSED", kg::kLatLimLabels[menu_lat_lim]);
+                 else if (menu_lat_lim && g.target_ms == kg::kLatLimVals[menu_lat_lim] && g.limit_reached)
+                     snprintf(val_buf, cap, "< %s > NOT BITRATE", kg::kLatLimLabels[menu_lat_lim]);
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 5687099..39e51c6 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -435,7 +435,10 @@ void Ar8030Link::stats_run() {
+                 const kg::LatencyGuardStatus st = g.status();
+                 printf("ar8030: latency limit %d ms: p90 %.1f ms, video cap %d kbps%s%s\n", st.target_ms, st.p90_ms,
+                        kbps, kbps == max_kbps.load() ? " (the menu's)" : "",
++                       st.braking ? " - BRAKE: the radio delay is too high" :
+                        st.stepped_aside ? " - paused, the link is not clean" : "");
++                if (st.braking) printf("ar8030: latency limit brake: radio delay %.0f ms -> cap %d kbps\n",
++                                       st.radio_ms, kbps);
+                 request_setting(CAM_MAX_KBPS, kbps);
+             }
+         }
+@@ -734,6 +737,9 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
+     // per-picture figures leave them out too. Counted, they made the first
+     // window after a link-up read p99 765-795 ms with its shown pictures at
+     // p99 25-30 (2026-10-20, Open8030 frame stamps: exact from link-up).
++    // VIDEO > Latency Limit's brake: the whole way from the encoder to here,
++    // the air unit's own queue included - that queue is what the brake empties.
++    if (!resync_ && d >= 0) kg::latency_guard().radio_delay(now_us(), (float)d / 1000.0f);
+     if (!resync_ && d - queue >= 0) {
+         ap_link_.push_back((uint32_t)(d - queue));
+         if (len >= 33) {   // byte 32: slice index | 0x20 more follow | 0x40 last
+diff --git a/tools/test/latency_guard_test.cpp b/tools/test/latency_guard_test.cpp
+index 10e9051..9d950c0 100644
+--- a/tools/test/latency_guard_test.cpp
++++ b/tools/test/latency_guard_test.cpp
+@@ -137,9 +137,88 @@ static void unit() {
+         assert(m.poll(t + 3, k) && k == 40000);
+         assert(m.status().cap_kbps == 0);
+     }
++    {   // the brake: pictures a second late -> half the video rate at once, then half again
++        LatencyGuard g;
++        g.link(true); g.set_user_cap(0); g.set_target(40); g.rate(300);
++        int got = -1, k3;
++        uint64_t t = 0;
++        for (int i = 0; i < 60; i++) { g.radio_delay(t, 800.0f); t += 10000; if (g.poll(t, k3)) got = k3; }
++        assert(g.status().braking);
++        assert(got == 150);                           // 300 / 2 = 150, the floor
++        printf("unit: radio delay 800 ms -> brake, cap %d kbps\n", got);
++        // released only after it is calm, step by step, and off past 4 Mbit/s
++        int steps = 0, last = got;
++        for (int i = 0; i < 4000 && g.status().braking; i++) {
++            g.radio_delay(t, 20.0f); t += 10000;
++            if (g.poll(t, k3)) { steps++; assert(k3 > last || k3 == 0); last = k3; }
++        }
++        assert(!g.status().braking && steps >= 5);
++        assert(last == 0);                            // back to AUTO (the menu's)
++        printf("unit: calm again -> given back in %d steps, then off\n", steps);
++        // a brake on, the link goes: released
++        g.rate(2000);
++        for (int i = 0; i < 60; i++) { g.radio_delay(t, 500.0f); t += 10000; g.poll(t, k3); }
++        assert(g.status().braking && g.status().brake_kbps == 1000);
++        g.link(false);
++        assert(!g.status().braking);
++        // the menu's own lower value still holds under a brake
++        LatencyGuard m; m.link(true); m.set_user_cap(6000); m.set_target(40); m.rate(20000);
++        for (int i = 0; i < 60; i++) { m.radio_delay(i * 10000ull, 400.0f); m.poll(i * 10000ull, k3); }
++        assert(m.status().braking && m.status().brake_kbps == 10000);
++        int v; m.resend(); assert(m.poll(700000, v) && v == 6000);
++        // off: no brake, ever
++        LatencyGuard o; o.link(true); o.set_user_cap(0); o.rate(300);
++        for (int i = 0; i < 300; i++) { o.radio_delay(i * 10000ull, 900.0f); assert(!o.poll(i * 10000ull, k3)); }
++        assert(!o.status().braking);
++    }
+     printf("unit: all ok\n");
+ }
+ 
++// The edge of range from the 2026-12-07 log: a 5 MHz link carrying 0.49
++// Mbit/s, of which resends leave ~0.40 for video; kestrel-air's own control
++// wants 0.30 (its MCS -1 share), more than fits once the resends come in
++// bursts - a queue builds in the air unit and every picture is late by it.
++// Returns the median delay over the last 10 s and the worst.
++static void edge_queue(bool guard_on, double* med, double* worst, double* kbps_avg) {
++    LatencyGuard g;
++    g.set_user_cap(40000);
++    g.set_target(guard_on ? 40 : 0);
++    g.link(true);
++    std::mt19937 rng(3);
++    std::uniform_real_distribution<double> u01(0.0, 1.0);
++    double queue_kbit = 0.0, cap = 40000, cur = 300;
++    std::vector<std::pair<double,int>> pending;
++    std::vector<double> d_last;
++    double acc = 0; int n = 0, nrate = 0; double racc = 0;
++    double worst_d = 0;
++    for (int f = 0; f < 100 * 40; f++) {                    // 40 s, 100 fps
++        const double t = f / 100.0;
++        for (auto it = pending.begin(); it != pending.end();)
++            if (it->first <= t) { cap = it->second ? it->second : 40000; it = pending.erase(it); } else ++it;
++        const double want = std::min(300.0, cap);           // the air unit's own target, under the cap
++        if (want < cur) cur = std::max(64.0, want * 0.7);
++        else if (cur < want && f % 48 == 0) cur = std::min(want, cur + 512);
++        // What gets through: 280 kbps on average (resend bursts), a little
++        // under the 300 the air unit sends - as in the log, where the queue
++        // sat at 0.8-0.9 s: the air unit's ring overflows past ~0.9 s.
++        const double C = u01(rng) < 0.3 ? 100.0 : 357.0;
++        queue_kbit += cur / 100.0;
++        queue_kbit = std::max(0.0, queue_kbit - C / 100.0);
++        queue_kbit = std::min(queue_kbit, 0.9 * 280.0);
++        const double delay_ms = 10.0 + queue_kbit / 280.0 * 1000.0;
++        for (int s = 0; s < 2; s++) g.radio_delay((uint64_t)(t * 1e6) + s, (float)delay_ms);
++        racc += cur; nrate++;
++        if (f % 100 == 0 && nrate) { g.rate((int)(racc / nrate)); racc = 0; nrate = 0; }
++        int k;
++        if (f % 3 == 0 && g.poll((uint64_t)(t * 1e6), k)) pending.push_back({t + 0.15, k});
++        if (t >= 30.0) { d_last.push_back(delay_ms); worst_d = std::max(worst_d, delay_ms); acc += cur; n++; }
++    }
++    std::sort(d_last.begin(), d_last.end());
++    *med = d_last[d_last.size() / 2];
++    *worst = worst_d;
++    *kbps_avg = acc / n;
++}
++
+ // ---- the flight ------------------------------------------------------------
+ 
+ struct Phase { const char* name; double t0, t1, link_kbps; double jitter_ms; double loss; };
+@@ -273,5 +352,14 @@ int main() {
+         assert(on[1].p90 <= off[1].p90);
+     }
+     printf("\nflight: never worse than without the limit on a weak link - ok\n");
++    double m0, w0, k0, m1, w1, k1;
++    edge_queue(false, &m0, &w0, &k0);
++    edge_queue(true, &m1, &w1, &k1);
++    printf("\nedge of range, a queue in the air unit (last 10 s of 40):\n");
++    printf("  without the limit: picture late by %.0f ms (median), worst %.0f, video %.0f kbps\n", m0, w0, k0);
++    printf("  with the brake:    picture late by %.0f ms (median), worst %.0f, video %.0f kbps\n", m1, w1, k1);
++    assert(m0 > 300.0);          // the model does build the queue the log showed
++    assert(m1 < 150.0);          // and the brake keeps the picture current
++    printf("edge: the brake keeps the picture current - ok\n");
+     return 0;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,175 @@
+From 24a02640fc2c3eb8640aba9ee391b7358f0a44b4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:07:57 +0100
+Subject: [PATCH 08/22] Mod v7 defaults: Signal Border THICK (new, 15%), card
+ log always on, 500 mW, 720p100, Refresh Sync FOLLOW + 1 ms (also for screens
+ without an EDID ID)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ app/options.cpp           |  7 ++++---
+ display/settings.hpp      |  4 ++--
+ hud/osd_menu_rows.cpp     |  2 +-
+ hud/settings.hpp          |  9 ++++++---
+ hud/signal_border.hpp     | 11 +++++++----
+ radio/ar8030_link_air.cpp |  2 ++
+ radio/ar8030_sky.cpp      |  2 +-
+ radio/ar8030_sky.hpp      |  2 +-
+ radio/settings.hpp        |  2 +-
+ 9 files changed, 25 insertions(+), 16 deletions(-)
+
+diff --git a/app/options.cpp b/app/options.cpp
+index 1085ce7..8067545 100644
+--- a/app/options.cpp
++++ b/app/options.cpp
+@@ -128,7 +128,7 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions&
+ 	// as the recordings are (fpvOS_YYYYMMDD_HHMMSS.log), so it survives a
+ 	// power-off; and the air unit's flight logs (sent at link-up).
+ 	sd_log::init(settings.get(dvr::setting::dvr_dir));
+-	ar_cfg.air_logs = settings.get(hud::setting::hud_debug);
++	ar_cfg.air_logs = settings.get(hud::setting::hud_debug) || settings.get(hud::setting::sd_log_always);
+ 	sd_log::set_enabled(ar_cfg.air_logs);
+ 	// The low-latency video features, each with a switch that survives a
+ 	// reboot (the KESTREL_* variables and the /tmp files still work too):
+@@ -166,8 +166,9 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions&
+ 	// A screen with no EDID ID cannot be told from another, so it starts off
+ 	// every time (the menu still turns it on for the run).
+ 	{
+-		const int v = have_screen_id
+-			? settings.get(display::setting::display_lock(screen_id_buf)) : 0;
++		// Mod: a screen with no EDID ID (an HDMI goggle such as the BoxPro+)
++		// takes the shared "display_lock" setting, FOLLOW by default.
++		const int v = settings.get(display::setting::display_lock(have_screen_id ? screen_id_buf : ""));
+ 		o.sync_mode = v >= 0 && v <= 2 ? v : 0;   // OFF, NUDGE, FOLLOW
+ 	}
+ 	o.sync_slice = settings.get(display::setting::display_lock_slice) == 2 ? 2 : 1;
+diff --git a/display/settings.hpp b/display/settings.hpp
+index 4d45ff9..f95b63a 100644
+--- a/display/settings.hpp
++++ b/display/settings.hpp
+@@ -21,11 +21,11 @@ inline MadeSetting<std::string> screen_mode(const std::string& screen_id) {
+ inline constexpr Setting<std::string> screen_mode_try{"screen_mode_try", ""};
+ // DISPLAY > Refresh Sync, the screen's own too: 0 OFF, 1 NUDGE (was ON), 2 FOLLOW (was FREE).
+ inline MadeSetting<int> display_lock(const std::string& screen_id) {
+-    return {screen_id.empty() ? std::string("display_lock") : "display_lock_" + screen_id, 0};
++    return {screen_id.empty() ? std::string("display_lock") : "display_lock_" + screen_id, 2};   // mod: FOLLOW
+ }
+ // DISPLAY > Sync To: 1 the first slice, 2 the last. Sync Margin, ms.
+ inline constexpr Setting<int> display_lock_slice{"display_lock_slice", 1};
+-inline constexpr Setting<int> display_lock_margin_ms{"display_lock_margin_ms", 0};
++inline constexpr Setting<int> display_lock_margin_ms{"display_lock_margin_ms", 1};   // mod: 1 ms
+ // The camera's own frame period as measured, one per video mode
+ // ("camera_period_us_1080p100"): Screen Mode Auto trims the screen's clock
+ // to it (DrmDevice), straight away for a mode seen before.
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 09ebfde..a7f4b0d 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1204,7 +1204,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             if (!menu_stepping_) {
+                 hud_debug = menu_hud_debug;
+                 settings_.set(hud::setting::hud_debug, hud_debug);
+-                sd_log::set_enabled(hud_debug);   // the logs follow it: the card's,
++                sd_log::set_enabled(hud_debug || settings_.get(hud::setting::sd_log_always));   // the logs follow it: the card's,
+                 parts_.air_unit.set_logs(hud_debug);   // and the air unit's
+             }
+         }
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 7820aa2..fec9ab9 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -19,10 +19,13 @@ inline constexpr Setting<int> volt_mode{"volt_mode", 0};     // 0 the pack, 1 pe
+ // are read as 2 and 0).
+ inline constexpr Setting<int> hud_reactivity{"hud_reactivity", 2};
+ inline constexpr Setting<bool> hud_debug{"hud_debug", false};
++// Mod: the card's log (base/sd_log.hpp) always on, without HUD > Debug Info's
++// line on the screen; Debug Info still turns it on where this is off.
++inline constexpr Setting<bool> sd_log_always{"sd_log_always", true};
+ inline constexpr Setting<bool> link_edge_warning{"link_edge_warning", true};
+-// HUD > Signal Border (hud/signal_border.hpp): 0 OFF, 1 THIN, 2 NORMAL. With
+-// it on, the amber/red rails of link_edge_warning give way to it.
+-inline constexpr Setting<int> signal_border{"signal_border", 0};
++// HUD > Signal Border (hud/signal_border.hpp): 0 OFF, 1 THIN, 2 NORMAL, 3 THICK
++// (the mod's default). With it on, the amber/red rails of link_edge_warning give way to it.
++inline constexpr Setting<int> signal_border{"signal_border", 3};
+ // How far up the air unit's camera is tilted on the airframe, degrees: found
+ // at each arming, saved for the next flight.
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
+diff --git a/hud/signal_border.hpp b/hud/signal_border.hpp
+index dd8c069..a200bb4 100644
+--- a/hud/signal_border.hpp
++++ b/hud/signal_border.hpp
+@@ -54,10 +54,13 @@ private:
+     bool  frozen_ = false;
+ };
+ 
+-// Strengths of the border (HUD > Signal Border): 0 OFF, 1 THIN, 2 NORMAL.
+-inline constexpr int kBorderModes = 3;
+-inline constexpr const char* kBorderLabels[kBorderModes] = { "OFF", "THIN", "NORMAL" };
++// Strengths of the border (HUD > Signal Border): 0 OFF, 1 THIN, 2 NORMAL,
++// 3 THICK (mod: well into the picture, the default).
++inline constexpr int kBorderModes = 4;
++inline constexpr const char* kBorderLabels[kBorderModes] = { "OFF", "THIN", "NORMAL", "THICK" };
+ // Depth of the glow, as a share of the picture's half-height.
+-inline float border_depth(int mode) { return mode == 1 ? 0.045f : mode == 2 ? 0.085f : 0.0f; }
++inline float border_depth(int mode) {
++    return mode == 1 ? 0.045f : mode == 2 ? 0.085f : mode == 3 ? 0.15f : 0.0f;
++}
+ 
+ }  // namespace hud
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index fba619b..ffdd291 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -100,6 +100,8 @@ void Ar8030Link::load_sky_config() {
+     unsigned lf = f[4] | (f[5] << 8);
+     sky::read_config_payload(f + 7, (lf >> 4) - 1, &sky_cfg);
+     if (native_sdio_) { sky_cfg.ch0_w = 1920; sky_cfg.ch0_h = 1080; sky_cfg.ch0_fps = 60; }
++    // Mod: 720p100 (asked as 120) until a mode is chosen for this air unit.
++    else { sky_cfg.ch0_w = 1280; sky_cfg.ch0_h = 720; sky_cfg.ch0_fps = 120; }
+     if (sky_cfg_key.empty()) return;
+ 
+     Settings &st = settings_;
+diff --git a/radio/ar8030_sky.cpp b/radio/ar8030_sky.cpp
+index 80237fb..0cd34f5 100644
+--- a/radio/ar8030_sky.cpp
++++ b/radio/ar8030_sky.cpp
+@@ -25,7 +25,7 @@ const int kFpvModeCount = (int)(sizeof(kFpvModes) / sizeof(kFpvModes[0]));
+ 
+ int default_fpv_mode_index() {
+     for (int i = 0; i < kFpvModeCount; i++)
+-        if (kFpvModes[i].w == 1920 && kFpvModes[i].h == 1080 && kFpvModes[i].fps == 120)
++        if (kFpvModes[i].w == 1280 && kFpvModes[i].h == 720 && kFpvModes[i].fps == 120)   // mod: 720p100
+             return i;
+     return 0;
+ }
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index 6fe5338..dc51066 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -134,7 +134,7 @@ int fallback_mode_index(uint32_t modes, unsigned w, unsigned h);
+ // every byte we have NOT identified keeps its stock value; only these fields are
+ // overwritten, plus the timestamp.
+ struct SkyConfig {
+-    uint16_t ch0_w = 1920, ch0_h = 1080;  uint8_t ch0_fps = 120;   // the FPV stream
++    uint16_t ch0_w = 1280, ch0_h = 720;  uint8_t ch0_fps = 120;    // the FPV stream (mod: 720p100 by default)
+     uint16_t ch1_w = 1920, ch1_h = 1080;  uint8_t ch1_fps = 60;    // air-unit recording
+     int8_t   ev_x10        = 0;
+     uint8_t  scenes        = 0;
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index 40e9282..c4c3fed 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -39,7 +39,7 @@ inline constexpr Setting<int> ar8030_frame_mode{"ar8030_frame_mode", 2};
+ // open8030-quality.json).
+ inline constexpr Setting<int> ar8030_link_profile{"ar8030_link_profile", 1};
+ // TX power, mW in stock's encoding (N hold, N+1 auto capped at N).
+-inline constexpr Setting<int> tx_power_mw{"tx_power_mw", kArPwrDefaultMw};
++inline constexpr Setting<int> tx_power_mw{"tx_power_mw", 500};   // mod: 500 mW held by default (stock: 500 AUTO)
+ // The last air unit linked to (its radio MAC, as a number).
+ inline constexpr Setting<int> ar8030_last_peer{"ar8030_last_peer", 0};
+ // The bring-up: decode on, the baseband's slot and port, its bandwidth gear
+-- 
+2.43.0
+

@@ -1,0 +1,208 @@
+From 263361bd5f2dea2370318e546bf8299b813b9b08 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 21:59:51 +0100
+Subject: [PATCH 13/22] PandoraOS 1.1.2: video at 65% of the measured link
+ (cap), exposure cap lifted in Night Mode (6/8 ms), per-slice stream decode
+ (fpvOS MPP headers), version 1.1.2
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qpAzKs3ne5gofxQ33U
+---
+ hud/hud_idle.cpp            |  4 ++--
+ hud/osd_menu_rows.cpp       |  4 ++--
+ radio/ar8030_link.cpp       | 20 ++++++++++++++++++++
+ radio/ar8030_link.hpp       | 11 +++++++++++
+ radio/ar8030_link_air.cpp   | 14 ++++++++++++--
+ radio/ar8030_link_stats.cpp | 29 +++++++++++++++++++++++++++++
+ 6 files changed, 76 insertions(+), 6 deletions(-)
+
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 1086beb..a808db0 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -217,7 +217,7 @@ void OSD::draw_idle_title(Frame& f) {
+             const char* wait = "Warte auf Air Unit \xE2\x80\xA6";
+             const float pad_x = 45.0f * u, pad_y = 40.0f * u, gap = 26.0f * u;
+             const float h = pad_y * 2 + cap_sm * u + gap + name_cap + gap + 2.0f * u + (ready_a > 0.003f ? cap_sm * 1.2f * u + gap * 0.4f : 0.0f);
+-            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.1", sc(cap_sm))) + pad_x * 2;
++            const float w = std::max(name_w, canvas_->text_width("\x01PANDORA//OS 1.1.2", sc(cap_sm))) + pad_x * 2;
+             const float top = frustum_h - 225.0f * u, y0 = top - h;
+             auto rr = [&](float x, float y, float rw, float rh, float r, float a, float cr, float cg, float cb) {
+                 std::vector<math::Vec2> pts;
+@@ -243,7 +243,7 @@ void OSD::draw_idle_title(Frame& f) {
+                 canvas_->set_fade(1.0f);
+             };
+             float base = top - pad_y - cap_sm * u;
+-            text_at("\x01PANDORA//OS 1.1.1", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
++            text_at("\x01PANDORA//OS 1.1.2", x0 + pad_x, base, sc(cap_sm), TT.accent, 1.0f);
+             base -= gap + name_cap;
+             text_at(pilot, x0 + pad_x, base, name_sc, TT.text, 1.0f);
+             if (ready_a > 0.003f) {
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 0defcc9..5541346 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -757,7 +757,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+     } else { // SYSTEM
+         items = {
+             {"Build", 0},
+-            {"Version", 0, "PandoraOS 1.1.1 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
++            {"Version", 0, "PandoraOS 1.1.2 by PandorasBuechse. Based on fpvOS, free software under the GPL v3: "
+                            "the source goes with this firmware."},
+             {"Decoder", 0},
+         };
+@@ -1654,7 +1654,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (i == 0) {
+                 snprintf(val_buf, cap, "%s", KESTREL_GND_BUILD_TIME);
+             } else if (i == 1) {
+-                snprintf(val_buf, cap, "PandoraOS 1.1.1");
++                snprintf(val_buf, cap, "PandoraOS 1.1.2");
+             } else if (i == 2) {
+                 snprintf(val_buf, cap, "%s", decoder_name.c_str());
+             } else if (i == kSysWifi) {
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 97822a0..34c5d0a 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -1,6 +1,7 @@
+ // The AR8030 link: its construction, what it is as a radio::Link (the
+ // commands carried out between its steps, what it holds), and its loop.
+ #include "base/latency_guard.hpp"
++#include "base/night_link.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "radio/native_pairing.hpp"
+ #include "radio/link_recovery.hpp"
+@@ -199,8 +200,27 @@ void Ar8030Link::request_rf(int field, int value) {
+     pending_rf.push_back({field, value});
+ }
+ 
++// PandoraOS 1.1.2: what goes to the air unit for the bitrate cap and the
++// exposure cap - the asked value with the link share / the Night Mode on it.
++int Ar8030Link::eff_kbps(int raw) const {
++    const int sh = share_cap_.load();
++    if (sh <= 0) return raw;
++    return raw > 0 && raw < sh ? raw : sh;
++}
++// Night Mode: the exposure cap lifted (NORMAL 6 ms, STRONG and S/W 8 ms).
++// It only clips the tuning's own AE route on the air unit, so it never goes
++// past the frame; motion blur and ~2 ms latency are the price, at night.
++int Ar8030Link::eff_exp_us(int raw) const {
++    static const int kNightExp[4] = { 0, 6000, 8000, 8000 };
++    if (raw <= 0 || !kg::night_link().air.load()) return raw;
++    int n = kg::night_link().want.load();
++    n = n < 0 ? 0 : n > 3 ? 3 : n;
++    return kNightExp[n] > raw ? kNightExp[n] : raw;
++}
++
+ void Ar8030Link::request_setting(int field, int value) {
+     std::lock_guard<std::mutex> lk(pending_mtx);
++    if (field == CAM_MAX_KBPS) cap_raw_ = value;
+     // The bitrate cap: only the newest counts. One still waiting here takes
+     // the new value instead of a second going behind it - a weak link holds
+     // the queue up on acks, and stale caps arriving seconds late made the
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 87b57b6..22b47fe 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -574,6 +574,17 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
+         std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
+         std::atomic<int> breakup_sent_{-1};        // the Breakup Style it was told, -1: not this run
++        // PandoraOS 1.1.2: the video at 65% of the link this end measures
++        // (BB_GET_MCS), sent as the bitrate cap with the menu's/guard's under
++        // it - the air unit's own share ran at ~82% at 20 MHz (its throughput
++        // figure is higher than ours) and its queue filled (2026-12-07 log).
++        std::atomic<int> cap_raw_{0};              // the cap asked (menu/guard), 0 = none
++        std::atomic<int> share_cap_{0};            // 65% of the link, 0 = not known
++        int share_sent_ = -1;                      // share_cap_ when the cap last went
++        uint64_t share_up_ms_ = 0;                 // a raise waits a second of the link holding
++        int night_exp_sent_ = -1;                  // the Night Mode the exposure cap last went for
++        int eff_kbps(int raw) const;
++        int eff_exp_us(int raw) const;
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index d230c25..8b5c64a 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -60,6 +60,8 @@ void Ar8030Link::clear_air_info() {
+     lat_sent_ = -1;
+     night_sent_ = -1;   // kg::night_link().air is kept: the same air unit comes back
+     breakup_sent_ = -1;
++    share_cap_ = 0; share_sent_ = -1; share_up_ms_ = 0;   // the next link's own share
++    night_exp_sent_ = -1;
+     air_strips_now_ = air_strips_max_ = 0;
+     air_run_.clear();
+     if (air_cam_ != air::kCamAll) {
+@@ -873,6 +875,11 @@ void Ar8030Link::apply_pending_settings() {
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+         // as two little-endian bytes (len 2), 0x89060 writes standby as one,
+         // and most camera settings are u32.
++        // PandoraOS 1.1.2: the caps as they go - the link share under the
++        // bitrate cap, the Night Mode's lift on the exposure cap.
++        std::pair<int,int> sent = item;
++        if (sent.first == CAM_MAX_KBPS) sent.second = eff_kbps(sent.second);
++        if (sent.first == CAM_MAX_EXP_US) sent.second = eff_exp_us(sent.second);
+         std::vector<uint8_t> f;
+         if (item.first == CAM_WORK_LIST) {
+             if (region_q_lists_.empty()) continue;
+@@ -896,10 +903,13 @@ void Ar8030Link::apply_pending_settings() {
+                    item.first == CAM_NIGHT || item.first == CAM_BREAKUP) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+-            f = sky_proto.build_u32(cmd, (uint32_t)item.second);
++            f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+         }
+         int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+-        printf("ar8030: set %s = %d (cmd 0x%02X) -> %d\n", name, item.second, cmd, w);
++        if (sent.second != item.second)
++            printf("ar8030: set %s = %d (asked %d) (cmd 0x%02X) -> %d\n", name, sent.second, item.second, cmd, w);
++        else
++            printf("ar8030: set %s = %d (cmd 0x%02X) -> %d\n", name, item.second, cmd, w);
+         if (w > 0) {
+             sky_ack_.field = item.first;
+             sky_ack_.value = item.second;
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 23e2a99..5101480 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -448,6 +448,35 @@ void Ar8030Link::stats_run() {
+                     night_sent_ = n;
+                     request_setting(CAM_NIGHT, n);
+                 }
++                // PandoraOS 1.1.2: and the exposure cap, lifted at night.
++                if (n != night_exp_sent_ && (air_info_feat_.load() & kAirFeatMaxExp)) {
++                    night_exp_sent_ = n;
++                    request_setting(CAM_MAX_EXP_US, max_exp_us.load());
++                }
++            }
++            // PandoraOS 1.1.2: the video at 65% of the link we measure. A drop
++            // goes at once; a raise once the link has held a second.
++            if (air_kestrel_.load() && link_state_.load() == 2) {
++                const int lk = last_link_kbps.load();
++                int sh = lk > 0 ? lk * 65 / 100 / 250 * 250 : 0;
++                if (sh > 0 && sh < 1000) sh = 1000;
++                const uint64_t t = now_ms();
++                const int cur = share_sent_;
++                bool go = false;
++                if (sh > 0 && cur <= 0) go = true;
++                else if (sh > 0 && sh < cur) go = true;
++                else if (sh > cur) {
++                    if (!share_up_ms_) share_up_ms_ = t;
++                    if (t - share_up_ms_ >= 1000) go = true;
++                }
++                if (sh <= cur) share_up_ms_ = 0;
++                if (go) {
++                    share_cap_ = sh;
++                    share_sent_ = sh;
++                    share_up_ms_ = 0;
++                    printf("ar8030: video at 65%% of the link: %d kbps (link %d)\n", sh, lk);
++                    request_setting(CAM_MAX_KBPS, cap_raw_.load() > 0 ? cap_raw_.load() : max_kbps.load());
++                }
+             }
+             if (air_latq_.load() && link_state_.load() == 2) {
+                 // v6: the air unit's edge guard, always: 160 ms -> its queue
+-- 
+2.43.0
+
