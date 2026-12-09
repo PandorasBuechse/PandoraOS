@@ -1,0 +1,736 @@
+// PandoraOS-Patcher: puts PandoraOS on the Caddx Ascent VRX Pro's SD card and
+// on the Ascent Lite+ air unit, from one program.
+//
+// It runs a small web server on 127.0.0.1 and opens its page in Edge or Chrome.
+// The page flashes the air unit over Web Serial with the fpvOS Flasher's own
+// code (web/fpvos, GPL v3, unchanged). This program fetches the release, checks
+// the air image (aircheck.go: the brick protection), saves the card's files and
+// writes the card - the writing in a second copy of itself started with admin
+// rights (Windows asks), which reports back here.
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const version = "1.1"
+
+//go:embed web
+var webFS embed.FS
+
+type Disk struct {
+	Number  int      `json:"number"`
+	Name    string   `json:"name"`
+	Size    int64    `json:"size"`
+	Bus     string   `json:"bus"`
+	Serial  string   `json:"serial"`
+	Letters []string `json:"letters"`
+}
+
+type Source struct {
+	From string `json:"from"` // "github" or "file"
+	Name string `json:"name"`
+	Tag  string `json:"tag,omitempty"`
+	Path string `json:"-"`
+}
+
+type Job struct {
+	Kind     string `json:"kind"` // download, backup, sd
+	Phase    string `json:"phase"`
+	Done     int64  `json:"done"`
+	Total    int64  `json:"total"`
+	Text     string `json:"text"`
+	Error    string `json:"error,omitempty"`
+	Finished bool   `json:"finished"`
+	Result   string `json:"result,omitempty"`
+	Started  int64  `json:"started"`
+	Need     string `json:"need,omitempty"` // "caddx": the Caddx zip is needed (download failed)
+	Page     string `json:"page,omitempty"`
+	What     string `json:"what,omitempty"`
+}
+
+type sdTask struct {
+	Disk   int    `json:"disk"`
+	Serial string `json:"serial"`
+	Size   int64  `json:"size"`
+	Image  string `json:"image"`
+	Verify bool   `json:"verify"`
+}
+
+var (
+	mu      sync.Mutex
+	token   string
+	rel     *Release
+	relErr  string
+	sdSrc   *Source
+	airSrc  *Source
+	job     *Job
+	task    *sdTask
+	lastAct = time.Now()
+)
+
+func main() {
+	helper := flag.Bool("sd-helper", false, "")
+	port := flag.Int("port", 0, "")
+	tok := flag.String("token", "", "")
+	flag.Parse()
+	if *helper {
+		runHelper(*port, *tok)
+		return
+	}
+	fmt.Printf("PANDORA//OS Patcher %s\n", version)
+	fmt.Println("Dieses Fenster offen lassen, solange du patchst. Schließen beendet den Patcher.")
+	b := make([]byte, 16)
+	rand.Read(b)
+	token = hex.EncodeToString(b)
+	os.MkdirAll(cacheDir(), 0o755)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	p := ln.Addr().(*net.TCPAddr).Port
+	url := fmt.Sprintf("http://127.0.0.1:%d/#%s", p, token)
+	fmt.Println("Oberfläche:", url)
+	go func() { time.Sleep(300 * time.Millisecond); openBrowser(url) }()
+	go loadRelease()
+	log.Fatal(http.Serve(ln, routes(p)))
+}
+
+func routes(port int) http.Handler {
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(webFS, "web")
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+	api := func(path string, h func(w http.ResponseWriter, r *http.Request) (any, error)) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			// only this program's page: the token, and our own host (no DNS rebinding)
+			if r.Header.Get("X-Token") != token || r.Host != fmt.Sprintf("127.0.0.1:%d", port) {
+				http.Error(w, "forbidden", 403)
+				return
+			}
+			mu.Lock()
+			lastAct = time.Now()
+			mu.Unlock()
+			v, err := h(w, r)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(400)
+				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
+			if v != nil {
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(v)
+			}
+		})
+	}
+	api("/api/state", apiState)
+	api("/api/release", func(w http.ResponseWriter, r *http.Request) (any, error) { loadRelease(); return apiState(w, r) })
+	api("/api/use", apiUse)
+	api("/api/upload", apiUpload)
+	api("/api/air/check", apiAirCheck)
+	api("/api/air/file", apiAirFile)
+	api("/api/disks", func(w http.ResponseWriter, r *http.Request) (any, error) { return listDisks() })
+	api("/api/backup", apiBackup)
+	api("/api/sd/write", apiSDWrite)
+	api("/api/open", apiOpen)
+	api("/api/rescue", apiRescue)
+	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if task == nil {
+			return nil, errors.New("kein Auftrag")
+		}
+		t := *task
+		task = nil // once
+		return t, nil
+	})
+	api("/api/helper/progress", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var j Job
+		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		if job != nil && job.Kind == "sd" && !job.Finished {
+			j.Kind, j.Started = "sd", job.Started
+			job = &j
+		}
+		mu.Unlock()
+		return map[string]bool{"ok": true}, nil
+	})
+	return mux
+}
+
+func loadRelease() {
+	r, err := fetchRelease()
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil {
+		relErr = err.Error()
+		return
+	}
+	rel, relErr = r, ""
+}
+
+func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	_, caddxReady := caddxOK[caddxSHA]
+	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "job": job, "releaseError": relErr, "caddxReady": caddxReady}
+	if rel != nil {
+		ri := map[string]any{"tag": rel.Tag, "name": rel.Name}
+		if a := rel.find(vrxRe); a != nil {
+			ri["vrx"] = a
+		}
+		if a := rel.find(airRe); a != nil {
+			ri["air"] = a
+		}
+		st["release"] = ri
+	}
+	return st, nil
+}
+
+func busy() bool { return job != nil && !job.Finished }
+
+func startJob(kind, text string) (*Job, error) {
+	if busy() {
+		return nil, errors.New("es läuft schon ein Vorgang")
+	}
+	job = &Job{Kind: kind, Text: text, Started: time.Now().Unix()}
+	return job, nil
+}
+
+func setJob(j *Job, f func(j *Job)) {
+	mu.Lock()
+	if job == j {
+		f(j)
+	}
+	mu.Unlock()
+}
+
+// /api/use?what=sd|air: the release's recipe, downloaded and checked, then
+// put together with the Caddx firmware into the image.
+func apiUse(w http.ResponseWriter, r *http.Request) (any, error) {
+	what := r.URL.Query().Get("what")
+	mu.Lock()
+	defer mu.Unlock()
+	if rel == nil {
+		return nil, errors.New("das Release von GitHub ist noch nicht geladen")
+	}
+	re := vrxRe
+	if what == "air" {
+		re = airRe
+	}
+	a := rel.find(re)
+	if a == nil {
+		return nil, errors.New("diese Datei fehlt im Release")
+	}
+	j, err := startJob("download", "Lade "+a.Name)
+	if err != nil {
+		return nil, err
+	}
+	j.What = what
+	rl, asset := rel, *a
+	go func() {
+		p, err := rl.download(&asset, cacheDir(), func(d, t int64) { setJob(j, func(j *Job) { j.Done, j.Total = d, t }) })
+		if err != nil {
+			finishJob(j, err)
+			return
+		}
+		buildJob(j, what, p, "github", rl.Tag)
+	}()
+	return j, nil
+}
+
+func finishJob(j *Job, err error) {
+	mu.Lock()
+	defer mu.Unlock()
+	j.Finished = true
+	if err != nil {
+		j.Error = err.Error()
+	}
+}
+
+// buildJob: recipe -> Caddx zip (cached, downloaded, or asked for) -> image.
+func buildJob(j *Job, what, recipePath, from, tag string) {
+	rc, err := readRecipe(recipePath)
+	if err != nil {
+		finishJob(j, err)
+		return
+	}
+	if (what == "air") != (rc.Kind == "air") {
+		finishJob(j, errors.New("diese Rezeptdatei ist für das andere Gerät"))
+		return
+	}
+	zipPath := ""
+	if rc.needsCaddx() {
+		setJob(j, func(j *Job) { j.Phase, j.Text, j.Done, j.Total = "caddx", "Prüfe die Caddx-Firmware im Zwischenspeicher …", 0, 0 })
+		zipPath = haveCaddx(rc.Caddx.SHA256)
+		if zipPath == "" && os.Getenv("PATCHER_NO_CADDX_DOWNLOAD") == "" {
+			setJob(j, func(j *Job) { j.Text = "Lade die Original-Firmware von Caddx (" + rc.Caddx.Name + ", ca. 350 MB) …" })
+			zipPath, err = downloadCaddx(rc.Caddx.SHA256, rc.Caddx.URLs, func(d, t int64) { setJob(j, func(j *Job) { j.Done, j.Total = d, t }) })
+			if err != nil {
+				log.Println("Caddx-Download:", err)
+			}
+		}
+		if zipPath == "" {
+			mu.Lock()
+			j.Finished, j.Need, j.Page = true, "caddx", rc.Caddx.Page
+			j.Error = "Die Original-Firmware von Caddx konnte nicht automatisch geladen werden."
+			mu.Unlock()
+			return
+		}
+	}
+	out := filepath.Join(cacheDir(), "gebaut", rc.Out.SHA256[:16], rc.Name)
+	if sha256File(out) != rc.Out.SHA256 {
+		err = rc.assemble(zipPath, cacheDir(), out, func(phase string, d, t int64) {
+			setJob(j, func(j *Job) { j.Phase, j.Text, j.Done, j.Total = "build", phase, d, t })
+		})
+		if err != nil {
+			finishJob(j, err)
+			return
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	j.Finished = true
+	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out}
+	if what == "air" {
+		airSrc = s
+	} else {
+		sdSrc = s
+	}
+	j.Result = rc.Name
+}
+
+// /api/upload?what=sd|air&name=…: a file of your own.
+func apiUpload(w http.ResponseWriter, r *http.Request) (any, error) {
+	what, name := r.URL.Query().Get("what"), filepath.Base(r.URL.Query().Get("name"))
+	low := strings.ToLower(name)
+	if what == "caddx" {
+		return uploadCaddx(w, r)
+	}
+	if strings.HasSuffix(low, ".pandora") {
+		return uploadRecipe(w, r, what, name)
+	}
+	if what == "air" && !strings.HasSuffix(low, ".img") {
+		return nil, errors.New("für die Air Unit eine .img-Datei wählen (Ascent_H_Sky_18_21_10.img)")
+	}
+	if what != "air" && !strings.HasSuffix(low, ".img.xz") && !strings.HasSuffix(low, ".img") {
+		return nil, errors.New("für die SD-Karte eine .img.xz- oder .img-Datei wählen")
+	}
+	dir := filepath.Join(cacheDir(), "eigene", what)
+	os.RemoveAll(dir)
+	os.MkdirAll(dir, 0o755)
+	p := filepath.Join(dir, name)
+	f, err := os.Create(p)
+	if err != nil {
+		return nil, err
+	}
+	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, 4<<30))
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
+	}
+	if what != "air" && strings.HasSuffix(low, ".xz") { // a whole pass now, so a broken file shows before the card is touched
+		rd, _, _, done, err := openImage(p)
+		if err == nil {
+			_, err = io.Copy(io.Discard, rd)
+			done()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("die .xz-Datei ist beschädigt: %w", err)
+		}
+	}
+	mu.Lock()
+	s := &Source{From: "file", Name: name, Path: p}
+	if what == "air" {
+		airSrc = s
+	} else {
+		sdSrc = s
+	}
+	mu.Unlock()
+	return map[string]any{"name": name, "size": n}, nil
+}
+
+func uploadCaddx(w http.ResponseWriter, r *http.Request) (any, error) {
+	mu.Lock()
+	if busy() {
+		mu.Unlock()
+		return nil, errors.New("es läuft schon ein Vorgang")
+	}
+	mu.Unlock()
+	tmp := filepath.Join(cacheDir(), "caddx", "upload.part")
+	os.MkdirAll(filepath.Dir(tmp), 0o755)
+	f, err := os.Create(tmp)
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, 2<<30))
+	f.Close()
+	if err != nil {
+		os.Remove(tmp)
+		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
+	}
+	if _, err := acceptCaddx(tmp, caddxSHA); err != nil {
+		os.Remove(tmp)
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func uploadRecipe(w http.ResponseWriter, r *http.Request, what, name string) (any, error) {
+	dir := filepath.Join(cacheDir(), "eigene", what)
+	os.RemoveAll(dir)
+	os.MkdirAll(dir, 0o755)
+	p := filepath.Join(dir, name)
+	f, err := os.Create(p)
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, 2<<30))
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	j, err := startJob("download", "Baue "+name)
+	if err != nil {
+		return nil, err
+	}
+	j.What = what
+	go buildJob(j, what, p, "file", "")
+	return j, nil
+}
+
+func apiAirCheck(w http.ResponseWriter, r *http.Request) (any, error) {
+	mu.Lock()
+	s := airSrc
+	mu.Unlock()
+	if s == nil {
+		return nil, errors.New("noch keine Air-Firmware gewählt")
+	}
+	b, err := os.ReadFile(s.Path)
+	if err != nil {
+		return nil, err
+	}
+	return checkAirImage(s.Name, b), nil
+}
+
+// The air image for the page's flasher - only one that passed the brick check.
+func apiAirFile(w http.ResponseWriter, r *http.Request) (any, error) {
+	mu.Lock()
+	s := airSrc
+	mu.Unlock()
+	if s == nil {
+		return nil, errors.New("noch keine Air-Firmware gewählt")
+	}
+	b, err := os.ReadFile(s.Path)
+	if err != nil {
+		return nil, err
+	}
+	if v := checkAirImage(s.Name, b); !v.OK {
+		return nil, errors.New("Brick-Schutz: dieses Image wird nicht geflasht")
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-File-Name", s.Name)
+	w.Write(b)
+	return nil, nil
+}
+
+func findDisk(n int, serial string, size int64) (*Disk, error) {
+	ds, err := listDisks()
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range ds {
+		if d.Number == n && d.Serial == serial && d.Size == size {
+			return &d, nil
+		}
+	}
+	return nil, errors.New("die gewählte Karte ist nicht mehr da oder hat sich geändert: bitte neu auswählen")
+}
+
+type diskReq struct {
+	Disk   int    `json:"disk"`
+	Serial string `json:"serial"`
+	Size   int64  `json:"size"`
+	Verify bool   `json:"verify"`
+}
+
+// /api/backup: every file on the card's readable partitions (its recordings
+// partition: DVR, logs, flight reports) into Documents\PandoraOS-Sicherung.
+func apiBackup(w http.ResponseWriter, r *http.Request) (any, error) {
+	var q diskReq
+	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+		return nil, err
+	}
+	d, err := findDisk(q.Disk, q.Serial, q.Size)
+	if err != nil {
+		return nil, err
+	}
+	if len(d.Letters) == 0 {
+		return nil, errors.New("auf dieser Karte ist keine Partition lesbar: es gibt nichts zu sichern")
+	}
+	dest := filepath.Join(documentsDir(), "PandoraOS-Sicherung", time.Now().Format("2006-01-02_15-04"))
+	mu.Lock()
+	j, err := startJob("backup", "Sichere Dateien")
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		var total int64
+		for _, l := range d.Letters {
+			filepath.WalkDir(volumeRoot(l), func(p string, e fs.DirEntry, err error) error {
+				if err == nil && !e.IsDir() {
+					if i, err := e.Info(); err == nil {
+						total += i.Size()
+					}
+				}
+				return skipSys(e, err)
+			})
+		}
+		setJob(j, func(j *Job) { j.Total = total })
+		var done int64
+		var files int
+		var cerr error
+		for _, l := range d.Letters {
+			root := volumeRoot(l)
+			to := filepath.Join(dest, l)
+			filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+				if s := skipSys(e, err); s != nil || err != nil {
+					return s
+				}
+				rp, _ := filepath.Rel(root, p)
+				t := filepath.Join(to, rp)
+				if e.IsDir() {
+					return os.MkdirAll(t, 0o755)
+				}
+				if err := copyFile(p, t, func(n int64) {
+					done += n
+					setJob(j, func(j *Job) { j.Done = done })
+				}); err != nil {
+					cerr = fmt.Errorf("%s: %w", rp, err)
+					return err
+				}
+				files++
+				return nil
+			})
+			if cerr != nil {
+				break
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		j.Finished = true
+		if cerr != nil {
+			j.Error = "Sicherung fehlgeschlagen bei " + cerr.Error()
+			return
+		}
+		if files == 0 {
+			j.Result = ""
+			j.Text = "Keine Dateien auf der Karte"
+			return
+		}
+		j.Text = fmt.Sprintf("%d Dateien gesichert", files)
+		j.Result = dest
+	}()
+	return j, nil
+}
+
+func skipSys(e fs.DirEntry, err error) error {
+	if err != nil {
+		if e != nil && e.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	}
+	if e.IsDir() {
+		switch strings.ToLower(e.Name()) {
+		case "system volume information", "$recycle.bin":
+			return fs.SkipDir
+		}
+	}
+	return nil
+}
+
+func copyFile(src, dst string, add func(int64)) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 1<<20)
+	for {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				out.Close()
+				return err
+			}
+			add(int64(n))
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			return rerr
+		}
+	}
+	return out.Close()
+}
+
+// /api/sd/write: hand the card to a copy of this program with admin rights.
+func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
+	var q diskReq
+	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+		return nil, err
+	}
+	if _, err := findDisk(q.Disk, q.Serial, q.Size); err != nil {
+		return nil, err
+	}
+	mu.Lock()
+	if sdSrc == nil {
+		mu.Unlock()
+		return nil, errors.New("noch kein VRX-Image gewählt")
+	}
+	j, err := startJob("sd", "Warte auf die Admin-Freigabe (Windows fragt)")
+	if err != nil {
+		mu.Unlock()
+		return nil, err
+	}
+	j.Phase = "uac"
+	task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Image: sdSrc.Path, Verify: q.Verify}
+	port := strings.Split(r.Host, ":")[1]
+	mu.Unlock()
+	if err := runElevated(fmt.Sprintf("--sd-helper --port %s --token %s", port, token)); err != nil {
+		mu.Lock()
+		j.Finished, j.Error, task = true, err.Error(), nil
+		mu.Unlock()
+		return j, nil
+	}
+	go func() { // no helper within 2 minutes: the prompt was declined or never answered
+		time.Sleep(2 * time.Minute)
+		mu.Lock()
+		if job == j && j.Phase == "uac" && !j.Finished {
+			j.Finished, j.Error, task = true, "Keine Admin-Freigabe erhalten: die Karte wurde nicht verändert.", nil
+		}
+		mu.Unlock()
+	}()
+	return j, nil
+}
+
+func apiOpen(w http.ResponseWriter, r *http.Request) (any, error) {
+	p := r.URL.Query().Get("path")
+	if !strings.HasPrefix(filepath.Clean(p), filepath.Join(documentsDir(), "PandoraOS-Sicherung")) && filepath.Clean(p) != rescueDir() {
+		return nil, errors.New("nicht erlaubt")
+	}
+	openFolder(p)
+	return map[string]bool{"ok": true}, nil
+}
+
+// ------------------------------------------------------------- the helper --
+
+func runHelper(port int, tok string) {
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	call := func(path string, body any, out any) error {
+		var rd io.Reader
+		method := "GET"
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd, method = bytes.NewReader(b), "POST"
+		}
+		req, _ := http.NewRequest(method, base+path, rd)
+		req.Header.Set("X-Token", tok)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			b, _ := io.ReadAll(resp.Body)
+			return errors.New(string(b))
+		}
+		if out != nil {
+			return json.NewDecoder(resp.Body).Decode(out)
+		}
+		return nil
+	}
+	var t sdTask
+	if err := call("/api/helper/task", nil, &t); err != nil {
+		return
+	}
+	last := time.Time{}
+	report := func(j Job, force bool) {
+		if force || time.Since(last) > 250*time.Millisecond {
+			last = time.Now()
+			call("/api/helper/progress", j, nil)
+		}
+	}
+	fail := func(err error) { report(Job{Phase: "failed", Error: err.Error(), Finished: true}, true) }
+
+	report(Job{Phase: "prepare", Text: "Karte wird vorbereitet"}, true)
+	if _, err := findDisk(t.Disk, t.Serial, t.Size); err != nil {
+		fail(err)
+		return
+	}
+	if err := prepareDisk(t.Disk); err != nil {
+		fail(fmt.Errorf("Windows gibt die Karte nicht frei (%v). Explorer-Fenster der Karte schließen und erneut versuchen", err))
+		return
+	}
+	dev, err := openDisk(t.Disk)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer dev.Close()
+	if dev.Size() != t.Size {
+		fail(errors.New("die Karte hat eine andere Größe als ausgewählt: abgebrochen"))
+		return
+	}
+	n, sum, err := writeImage(t.Image, dev, func(ph string, d, tot int64) {
+		report(Job{Phase: "write", Text: "Schreibe PandoraOS auf die Karte", Done: d, Total: tot}, false)
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	if t.Verify {
+		if err := verifyImage(dev, n, sum, func(ph string, d, tot int64) {
+			report(Job{Phase: "verify", Text: "Prüfe die Karte", Done: d, Total: tot}, false)
+		}); err != nil {
+			fail(err)
+			return
+		}
+	}
+	msg := "Fertig: PandoraOS ist auf der Karte"
+	if t.Verify {
+		msg += " und geprüft"
+	}
+	report(Job{Phase: "done", Text: msg, Done: n, Total: n, Finished: true, Result: "ok"}, true)
+}

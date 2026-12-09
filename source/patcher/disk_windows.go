@@ -1,0 +1,208 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// powershell runs a PowerShell command without a window and returns stdout.
+func powershell(cmd string) ([]byte, error) {
+	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+		"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "+cmd)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	out, err := c.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+	}
+	return out, err
+}
+
+// asList: ConvertTo-Json gives an object for one item and an array for more.
+func asList(out []byte, v any) error {
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		s = "[]"
+	}
+	if !strings.HasPrefix(s, "[") {
+		s = "[" + s + "]"
+	}
+	return json.Unmarshal([]byte(s), v)
+}
+
+// listDisks: removable cards only (USB, SD, MMC), never the system or boot
+// disk, nothing over 1 TB. The PC's own disks do not appear at all.
+func listDisks() ([]Disk, error) {
+	out, err := powershell(`Get-Disk | Where-Object { ($_.BusType -in 'USB','SD','MMC') -and -not $_.IsBoot -and -not $_.IsSystem -and $_.Size -gt 0 -and $_.Size -lt 1TB } | ` +
+		`ForEach-Object { $n=$_.Number; $l=@(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { [string]$_.DriveLetter -match "^[A-Za-z]$" } | ForEach-Object { [string]$_.DriveLetter }); ` +
+		`[pscustomobject]@{Number=$n; Name=$_.FriendlyName; Size=[int64]$_.Size; Bus=[string]$_.BusType; Serial=[string]$_.SerialNumber; Letters=$l} } | ConvertTo-Json -Depth 3`)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Number  int
+		Name    string
+		Size    int64
+		Bus     string
+		Serial  string
+		Letters any
+	}
+	if err := asList(out, &raw); err != nil {
+		return nil, err
+	}
+	var ds []Disk
+	for _, r := range raw {
+		d := Disk{Number: r.Number, Name: strings.TrimSpace(r.Name), Size: r.Size, Bus: r.Bus, Serial: strings.TrimSpace(r.Serial)}
+		switch l := r.Letters.(type) {
+		case string:
+			d.Letters = []string{l}
+		case []any:
+			for _, x := range l {
+				if s, ok := x.(string); ok {
+					d.Letters = append(d.Letters, s)
+				}
+			}
+		}
+		ds = append(ds, d)
+	}
+	return ds, nil
+}
+
+func volumeRoot(letter string) string { return letter + `:\` }
+
+// prepareDisk takes the card's partitions away, so Windows lets go of it.
+func prepareDisk(n int) error {
+	_, err := powershell(fmt.Sprintf(`$d=Get-Disk -Number %d; if ($d.PartitionStyle -ne 'RAW') { Clear-Disk -Number %d -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }; Update-Disk -Number %d`, n, n, n))
+	return err
+}
+
+type winDisk struct {
+	h    windows.Handle
+	size int64
+}
+
+const ioctlDiskGetLengthInfo = 0x7405c
+const fsctlLockVolume = 0x90018
+const fsctlDismountVolume = 0x90020
+
+func openDisk(n int) (Device, error) {
+	path, _ := windows.UTF16PtrFromString(fmt.Sprintf(`\\.\PhysicalDrive%d`, n))
+	h, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_WRITE_THROUGH, 0)
+	if err != nil {
+		return nil, fmt.Errorf("Karte lässt sich nicht öffnen (%v). Läuft der Patcher mit Admin-Rechten?", err)
+	}
+	var length int64
+	var ret uint32
+	if err := windows.DeviceIoControl(h, ioctlDiskGetLengthInfo, nil, 0, (*byte)(unsafe.Pointer(&length)), 8, &ret, nil); err != nil {
+		windows.CloseHandle(h)
+		return nil, fmt.Errorf("Kartengröße unbekannt: %v", err)
+	}
+	return &winDisk{h: h, size: length}, nil
+}
+
+func (d *winDisk) Size() int64  { return d.size }
+func (d *winDisk) Close() error { return windows.CloseHandle(d.h) }
+
+func (d *winDisk) seek(off int64) error {
+	_, err := windows.Seek(d.h, off, 0)
+	return err
+}
+
+func (d *winDisk) WriteAt(p []byte, off int64) (int, error) {
+	if err := d.seek(off); err != nil {
+		return 0, err
+	}
+	var done int
+	for done < len(p) {
+		var w uint32
+		if err := windows.WriteFile(d.h, p[done:], &w, nil); err != nil {
+			return done, err
+		}
+		if w == 0 {
+			return done, fmt.Errorf("0 Bytes geschrieben")
+		}
+		done += int(w)
+	}
+	return done, nil
+}
+
+func (d *winDisk) ReadAt(p []byte, off int64) (int, error) {
+	if err := d.seek(off); err != nil {
+		return 0, err
+	}
+	var done int
+	for done < len(p) {
+		var r uint32
+		if err := windows.ReadFile(d.h, p[done:], &r, nil); err != nil {
+			return done, err
+		}
+		if r == 0 {
+			break
+		}
+		done += int(r)
+	}
+	return done, nil
+}
+
+// runElevated starts this program again with admin rights (the UAC prompt).
+func runElevated(args string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	file, _ := windows.UTF16PtrFromString(exe)
+	params, _ := windows.UTF16PtrFromString(args)
+	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_SHOWMINNOACTIVE); err != nil {
+		return fmt.Errorf("ohne Admin-Rechte kann die SD-Karte nicht beschrieben werden (%v)", err)
+	}
+	return nil
+}
+
+func documentsDir() string {
+	if p, err := windows.KnownFolderPath(windows.FOLDERID_Documents, 0); err == nil {
+		return p
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func cacheDir() string {
+	if p, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0); err == nil {
+		return p + `\PandoraOS-Patcher`
+	}
+	return os.TempDir() + `\PandoraOS-Patcher`
+}
+
+// openBrowser: Edge or Chrome as an app window (Web Serial needs one of them),
+// else the default browser.
+func openBrowser(url string) {
+	pf := []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("LocalAppData")}
+	for _, rel := range []string{`\Microsoft\Edge\Application\msedge.exe`, `\Google\Chrome\Application\chrome.exe`} {
+		for _, base := range pf {
+			if base == "" {
+				continue
+			}
+			if _, err := os.Stat(base + rel); err == nil {
+				if exec.Command(base+rel, "--app="+url, "--window-size=1280,900").Start() == nil {
+					return
+				}
+			}
+		}
+	}
+	exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+func openFolder(p string) { exec.Command("explorer.exe", p).Start() }
