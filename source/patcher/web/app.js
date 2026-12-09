@@ -1,0 +1,481 @@
+// PandoraOS Patcher page. The SD card goes through this program's backend
+// (/api); the air unit is flashed right here over Web Serial with the fpvOS
+// Flasher's modules (./fpvos, unchanged), after the backend's brick check.
+import { WebSerialLink } from './fpvos/transports/web-serial.js';
+import { LinkLostError } from './fpvos/transports/ascent.js';
+import { CONNECT_FILTERS, USB_FILTERS, profileForUsb, profileForDevice, leftInUpdateMode } from './fpvos/devices/index.js';
+import { prepareFirmware, evaluateSelection, flashFirmware } from './fpvos/flasher.js';
+import { T, translatePage } from './i18n.js';
+
+const $ = (id) => document.getElementById(id);
+const TOKEN = location.hash.slice(1);
+const GB = (n) => (n / 1e9).toFixed(n < 10e9 ? 1 : 0).replace('.', ',') + ' GB';
+const MB = (n) => (n / 1e6).toFixed(0) + ' MB';
+
+async function api(path, { method = 'GET', body, raw = false } = {}) {
+  const opt = { method, headers: { 'X-Token': TOKEN } };
+  if (body instanceof Blob) { opt.body = body; opt.method = 'POST'; }
+  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.method = 'POST'; opt.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(path, opt);
+  if (!r.ok) {
+    let msg = `${r.status}`;
+    try { msg = (await r.json()).error ?? msg; } catch { /* not json */ }
+    throw new Error(msg);
+  }
+  return raw ? r : r.json();
+}
+
+function ask(title, html, yes = 'OK', no = 'Abbrechen') {
+  const d = $('ask');
+  $('ask-title').textContent = T(title);
+  $('ask-text').innerHTML = T(html);
+  $('ask-yes').textContent = T(yes);
+  $('ask-no').textContent = T(no);
+  $('ask-no').hidden = !no;
+  d.showModal();
+  return new Promise((res) => {
+    $('ask-yes').onclick = () => { d.close(); res(true); };
+    $('ask-no').onclick = () => { d.close(); res(false); };
+    d.oncancel = () => res(false);
+  });
+}
+
+function status(which, text, kind = '') {
+  const s = $(`${which}-status`);
+  s.className = `status ${kind}`;
+  s.innerHTML = T(text);
+}
+function bar(which, frac) {
+  const b = $(`${which}-bar`);
+  b.hidden = frac == null;
+  if (frac != null) b.firstElementChild.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+}
+
+const logLines = [];
+function log(msg, level = 'info') {
+  logLines.push(`${new Date().toLocaleTimeString()} ${level === 'info' ? '' : level.toUpperCase() + ' '}${msg}`);
+  $('log').textContent = logLines.slice(-400).join('\n');
+  $('log').scrollTop = 1e9;
+}
+
+let S = {};          // the backend's state
+let busy = false;
+
+async function refresh() {
+  S = await api('/api/state');
+  $('ver').textContent = S.version;
+  const r = S.release;
+  $('rel').innerHTML = T(r ? `Neuestes Release: <b>${r.name || r.tag}</b>` : S.releaseError ? `<span class="bad">GitHub: ${S.releaseError}</span> · eigene Dateien gehen trotzdem` : 'Lade Release von GitHub …');
+  const none = S.releaseError ? 'nicht erreichbar' : r ? 'keine Datei für Patcher 1.1 im Release' : '…';
+  $('sd-rel-name').textContent = T(r?.vrx ? `${r.vrx.name} · ${MB(r.vrx.size)}` : none);
+  $('air-rel-name').textContent = T(r?.air ? `${r.air.name} (${r.tag})` : none);
+  return S;
+}
+
+async function waitJob(which, label) {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400));
+    const st = await refresh();
+    const j = st.job;
+    if (!j) continue;
+    const frac = j.total ? j.done / j.total : null;
+    let text = j.text || label;
+    if (j.kind === 'download' && j.total) text = `${label}: ${MB(j.done)} von ${MB(j.total)}`;
+    if (j.phase === 'caddx' && j.total > 0) text = `${j.text} ${MB(j.done)} von ${MB(j.total)}`;
+    if (j.phase === 'build' && j.total) text = `${j.text} ${Math.round(frac * 100)} %`;
+    if (j.kind === 'backup' && j.total) text = `Sichere Dateien: ${MB(j.done)} von ${MB(j.total)}`;
+    if (j.kind === 'sd' && j.total) text = `${j.text}: ${Math.round(frac * 100)} %`;
+    if (!j.finished) { status(which, text); bar(which, frac); continue; }
+    bar(which, null);
+    if (j.need === 'caddx') { const e = new Error(j.error); e.caddx = j.page; throw e; }
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+}
+
+// The Caddx firmware zip: downloaded by the program from Caddx's link; if
+// that fails, the user downloads it and picks it here.
+async function askCaddx(which, page) {
+  const ok = await ask('Original-Firmware von Caddx',
+    `<p>PandoraOS enthält keine Dateien von Caddx. Der Patcher baut PandoraOS aus der <b>Original-Firmware von Caddx</b> zusammen und braucht dafür <b>Ascent_V18.21.10.zip</b>.</p>
+     <p>Der automatische Download hat nicht geklappt. Bitte die ZIP selbst laden:</p>
+     <p>1. <a href="${page}" target="_blank" rel="noopener">Caddx-Wiki › Ascent HD Firmware</a> öffnen, bei <b>V18.21.10</b> (nicht der neuesten Version!) auf „Click to Download“ klicken.<br>2. Hier „ZIP auswählen“ klicken und die geladene <b>Ascent_V18.21.10.zip</b> wählen (nicht entpacken).</p>`,
+    'ZIP auswählen');
+  if (!ok) throw new Error('Ohne die Caddx-Firmware kann der Patcher PandoraOS nicht zusammenbauen.');
+  const f = await new Promise((res) => {
+    const inp = $('caddx-file');
+    inp.value = '';
+    inp.onchange = () => res(inp.files[0] ?? null);
+    inp.oncancel = () => res(null);
+    inp.click();
+  });
+  if (!f) throw new Error('Keine Datei gewählt.');
+  status(which, `Prüfe ${f.name} …`);
+  await api(`/api/upload?what=caddx&name=${encodeURIComponent(f.name)}`, { body: f });
+}
+
+// run a job that builds an image; asks for the Caddx zip when needed
+async function buildWith(which, start, label) {
+  for (let i = 0; i < 3; i++) {
+    await start();
+    try { return await waitJob(which, label); } catch (e) {
+      if (!e.caddx) throw e;
+      await askCaddx(which, e.caddx);
+    }
+  }
+  throw new Error('Die Caddx-Firmware fehlt.');
+}
+
+// ----------------------------------------------------------------- SD --
+
+let sdFrom = 'release';
+let disks = [];
+
+async function loadDisks() {
+  const sel = $('disk');
+  try {
+    disks = (await api('/api/disks')) ?? [];
+  } catch (e) { disks = []; status('sd', `Karten konnten nicht gelesen werden: ${e.message}`, 'err'); }
+  const keep = sel.value;
+  sel.innerHTML = disks.length ? '' : T('<option value="">Keine SD-Karte gefunden – Karte einstecken und ↻ drücken</option>');
+  for (const d of disks) {
+    const o = document.createElement('option');
+    o.value = String(d.number);
+    o.textContent = T(`${d.name || 'Wechseldatenträger'} · ${GB(d.size)}${d.letters?.length ? ` · Laufwerk ${d.letters.join(', ')}:` : ''} (${d.bus}, Datenträger ${d.number})`);
+    sel.append(o);
+  }
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
+function pickSd(from) {
+  if (busy) return;
+  sdFrom = from;
+  $('sd-rel').classList.toggle('on', from === 'release');
+  $('sd-own').classList.toggle('on', from === 'file');
+}
+
+async function uploadFile(which, file) {
+  status(which, `Übernehme ${file.name} …`);
+  bar(which, null);
+  if (file.name.toLowerCase().endsWith('.pandora')) {
+    let first = true;
+    await buildWith(which, async () => {
+      if (first) { first = false; await api(`/api/upload?what=${which}&name=${encodeURIComponent(file.name)}`, { body: file }); }
+      else await api(`/api/upload?what=${which}&name=${encodeURIComponent(file.name)}`, { body: file });
+    }, 'Baue');
+  } else await api(`/api/upload?what=${which}&name=${encodeURIComponent(file.name)}`, { body: file });
+  await refresh();
+}
+
+async function sdGo() {
+  if (busy) return;
+  const d = disks.find((x) => String(x.number) === $('disk').value);
+  if (!d) { status('sd', 'Bitte zuerst eine SD-Karte auswählen.', 'err'); return; }
+  busy = true; render();
+  try {
+    // 1. the firmware
+    if (sdFrom === 'release') {
+      if (!S.release?.vrx) throw new Error(S.release ? 'Das neueste Release enthält noch keine Datei für den Patcher 1.1 (.pandora). Unter „Eigene Datei“ die .pandora-Datei wählen.' : 'Das Release ist nicht erreichbar. Unter „Eigene Datei“ ein Image wählen.');
+      if (!(S.sd?.from === 'github' && S.sd?.tag === S.release.tag)) {
+        await buildWith('sd', () => api('/api/use?what=sd', { method: 'POST' }), 'Lade VRX-Rezept');
+      }
+    } else if (S.sd?.from !== 'file') throw new Error('Bitte unter „Eigene Datei“ ein Image auswählen.');
+    const img = S.sd.name;
+
+    // 2. sure?
+    if (!await ask('SD-Karte überschreiben?',
+      `<p><b>${d.name || 'Wechseldatenträger'} · ${GB(d.size)}</b>${d.letters?.length ? ` (Laufwerk ${d.letters.join(', ')}:)` : ''}</p>
+       <p>Alles auf dieser Karte wird <b>gelöscht</b> und durch <b>${img}</b> ersetzt.</p>`, 'Weiter')) { status('sd', 'Abgebrochen.'); return; }
+
+    // 3. its files, if there are any
+    let saved = '';
+    if (d.letters?.length) {
+      const save = await ask('Vorhandene Dateien sichern?',
+        `<p>Auf der Karte sind Dateien (z. B. Aufnahmen, Logs, Flugberichte). Sollen sie vorher auf deinen PC kopiert werden?</p>
+         <p class="sub">Ziel: Dokumente\\PandoraOS-Sicherung\\&lt;Datum&gt;</p>`, 'Ja, sichern', 'Nein, nicht sichern');
+      if (save) {
+        await api('/api/backup', { body: { disk: d.number, serial: d.serial, size: d.size } });
+        const j = await waitJob('sd', 'Sichere Dateien');
+        if (j.result) {
+          saved = j.result;
+          status('sd', `${j.text} in <span class="mono">${j.result}</span> <button class="btn ghost small" id="open-backup">Ordner öffnen</button>`, 'done');
+          $('open-backup').onclick = () => api(`/api/open?path=${encodeURIComponent(j.result)}`, { method: 'POST' });
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+    }
+
+    // 4. write (Windows asks for admin rights)
+    $('sd-hint').hidden = false;
+    status('sd', 'Windows fragt gleich nach Admin-Rechten: mit <b>Ja</b> bestätigen.');
+    await api('/api/sd/write', { body: { disk: d.number, serial: d.serial, size: d.size, verify: $('verify').checked } });
+    const j = await waitJob('sd', 'Schreibe');
+    status('sd', `✔ ${j.text}. Karte auswerfen, in den VRX Pro stecken und einschalten.`
+      + (saved ? `<br>Gesicherte Dateien: <span class="mono">${saved}</span> <button class="btn ghost small" id="open-backup2">Ordner öffnen</button>` : ''), 'done');
+    if (saved) $('open-backup2').onclick = () => api(`/api/open?path=${encodeURIComponent(saved)}`, { method: 'POST' });
+  } catch (e) {
+    status('sd', `✖ ${e.message}`, 'err');
+  } finally {
+    $('sd-hint').hidden = true;
+    busy = false;
+    render();
+    loadDisks();
+  }
+}
+
+// ---------------------------------------------------------------- AIR --
+
+const A = { link: null, session: null, info: null, profile: null, image: null, verdict: null, from: 'release', portRequest: null };
+
+function pickAir(from) {
+  if (busy) return;
+  A.from = from;
+  $('air-rel').classList.toggle('on', from === 'release');
+  $('air-own').classList.toggle('on', from === 'file');
+  A.image = A.verdict = null;
+  showChecks();
+  if (from === 'release') loadAirFirmware();
+  render();
+}
+
+function showChecks(err) {
+  const ul = $('air-checks');
+  if (err) { ul.innerHTML = T(`<li><b class="bad">✖</b> ${err}</li>`); return; }
+  if (!A.verdict) { ul.innerHTML = T('<li>Noch keine Firmware geprüft.</li>'); return; }
+  ul.innerHTML = T(A.verdict.checks.map((c) => `<li><b class="${c.ok ? 'ok' : 'bad'}">${c.ok ? '✔' : '✖'}</b><span><b style="width:auto">${c.name}:</b> ${c.text}</span></li>`).join('')
+    + `<li><b class="${A.verdict.ok ? 'ok' : 'bad'}">${A.verdict.ok ? '✔' : '✖'}</b><span>${A.verdict.ok ? 'Image darf geflasht werden' : '<b>GESPERRT:</b> dieses Image wird nicht geflasht'} · MD5 <span class="mono">${A.verdict.md5}</span></span></li>`);
+}
+
+// The chosen air image: fetched (release) or taken (own file) by the backend,
+// checked there, then opened here by the flasher's own parser.
+async function loadAirFirmware() {
+  try {
+    if (A.from === 'release') {
+      await refresh();
+      if (!S.release?.air) { showChecks(S.releaseError ? 'Release nicht erreichbar: eigene Datei wählen.' : S.release ? 'Das neueste Release enthält noch keine Datei für den Patcher 1.1: unter „Eigene Datei“ die .pandora-Datei wählen.' : 'Release wird noch geladen …'); return; }
+      if (!(S.air?.from === 'github' && S.air?.tag === S.release.tag)) {
+        busy = true; render();
+        await buildWith('air', () => api('/api/use?what=air', { method: 'POST' }), 'Lade Air-Rezept');
+        busy = false;
+      }
+    } else if (S.air?.from !== 'file') return;
+    A.verdict = await api('/api/air/check');
+    showChecks();
+    A.image = null;
+    if (A.verdict.ok) {
+      const r = await api('/api/air/file', { raw: true });
+      const file = new File([await r.blob()], r.headers.get('X-File-Name') || 'Ascent_H_Sky_18_21_10.img');
+      A.image = await prepareFirmware(file, { profile: A.profile });
+      log(`Firmware ${file.name}: ${A.image.parsed.versionText ?? ''} md5 ${A.image.md5}`);
+    }
+    status('air', !A.verdict.ok ? '✖ Brick-Schutz: dieses Image wird nicht geflasht.'
+      : A.profile ? 'Firmware geprüft. „Air Unit patchen“ drücken.' : 'Firmware geprüft. Jetzt die Air Unit verbinden.', A.verdict.ok ? '' : 'err');
+  } catch (e) {
+    busy = false;
+    showChecks(e.message);
+    status('air', `✖ ${e.message}`, 'err');
+  }
+  render();
+}
+
+function askForPort() {
+  $('reselect').hidden = false;
+  status('air', 'Die Air Unit startet neu. Chrome/Edge braucht sie noch einmal: <b>„Air Unit erneut auswählen“</b> klicken und sie in der Liste wählen.');
+  log('Die Air Unit hat neu gestartet: erneut auswählen', 'warn');
+  return new Promise((resolve) => { A.portRequest = resolve; });
+}
+
+async function reselect() {
+  try {
+    const port = await navigator.serial.requestPort({ filters: A.link?.filters ?? USB_FILTERS });
+    $('reselect').hidden = true;
+    A.portRequest?.(port);
+    A.portRequest = null;
+  } catch { /* chooser closed */ }
+}
+
+async function connect() {
+  if (busy) return;
+  if (A.link) { await A.link.close().catch(() => {}); disconnected(); return; }
+  if (!('serial' in navigator)) { status('air', '✖ Dieser Browser kann kein Web Serial. Den Patcher in Edge oder Chrome öffnen.', 'err'); return; }
+  let port;
+  try { port = await navigator.serial.requestPort({ filters: CONNECT_FILTERS }); } catch { return; }
+  const usbProfile = profileForUsb(port.getInfo());
+  if (!usbProfile) { status('air', '✖ Das ist keine Air Unit, die der Patcher kennt.', 'err'); return; }
+  const link = new WebSerialLink(port, {
+    acceptPort: (info) => profileForUsb(info) === usbProfile,
+    serial: usbProfile.transport.serial, filters: usbProfile.meta.usb, log,
+    onNeedPort: askForPort, onPortBack: () => { $('reselect').hidden = true; A.portRequest = null; },
+  });
+  status('air', 'Verbinde …');
+  try { await link.open(); } catch (e) {
+    status('air', `✖ Port lässt sich nicht öffnen (${e.message}). Andere Programme schließen, die die Air Unit benutzen (Caddx-Tool, fpvOS Flasher in einem anderen Tab).`, 'err');
+    return;
+  }
+  A.link = link;
+  A.session = usbProfile.transport.protocol.createSession(link, log, usbProfile.transport);
+  try {
+    A.info = await A.session.deviceInfo({ timeoutMs: usbProfile.transport.timeouts.connect ?? 6000 });
+    const stranded = leftInUpdateMode(A.info, port.getInfo());
+    A.profile = stranded ? null : profileForDevice(A.info, port.getInfo());
+    log(`verbunden: ${A.info.firmware || A.info.name} (hw ${A.info.hardware}, sn ${A.info.serial})`);
+    if (stranded) status('air', '✖ Die Air Unit hängt noch im Update-Modus eines früheren Versuchs: USB und Strom abziehen, wieder anstecken, neu verbinden.', 'err');
+    else if (!A.profile) status('air', '✖ Dieses Gerät wird nicht unterstützt.', 'err');
+    else if (A.profile.meta.id !== 'ascent-air') status('air', `✖ Das ist ${A.profile.meta.name}, keine Air Unit. Die SD-Karte des VRX Pro links schreiben.`, 'err');
+    else status('air', 'Air Unit verbunden.');
+  } catch (e) {
+    log(`keine Antwort: ${e.message}`, 'error');
+    status('air', '✖ Die Air Unit antwortet nicht. Ein paar Sekunden warten, bis sie gestartet ist, dann neu verbinden. Andere USB-Geräte (Flugcontroller) abziehen.', 'err');
+    await link.close().catch(() => {});
+    A.link = A.session = A.info = A.profile = null;
+  }
+  link.closed.then(() => { if (A.link === link && !busy) disconnected(); });
+  if (A.image) A.image = await prepareFirmware(A.image.file, { profile: A.profile }).catch(() => A.image);
+  render();
+}
+
+function disconnected() {
+  A.link = A.session = A.info = A.profile = null;
+  log('Air Unit getrennt');
+  render();
+}
+
+function airPlan() {
+  return evaluateSelection({ info: A.info, profile: A.profile, image: A.image });
+}
+
+async function airGo() {
+  if (busy || !A.image || !A.verdict?.ok || !A.session) return;
+  const plan = airPlan();
+  if (!plan.canFlash) { status('air', '✖ ' + (plan.issues.filter((i) => i.level === 'error').map((i) => i.text).join(' ') || 'Nicht flashbar.'), 'err'); return; }
+  const model = A.profile.meta.describe(A.info).model;
+  if (!await ask('Air Unit patchen?', `<p>${A.image.parsed.remoteName ?? A.image.name} auf deine <b>${model}</b> flashen.</p>
+    <p>Air Unit während des Vorgangs <b>nicht abziehen</b>. Sie startet am Ende neu.</p>`, 'Patchen')) return;
+  busy = true; render();
+  const t0 = Date.now();
+  try {
+    const after = await flashFirmware(A.session, A.profile, A.image, {
+      info: A.info, usbInfo: A.link.port.getInfo(), unlock: plan.unlockSelected,
+      progress: ({ stage, frac, text }) => { status('air', `${text ?? stage}`); bar('air', frac ?? null); }, log,
+    });
+    const secs = Math.round((Date.now() - t0) / 1000);
+    status('air', `✔ Fertig in ${secs} s. ${after ? `Die Air Unit meldet jetzt ${after.firmware || after.name}.` : 'Die Air Unit startet neu.'} Im VRX unter INFO › Air-App sollte die neue Version stehen.`, 'done');
+    log(`fertig in ${secs} s`);
+    if (after) { A.info = after; A.profile = profileForDevice(after, A.link.port.getInfo()); }
+  } catch (e) {
+    status('air', `✖ ${e.message} Falls die Air Unit nicht mehr reagiert: USB und Strom abziehen, wieder anstecken, neu verbinden und erneut patchen.`, 'err');
+    log(`Fehler: ${e.message}`, 'error');
+  } finally {
+    bar('air', null);
+    $('reselect').hidden = true;
+    busy = false;
+    if (!A.link?.writer) disconnected();
+    render();
+  }
+}
+
+async function toStock() {
+  if (busy || !A.session || !A.profile) return;
+  const r = A.profile.meta.stockReturn;
+  const kind = typeof r === 'function' ? r(A.info ?? {}) : r;
+  if (!A.profile.meta.describe(A.info).fpvos) {
+    await ask('Zurück auf Caddx', '<p>Diese Air Unit läuft schon mit der Caddx-Firmware.</p>', 'OK', '');
+    return;
+  }
+  if (kind !== 'bank' && kind !== 'bank-if-kept') {
+    await ask('Zurück auf Caddx', '<p>Auf dieser Air Unit liegt keine Caddx-Firmware mehr bereit (ein PandoraOS-Update hat sie überschrieben).</p><p>Dann die Caddx-Firmware <b>Ascent_H_Sky_18_21_10.img</b> aus der Caddx-ZIP (Caddx-Wiki › Ascent HD Firmware) hier unter „Eigene Datei“ flashen.</p>', 'OK', '');
+    return;
+  }
+  if (!await ask('Zurück auf Caddx-Firmware?', '<p>Die Air Unit startet die Caddx-Originalfirmware, die auf ihrem zweiten Speicher liegt.</p><p>PandoraOS bleibt installiert, startet aber erst wieder, wenn du es hier erneut patchst.</p>', 'Umschalten')) return;
+  busy = true; render();
+  try {
+    const res = await A.profile.transport.protocol.deviceMode(A.session, 'stock');
+    if (res.status !== 0) throw new Error(`Die Air Unit lehnt ab: ${res.detail || res.status}`);
+    status('air', '✔ Die Air Unit startet jetzt die Caddx-Firmware.', 'done');
+  } catch (e) {
+    if (e instanceof LinkLostError) status('air', '✔ Die Air Unit startet neu in die Caddx-Firmware.', 'done');
+    else status('air', `✖ ${e.message}`, 'err');
+  } finally {
+    busy = false;
+    await A.link?.close().catch(() => {});
+    disconnected();
+  }
+}
+
+async function rescue() {
+  if (busy) return;
+  if (!await ask('Notfall-Rettungsdateien erstellen?',
+    `<p>Nur für eine Air Unit, die <b>gar nicht mehr startet</b>. Der Patcher legt den Ordner <b>C:\\PandoraRecovery</b> an: den Bootloader der Air Unit und ein funktionierendes fpv-Dateisystem, beides aus der Caddx-Firmware und dem aktuellen PandoraOS Air gebaut.</p>
+     <p>Wie es weitergeht, steht in <a href="https://github.com/PandorasBuechse/PandoraOS/blob/main/docs/RETTUNG-AIRUNIT.md" target="_blank" rel="noopener">docs/RETTUNG-AIRUNIT.md</a>.</p>`, 'Erstellen')) return;
+  try {
+    if (!(S.air?.path || S.air?.name)) await loadAirFirmware();
+    const r = await api('/api/rescue', { method: 'POST' });
+    status('air', `✔ Rettungsdateien in <span class="mono">${r.dir}</span> <button class="btn ghost small" id="open-rescue">Ordner öffnen</button>`, 'done');
+    $('open-rescue').onclick = () => api(`/api/open?path=${encodeURIComponent(r.dir)}`, { method: 'POST' });
+  } catch (e) { status('air', `✖ ${e.message}`, 'err'); }
+}
+
+async function retryRelease() {
+  $('rel').textContent = 'Lade Release von GitHub …';
+  try { S = await api('/api/release', { method: 'POST' }); } catch { /* shown by refresh */ }
+  await refresh();
+}
+
+// ---------------------------------------------------------------------- UI --
+
+function render() {
+  const connected = !!A.info && !!A.profile;
+  $('unit').innerHTML = T(connected
+    ? `<b>${A.profile.meta.describe(A.info).model}</b> · ${A.profile.meta.describe(A.info).firmware ?? ''} <span class="sub">(sn ${A.info.serial ?? '?'})</span>`
+    : A.info ? `${A.info.firmware || A.info.name}` : 'Nicht verbunden.');
+  $('connect').textContent = T(A.link ? 'Trennen' : 'Verbinden');
+  $('connect').disabled = busy;
+  let can = connected && !!A.image && !!A.verdict?.ok && A.profile.meta.id === 'ascent-air';
+  if (can) can = airPlan().canFlash;
+  $('air-go').disabled = busy || !can;
+  $('stock').disabled = busy || !connected || A.profile.meta.id !== 'ascent-air';
+  $('sd-go').disabled = busy;
+  for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'rescue']) $(id).disabled = busy;
+}
+
+$('sd-rel').onclick = () => { pickSd('release'); if (S.releaseError) retryRelease(); };
+$('sd-own').onclick = () => { if (!busy) $('sd-file').click(); };
+$('sd-file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  busy = true; render();
+  try { await uploadFile('sd', f); busy = false; pickSd('file'); $('sd-own-name').textContent = f.name; status('sd', `Eigene Datei: ${f.name}`); }
+  catch (err) { status('sd', `✖ ${err.message}`, 'err'); }
+  busy = false; render();
+};
+$('disk-refresh').onclick = loadDisks;
+$('sd-go').onclick = sdGo;
+
+$('air-rel').onclick = async () => { if (S.releaseError) await retryRelease(); pickAir('release'); };
+$('air-own').onclick = () => { if (!busy) $('air-file').click(); };
+$('air-file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  busy = true; render();
+  try { await uploadFile('air', f); $('air-own-name').textContent = f.name; busy = false; A.from = 'file'; pickAir('file'); await loadAirFirmware(); }
+  catch (err) { status('air', `✖ ${err.message}`, 'err'); }
+  busy = false; render();
+};
+$('connect').onclick = connect;
+$('reselect').onclick = reselect;
+$('air-go').onclick = airGo;
+$('stock').onclick = toStock;
+$('rescue').onclick = rescue;
+navigator.serial?.addEventListener('disconnect', () => { if (A.link && !busy) A.link.close().catch(() => {}); });
+window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+
+(async function init() {
+  if (!TOKEN) { document.body.innerHTML = '<p style="padding:40px">Bitte den Patcher über PandoraOS-Patcher.exe starten.</p>'; return; }
+  translatePage();
+  render();
+  await refresh().catch((e) => status('sd', `✖ ${e.message}`, 'err'));
+  loadDisks();
+  // the release arrives a moment after start: then fetch and check the air image
+  for (let i = 0; i < 40 && !S.release && !S.releaseError; i++) { await new Promise((r) => setTimeout(r, 500)); await refresh(); }
+  if (A.from === 'release') loadAirFirmware();
+})();
