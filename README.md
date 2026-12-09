@@ -2,6 +2,10 @@
 
 **Kostenlose Firmware für die Caddx Ascent VRX Pro und die Ascent Lite+ Air Unit.** Basiert auf [fpvOS](https://github.com/gehee/fpvOS).
 
+> 🙏 **PandoraOS baut auf [fpvOS](https://github.com/gehee/fpvOS) von gehee auf** (kestrel-gnd und kestrel-air). Ohne fpvOS gäbe es PandoraOS nicht. Der komplette Quellcode aller Änderungen liegt im Ordner [`source/`](source/).
+>
+> 🇬🇧 **Built on top of [fpvOS](https://github.com/gehee/fpvOS) by gehee.** PandoraOS would not exist without it. The complete source of all changes is in [`source/`](source/).
+
 🌐 **Webseite mit Videos und Anleitungen: https://pandorasbuechse.github.io/PandoraOS/**
 🪄 **Download: [PandoraOS Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** (SD-Karte und Air Unit in einem Programm) · [Releases](https://github.com/PandorasBuechse/PandoraOS/releases/latest)
 ☕ **[Kaffeekasse: 1 € über PayPal spendieren](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)** (freiwillig, PandoraOS bleibt kostenlos)
@@ -23,6 +27,7 @@
 
 🌐 **English website with videos and install guide: https://pandorasbuechse.github.io/PandoraOS/en/**
 🪄 **Download: [PandoraOS Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)**
+🧩 **Source code:** all patches against fpvOS (kestrel-gnd, kestrel-air), the patcher and build scripts are in [`source/`](source/), with rebuild steps in [source/README.md](source/README.md). GPL-3.0.
 
 ⚠️ Built and tested for the Caddx Ascent VRX Pro + Ascent Lite+ only. Use at your own risk.
 
@@ -76,7 +81,7 @@ Siehe [CHANGELOG.md](CHANGELOG.md).
 
 ## Lizenz und Quellcode
 
-PandoraOS basiert auf fpvOS und ist wie dieses freie Software unter der **GNU GPL v3** (siehe [LICENSE](LICENSE)). Der Quellcode aller Änderungen liegt jedem Release bei (`PandoraOS-<version>-Quellcode-Patches.tar.gz`, Patches gegen fpvOS bzw. kestrel-gnd und kestrel-air), ebenso der Quellcode des Patchers und das Skript, das die `.pandora`-Dateien baut.
+PandoraOS basiert auf fpvOS und ist wie dieses freie Software unter der **GNU GPL v3** (siehe [LICENSE](LICENSE)). Der komplette Quellcode aller Änderungen liegt im Ordner [`source/`](source/): die vollständigen Patch-Serien gegen kestrel-gnd und kestrel-air (fpvOS), die rootfs-Patches, die Übersetzungen sowie der Quellcode des Patchers samt dem Skript, das die `.pandora`-Dateien baut. Wie man alles nachbaut, steht in [source/README.md](source/README.md).
 
 Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, alle unter der SIL Open Font License.
 
