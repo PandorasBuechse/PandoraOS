@@ -13,13 +13,13 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS ve
 ## Schritte
 
 1. [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Windows warnt beim ersten Mal, weil er nicht signiert ist: **Weitere Informationen › Trotzdem ausführen**. Ein schwarzes Fenster bleibt offen (das ist der Patcher), die Oberfläche öffnet sich in Edge.
-2. **SD-Karte:** Karte einstecken, links auswählen und **SD-Karte patchen** klicken.
+2. **SD-Karte:** Karte einstecken, links auswählen und **SD-Karte patchen** klicken. Vorher kommt die Seite **Einstellungen vorab** (ab 1.4): jede Einstellung mit Standardwert, Kennzeichen (EMPFOHLEN / NICHT EMPFOHLEN / EXPERIMENTELL) und Erklärung. Nichts ändern = die empfohlenen Werte; alles lässt sich später im Menü ändern. Liegt auf der Karte schon eine Einstellungs-Sicherung (`PandoraOS/settings-backup.yaml`), nimmt der VRX beim ersten Start diese Werte.
    - Beim ersten Mal lädt der Patcher PandoraOS und die Caddx-Firmware und baut das Image zusammen.
    - Klappt der automatische Download von Caddx nicht, zeigt er den Link zum [Caddx-Wiki](https://wiki.caddxfpv.com/en/Download/Ascent-HD-Firmware): dort bei **V18.21.10** (nicht der neuesten Version) auf „Click to Download“ klicken und die ZIP im Patcher auswählen, ohne sie zu entpacken.
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
-3. **Air Unit:** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **INFO › Air-App** muss `pandora-1.1.6` stehen, unter **LINK › Funk-Wiederholungen** `WENIG (2)`.
+3. **Air Unit (für 1.4 Pflicht, PandoraOS Air 1.4):** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `PandoraOS-1.4` stehen, unter **INFO › Air-App** `pandora-1.4`, unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 
@@ -30,7 +30,9 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 - **SYSTEM › Pilotenname**: dein Name im Startbildschirm.
 - **SYSTEM › Region und Land**: Damit die Kanalseite die Regeln deines Landes kennt.
 - **LINK › Funk-Wiederholungen**: WENIG (2) ist Standard. Nach jeder Änderung die Air Unit aus- und einschalten (der VRX erinnert dich mit einem roten Banner).
-- **VIDEO › Fehlende Streifen**: GRAU (Standard) oder BILD.
+- **VIDEO › Fehlende Streifen**: REPARIEREN (Standard), RAUSCHEN, GRAU oder BILD.
+- **LINK › Preset**: REICHWEITE (Standard), STANDARD oder DETAIL setzt Link-Profil, Bandbreite, Funk-Frame und Encoder-Profil zusammen.
+- **HUD › HUD-Editor**: Blöcke ein-/ausblenden oder verschieben.
 - **LINK › Antennen-Check**: Antennen prüfen.
 - **LINK › Drohnenfinder**: Drohne wiederfinden.
 - **Flugberichte am Handy**: SYSTEM › WLAN-Hotspot einschalten und **vorher eine externe Antenne an den uFL-Anschluss stecken**. Dann mit dem Handy verbinden und auf **FLÜGE** tippen.
