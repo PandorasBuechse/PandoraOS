@@ -18,12 +18,13 @@
 
 **Free, open-source custom firmware for the Caddx Ascent VRX Pro digital FPV receiver and the Ascent Lite+ air unit**, based on [fpvOS](https://github.com/gehee/fpvOS).
 
-- **Low latency at the edge of range:** the picture breaks up instead of arriving half a second late (Radio Retries LOW).
-- **Analog-style noise** instead of stale picture parts when a strip is lost (new in 1.3).
+- **Lost picture strips are repaired, not painted over** (new in 1.4, default): the VRX rebuilds a missing strip from the previous picture, shifted by the motion it measured, and checks itself against the real picture every 500 frames. Noise, grey or stale picture are still selectable.
+- **More picture at the edge of range** (new in 1.4): RANGE link profile, RANGE encoder profile and fastest heal speed on the air unit, HUD editor, settings backup on the card.
+- **Low latency at the edge of range:** the picture breaks up instead of arriving half a second late (Radio Retries LOW). Latency median 21–27 ms at 720p100 in the 1.4 flight tests.
 - **Auto record on arm**, `.srt` subtitles with flight data and a `.gpx` GPS track next to every recording.
 - **Flight report** after every flight, **drone finder** with the last GPS position as a QR code, antenna check.
 - Neon menu, night mode, 6 languages (English, Deutsch, Español, Italiano, 中文, 日本語).
-- **One Windows program** patches the VRX's SD card and flashes the air unit. No Caddx files are distributed: the patcher downloads the original firmware from Caddx and builds the image on your PC.
+- **One Windows program** patches the VRX's SD card and flashes the air unit, and lets you pick the settings before writing (recommended / not recommended / experimental, each explained). No Caddx files are distributed: the patcher downloads the original firmware from Caddx and builds the image on your PC.
 
 🌐 **English website with videos and install guide: https://pandorasbuechse.github.io/PandoraOS/en/**
 🪄 **Download: [PandoraOS Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)**
@@ -33,22 +34,22 @@
 
 </details>
 
-## Neu in 1.3: Rauschen statt Bildreste
+## Neu in 1.4: Heilung statt Rauschen
 
-![Vorher/Nachher: graue Streifen und Rauschen](docs/media/streifen-vorher-nachher.jpg)
-
-| | 1.2.4 | 1.3 |
+| | 1.3 | 1.4 |
 |---|---|---|
-| Fehlender Bildstreifen | grau | **Rauschen** unter dem HUD (Standard) |
-| LOW LATENCY nach einem Einbruch | bis über 12 s niedrige Stufe | **sofort** wieder scharf |
-| Aufnahme | von Hand | **Auto-Aufnahme** beim Armen |
-| Flugdaten zur Aufnahme | – | **.srt**-Untertitel und **.gpx**-GPS-Spur |
-| Drohnenfinder | Entfernung, Peilung | plus **letzte GPS-Position** als QR-Code |
-| WLAN einschalten | ohne Hinweis | **Warnfenster** wegen der Antenne |
+| Fehlender Bildstreifen | Rauschen | **REPARIEREN** (Standard): aus dem vorigen Bild und der gemessenen Bewegung rekonstruiert, nichts wird überdeckt |
+| Qualität des Streifens (Flugtest) | – | **32 dB** statt 31 dB fürs stehende Vorbild, bei Bewegung bis +6 dB, nie schlechter |
+| Bildspeicher des Decoders | ungecacht | **im CPU-Cache**, spürbar flüssiger |
+| Link-Profil | LOW LATENCY | **REICHWEITE** (Standard): hält einen dünnen Link am längsten |
+| Encoder der Air Unit | ab Werk | **Profil REICHWEITE / DETAIL**, **Heil-Tempo SCHNELLSTE** (Air 1.4) |
+| HUD | fest | **HUD-Editor**: Blöcke ein-/ausblenden und verschieben; „HEISS 100 mW“ bei Hitzeschutz |
+| Einstellungen | nur auf dem VRX | **im Patcher vorab wählbar**, mit Sicherung auf der SD-Karte |
+| Latenz-Median (720p100) | – | **21–27 ms** in allen Flugphasen |
 
-Außerdem: Keyframe-Wächter im HUD, Betaflight-OSD standardmäßig aus. Die Air Unit bleibt auf **PandoraOS Air 1.1.6**.
+Außerdem: LINK › Preset (STANDARD / REICHWEITE / DETAIL), RADIO › Max. Bandbreite und Funk-Frame, SYSTEM › Version zeigt das Build-Label. **Die Air Unit muss auf PandoraOS Air 1.4** (Encoder-Profil, Heil-Tempo, Basis-Schicht).
 
-Alles im Detail mit Videos: **[Update 1.3](https://pandorasbuechse.github.io/PandoraOS/update-1.3.html)**
+Alles im Detail: **[Update 1.4](https://pandorasbuechse.github.io/PandoraOS/update-1.4.html)** · [Changelog](CHANGELOG.md)
 
 ## Funktionen
 
@@ -58,7 +59,9 @@ Alles im Detail mit Videos: **[Update 1.3](https://pandorasbuechse.github.io/Pan
 | 📦 **Startbildschirm** | Die Büchse öffnet sich, Drohnen fliegen mit Flips und Rolls heraus, dazu dein Pilotenname und die Systemchecks. |
 | ⚡ **Weniger Latenz** | Das Bild wird scheibchenweise dekodiert (unter 1 ms statt ca. 5 ms). Nach einem Verbindungsabbruch ist das Bild schneller wieder da. |
 | 📡 **Funk-Wiederholungen** | Am Reichweitenrand kaputt statt verzögert: ca. 25 ms statt 600 ms. |
-| ▒ **Fehlende Streifen** | Verlorene Bildstreifen als Rauschen (Standard) oder grau statt alter Bildreste. |
+| 🩹 **Heilung** | Verlorene Bildstreifen werden aus dem vorigen Bild und der Bewegung repariert (Standard); wahlweise Rauschen, grau oder Bild. |
+| 📶 **Reichweite** | Link-Profil REICHWEITE, Encoder-Profil REICHWEITE und schnellstes Heil-Tempo: mehr Bild am Rand, Preset mit einem Klick. |
+| 🧩 **HUD-Editor** | Jeden HUD-Block ein-/ausblenden oder verschieben; Einstellungs-Sicherung auf der SD-Karte. |
 | 🎥 **Auto-Aufnahme & Untertitel** | Aufnahme startet beim Armen, dazu .srt mit Flugdaten und .gpx-Spur neben jedem Video. |
 | 🌙 **Nachtmodus** | Normal, Stark, S/W: viel helleres Bild in der Dämmerung, ohne zusätzliche Latenz. |
 | 📊 **Flugbericht** | Nach dem Disarmen: Pakete, verlorene Bilder, Signal, Distanz, Akku und eine Signalnote. Gespeichert auf SD und am Handy ansehbar. |
@@ -69,7 +72,7 @@ Alles im Detail mit Videos: **[Update 1.3](https://pandorasbuechse.github.io/Pan
 
 ## Installation
 
-Mit dem **[PandoraOS Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) (Windows):** Starten, links die SD-Karte patchen, rechts die Air Unit per USB verbinden und patchen. Er lädt das neueste Release selbst, sichert auf Wunsch die alte Karte, prüft die Karte nach dem Schreiben und hat einen Brick-Schutz für die Air Unit. Weil er noch nicht signiert ist, beim ersten Start „Weitere Informationen › Trotzdem ausführen“ klicken.
+Mit dem **[PandoraOS Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) (Windows):** Starten, links die SD-Karte patchen (vorher die Einstellungen durchsehen: jede mit EMPFOHLEN / NICHT EMPFOHLEN / EXPERIMENTELL und Erklärung), rechts die Air Unit per USB verbinden und patchen – **für 1.4 beides neu flashen**. Er lädt das neueste Release selbst, sichert auf Wunsch die alte Karte, prüft die Karte nach dem Schreiben und hat einen Brick-Schutz für die Air Unit. Weil er noch nicht signiert ist, beim ersten Start „Weitere Informationen › Trotzdem ausführen“ klicken.
 
 **Keine Caddx-Dateien:** PandoraOS verteilt keine Dateien von Caddx. Im Release liegen nur die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`) und baut die Images auf deinem PC zusammen, geprüft Bit für Bit.
 

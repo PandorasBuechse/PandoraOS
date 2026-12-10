@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4 (VRX Pro) + Air 1.4 (Ascent Lite+) · Patcher 1.3.1
+Fehlende Bildstreifen werden repariert statt übermalt, mehr Bild am Rand der Reichweite, und der Patcher fragt die Einstellungen vorab ab.
+- **VIDEO › Fehlende Streifen: REPARIEREN** (neuer Standard, „Heilung“): Ein verlorener Streifen wird im dekodierten Bild aus dem vorigen Bild rekonstruiert, verschoben um die Bewegung, die der VRX aus den beiden Bildern davor misst. Nichts wird überdeckt, das Bild bleibt ganz. Alle 500 Bilder prüft sich der VRX selbst (ein Streifen wird probeweise repariert und mit dem echten Bild verglichen) und wählt die beste von drei Methoden: voriges Bild stehen lassen, voriges Bild mit Bewegung, Basis-Schicht der Air Unit mit Bewegung. Flugtests 09./10.12.2026 (Lite+, BoxPro+ 720p100): reparierte Streifen im Schnitt 32,0 dB gegen 31,0 dB fürs stehende Vorbild, bei Bewegung bis +6,4 dB, in keiner Messung schlechter. Ein Streifen braucht 3–9 ms auf drei Kernen, mehr als 4 ms pro Bild werden nicht aufgewendet. Latenz-Median 21–27 ms. RAUSCHEN, GRAU und BILD bleiben wählbar.
+- **Decoder-Bildspeicher im CPU-Cache** (System-DMA-Heap statt ungecachter DRM-Puffer): die Reparatur liest das vorige Bild 10-mal schneller, das Bild läuft spürbar flüssiger.
+- **Basis-Schicht (Air 1.4):** Die Air Unit sendet bei REPARIEREN zusätzlich ein grobes 256×144-Bild (ca. 2 % der Bitrate, Bitrate folgt dem Hauptencoder, 150–1500 kbit/s), das der VRX als dritte Reparatur-Variante prüft. Auf der Hardware kommt es 20–30 ms nach seinem Bild an und wird deshalb vom Selbsttest meist nicht gewählt; es bleibt als Messgröße (`baselate=` im Log).
+- **LINK › Link-Profil REICHWEITE** (viertes Profil in `open8030.json`): senkt die Datenrate erst nach vielen Fehlern, hält einen schmalen Link am längsten (höchstens MCS 6). Live umschaltbar. Neuer Standard: REICHWEITE lief bei gutem Signal weiter auf MCS 8 / 40 MHz, Latenz-Median 24–26 ms.
+- **LINK › Encoder-Profil** (Air 1.4): STANDARD / DETAIL / REICHWEITE. REICHWEITE (neuer Standard): bei dünnem Link wird der Bildrand nur etwas gröber statt flach grau. DETAIL: feinere Blockentscheidungen bei gutem Link. Nur im RAM der Air Unit, der VRX schickt den Wert nach jedem Einschalten neu.
+- **LINK › Heil-Tempo** (Air 1.4): wie viele Spalten der Encoder je Bild mit Intra-Blöcken auffrischt – NORMAL 4, SCHNELL 6, SCHNELLSTE 8 (neuer Standard, ca. 10 % mehr Bitrate, Breakups heilen in ~16 statt ~32 Bildern).
+- **LINK › Preset**: STANDARD / REICHWEITE / DETAIL setzt Link-Profil, Bandbreite, Funk-Frame und Encoder-Profil in einem Schritt.
+- **RADIO › Max. Bandbreite** (40 / 20 / 10 MHz) und **RADIO › Funk-Frame** (SHORT / STANDARD: +3 dB für den Uplink, kostet ein paar Millisekunden).
+- **HUD › HUD-Editor**: jeden Block (Modus, Pilot/Zeit, VRX, Akku, Link, Warnung) ein-/ausblenden oder mit den Pfeiltasten verschieben; „Reset Layout“ setzt zurück. Zum Platzieren zeigt der Editor das HUD mit Beispielwerten, auch ohne Air Unit.
+- **HUD: Hitzeschutz der Air Unit**: Deckelt die Air Unit ab 95 °C auf 100 mW, zeigt der Link-Block gelb „HEISS 100 mW“.
+- **SYSTEM › Einstellungs-Sicherung** (AN): nach jeder Änderung eine Kopie aller Einstellungen auf die SD-Karte (`PandoraOS/settings-backup.yaml`); nach einem frischen Flashen nimmt der VRX sie beim ersten Start zurück.
+- **SYSTEM › Version** zeigt das Build-Label (`PandoraOS-1.4`).
+- Betaflight-OSD im Image jetzt wirklich AUS (die Datei im 1.3-Image hatte noch `bf_osd: 1`).
+- Statistikzeile im Log mit `base=…` und `baselate=…`, Reparaturen mit Dauer und Bewegung im Log.
+- **Air 1.4**: Befehle 0x4B (Basis-Schicht) und 0x4C (Encoder-Profil, Heil-Tempo) vom VRX, Bestätigung an den VRX, Meldung `thermal=`/`txdbm=`; Basis-Schicht 256×144 mit mitlaufender Bitrate.
+
+## PandoraOS Patcher 1.3.1 (Windows)
+- **Einstellungen vorab**: Vor dem Schreiben der SD-Karte eine Seite mit allen wichtigen Einstellungen (Bild / Bildschirm / Funk und Link / Aufnahme, Töne, System), je Zeile Standardwert, Auswahl, Kennzeichen (EMPFOHLEN / NICHT EMPFOHLEN / EXPERIMENTELL) und Beschreibung. Die Auswahl landet nur im 16-KiB-Block der Einstellungsdatei, das Image bleibt sonst das geprüfte. Die Liste (`settings-catalog.json`) steckt im Rezept und liegt dem Release bei.
+- Kommandozeile: `PandoraOS-Patcher.exe -assemble REZEPT.pandora Ascent_V18.21.10.zip AUSGABE.img` baut das Image ohne Oberfläche.
+- 1.3.1: Der Brick-Schutz prüft die Größe des Air-Images an der Tabelle im Image-Kopf statt an einer Liste bekannter Größen.
+
 ## 1.3 (VRX Pro) · Air 1.1.6 unverändert
 - **VIDEO › Fehlende Streifen: RAUSCHEN** (neuer Standard): Ein verlorener Bildstreifen wird für genau dieses Bild mit bewegtem Rauschen gefüllt, wie bei analog, und zwar unter dem HUD. GRAU und BILD bleiben wählbar.
 - **LINK › Link-Profil LOW LATENCY** wird nach einem Einbruch sofort wieder scharf: Eine Funkstufe mit Fehlern ist 2,5 s statt 10 s gesperrt (höchstens 15 s statt 80 s). Im Testflug: zurück auf MCS 8 sofort statt nach über 12 s, bei gleich wenig Bildfehlern. Geändert in der Konfiguration der Funk-Firmware Open8030 (`/lib/firmware/open8030.json`).
