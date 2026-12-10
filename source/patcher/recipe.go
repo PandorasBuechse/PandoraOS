@@ -77,6 +77,7 @@ type Recipe struct {
 	} `json:"caddx"`
 	Sources map[string]RecipeSource `json:"sources"`
 	Fills   []Fill                  `json:"fills"`
+	Preset  *Preset                 `json:"preset,omitempty"` // 1.3: settings chosen before flashing (preset.go)
 
 	path    string
 	skelOff int64

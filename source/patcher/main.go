@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.1"
+const version = "1.3.1"
 
 //go:embed web
 var webFS embed.FS
@@ -49,6 +49,12 @@ type Source struct {
 	Name string `json:"name"`
 	Tag  string `json:"tag,omitempty"`
 	Path string `json:"-"`
+	// 1.3: the VRX image's settings catalogue (preset.go), the checked image
+	// (Path is a copy of it with the chosen settings) and what was chosen.
+	Preset  *Preset           `json:"-"`
+	Catalog *PresetCatalog    `json:"catalog,omitempty"`
+	Checked string            `json:"-"`
+	Chosen  map[string]string `json:"chosen,omitempty"`
 }
 
 type Job struct {
@@ -90,9 +96,34 @@ func main() {
 	helper := flag.Bool("sd-helper", false, "")
 	port := flag.Int("port", 0, "")
 	tok := flag.String("token", "", "")
+	// 1.3: the image from a recipe on the command line, no browser - for a
+	// Linux PC or a script: patcher -assemble REZEPT.pandora Ascent_V18.21.10.zip AUSGABE.img
+	assembleTo := flag.Bool("assemble", false, "")
 	flag.Parse()
 	if *helper {
 		runHelper(*port, *tok)
+		return
+	}
+	if *assembleTo {
+		args := flag.Args()
+		if len(args) != 3 {
+			fmt.Println("patcher -assemble REZEPT.pandora Ascent_V18.21.10.zip AUSGABE.img")
+			os.Exit(2)
+		}
+		r, err := readRecipe(args[0])
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.MkdirAll(cacheDir(), 0o755)
+		err = r.assemble(args[1], cacheDir(), args[2], func(phase string, done, total int64) {
+			if phase != "" {
+				fmt.Println(phase)
+			}
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("fertig:", args[2])
 		return
 	}
 	fmt.Printf("PANDORA//OS Patcher %s\n", version)
@@ -149,7 +180,12 @@ func routes(port int) http.Handler {
 	api("/api/air/file", apiAirFile)
 	api("/api/disks", func(w http.ResponseWriter, r *http.Request) (any, error) { return listDisks() })
 	api("/api/backup", apiBackup)
+	api("/api/logs", apiLogs)
+	api("/api/settings/save", apiSettingsSave)
+	api("/api/settings/restore", apiSettingsRestore)
+	api("/api/settings/list", apiSettingsList)
 	api("/api/sd/write", apiSDWrite)
+	api("/api/preset", apiPreset)
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -281,7 +317,9 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	}
 	zipPath := ""
 	if rc.needsCaddx() {
-		setJob(j, func(j *Job) { j.Phase, j.Text, j.Done, j.Total = "caddx", "Prüfe die Caddx-Firmware im Zwischenspeicher …", 0, 0 })
+		setJob(j, func(j *Job) {
+			j.Phase, j.Text, j.Done, j.Total = "caddx", "Prüfe die Caddx-Firmware im Zwischenspeicher …", 0, 0
+		})
 		zipPath = haveCaddx(rc.Caddx.SHA256)
 		if zipPath == "" && os.Getenv("PATCHER_NO_CADDX_DOWNLOAD") == "" {
 			setJob(j, func(j *Job) { j.Text = "Lade die Original-Firmware von Caddx (" + rc.Caddx.Name + ", ca. 350 MB) …" })
@@ -311,7 +349,11 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	mu.Lock()
 	defer mu.Unlock()
 	j.Finished = true
-	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out}
+	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out, Checked: out}
+	if rc.Preset != nil && rc.Kind == "vrx" {
+		s.Preset = rc.Preset
+		s.Catalog = &rc.Preset.Catalog
+	}
 	if what == "air" {
 		airSrc = s
 	} else {
@@ -479,6 +521,27 @@ type diskReq struct {
 // /api/backup: every file on the card's readable partitions (its recordings
 // partition: DVR, logs, flight reports) into Documents\PandoraOS-Sicherung.
 func apiBackup(w http.ResponseWriter, r *http.Request) (any, error) {
+	return copyFromCard(r, "PandoraOS-Sicherung", "Sichere Dateien", nil)
+}
+
+// /api/logs: only the small files worth reading on the PC - logs, flight
+// reports, subtitles, GPS tracks, settings - into Documents\PandoraOS-Logs.
+// The recordings (.mp4) stay on the card.
+func apiLogs(w http.ResponseWriter, r *http.Request) (any, error) {
+	keep := func(name string) bool {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".log", ".srt", ".gpx", ".gcsv", ".json", ".txt", ".csv", ".yaml", ".yml", ".1":
+			return true
+		}
+		return false
+	}
+	return copyFromCard(r, "PandoraOS-Logs", "Hole Logs und Flugberichte", keep)
+}
+
+// copyFromCard: the card's readable partitions (its recordings partition:
+// DVR, logs, flight reports) into Documents\<folder>\<date>; keep (nil: every
+// file) picks the files.
+func copyFromCard(r *http.Request, folder, text string, keep func(string) bool) (any, error) {
 	var q diskReq
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 		return nil, err
@@ -490,9 +553,9 @@ func apiBackup(w http.ResponseWriter, r *http.Request) (any, error) {
 	if len(d.Letters) == 0 {
 		return nil, errors.New("auf dieser Karte ist keine Partition lesbar: es gibt nichts zu sichern")
 	}
-	dest := filepath.Join(documentsDir(), "PandoraOS-Sicherung", time.Now().Format("2006-01-02_15-04"))
+	dest := filepath.Join(documentsDir(), folder, time.Now().Format("2006-01-02_15-04"))
 	mu.Lock()
-	j, err := startJob("backup", "Sichere Dateien")
+	j, err := startJob("backup", text)
 	mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -501,7 +564,7 @@ func apiBackup(w http.ResponseWriter, r *http.Request) (any, error) {
 		var total int64
 		for _, l := range d.Letters {
 			filepath.WalkDir(volumeRoot(l), func(p string, e fs.DirEntry, err error) error {
-				if err == nil && !e.IsDir() {
+				if err == nil && !e.IsDir() && (keep == nil || keep(e.Name())) {
 					if i, err := e.Info(); err == nil {
 						total += i.Size()
 					}
@@ -523,7 +586,10 @@ func apiBackup(w http.ResponseWriter, r *http.Request) (any, error) {
 				rp, _ := filepath.Rel(root, p)
 				t := filepath.Join(to, rp)
 				if e.IsDir() {
-					return os.MkdirAll(t, 0o755)
+					return nil
+				}
+				if keep != nil && !keep(e.Name()) {
+					return nil
 				}
 				if err := copyFile(p, t, func(n int64) {
 					done += n
@@ -645,9 +711,101 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 	return j, nil
 }
 
+// The settings PandoraOS keeps on the recordings partition (PandoraOS 1.4 and
+// later mirror /etc/kestrel/kestrel-gnd.yaml there at every change, and read
+// it back on the first boot of a freshly written card): save it to the PC, or
+// put a saved one on the card.
+const cardSettings = "PandoraOS/settings.yaml"
+
+func settingsDir() string { return filepath.Join(documentsDir(), "PandoraOS-Einstellungen") }
+
+func cardSettingsPath(q diskReq) (string, error) {
+	d, err := findDisk(q.Disk, q.Serial, q.Size)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range d.Letters {
+		p := filepath.Join(volumeRoot(l), filepath.FromSlash(cardSettings))
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	if len(d.Letters) == 0 {
+		return "", errors.New("auf dieser Karte ist keine Partition lesbar")
+	}
+	return filepath.Join(volumeRoot(d.Letters[0]), filepath.FromSlash(cardSettings)), os.ErrNotExist
+}
+
+// /api/settings/save: the card's settings file -> Documents\PandoraOS-Einstellungen\<date>.yaml
+func apiSettingsSave(w http.ResponseWriter, r *http.Request) (any, error) {
+	var q diskReq
+	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+		return nil, err
+	}
+	p, err := cardSettingsPath(q)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("auf der Karte liegt keine Einstellungsdatei (PandoraOS/settings.yaml): sie entsteht ab PandoraOS 1.4, sobald der VRX einmal mit der Karte gelaufen ist")
+		}
+		return nil, err
+	}
+	dst := filepath.Join(settingsDir(), time.Now().Format("2006-01-02_15-04")+".yaml")
+	if err := copyFile(p, dst, func(int64) {}); err != nil {
+		return nil, err
+	}
+	return map[string]string{"path": dst, "dir": settingsDir()}, nil
+}
+
+// /api/settings/restore?name=<file in Documents\PandoraOS-Einstellungen>: onto the card.
+func apiSettingsRestore(w http.ResponseWriter, r *http.Request) (any, error) {
+	var q struct {
+		diskReq
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+		return nil, err
+	}
+	if q.Name == "" || strings.ContainsAny(q.Name, `/\`) {
+		return nil, errors.New("keine Einstellungsdatei gewählt")
+	}
+	src := filepath.Join(settingsDir(), q.Name)
+	if _, err := os.Stat(src); err != nil {
+		return nil, fmt.Errorf("%s: nicht gefunden", q.Name)
+	}
+	p, err := cardSettingsPath(q.diskReq)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := copyFile(src, p, func(int64) {}); err != nil {
+		return nil, err
+	}
+	return map[string]string{"path": p}, nil
+}
+
+// /api/settings/list: the saved settings files, newest first.
+func apiSettingsList(w http.ResponseWriter, r *http.Request) (any, error) {
+	es, _ := os.ReadDir(settingsDir())
+	var names []string
+	for i := len(es) - 1; i >= 0; i-- {
+		if !es[i].IsDir() && strings.HasSuffix(es[i].Name(), ".yaml") {
+			names = append(names, es[i].Name())
+		}
+	}
+	if names == nil {
+		names = []string{}
+	}
+	return map[string]any{"files": names, "dir": settingsDir()}, nil
+}
+
 func apiOpen(w http.ResponseWriter, r *http.Request) (any, error) {
 	p := r.URL.Query().Get("path")
-	if !strings.HasPrefix(filepath.Clean(p), filepath.Join(documentsDir(), "PandoraOS-Sicherung")) && filepath.Clean(p) != rescueDir() {
+	allowed := false
+	for _, root := range []string{filepath.Join(documentsDir(), "PandoraOS-Sicherung"), filepath.Join(documentsDir(), "PandoraOS-Logs"), settingsDir()} {
+		if strings.HasPrefix(filepath.Clean(p), root) {
+			allowed = true
+		}
+	}
+	if !allowed && filepath.Clean(p) != rescueDir() {
 		return nil, errors.New("nicht erlaubt")
 	}
 	openFolder(p)

@@ -59,10 +59,35 @@ func checkAirImage(name string, b []byte) AirVerdict {
 
 	base := filepath.Base(name)
 	add("Dateiname", airNameRe.MatchString(base), "%s", base)
-	add("Größe", airImageSizes[len(b)], "%d Bytes", len(b))
 	if len(b) < 0x80 {
+		add("Größe", false, "%d Bytes: Datei zu kurz", len(b))
 		add("Kopf", false, "Datei zu kurz")
 		return finish(v)
+	}
+	// 1.3: the size by the header's own section table, not a list of
+	// sizes seen before - a PandoraOS image grows with its app volume. The
+	// fpv section (the UBI at airUbiOffset) must fill whole flash blocks
+	// (PEBs) and fit the flash space the header allots it; the sizes of
+	// earlier images are still said, as a hint.
+	{
+		alloc, found := 0, false
+		for i := 0; i < 5; i++ {
+			e := b[0x14+12*i:]
+			if int(binary.LittleEndian.Uint32(e[8:])) == airUbiOffset {
+				alloc, found = int(binary.LittleEndian.Uint32(e[4:])), true
+			}
+		}
+		ubi := len(b) - airUbiOffset
+		ok := found && ubi > 0 && ubi%ubiPEB == 0 && ubi <= alloc
+		note := ""
+		if airImageSizes[len(b)] {
+			note = ", wie ein bekanntes Image"
+		}
+		if !found {
+			add("Größe", false, "%d Bytes: die fpv-Sektion fehlt in der Kopftabelle", len(b))
+		} else {
+			add("Größe", ok, "%d Bytes: UBI %d Blöcke à 128 KiB, Platz im Flash für %d%s", len(b), ubi/ubiPEB, alloc/ubiPEB, note)
+		}
 	}
 	stored := int(binary.LittleEndian.Uint32(b[0x74:]))
 	add("Größe im Kopf", stored == len(b), "Kopf sagt %d Bytes", stored)
