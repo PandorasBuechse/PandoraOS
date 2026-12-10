@@ -9,6 +9,38 @@ export const LANG = (() => {
 })();
 
 const P = [
+  // Settings page (1.3)
+  ['Einstellungen vorab', 'Settings up front'],
+  ['Einstellungen vorab wählen (Betaflight-OSD, Sendeleistung, Link-Profil …; ab PandoraOS 1.4)', 'Choose settings up front (Betaflight OSD, TX power, link profile …; PandoraOS 1.4+)'],
+  ['Alles auf Standard', 'Everything to default'],
+  ['Übernehmen und weiter', 'Apply and continue'],
+  ['Alles auf Standard (empfohlen)', 'Everything at default (recommended)'],
+  ['Einstellung(en) geändert', 'setting(s) changed'],
+  ['Übernehme die Einstellungen ins Image …', 'Putting the settings into the image …'],
+  ['mit den Standard-Einstellungen', 'with the default settings'],
+  ['geänderten Einstellung(en)', 'changed setting(s)'],
+  ['EMPFOHLEN', 'RECOMMENDED'], ['NICHT EMPFOHLEN', 'NOT RECOMMENDED'], ['EXPERIMENTELL', 'EXPERIMENTAL'],
+  ['empfohlen', 'recommended'], ['nicht empfohlen', 'not recommended'], ['experimentell', 'experimental'],
+  // Tools panel (1.2)
+  ['Werkzeuge', 'Tools'],
+  ['Karte, Logs, Einstellungen', 'card, logs, settings'],
+  ['Alles für die SD-Karte an einem Ort: Logs und Flugberichte holen, die Karte komplett sichern, Einstellungen sichern und zurückspielen. Die Karte oben unter „SD-Karte“ auswählen.', 'Everything for the SD card in one place: fetch logs and flight reports, back up the whole card, save and restore settings. Pick the card above under "SD card".'],
+  ['Logs & Flugberichte holen', 'Fetch logs & flight reports'],
+  ['Karte komplett sichern', 'Back up the whole card'],
+  ['Einstellungen sichern', 'Save settings'],
+  ['Gesicherte Einstellungen …', 'Saved settings …'],
+  ['Auf Karte zurückspielen', 'Restore to card'],
+  ['VRX-Webseite (USB)', 'VRX web page (USB)'],
+  ['VRX-Webseite (WLAN)', 'VRX web page (WiFi)'],
+  ['Neueste Version auf GitHub', 'Latest version on GitHub'],
+  ['Hole Logs und Flugberichte', 'Fetching logs and flight reports'],
+  ['Bitte oben unter „SD-Karte“ eine Karte auswählen.', 'Please pick a card above under "SD card".'],
+  ['Keine passenden Dateien auf der Karte.', 'No matching files on the card.'],
+  ['Einstellungen gesichert:', 'Settings saved:'],
+  ['Bitte zuerst eine gesicherte Einstellungsdatei wählen.', 'Pick a saved settings file first.'],
+  ['Einstellungen auf die Karte spielen?', 'Restore settings to the card?'],
+  ['Zurückgespielt nach', 'Restored to'],
+  ['Karte auswerfen und in den VRX stecken.', 'Eject the card and put it in the VRX.'],
   // Caddx firmware / recipes (1.1)
   ['PandoraOS enthält keine Dateien von Caddx. Der Patcher lädt einmal die Original-Firmware von Caddx (Ascent_V18.21.10.zip, ca. 350 MB, direkt von Caddx) und baut daraus PandoraOS auf deinem PC zusammen. Das fertige Image wird Bit für Bit gegen das geprüfte verglichen.', 'PandoraOS contains no files from Caddx. The patcher downloads Caddx\'s original firmware once (Ascent_V18.21.10.zip, about 350 MB, straight from Caddx) and builds PandoraOS from it on your PC. The finished image is compared bit for bit with the tested one.'],
   ['Original-Firmware von Caddx', 'Original Caddx firmware'],

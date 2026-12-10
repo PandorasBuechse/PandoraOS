@@ -40,6 +40,66 @@ function ask(title, html, yes = 'OK', no = 'Abbrechen') {
   });
 }
 
+// 1.3: the settings page - the catalogue the VRX recipe carries (PandoraOS
+// 1.4+): each item with its options, their tags and a description. Returns
+// the chosen values (every key, chosen or default) or null when cancelled.
+let presetChosen = {};   // what was chosen last time, so the page comes back as left
+const TAGS = { empfohlen: 'EMPFOHLEN', neutral: '', nicht_empfohlen: 'NICHT EMPFOHLEN', experimentell: 'EXPERIMENTELL' };
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function presetDialog(catalog) {
+  const d = $('preset');
+  const body = $('preset-body');
+  const items = [];
+  let html = '';
+  for (const g of catalog.groups) {
+    html += `<div class="pgroup">${esc(g.name)}</div>`;
+    for (const it of g.items) {
+      items.push(it);
+      const cur = presetChosen[it.key] ?? it.default;
+      let ctl;
+      if (it.type === 'text') {
+        ctl = `<input type="text" data-key="${esc(it.key)}" maxlength="${it.maxlen || 32}" value="${esc(cur)}">`;
+      } else {
+        ctl = `<select data-key="${esc(it.key)}">` + it.options.map((o) =>
+          `<option value="${esc(o.value)}"${o.value === cur ? ' selected' : ''}>${esc(o.label)}${TAGS[o.tag] ? ' – ' + T(TAGS[o.tag].toLowerCase()) : ''}${o.value === it.default ? ' (Standard)' : ''}</option>`).join('') + '</select>';
+      }
+      const def = it.type === 'text' ? it.default : (it.options.find((o) => o.value === it.default)?.label ?? it.default);
+      html += `<div class="pitem" id="pi-${esc(it.key)}"><div class="plabel">${esc(it.label)}<small>Standard: ${esc(def)}</small></div><div>${ctl}<div class="pnote" id="pn-${esc(it.key)}"></div></div><div class="pdesc">${esc(it.description)}</div></div>`;
+    }
+  }
+  body.innerHTML = html;
+  const read = () => {
+    const v = {};
+    for (const el of body.querySelectorAll('[data-key]')) v[el.dataset.key] = el.value;
+    return v;
+  };
+  const paint = () => {
+    const v = read();
+    let n = 0;
+    for (const it of items) {
+      const el = $(`pi-${it.key}`);
+      const changed = v[it.key] !== it.default;
+      el.classList.toggle('changed', changed);
+      if (changed) n++;
+      const o = it.options?.find((x) => x.value === v[it.key]);
+      const note = $(`pn-${it.key}`);
+      note.className = `pnote ${o?.tag ?? ''}`;
+      note.innerHTML = o ? `${TAGS[o.tag] ? `<span class="tag ${o.tag}">${T(TAGS[o.tag])}</span>` : ''} ${esc(o.note ?? '')}` : '';
+    }
+    $('preset-sum').textContent = n ? T(`${n} Einstellung(en) geändert`) : T('Alles auf Standard (empfohlen)');
+  };
+  body.oninput = paint;
+  paint();
+  d.showModal();
+  body.scrollTop = 0;
+  return new Promise((res) => {
+    $('preset-yes').onclick = () => { presetChosen = read(); d.close(); res(presetChosen); };
+    $('preset-no').onclick = () => { d.close(); res(null); };
+    $('preset-reset').onclick = () => { presetChosen = {}; for (const it of items) { const el = body.querySelector(`[data-key="${it.key}"]`); if (el) el.value = it.default; } paint(); };
+    d.oncancel = () => res(null);
+  });
+}
+
 function status(which, text, kind = '') {
   const s = $(`${which}-status`);
   s.className = `status ${kind}`;
@@ -83,7 +143,7 @@ async function waitJob(which, label) {
     if (j.kind === 'download' && j.total) text = `${label}: ${MB(j.done)} von ${MB(j.total)}`;
     if (j.phase === 'caddx' && j.total > 0) text = `${j.text} ${MB(j.done)} von ${MB(j.total)}`;
     if (j.phase === 'build' && j.total) text = `${j.text} ${Math.round(frac * 100)} %`;
-    if (j.kind === 'backup' && j.total) text = `Sichere Dateien: ${MB(j.done)} von ${MB(j.total)}`;
+    if (j.kind === 'backup' && j.total) text = `${j.text}: ${MB(j.done)} von ${MB(j.total)}`;
     if (j.kind === 'sd' && j.total) text = `${j.text}: ${Math.round(frac * 100)} %`;
     if (!j.finished) { status(which, text); bar(which, frac); continue; }
     bar(which, null);
@@ -182,10 +242,23 @@ async function sdGo() {
     } else if (S.sd?.from !== 'file') throw new Error('Bitte unter „Eigene Datei“ ein Image auswählen.');
     const img = S.sd.name;
 
+    // 1b. (1.3) the settings, where the firmware takes them
+    let preset = '';
+    if (S.sd.catalog && $('preset-ask').checked) {
+      const v = await presetDialog(S.sd.catalog);
+      if (!v) { status('sd', 'Abgebrochen.'); return; }
+      status('sd', 'Übernehme die Einstellungen ins Image …');
+      const r = await api('/api/preset', { body: { values: v } });
+      preset = r.changed ? `mit ${r.changed} geänderten Einstellung(en)` : 'mit den Standard-Einstellungen';
+      status('sd', `Image ${preset}.`);
+    } else if (S.sd.catalog) {
+      await api('/api/preset', { body: { values: {} } });   // the checked image itself
+    }
+
     // 2. sure?
     if (!await ask('SD-Karte überschreiben?',
       `<p><b>${d.name || 'Wechseldatenträger'} · ${GB(d.size)}</b>${d.letters?.length ? ` (Laufwerk ${d.letters.join(', ')}:)` : ''}</p>
-       <p>Alles auf dieser Karte wird <b>gelöscht</b> und durch <b>${img}</b> ersetzt.</p>`, 'Weiter')) { status('sd', 'Abgebrochen.'); return; }
+       <p>Alles auf dieser Karte wird <b>gelöscht</b> und durch <b>${img}</b>${preset ? ` (${preset})` : ''} ersetzt.</p>`, 'Weiter')) { status('sd', 'Abgebrochen.'); return; }
 
     // 3. its files, if there are any
     let saved = '';
@@ -435,7 +508,7 @@ function render() {
   $('air-go').disabled = busy || !can;
   $('stock').disabled = busy || !connected || A.profile.meta.id !== 'ascent-air';
   $('sd-go').disabled = busy;
-  for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'rescue']) $(id).disabled = busy;
+  for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'preset-ask', 'rescue', 'logs-go', 'backup-go', 'set-save', 'set-restore']) $(id).disabled = busy;
 }
 
 $('sd-rel').onclick = () => { pickSd('release'); if (S.releaseError) retryRelease(); };
@@ -479,3 +552,57 @@ window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault();
   for (let i = 0; i < 40 && !S.release && !S.releaseError; i++) { await new Promise((r) => setTimeout(r, 500)); await refresh(); }
   if (A.from === 'release') loadAirFirmware();
 })();
+
+// ---------------------------------------------------------- tools panel ----
+function selDisk() {
+  const d = disks.find((x) => String(x.number) === $('disk').value);
+  if (!d) status('tools', 'Bitte oben unter „SD-Karte“ eine Karte auswählen.', 'err');
+  return d;
+}
+async function toolsCopy(path, label) {
+  if (busy) return;
+  const d = selDisk(); if (!d) return;
+  busy = true; render();
+  try {
+    await api(path, { body: { disk: d.number, serial: d.serial, size: d.size } });
+    const j = await waitJob('tools', label);
+    if (j.result) {
+      status('tools', `✔ ${j.text} in <span class="mono">${j.result}</span> <button class="btn ghost small" id="open-tools">Ordner öffnen</button>`, 'done');
+      $('open-tools').onclick = () => api(`/api/open?path=${encodeURIComponent(j.result)}`, { method: 'POST' });
+    } else status('tools', j.text || 'Keine passenden Dateien auf der Karte.');
+  } catch (e) { status('tools', e.message, 'err'); }
+  finally { busy = false; render(); }
+}
+async function settingsList() {
+  try {
+    const r = await api('/api/settings/list');
+    const sel = $('set-list');
+    sel.innerHTML = '<option value="">' + T('Gesicherte Einstellungen …') + '</option>' + (r.files || []).map((f) => `<option value="${f}">${f}</option>`).join('');
+  } catch {}
+}
+async function settingsSave() {
+  if (busy) return;
+  const d = selDisk(); if (!d) return;
+  try {
+    const r = await api('/api/settings/save', { body: { disk: d.number, serial: d.serial, size: d.size } });
+    status('tools', `✔ Einstellungen gesichert: <span class="mono">${r.path}</span> <button class="btn ghost small" id="open-set">Ordner öffnen</button>`, 'done');
+    $('open-set').onclick = () => api(`/api/open?path=${encodeURIComponent(r.dir)}`, { method: 'POST' });
+    await settingsList();
+  } catch (e) { status('tools', e.message, 'err'); }
+}
+async function settingsRestore() {
+  if (busy) return;
+  const d = selDisk(); if (!d) return;
+  const name = $('set-list').value;
+  if (!name) { status('tools', 'Bitte zuerst eine gesicherte Einstellungsdatei wählen.', 'err'); return; }
+  if (!await ask('Einstellungen auf die Karte spielen?', `<p><b>${name}</b> wird als PandoraOS/settings.yaml auf die Karte kopiert. Der VRX übernimmt sie beim nächsten Start (PandoraOS 1.4 oder neuer).</p>`, 'Weiter')) return;
+  try {
+    const r = await api('/api/settings/restore', { body: { disk: d.number, serial: d.serial, size: d.size, name } });
+    status('tools', `✔ Zurückgespielt nach <span class="mono">${r.path}</span>. Karte auswerfen und in den VRX stecken.`, 'done');
+  } catch (e) { status('tools', e.message, 'err'); }
+}
+$('logs-go').onclick = () => toolsCopy('/api/logs', 'Hole Logs und Flugberichte');
+$('backup-go').onclick = () => toolsCopy('/api/backup', 'Sichere Dateien');
+$('set-save').onclick = settingsSave;
+$('set-restore').onclick = settingsRestore;
+settingsList();
