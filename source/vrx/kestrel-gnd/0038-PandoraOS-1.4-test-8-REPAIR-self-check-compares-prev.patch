@@ -1,0 +1,241 @@
+From 69c3dc083ca50f2579c76381e485758fba695352 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:01:00 +0100
+Subject: [PATCH 38/41] PandoraOS 1.4 (test 8): REPAIR self-check compares
+ previous / base+motion / motion only and decides whether the base layer is
+ used; dead zone of 4 on the base correction; the RGA copies the previous
+ picture into a cached dma_heap buffer (importbuffer_virtualaddr was refused
+ on the VRX, test 7b)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/band_repair.cpp     | 29 ++++++++++++++----
+ base/band_repair.hpp     |  5 +++-
+ hal/rockchip/vdec_rk.cpp | 65 +++++++++++++++++++++++++++++++++-------
+ hal/rockchip/vdec_rk.hpp |  6 ++--
+ 4 files changed, 86 insertions(+), 19 deletions(-)
+
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+index da69492..73a2034 100644
+--- a/base/band_repair.cpp
++++ b/base/band_repair.cpp
+@@ -14,6 +14,7 @@
+ 
+ namespace bandrepair {
+ int last_shift_x = 0, last_shift_y = 0;
++int dead_zone = 4;
+ namespace {
+ 
+ inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+@@ -106,8 +107,17 @@ void lowpass_shift(const Plane& p, int w, int h, int bw, int bh, int by0, int by
+ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+                   const Plane* base, int bw, int bh, int y0, int y1, int ncomp, int dx, int dy) {
+     if (!base) {
+-        if (dst.data != prev.data)
+-            for (int y = y0; y < y1; ++y) std::memcpy(dst.data + y * dst.stride, prev.data + y * prev.stride, (size_t)w * ncomp);
++        // the previous picture's rows, shifted by the motion (test 7b: motion only)
++        if (dst.data == prev.data && (dx || dy)) return;   // in place: no shifting over itself
++        const int xa = std::max(0, -dx), xb = std::min(w, w - dx);
++        for (int y = y0; y < y1; ++y) {
++            uint8_t* d = dst.data + (ptrdiff_t)y * dst.stride;
++            const uint8_t* p = prev_row(prev, h, y, dy);
++            if (!dx) { std::memcpy(d, p, (size_t)w * ncomp); continue; }
++            for (int x = 0; x < xa; ++x) for (int c = 0; c < ncomp; ++c) d[x * ncomp + c] = p[c];
++            if (xb > xa) std::memcpy(d + (size_t)xa * ncomp, p + (ptrdiff_t)(xa + dx) * ncomp, (size_t)(xb - xa) * ncomp);
++            for (int x = std::max(xa, xb); x < w; ++x) for (int c = 0; c < ncomp; ++c) d[x * ncomp + c] = p[(size_t)(w - 1) * ncomp + c];
++        }
+         return;
+     }
+     // The base rows this band touches, one extra each side for the bilinear.
+@@ -123,7 +133,14 @@ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+             const uint8_t* br = base->data + by * base->stride;
+             const int16_t* l = lpc.data() + (size_t)(by - by0) * bw;
+             int16_t* o = corr.data() + (size_t)(by - by0) * bw * ncomp;
+-            for (int bx = 0; bx < bw; ++bx) o[bx * ncomp + c] = (int16_t)(br[bx * ncomp + c] - l[bx]);
++            // A dead zone (test 7b): the base is coded coarsely, and a
++            // difference inside its own noise is noise, not a correction.
++            const int dz = dead_zone;
++            for (int bx = 0; bx < bw; ++bx) {
++                int d = br[bx * ncomp + c] - l[bx];
++                d = d > dz ? d - dz : d < -dz ? d + dz : 0;
++                o[bx * ncomp + c] = (int16_t)d;
++            }
+         }
+     }
+     // Column weights, once: x -> base column x0, x0+1 and the weight (0..256).
+@@ -226,7 +243,7 @@ void find_shift(const Plane& prev, int w, int h, const Plane& base, int bw, int
+ 
+ }  // namespace
+ 
+-int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1) {
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base) {
+     y0 = std::max(0, y0 & ~1);
+     y1 = std::min(dst.height, (y1 + 1) & ~1);
+     if (y1 <= y0 || dst.width != prev.width || dst.height != prev.height) return 0;
+@@ -255,10 +272,10 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     tl_lo = lo; tl_hi = hi;
+     if (base) find_shift(cpY, w, h, base->y, base->width, base->height, y0, y1, dx, dy);
+     dx &= ~1; dy &= ~1;   // whole chroma samples
+-    repair_plane(cdY, cpY, w, h, base ? &base->y : nullptr,
++    repair_plane(cdY, cpY, w, h, base && use_base ? &base->y : nullptr,
+                  base ? base->width : 0, base ? base->height : 0, y0, y1, 1, dx, dy);
+     tl_lo = lo / 2; tl_hi = hi / 2;
+-    repair_plane(cdUV, cpUV, w / 2, h / 2, base ? &base->uv : nullptr,
++    repair_plane(cdUV, cpUV, w / 2, h / 2, base && use_base ? &base->uv : nullptr,
+                  base ? base->width / 2 : 0, base ? base->height / 2 : 0, y0 / 2, y1 / 2, 2, dx / 2, dy / 2);
+     tl_lo = 0; tl_hi = 1 << 30;
+     for (int y = y0; y < y1; ++y) std::memcpy(dst.y.data + (ptrdiff_t)y * dst.y.stride, dbuf.data() + (size_t)(y - y0) * w, (size_t)w);
+diff --git a/base/band_repair.hpp b/base/band_repair.hpp
+index 681e058..a8d40bb 100644
+--- a/base/band_repair.hpp
++++ b/base/band_repair.hpp
+@@ -48,12 +48,15 @@ struct Base {
+ // rows already, as the decoder left them - the common case). base may be null:
+ // then the band is the previous picture's rows (a plain copy when prev != dst).
+ // y0 and y1 are rounded to even rows (NV12 chroma). Returns the rows filled.
+-int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1);
++// use_base false: the base finds the motion only, no correction from it (the self-check's comparison)
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base = true);
+ 
+ // PandoraOS 1.4 test 3: the band's motion since the previous picture, as the
+ // last repair_band found it (picture pixels), for the log. The previous
+ // picture's rows are read shifted by it, so moving content lands where the
+ // base layer says it is now.
+ extern int last_shift_x, last_shift_y;
++// The base correction's dead zone in levels (test 7b): differences within it are dropped.
++extern int dead_zone;
+ 
+ }  // namespace bandrepair
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index cc1f99c..5b07be7 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -22,6 +22,12 @@
+ #include "base/time_util.h"
+ #include "include/rga/im2d.hpp"
+ #include <cstdlib>
++#include <cerrno>
++#include <cstring>
++#include <unistd.h>
++#include <sys/mman.h>
++#include <linux/dma-heap.h>
++#include <linux/dma-buf.h>
+ 
+ // Which set of decoder buffers prime_fds refer to (DecodedUnit::buf_epoch).
+ static std::atomic<uint32_t> s_buf_epoch{1};
+@@ -38,11 +44,25 @@ bool VdecRK::cached_prev_rows(int fd, int hs, int vs, int w, int h, int y0, int
+     if (repair_cache_size_ != need) {
+         if (repair_cache_h_) { releasebuffer_handle(repair_cache_h_); repair_cache_h_ = 0; }
+         std::free(repair_cache_); repair_cache_ = nullptr; repair_cache_size_ = 0;
+-        void* p = nullptr;
+-        if (posix_memalign(&p, 4096, need) != 0) return false;
++        // A cached DMA-BUF from the system heap (/dev/dma_heap/system): the
++        // RGA imports it by fd like a decoder buffer, and the CPU reads it
++        // cached (DMA_BUF_IOCTL_SYNC before and after). importbuffer_virtualaddr
++        // was refused on the VRX (test 7b).
++        if (repair_cache_fd_ >= 0) { close(repair_cache_fd_); repair_cache_fd_ = -1; }
++        int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++        if (heap < 0) { static int said = 0; if (!said++) printf("VdecRK: no /dev/dma_heap/system for the repair cache\n"); return false; }
++        struct dma_heap_allocation_data ad = {};
++        ad.len = need; ad.fd_flags = O_RDWR | O_CLOEXEC;
++        const int r = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &ad);
++        close(heap);
++        if (r < 0) { static int said = 0; if (!said++) printf("VdecRK: dma_heap alloc for the repair cache failed: %s\n", strerror(errno)); return false; }
++        repair_cache_fd_ = (int)ad.fd;
++        void* p = mmap(nullptr, need, PROT_READ | PROT_WRITE, MAP_SHARED, repair_cache_fd_, 0);
++        if (p == MAP_FAILED) { printf("VdecRK: mmap of the repair cache failed\n"); close(repair_cache_fd_); repair_cache_fd_ = -1; return false; }
+         repair_cache_ = (uint8_t*)p; repair_cache_size_ = need;
+-        repair_cache_h_ = importbuffer_virtualaddr(repair_cache_, (int)need);
+-        if (!repair_cache_h_) { printf("VdecRK: RGA cannot import the repair cache\n"); std::free(repair_cache_); repair_cache_ = nullptr; repair_cache_size_ = 0; return false; }
++        repair_cache_h_ = importbuffer_fd(repair_cache_fd_, (int)need);
++        if (!repair_cache_h_) { printf("VdecRK: RGA cannot import the repair cache\n"); munmap(p, need); close(repair_cache_fd_); repair_cache_fd_ = -1; repair_cache_ = nullptr; repair_cache_size_ = 0; return false; }
++        printf("VdecRK: repair cache: %zu KB cached DMA-BUF, RGA copies into it\n", need / 1024);
+     }
+     rga_buffer_handle_t sh = importbuffer_fd(fd, (int)need);
+     if (!sh) return false;
+@@ -58,6 +78,9 @@ bool VdecRK::cached_prev_rows(int fd, int hs, int vs, int w, int h, int y0, int
+         if (said++ < 3) printf("VdecRK: RGA copy for the repair failed: %s\n", imStrError(st));
+         return false;
+     }
++    // the CPU's view of the DMA-written rows: a sync (cache invalidate)
++    struct dma_buf_sync sy = {}; sy.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
++    ioctl(repair_cache_fd_, DMA_BUF_IOCTL_SYNC, &sy);
+     return true;
+ }
+ 
+@@ -380,7 +403,10 @@ void VdecRK::run_frame()
+                                 prev = bandrepair::Picture{{pp, hs}, {pp + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             }
+                             kg::BaseFrame bf;
+-                            const bool have_base = kg::base_layer().get_by_pic((uint64_t)pts, bf);
++                            // The base layer only while the self-check (below) finds it
++                            // helps: on the VRX (test 7b) a base at 250 kbps lost 5 dB
++                            // against leaving the previous picture, motion-only did not.
++                            const bool have_base = self_check_use_base_ && kg::base_layer().get_by_pic((uint64_t)pts, bf);
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                             // The latency budget: 4 ms of repair a picture at most (a 100 fps
+                             // picture has 10 ms; the display path keeps its margin), the rest of
+@@ -440,6 +466,15 @@ void VdecRK::run_frame()
+                                 bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                                 bandrepair::repair_band(scp, prev, &base, y0, y1);
+                                 const uint64_t dt = get_time_us() - t0;
++                                // and the same band without the base (motion only), into a second copy
++                                self_check_buf2_.resize((size_t)hs * vs * 3 / 2);
++                                uint8_t* sc2 = self_check_buf2_.data();
++                                for (int y = y0; y < y1; ++y) memcpy(sc2 + (size_t)y * hs, cur + (size_t)y * hs, frm_width);
++                                for (int y = y0 / 2; y < (y1 + 1) / 2; ++y) memcpy(sc2 + (size_t)hs * vs + (size_t)y * hs, cur + (size_t)hs * vs + (size_t)y * hs, frm_width);
++                                bandrepair::Picture scp2{{sc2, hs}, {sc2 + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                                const uint64_t t1 = get_time_us();
++                                bandrepair::repair_band(scp2, prev, &base, y0, y1, false);
++                                const uint64_t dt2 = get_time_us() - t1;
+                                 auto psnr = [&](const uint8_t* a) {
+                                     double se = 0;
+                                     for (int y = y0; y < y1; ++y) {
+@@ -449,11 +484,21 @@ void VdecRK::run_frame()
+                                     const double mse = se / ((double)(y1 - y0) * frm_width);
+                                     return mse > 0 ? 10.0 * log10(255.0 * 255.0 / mse) : 99.0;
+                                 };
+-                                const double stale = psnr(repair_prev_ptr_), rep = psnr(sc);
+-                                self_check_sum_stale_ += stale; self_check_sum_rep_ += rep; self_check_cnt_++;
+-                                printf("VdecRK: repair self-check picture %llu strip %d/%d: previous %.1f dB, repaired %.1f dB (motion %d,%d), %llu us; mean %.1f -> %.1f dB over %u\n",
+-                                       (unsigned long long)pts, i, nstrip, stale, rep, bandrepair::last_shift_x, bandrepair::last_shift_y,
+-                                       (unsigned long long)dt, self_check_sum_stale_ / self_check_cnt_, self_check_sum_rep_ / self_check_cnt_, self_check_cnt_);
++                                const double stale = psnr(pp), rep = psnr(sc), rep2 = psnr(sc2);
++                                self_check_sum_stale_ += stale; self_check_sum_rep_ += rep; self_check_sum_rep2_ += rep2; self_check_cnt_++;
++                                // the decision, from the running means once 4 are in: the base
++                                // layer only when it beats motion-only by 0.5 dB
++                                if (self_check_cnt_ >= 4) {
++                                    const bool use = self_check_sum_rep_ > self_check_sum_rep2_ + 0.5 * self_check_cnt_;
++                                    if (use != self_check_use_base_) printf("VdecRK: repair: %s from now on (self-check means: base %.1f, motion only %.1f dB)\n",
++                                                                            use ? "base layer + motion" : "motion only, the base layer left out",
++                                                                            self_check_sum_rep_ / self_check_cnt_, self_check_sum_rep2_ / self_check_cnt_);
++                                    self_check_use_base_ = use;
++                                }
++                                printf("VdecRK: repair self-check picture %llu strip %d/%d: previous %.1f dB, base+motion %.1f dB, motion only %.1f dB (motion %d,%d), %llu/%llu us%s; means %.1f / %.1f / %.1f dB over %u\n",
++                                       (unsigned long long)pts, i, nstrip, stale, rep, rep2, bandrepair::last_shift_x, bandrepair::last_shift_y,
++                                       (unsigned long long)dt, (unsigned long long)dt2, cached ? " (cached copy)" : "",
++                                       self_check_sum_stale_ / self_check_cnt_, self_check_sum_rep_ / self_check_cnt_, self_check_sum_rep2_ / self_check_cnt_, self_check_cnt_);
+                             }
+                         }
+                         repair_prev_ptr_ = cur;
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index f4f16f8..5dcdc2a 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -120,8 +120,10 @@ class VdecRK : public Vdec {
+         uint32_t repair_cache_h_ = 0;
+         bool cached_prev_rows(int fd, int hs, int vs, int w, int h, int y0, int y1);
+         uint32_t self_check_n_ = 0, self_check_cnt_ = 0;   // test 7: repair self-check
+-        double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0;
+-        std::vector<uint8_t> self_check_buf_;
++        double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0, self_check_sum_rep2_ = 0;
++        std::vector<uint8_t> self_check_buf_, self_check_buf2_;
++        bool self_check_use_base_ = true;
++        int repair_cache_fd_ = -1;
+         int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+         void early_loop();
+         void strm_picture_out(int64_t pts, uint64_t now_us);
+-- 
+2.43.0
+

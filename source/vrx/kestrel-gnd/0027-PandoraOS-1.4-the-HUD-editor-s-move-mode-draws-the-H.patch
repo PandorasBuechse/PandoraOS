@@ -1,0 +1,91 @@
+From 1d758b9ef6fbe412e0aae1014eb9c8a188e2e625 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:07:48 +0100
+Subject: [PATCH 27/41] PandoraOS 1.4: the HUD editor's move mode draws the HUD
+ with sample values, so blocks can be placed with no air unit on
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hud/hud_pandora.cpp | 50 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 45 insertions(+), 5 deletions(-)
+
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 5f79cad..2fc1ea3 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -254,18 +254,58 @@ void OSD::flight_report_save() {
+     }).detach();
+ }
+ 
+-void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
++void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
++    // PandoraOS 1.4: the HUD editor's move mode draws the HUD with sample
++    // values, so a block can be placed with no air unit on (the real one
++    // shows nothing before the first link of a boot).
++    const bool demo = hud_edit_el_ >= 0;
++    CanopyIn demo_in;
++    if (demo) {
++        demo_in = in0;
++        demo_in.video_active = true;
++        demo_in.link_up = true;
++        demo_in.range_norm = 0.8f;
++        demo_in.quality = 0.9f;
++        demo_in.link_warn = 0;
++        demo_in.frozen = false;
++        demo_in.snr_db = 24.0f;
++        snprintf(demo_in.vtx_pwr, sizeof(demo_in.vtx_pwr), "500mW");
++        snprintf(demo_in.vrx_pwr, sizeof(demo_in.vrx_pwr), "500mW");
++        demo_in.link_freq_mhz = 5805;
++        demo_in.link_bw_idx = 2;
++        demo_in.v_w = 1280; demo_in.v_h = 720; demo_in.fps = 100;
++        demo_in.mbps = 18.4f;
++        demo_in.link_mbps = 33.9f;
++        demo_in.have_lat = true;
++        demo_in.lat_med_ms = 21.3f;
++        demo_in.lat_nslices = 2;
++        demo_in.lat_slice_ms[0] = 19.8f; demo_in.lat_slice_ms[1] = 22.9f;
++        demo_in.vtx_temp_valid = true; demo_in.vtx_temp_c = 48.0f;
++        demo_in.vtx_low_power = false;
++        demo_in.rec_active = false;
++        demo_in.vrx_temp_c = 41.0f;
++        demo_in.vrx_volts = 16.4f;
++        demo_in.bf = BfTelem();
++        demo_in.bf.have_pack_v = true; demo_in.bf.pack_v = 15.6f;
++        demo_in.bf.have_cell_v = true; demo_in.bf.cell_v = 3.9f;
++        demo_in.bf.have_amps = true; demo_in.bf.amps = 12.3f;
++        demo_in.bf.have_timer = true; demo_in.bf.timer_s = 185;
++        demo_in.bf.have_mode = true; snprintf(demo_in.bf.mode, sizeof(demo_in.bf.mode), "ACRO");
++        demo_in.bf.have_lq = true; demo_in.bf.lq_pct = 97;
++        demo_in.bf.arm = 1;
++    }
++    const CanopyIn& in = demo ? demo_in : in0;
+     const HudTheme& TH = hud_theme_current();
+     const Rgb acc{TH.accent[0], TH.accent[1], TH.accent[2]};
+     const Rgb quiet{TH.quiet[0], TH.quiet[1], TH.quiet[2]};
+     const Rgb ground{TH.ground[0], TH.ground[1], TH.ground[2]};
+ 
+     const uint64_t now = get_time_us();
+-    flight_report_track(in);                 // 1.1.3: the flight report's figures
+-    const bool have_aircraft = hud_connected_;
++    flight_report_track(in0);                // 1.1.3: the flight report's figures (the real ones)
++    const bool have_aircraft = hud_connected_ || demo;
+     const canopy::LinkVisual lv =
+         canopy::link_visual(have_aircraft, now, canopy_link_prev_, canopy_link_up_, canopy_link_down_);
+-    if (!lv.visible) return;                 // never linked this boot: the idle screen has it
++    if (!lv.visible && !demo) return;        // never linked this boot: the idle screen has it
+     if (lv.animating) signal_render(prof::kWakeAnim);
+ 
+     const float fw = in.frustum_w, fh = in.frustum_h;
+@@ -277,7 +317,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in, const float* mvp) {
+     canvas_->set_feather(0.0f);
+     // Linked once, not now: everything stays, dimmed, holding the last
+     // reading. The sweep in brings it up from nothing.
+-    const float base_dim = lv.idle_dim * (lv.block > 0.0f ? (0.35f + 0.65f * lv.block) : 1.0f);
++    const float base_dim = demo ? 1.0f : lv.idle_dim * (lv.block > 0.0f ? (0.35f + 0.65f * lv.block) : 1.0f);
+     float dim = base_dim;
+ 
+     // ---- drawing helpers ---------------------------------------------------
+-- 
+2.43.0
+

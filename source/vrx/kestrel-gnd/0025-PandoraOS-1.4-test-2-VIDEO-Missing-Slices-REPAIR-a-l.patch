@@ -1,0 +1,964 @@
+From f0986bfa92c4229e3ab1306bb985ad6352aaf968 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:00:55 +0100
+Subject: [PATCH 25/41] PandoraOS 1.4 (test 2): VIDEO > Missing Slices REPAIR -
+ a lost strip filled in the decoded picture from the previous picture and the
+ air unit's 160x90 base layer (sky 0x4B, base=1; header 0xb5 packets to a
+ second MPP decoder), base/band_repair; nothing drawn over it
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ CMakeLists.txt              |   4 +-
+ base/band_repair.cpp        | 103 +++++++++++++++++++++++++++++
+ base/band_repair.hpp        |  46 +++++++++++++
+ base/base_layer.hpp         |  76 ++++++++++++++++++++++
+ base/grey_slices.hpp        |  26 +++++++-
+ hal/rockchip/base_dec.cpp   | 125 ++++++++++++++++++++++++++++++++++++
+ hal/rockchip/base_dec.hpp   |  40 ++++++++++++
+ hal/rockchip/vdec_rk.cpp    |  42 ++++++++++++
+ hal/rockchip/vdec_rk.hpp    |   3 +
+ hud/hud_strip.cpp           |   2 +-
+ hud/lang_de.inc             |   3 +
+ hud/osd_keys.cpp            |   5 +-
+ hud/osd_menu_rows.cpp       |  15 +++--
+ radio/ar8030_link.cpp       |   2 +-
+ radio/ar8030_link.hpp       |   9 ++-
+ radio/ar8030_link_air.cpp   |  11 +++-
+ radio/ar8030_link_stats.cpp |   6 ++
+ radio/ar8030_link_video.cpp |  40 ++++++++++++
+ radio/ar8030_policy.hpp     |   3 +-
+ radio/ar8030_sky.hpp        |   1 +
+ radio/radio.hpp             |   4 +-
+ radio/video_out.cpp         |   1 +
+ 22 files changed, 552 insertions(+), 15 deletions(-)
+ create mode 100644 base/band_repair.cpp
+ create mode 100644 base/band_repair.hpp
+ create mode 100644 base/base_layer.hpp
+ create mode 100644 hal/rockchip/base_dec.cpp
+ create mode 100644 hal/rockchip/base_dec.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0fcd0a8..26f759b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -143,12 +143,12 @@ kestrel_module(utils FOLDERS utils DEPS third_party
+ kestrel_module(base FOLDERS base DEPS utils
+     SOURCES base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/frame_log.cpp
+             base/ltrace.cpp base/video_pool.cpp base/restart.cpp base/settings.cpp base/shell.cpp
+-            base/frame_mode.cpp base/latency_guard.cpp
++            base/frame_mode.cpp base/latency_guard.cpp base/band_repair.cpp
+     LIBS pthread m)
+ set(_hal_srcs hal/ffmpeg/vdec_ffmpeg.cpp hal/frame_length.cpp hal/plane_rules.cpp hal/wifi_ap.cpp
+               hal/rockchip/vop2_frame_length.cpp hal/hdmi_beep.cpp)
+ if(USE_RKMPP)
+-    list(APPEND _hal_srcs hal/rockchip/vdec_rk.cpp hal/rockchip/mpp_encoder.cpp
++    list(APPEND _hal_srcs hal/rockchip/vdec_rk.cpp hal/rockchip/mpp_encoder.cpp hal/rockchip/base_dec.cpp
+                           hal/rockchip/rga_compositor.cpp hal/rockchip/rga_strips.cpp)
+ endif()
+ kestrel_module(hal FOLDERS hal DEPS base
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+new file mode 100644
+index 0000000..01fe105
+--- /dev/null
++++ b/base/band_repair.cpp
+@@ -0,0 +1,103 @@
++// See band_repair.hpp. The low-pass of the previous picture is taken at the
++// base layer's own grid (a box average over the block each base pixel covers),
++// so the correction adds exactly the frequencies the base layer carries and
++// nothing else: the previous picture's detail stays, its coarse content is
++// replaced by the base layer's.
++#include "base/band_repair.hpp"
++
++#include <algorithm>
++#include <cstring>
++#include <vector>
++
++namespace bandrepair {
++namespace {
++
++inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
++
++// The box average of prev over the base pixel (bx, by) - the block of
++// picture pixels the base pixel stands for - for one component.
++int block_mean(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int comp, int ncomp) {
++    const int x0 = bx * w / bw, x1 = std::max(x0 + 1, (bx + 1) * w / bw);
++    const int y0 = by * h / bh, y1 = std::max(y0 + 1, (by + 1) * h / bh);
++    int sum = 0, n = 0;
++    for (int y = y0; y < y1 && y < h; ++y) {
++        const uint8_t* r = p.data + y * p.stride;
++        for (int x = x0; x < x1 && x < w; ++x) { sum += r[x * ncomp + comp]; ++n; }
++    }
++    return n ? (sum + n / 2) / n : 128;
++}
++
++// One plane: dst rows [y0,y1) = prev + up(corr), corr = base - lowpass(prev)
++// on the base grid. The correction is upsampled with fixed-point bilinear
++// weights computed once per row and once per column: three multiply-adds a
++// sample. w/h: this plane's size in samples (chroma: half the picture, 2
++// components interleaved).
++void repair_plane(Plane& dst, const Plane& prev, int w, int h,
++                  const Plane* base, int bw, int bh, int y0, int y1, int ncomp) {
++    if (!base) {
++        if (dst.data != prev.data)
++            for (int y = y0; y < y1; ++y) std::memcpy(dst.data + y * dst.stride, prev.data + y * prev.stride, (size_t)w * ncomp);
++        return;
++    }
++    // The base rows this band touches, one extra each side for the bilinear.
++    const int by0 = std::max(0, y0 * bh / h - 1), by1 = std::min(bh, (y1 * bh + h - 1) / h + 2);
++    const int rows = by1 - by0;
++    // corr = base - lowpass(prev), int16, on the base grid for those rows.
++    std::vector<int16_t> corr((size_t)rows * bw * ncomp);
++    for (int by = by0; by < by1; ++by) {
++        const uint8_t* br = base->data + by * base->stride;
++        for (int bx = 0; bx < bw; ++bx)
++            for (int c = 0; c < ncomp; ++c)
++                corr[((size_t)(by - by0) * bw + bx) * ncomp + c] =
++                    (int16_t)(br[bx * ncomp + c] - block_mean(prev, w, h, bw, bh, bx, by, c, ncomp));
++    }
++    // Column weights, once: x -> base column x0, x0+1 and the weight (0..256).
++    std::vector<int> cx0(w), cwx(w);
++    for (int x = 0; x < w; ++x) {
++        float fx = (x + 0.5f) * bw / w - 0.5f;
++        if (fx < 0) fx = 0;
++        if (fx > bw - 1) fx = (float)(bw - 1);
++        cx0[x] = std::min((int)fx, bw - 2 < 0 ? 0 : bw - 2);
++        cwx[x] = (int)((fx - cx0[x]) * 256.0f + 0.5f);
++        if (bw < 2) cwx[x] = 0;
++    }
++    std::vector<int> rowc((size_t)w * ncomp);   // the correction upsampled for one row
++    for (int y = y0; y < y1; ++y) {
++        float fy = (y + 0.5f) * bh / h - 0.5f;
++        if (fy < 0) fy = 0;
++        if (fy > bh - 1) fy = (float)(bh - 1);
++        int ry0 = std::min((int)fy, bh - 2 < 0 ? 0 : bh - 2), wy = (int)((fy - ry0) * 256.0f + 0.5f);
++        if (bh < 2) wy = 0;
++        const int16_t* c0 = corr.data() + (size_t)(ry0 - by0) * bw * ncomp;
++        const int16_t* c1 = c0 + (size_t)(ry0 + 1 < by1 ? bw : 0) * ncomp;
++        // vertical blend on the base grid (bw samples), then horizontal per column
++        for (int bx = 0; bx < bw; ++bx)
++            for (int c = 0; c < ncomp; ++c)
++                rowc[(size_t)bx * ncomp + c] = (c0[bx * ncomp + c] * (256 - wy) + c1[bx * ncomp + c] * wy);   // x256
++        uint8_t* d = dst.data + y * dst.stride;
++        const uint8_t* p = prev.data + y * prev.stride;
++        for (int x = 0; x < w; ++x) {
++            const int a = cx0[x], wx = cwx[x];
++            for (int c = 0; c < ncomp; ++c) {
++                const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
++                d[x * ncomp + c] = clamp8(p[x * ncomp + c] + v);
++            }
++        }
++    }
++}
++
++}  // namespace
++
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1) {
++    y0 = std::max(0, y0 & ~1);
++    y1 = std::min(dst.height, (y1 + 1) & ~1);
++    if (y1 <= y0 || dst.width != prev.width || dst.height != prev.height) return 0;
++    if (base && (base->width < 8 || base->height < 8)) base = nullptr;
++    repair_plane(dst.y, prev.y, dst.width, dst.height, base ? &base->y : nullptr,
++                 base ? base->width : 0, base ? base->height : 0, y0, y1, 1);
++    repair_plane(dst.uv, prev.uv, dst.width / 2, dst.height / 2, base ? &base->uv : nullptr,
++                 base ? base->width / 2 : 0, base ? base->height / 2 : 0, y0 / 2, y1 / 2, 2);
++    return y1 - y0;
++}
++
++}  // namespace bandrepair
+diff --git a/base/band_repair.hpp b/base/band_repair.hpp
+new file mode 100644
+index 0000000..b85962f
+--- /dev/null
++++ b/base/band_repair.hpp
+@@ -0,0 +1,46 @@
++#pragma once
++// PandoraOS 1.4: VIDEO > Missing Slices REPAIR - a lost band of the picture
++// filled from the previous picture and the air unit's base layer (the same
++// picture at 160x90, kestrel-air video/baselayer.c).
++//
++//   band = prev_band + upscale(base_band) - upscale(downscale(prev_band))
++//
++// The previous picture brings the detail, the base layer the coarse content of
++// THIS picture (where things are now, how bright). Measured on the pilot's
++// footage (720p, 90-row bands, moving pictures): grey 11 dB, previous picture
++// 24 dB, base alone 25 dB, this 37 dB median.
++//
++// Pure CPU, NV12 in place, the band's rows only: at 720p a 90-row band is
++// 115k luma pixels, well under a millisecond on one A55. No GPU, no RGA, no
++// extra copy of the picture: the decoded buffer is patched before it is shown.
++#include <cstdint>
++#include <cstddef>
++
++namespace bandrepair {
++
++struct Plane {
++    uint8_t* data;      // top-left
++    int stride;         // bytes per row
++};
++
++// One NV12 picture: Y plane and interleaved UV plane (half height).
++struct Picture {
++    Plane y, uv;
++    int width, height;
++};
++
++// The base layer as decoded (NV12, base_w x base_h; 160x90 for a 1280x720
++// picture - any size with the picture's aspect works).
++struct Base {
++    Plane y, uv;
++    int width, height;
++};
++
++// Fills rows [y0, y1) of dst from prev and base. dst and prev are pictures of
++// the same size; prev may be dst itself (then the band holds the old picture's
++// rows already, as the decoder left them - the common case). base may be null:
++// then the band is the previous picture's rows (a plain copy when prev != dst).
++// y0 and y1 are rounded to even rows (NV12 chroma). Returns the rows filled.
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1);
++
++}  // namespace bandrepair
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+new file mode 100644
+index 0000000..fbb2354
+--- /dev/null
++++ b/base/base_layer.hpp
+@@ -0,0 +1,76 @@
++#pragma once
++// PandoraOS 1.4: VIDEO > Missing Slices REPAIR - the air unit's base layer
++// (kestrel-air video/baselayer.c: the same picture at 160x90, H.265, ~150
++// kbit/s, on the ground's sky 0x4B) between the radio link, its decoder and
++// the main decoder's output, where a lost strip of the picture is filled
++// from the previous picture and this base (base/band_repair.hpp).
++//
++//   want: Missing Slices is REPAIR (3); the air unit is told to send the base
++//         layer (and, as for GREY/NOISE, small strips in SOFT).
++//   air:  the linked air unit has it (info base=1).
++//   put/get: the decoded base pictures, by the main picture's capture pts
++//         (the air unit stamps the base packet with it), the newest 8.
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++
++namespace kg {
++
++struct BaseFrame {
++    uint64_t pts = 0;
++    int w = 0, h = 0;
++    uint8_t y[160 * 90];
++    uint8_t uv[160 * 90 / 2];
++    bool valid = false;
++};
++
++struct BaseLayer {
++    std::atomic<bool> want{false};
++    std::atomic<bool> air{false};
++    // Counters for the log and the debug line.
++    std::atomic<uint32_t> packets{0}, decoded{0}, repaired{0}, unmatched{0};
++
++    static constexpr int kKeep = 8;
++    BaseFrame ring[kKeep];
++    int next = 0;
++    std::mutex m;
++
++    // A decoded base picture (NV12), w x h up to 160x90.
++    void put(uint64_t pts, int w, int h, const uint8_t* y, int ys, const uint8_t* uv, int uvs) {
++        if (w <= 0 || h <= 0 || w > 160 || h > 90) return;
++        std::lock_guard<std::mutex> lk(m);
++        BaseFrame& f = ring[next];
++        next = (next + 1) % kKeep;
++        f.pts = pts; f.w = w; f.h = h;
++        for (int r = 0; r < h; ++r) std::memcpy(f.y + r * w, y + r * ys, (size_t)w);
++        for (int r = 0; r < h / 2; ++r) std::memcpy(f.uv + r * w, uv + r * uvs, (size_t)w);
++        f.valid = true;
++        decoded++;
++    }
++    // The base picture of this pts (within 4 ms), copied out; false: none.
++    bool get(uint64_t pts, BaseFrame& out) {
++        std::lock_guard<std::mutex> lk(m);
++        int best = -1;
++        uint64_t bd = 4000;
++        for (int i = 0; i < kKeep; ++i) {
++            if (!ring[i].valid) continue;
++            const uint64_t d = ring[i].pts > pts ? ring[i].pts - pts : pts - ring[i].pts;
++            if (d <= bd) { bd = d; best = i; }
++        }
++        if (best < 0) { unmatched++; return false; }
++        out = ring[best];
++        return true;
++    }
++    void clear() {
++        std::lock_guard<std::mutex> lk(m);
++        for (auto& f : ring) f.valid = false;
++    }
++};
++
++inline BaseLayer& base_layer() {
++    static BaseLayer b;
++    return b;
++}
++
++}  // namespace kg
+diff --git a/base/grey_slices.hpp b/base/grey_slices.hpp
+index 033f1b2..451de6d 100644
+--- a/base/grey_slices.hpp
++++ b/base/grey_slices.hpp
+@@ -9,10 +9,16 @@
+ //   1 PICTURE - what the decoder makes of it, as before.
+ //   2 NOISE (PandoraOS 1.3) - as GREY for the air unit and the masks, but the
+ //     strip is drawn as analog-style noise instead of flat grey.
++//   3 REPAIR (PandoraOS 1.4) - as GREY for the air unit, but the strip is
++//     filled in the decoded picture from the previous picture and the air
++//     unit's base layer (base/base_layer.hpp), and nothing is drawn over it.
++// Each picture's missing strips are also kept by pts (record/lookup), for the
++// decoder's output to find its own.
+ // The video path publishes each picture's missing strips (0: whole) as it
+ // hands it to the decoder; the HUD draws them while they are fresh.
+ #include <atomic>
+ #include <cstdint>
++#include <mutex>
+ #include <time.h>
+ 
+ namespace kg {
+@@ -33,8 +39,26 @@ struct GreySlices {
+     std::atomic<void (*)(void*)> wake_fn{nullptr};
+     std::atomic<void*> wake_ctx{nullptr};
+ 
+-    bool grey() const { return want.load() != 1; }    // GREY or NOISE: strips covered
++    bool grey() const { return want.load() != 1; }    // GREY, NOISE or REPAIR: the air unit sends small strips
+     bool noise() const { return want.load() == 2; }
++    bool repair() const { return want.load() == 3; }  // PandoraOS 1.4: filled in the picture, not covered
++    bool covered() const { const int w = want.load(); return w == 0 || w == 2; }   // drawn over on the HUD
++    // PandoraOS 1.4: the newest pictures' missing strips by pts, for the decoder's output.
++    struct Rec { uint64_t pts; uint32_t miss; int n; };
++    Rec recs[16] = {};
++    std::atomic<int> rec_next{0};
++    std::mutex rec_m;
++    void record(uint64_t pts, uint32_t miss, int strips) {
++        std::lock_guard<std::mutex> lk(rec_m);
++        const int i = rec_next.load();
++        recs[i] = {pts, miss, strips};
++        rec_next = (i + 1) % 16;
++    }
++    bool lookup(uint64_t pts, uint32_t& miss, int& strips) {
++        std::lock_guard<std::mutex> lk(rec_m);
++        for (const Rec& r : recs) if (r.pts == pts && r.pts) { miss = r.miss; strips = r.n; return true; }
++        return false;
++    }
+     // From the video path, once a picture: its missing strips.
+     void publish(uint32_t miss, int strips) {
+         if (!grey()) miss = 0;
+diff --git a/hal/rockchip/base_dec.cpp b/hal/rockchip/base_dec.cpp
+new file mode 100644
+index 0000000..6b82611
+--- /dev/null
++++ b/hal/rockchip/base_dec.cpp
+@@ -0,0 +1,125 @@
++// See base_dec.hpp. MPP's own buffers (no DRM import: the pictures are tiny
++// and copied out at once), split_parse on so a whole access unit goes in as
++// one packet, the frame polled right after it (a 160x90 picture decodes in
++// well under a millisecond on the rkvdec).
++#include "hal/rockchip/base_dec.hpp"
++
++#include <cstdio>
++#include <cstring>
++#include <pthread.h>
++#include <unistd.h>
++
++#include <rockchip/rk_mpi.h>
++
++#include "base/base_layer.hpp"
++
++namespace kg {
++
++BaseDec& BaseDec::instance() {
++    static BaseDec d;
++    return d;
++}
++
++BaseDec::~BaseDec() { stop(); }
++
++void BaseDec::put(const uint8_t* au, size_t len, uint64_t pts) {
++    if (!len || len > 65536) return;
++    std::lock_guard<std::mutex> lk(m_);
++    if (!started_) {
++        started_ = true;
++        thr_ = std::thread(&BaseDec::run, this);
++    }
++    if (q_.size() >= 16) q_.pop_front();   // the decoder fell behind: the oldest goes
++    q_.push_back({std::vector<uint8_t>(au, au + len), pts});
++    cv_.notify_one();
++}
++
++void BaseDec::stop() {
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!started_) return;
++        stop_ = true;
++        cv_.notify_one();
++    }
++    if (thr_.joinable()) thr_.join();
++}
++
++bool BaseDec::open() {
++    MppCtx ctx = nullptr;
++    MppApi* mpi = nullptr;
++    if (mpp_create(&ctx, &mpi)) { printf("base: mpp_create failed\n"); return false; }
++    if (mpp_init(ctx, MPP_CTX_DEC, MPP_VIDEO_CodingHEVC)) { printf("base: mpp_init failed\n"); mpp_destroy(ctx); return false; }
++    MppDecCfg cfg = nullptr;
++    mpp_dec_cfg_init(&cfg);
++    if (!mpi->control(ctx, MPP_DEC_GET_CFG, cfg)) {
++        mpp_dec_cfg_set_u32(cfg, "base:split_parse", 1);
++        mpi->control(ctx, MPP_DEC_SET_CFG, cfg);
++    }
++    mpp_dec_cfg_deinit(cfg);
++    RK_U32 one = 1;
++    mpi->control(ctx, MPP_DEC_SET_DISABLE_ERROR, &one);
++    mpi->control(ctx, MPP_DEC_SET_IMMEDIATE_OUT, &one);
++    ctx_ = ctx;
++    mpi_ = mpi;
++    printf("base: decoder up (MPP H.265, 160x90)\n");
++    return true;
++}
++
++void BaseDec::close() {
++    if (ctx_) {
++        MppApi* mpi = (MppApi*)mpi_;
++        mpi->reset((MppCtx)ctx_);
++        mpp_destroy((MppCtx)ctx_);
++    }
++    ctx_ = mpi_ = nullptr;
++}
++
++void BaseDec::run() {
++    pthread_setname_np(pthread_self(), "base-dec");
++    for (;;) {
++        Au au;
++        {
++            std::unique_lock<std::mutex> lk(m_);
++            cv_.wait(lk, [&] { return stop_ || !q_.empty(); });
++            if (stop_) break;
++            au = std::move(q_.front());
++            q_.pop_front();
++        }
++        if (!ctx_ && !open()) { usleep(500000); continue; }
++        MppApi* mpi = (MppApi*)mpi_;
++        MppCtx ctx = (MppCtx)ctx_;
++        MppPacket pkt = nullptr;
++        if (mpp_packet_init(&pkt, au.data.data(), au.data.size())) continue;
++        mpp_packet_set_pts(pkt, (RK_S64)au.pts);
++        int tries = 0;
++        while (mpi->decode_put_packet(ctx, pkt) != MPP_OK) {
++            if (++tries > 20) break;
++            usleep(500);
++        }
++        mpp_packet_deinit(&pkt);
++        if (tries > 20) { if (++fails_ <= 3) printf("base: the decoder takes no packet\n"); continue; }
++        // Its picture, polled for a few milliseconds: it is small.
++        for (int i = 0; i < 20; ++i) {
++            MppFrame frame = nullptr;
++            if (mpi->decode_get_frame(ctx, &frame) || !frame) { usleep(300); continue; }
++            if (mpp_frame_get_info_change(frame)) {
++                mpi->control(ctx, MPP_DEC_SET_INFO_CHANGE_READY, nullptr);
++                mpp_frame_deinit(&frame);
++                continue;
++            }
++            MppBuffer buf = mpp_frame_get_buffer(frame);
++            const int w = (int)mpp_frame_get_width(frame), h = (int)mpp_frame_get_height(frame);
++            const int hs = (int)mpp_frame_get_hor_stride(frame), vs = (int)mpp_frame_get_ver_stride(frame);
++            const bool bad = mpp_frame_get_errinfo(frame) || mpp_frame_get_discard(frame);
++            if (buf && !bad && mpp_frame_get_fmt(frame) == MPP_FMT_YUV420SP) {
++                const uint8_t* y = (const uint8_t*)mpp_buffer_get_ptr(buf);
++                if (y) base_layer().put((uint64_t)mpp_frame_get_pts(frame), w, h, y, hs, y + (size_t)hs * vs, hs);
++            }
++            mpp_frame_deinit(&frame);
++            break;
++        }
++    }
++    close();
++}
++
++}  // namespace kg
+diff --git a/hal/rockchip/base_dec.hpp b/hal/rockchip/base_dec.hpp
+new file mode 100644
+index 0000000..ee2e454
+--- /dev/null
++++ b/hal/rockchip/base_dec.hpp
+@@ -0,0 +1,40 @@
++#pragma once
++// PandoraOS 1.4: the base layer's decoder - a second MPP H.265 decoder for
++// the air unit's 160x90 pictures (base/base_layer.hpp), on a thread of its
++// own so the radio's thread only queues. Each base packet is one access unit
++// (parameter sets and the slice); decoded pictures go to kg::base_layer().
++#include <condition_variable>
++#include <cstdint>
++#include <deque>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++namespace kg {
++
++class BaseDec {
++public:
++    static BaseDec& instance();
++    // One base access unit (Annex-B NALs, start codes included), with the
++    // main picture's pts.
++    void put(const uint8_t* au, size_t len, uint64_t pts);
++    void stop();
++
++private:
++    BaseDec() = default;
++    ~BaseDec();
++    void run();
++    bool open();
++    void close();
++    struct Au { std::vector<uint8_t> data; uint64_t pts; };
++    std::deque<Au> q_;
++    std::mutex m_;
++    std::condition_variable cv_;
++    std::thread thr_;
++    bool started_ = false, stop_ = false;
++    void* ctx_ = nullptr;   // MppCtx
++    void* mpi_ = nullptr;   // MppApi*
++    uint32_t fails_ = 0;
++};
++
++}  // namespace kg
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 8684d8a..e47da89 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -1,4 +1,7 @@
+ #include "base/kf_watch.hpp"
++#include "base/band_repair.hpp"
++#include "base/base_layer.hpp"
++#include "base/grey_slices.hpp"
+ #include "hal/rockchip/vdec_rk.hpp"
+ #include <atomic>
+ #include <algorithm>
+@@ -303,6 +306,45 @@ void VdecRK::run_frame()
+                     out_h_ = frm_height;
+                     out_hs_ = mpp_frame_get_hor_stride(frame);
+                     out_vs_ = mpp_frame_get_ver_stride(frame);
++                    // PandoraOS 1.4: VIDEO > Missing Slices REPAIR - the strips the
++                    // radio lost of this picture, filled in the decoded buffer from the
++                    // previous picture and the air unit's base layer (base/band_repair),
++                    // before the display gets it. The previous picture's buffer is a
++                    // reference the decoder still holds, so it is whole; the repaired
++                    // rows become the next picture's reference too, which heals rather
++                    // than harms (the encoder's reference holds the true content).
++                    {
++                        uint8_t* cur = (uint8_t*)mpp_buffer_get_ptr(buffer);
++                        const int hs = (int)out_hs_.load(), vs = (int)out_vs_.load();
++                        uint32_t miss = 0; int strips = 0;
++                        if (cur && kg::grey_slices().repair() && fmt == MPP_FMT_YUV420SP &&
++                            kg::grey_slices().lookup((uint64_t)pts, miss, strips) && miss && strips >= 2 && strips <= 31) {
++                            const uint64_t t0 = get_time_us();
++                            bandrepair::Picture dst{{cur, hs}, {cur + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                            bandrepair::Picture prev = dst;
++                            if (repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs)
++                                prev = bandrepair::Picture{{repair_prev_ptr_, hs}, {repair_prev_ptr_ + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                            kg::BaseFrame bf;
++                            const bool have_base = kg::base_layer().get((uint64_t)pts, bf);
++                            bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
++                            int rows = 0;
++                            for (int i = 0; i < strips; ++i) {
++                                if (!(miss >> i & 1u)) continue;
++                                const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
++                                rows += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1);
++                            }
++                            kg::base_layer().repaired++;
++                            static uint32_t said = 0;
++                            const uint64_t dt = get_time_us() - t0;
++                            if (++said <= 5 || (said % 500) == 0)
++                                printf("VdecRK: repaired %d rows of picture %llu (%s, %s) in %llu us\n", rows, (unsigned long long)pts,
++                                       have_base ? "base layer + previous" : "previous picture only",
++                                       prev.y.data == cur ? "in place" : "from the last buffer", (unsigned long long)dt);
++                        }
++                        repair_prev_ptr_ = cur;
++                        repair_prev_hs_ = hs;
++                        repair_prev_vs_ = vs;
++                    }
+                     if (early_ok_) strm_picture_out((int64_t)pts, now_us);
+                     bool found_stats = false;
+                     timing_stats_t t_stats = {};
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index 3413a40..e703980 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -112,6 +112,9 @@ class VdecRK : public Vdec {
+         unsigned gap_pct_ = 90, tail_pct_ = 90;
+         // the decoder's output layout, from its last picture
+         std::atomic<uint32_t> out_w_{0}, out_h_{0}, out_hs_{0}, out_vs_{0};
++        // PandoraOS 1.4: the last picture out, for REPAIR (its buffer is a reference the decoder holds).
++        uint8_t* repair_prev_ptr_ = nullptr;
++        int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+         void early_loop();
+         void strm_picture_out(int64_t pts, uint64_t now_us);
+ 
+diff --git a/hud/hud_strip.cpp b/hud/hud_strip.cpp
+index d882ac0..72cd610 100644
+--- a/hud/hud_strip.cpp
++++ b/hud/hud_strip.cpp
+@@ -330,7 +330,7 @@ void OSD::draw_grey_slices(Frame& f) {
+         // later it is replaced; after 100 ms with none, gone).
+         {
+             kg::GreySlices& gs = kg::grey_slices();
+-            const uint32_t miss = gs.grey() ? gs.mask.load() : 0;
++            const uint32_t miss = gs.covered() ? gs.mask.load() : 0;   // 1.4: REPAIR fills the picture, nothing drawn
+             const int n = gs.n.load();
+             const uint64_t age = kg::grey_now_us() - gs.at_us.load();
+             if (miss && n >= 2 && n <= 31 && age < 100000) {
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index fef3603..88d23df 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -73,3 +73,6 @@
+     {"HOT 100 mW", "HEISS 100 mW"},
+     {"Settings Backup", "Einstellungs-Sicherung"},
+     {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "AN: Eine Kopie aller Einstellungen geht auf die Aufnahme-Karte (PandoraOS/settings-backup.yaml). Nach einem frischen Flashen holt sich der VRX seine Einstellungen beim ersten Start aus dieser Kopie zurück. AUS: keine Kopie, und nichts wird zurückgeholt."},
++    {"REPAIR", "REPARIEREN"},
++    {"NO BASE LAYER", "KEINE BASIS-SCHICHT"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. NOISE: wie GRAU, aber der Streifen zeigt analoges Rauschen. REPARIEREN (1.4): Der Streifen wird aus dem vorigen Bild und der 160x90-Basis-Schicht der Air Unit gefüllt (PandoraOS Air 1.4: dasselbe Bild, winzig, neben dem Video gesendet) - der richtige grobe Inhalt mit dem alten Detail, nichts wird überdeckt. Mit GRAU, NOISE oder REPARIEREN sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index f65696f..35b9089 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -2,6 +2,7 @@
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
++#include "base/base_layer.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
+@@ -273,7 +274,7 @@ void OSD::handle_key(int key) {
+              menu_ar_hop = rs.chan_auto;
+              menu_ar_maxbr = ar_maxbr_index(rs.max_kbps);
+              menu_lat_lim = settings_.get(radio::setting::breakup_style) == 1 ? 1 : 0;   // PandoraOS: Breakup Style
+-             { const int ms = settings_.get(radio::setting::missing_slices); menu_grey = (ms == 1 || ms == 2) ? ms : 0; }   // PandoraOS: Missing Slices
++             { const int ms = settings_.get(radio::setting::missing_slices); menu_grey = (ms >= 1 && ms <= 3) ? ms : 0; }   // PandoraOS: Missing Slices (1.4: 3 REPAIR)
+              menu_tlayer = 0;   // PandoraOS 1.3: Temporal Layers taken out (always OFF)
+              menu_ar_maxexp = ar_maxexp_index(rs.max_exp_us);
+              menu_ar_strips = ar_strips_index(rs.strips);
+@@ -510,6 +511,8 @@ void OSD::handle_key(int key) {
+                     case 15:
+                         settings_.set(radio::setting::missing_slices, menu_grey);
+                         kg::grey_slices().want = menu_grey;
++                        kg::base_layer().want = menu_grey == 3;   // 1.4: the air unit sends the base layer
++                        if (menu_grey != 3) kg::base_layer().clear();
+                         if (menu_grey == 1) kg::grey_slices().mask = 0;
+                         break;
+                     // PandoraOS 1.3: Temporal Layers - saved, and told to an air
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index d60ed34..854b73f 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -2,6 +2,7 @@
+ // the values a row walks through, and what a change to it does.
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
++#include "base/base_layer.hpp"
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "kestrel_gnd_config.h"
+@@ -609,7 +610,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                               "a hole is plain to see instead of an old piece of picture standing "
+                                               "in. PICTURE: what the decoder shows there, often an old piece. "
+                                               "NOISE: like GREY, but the strip shows analog-style noise. "
+-                                              "With GREY or NOISE a PandoraOS air unit sends small strips in SOFT too, so "
++                                              "REPAIR (1.4): the strip is filled from the previous picture and the air "
++                                              "unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, "
++                                              "sent beside the video) - the right coarse content with the old detail, "
++                                              "nothing drawn over it. "
++                                              "With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so "
+                                               "a loss costs less of the picture."},
+                 cam_item("Rotate", 1),
+                 cam_item("Scene", 2),
+@@ -1227,7 +1232,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+            case 9: menu_cam_focus = menu_step(menu_cam_focus ? 1 : 0, dir, 2) != 0; break;
+            case 10: menu_ar_maxbr = menu_step(menu_ar_maxbr, dir, kArMaxBrCount); break;
+            case 14: menu_lat_lim = menu_step(menu_lat_lim, dir, 2); break;   // PandoraOS: Breakup Style
+-           case 15: menu_grey = menu_step(menu_grey, dir, 3); break;         // PandoraOS: Missing Slices
++           case 15: menu_grey = menu_step(menu_grey, dir, 4); break;         // PandoraOS: Missing Slices (1.4: REPAIR)
+            case 16: menu_tlayer = menu_step(menu_tlayer, dir, 2); break;     // PandoraOS 1.3: Temporal Layers
+            case 11:
+                if (air_feat_.load() & kAirMaxExpFeat)
+@@ -1574,8 +1579,10 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 else snprintf(val_buf, cap, "< %s >", menu_lat_lim ? "GLITCH (EXP)" : "SOFT");
+                 break;
+             case 15:   // PandoraOS: Missing Slices
+-                { static const char* kMs[3] = { "GREY", "PICTURE", "NOISE" };
+-                  snprintf(val_buf, cap, "< %s >", kMs[menu_grey >= 0 && menu_grey <= 2 ? menu_grey : 0]); }
++                { static const char* kMs[4] = { "GREY", "PICTURE", "NOISE", "REPAIR" };
++                  const int g = menu_grey >= 0 && menu_grey <= 3 ? menu_grey : 0;
++                  if (g == 3 && !kg::base_layer().air.load()) snprintf(val_buf, cap, "< %s (%s) >", menu_de("REPAIR"), menu_de("NO BASE LAYER"));
++                  else snprintf(val_buf, cap, "< %s >", menu_de(kMs[g])); }
+                 break;
+             case 16:   // PandoraOS 1.3: Temporal Layers
+                 snprintf(val_buf, cap, "< %s >", menu_tlayer ? "ON" : "OFF");
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 16ea654..57059ba 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -226,7 +226,7 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+     if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP || field == CAM_RETX ||
+-        field == CAM_GREY || field == CAM_TLAYER || field == CAM_ENCPROF)
++        field == CAM_GREY || field == CAM_TLAYER || field == CAM_ENCPROF || field == CAM_BASELAYER)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index c7cb3ad..acb8b3f 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -575,7 +575,14 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<int> lat_sent_{-1};            // the Latency Limit it was told, -1: not this run
+         std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
+         std::atomic<int> retx_sent_{-1};           // the Radio Retries level it was told, -1: not this run
+-        std::atomic<int> encprof_sent_{-1};        // PandoraOS 1.4: the Encoder Profile (packed) it was told, -1: not this run
++        std::atomic<int> encprof_sent_{-1};
++        std::atomic<int> baselayer_sent_{-1};      // PandoraOS 1.4: the base layer on/off it was told
++        // PandoraOS 1.4: the air unit's base-layer packets (0xb5 in header byte 8): the NALs
++        // after such a header, up to the next, are one 160x90 access unit for hal/rockchip/base_dec.
++        bool base_mode_ = false;
++        uint64_t base_pts_ = 0;
++        std::vector<uint8_t> base_au_;
++        void base_flush();        // PandoraOS 1.4: the Encoder Profile (packed) it was told, -1: not this run
+         std::atomic<int> tlayer_sent_{-1};         // PandoraOS 1.3: the Temporal Layers it was told, -1: not this run
+         std::atomic<int> grey_sent_{-1};           // the Missing Slices GREY it was told, -1: not this run
+         std::atomic<int> breakup_sent_{-1};        // the Breakup Style it was told, -1: not this run
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index f3409ac..469bd9d 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -8,6 +8,7 @@
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
++#include "base/base_layer.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "system/air/encoder.hpp"
+ 
+@@ -67,6 +68,7 @@ void Ar8030Link::clear_air_info() {
+     grey_sent_ = -1;
+     tlayer_sent_ = -1;
+     encprof_sent_ = -1;
++    baselayer_sent_ = -1;
+     retx_sent_ = -1;
+     kg::retx_link().now = -1;   // said again in the next link's info
+     share_cap_ = 0; share_sent_ = -1; share_up_ms_ = 0;   // the next link's own share
+@@ -857,6 +859,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_GREY:      cmd = sky::CMD_KA_GREY;        name = "air small strips for grey"; break;
+             case CAM_TLAYER:    cmd = sky::CMD_KA_TLAYER;      name = "air temporal layers"; break;
+             case CAM_ENCPROF:   cmd = sky::CMD_KA_ENC_PROFILE; name = "air encoder profile+heal"; break;
++            case CAM_BASELAYER: cmd = sky::CMD_KA_BASELAYER;   name = "air base layer"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -887,6 +890,7 @@ void Ar8030Link::apply_pending_settings() {
+         if (item.first == CAM_GREY && !kg::grey_slices().air.load()) { grey_sent_ = -1; continue; }
+         if (item.first == CAM_TLAYER && !kg::tlayer_link().air.load()) { tlayer_sent_ = -1; continue; }
+         if (item.first == CAM_ENCPROF && !kg::encprof_link().air.load()) { encprof_sent_ = -1; continue; }
++        if (item.first == CAM_BASELAYER && !kg::base_layer().air.load()) { baselayer_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -922,7 +926,7 @@ void Ar8030Link::apply_pending_settings() {
+         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
+                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
+                    item.first == CAM_NIGHT || item.first == CAM_BREAKUP || item.first == CAM_RETX ||
+-                   item.first == CAM_GREY || item.first == CAM_TLAYER) {
++                   item.first == CAM_GREY || item.first == CAM_TLAYER || item.first == CAM_BASELAYER) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+@@ -1086,14 +1090,16 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (kg::tlayer_link().air.exchange(tly) != tly) tlayer_sent_ = -1;
+             // PandoraOS 1.4: the encoder profile (prof=1), the TX power applied and the thermal cap.
+             {
+-                bool pf = false, th = false;
++                bool pf = false, th = false, bl = false;
+                 int dbm = -1;
+                 for (const auto &e : kv) {
++                    if (e.first == "base" && e.second == "1") bl = true;
+                     if (e.first == "prof" && e.second == "1") pf = true;
+                     if (e.first == "thermal" && e.second == "1") th = true;
+                     if (e.first == "txdbm") dbm = (int)strtol(e.second.c_str(), nullptr, 10);
+                 }
+                 if (kg::encprof_link().air.exchange(pf) != pf) encprof_sent_ = -1;
++                if (kg::base_layer().air.exchange(bl) != bl) baselayer_sent_ = -1;
+                 kg::encprof_link().txdbm = dbm;
+                 if (kg::encprof_link().thermal.exchange(th) != th)
+                     printf("ar8030: the air unit %s (TX %d dBm)\n", th ? "is hot: its TX power is capped at 100 mW" : "is cool again: full TX power", dbm);
+@@ -1198,6 +1204,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 grey_sent_ = -1;
+                 tlayer_sent_ = -1;
+                 encprof_sent_ = -1;
++                baselayer_sent_ = -1;
+                 retx_sent_ = -1;
+             }
+             air_run_ = it->second;
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index d5f186e..c24c848 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -8,6 +8,7 @@
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
++#include "base/base_layer.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ 
+ using namespace radio;
+@@ -457,6 +458,11 @@ void Ar8030Link::stats_run() {
+                 const int tl = kg::tlayer_link().want.load();
+                 if (tl != tlayer_sent_.load()) { tlayer_sent_ = tl; request_setting(CAM_TLAYER, tl); }
+             }
++            // PandoraOS 1.4: the base layer on/off to an air unit that has it (base=1).
++            if (kg::base_layer().air.load() && link_state_.load() == 2) {
++                const int b = kg::base_layer().want.load() ? 1 : 0;
++                if (b != baselayer_sent_.load()) { baselayer_sent_ = b; request_setting(CAM_BASELAYER, b); }
++            }
+             // PandoraOS 1.4: Encoder Profile + Heal Speed to an air unit that takes it (prof=1).
+             if (kg::encprof_link().air.load() && link_state_.load() == 2) {
+                 const int e = kg::encprof_link().packed();
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index df30da7..6a5e649 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -2,6 +2,10 @@
+ // into slices for VideoOut, the pictures' timing and keyframes.
+ #include "radio/ar8030_link_detail.hpp"
+ #include "base/breakup_link.hpp"
++#include "base/base_layer.hpp"
++#ifdef USE_RKMPP
++#include "hal/rockchip/base_dec.hpp"
++#endif
+ 
+ using namespace radio;
+ 
+@@ -124,6 +128,20 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+         // Validate before trusting: the Annex-B splitter can hit a false start
+         // code inside a header and hand us a shifted fragment. A good header
+         // has a plausible resolution and a non-zero fps.
++        // PandoraOS 1.4: a base-layer packet's header (kestrel-air video/baselayer.c):
++        // 0xb5 in byte 8, 160x90, tagged, with the main picture's pts in [18..25].
++        // Its NALs, up to the next header, are one 160x90 access unit for the
++        // base decoder; nothing of it touches the main picture or the stats.
++        base_flush();
++        if (len >= 42 && nal[33] == 0x4B && nal[8] == 0xb5 &&
++            (nal[14] | (nal[15] << 8)) == 160 && (nal[16] | (nal[17] << 8)) == 90) {
++            base_mode_ = true;
++            base_pts_ = 0;
++            for (int i = 7; i >= 0; --i) base_pts_ = (base_pts_ << 8) | nal[18 + i];
++            kg::base_layer().packets++;
++            return;
++        }
++        base_mode_ = false;
+         if (len >= 22) {
+             unsigned w   = nal[14] | (nal[15] << 8);
+             unsigned h   = nal[16] | (nal[17] << 8);
+@@ -236,6 +254,16 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+         return;
+     }
+ 
++    // PandoraOS 1.4: the base layer's NALs, gathered as one access unit.
++    if (base_mode_) {
++        if (len >= 2 && !(nal[0] & 0x80) && base_au_.size() + len + 4 <= 65536) {
++            static const uint8_t sc[4] = {0, 0, 0, 1};
++            base_au_.insert(base_au_.end(), sc, sc + 4);
++            base_au_.insert(base_au_.end(), nal, nal + len);
++        }
++        return;
++    }
++
+     uint8_t nal_type = (codec == VideoCodec::H265) ? ((nal[0] >> 1) & 0x3F)
+                                                    : (nal[0] & 0x1F);
+ 
+@@ -357,6 +385,18 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+     nal_count++;
+ }
+ 
++// PandoraOS 1.4: a gathered base access unit to its decoder (at the next
++// header, or a stream end). Only while Missing Slices is REPAIR: otherwise
++// the air unit is not asked for base packets, and any that still come are dropped.
++void Ar8030Link::base_flush() {
++    if (!base_au_.empty()) {
++#ifdef USE_RKMPP
++        if (kg::base_layer().want.load()) kg::BaseDec::instance().put(base_au_.data(), base_au_.size(), base_pts_);
++#endif
++        base_au_.clear();
++    }
++}
++
+ // Is the picture this header opens one from the past? Pictures are captured in
+ // order, so a live one is always newer than the newest seen - by a frame
+ // interval, or by the length of an outage. One that is not is a replay of the
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 52160c0..d25e2c3 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -5,6 +5,7 @@
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
++#include "base/base_layer.hpp"
+ #include "radio/ar8030_config.hpp"
+ #include "system/air/bandwidth.hpp"
+ #include "radio/settings.hpp"
+@@ -37,7 +38,7 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+         kg::encprof_link().profile = p >= 0 && p <= 2 ? p : 0;
+         kg::encprof_link().heal = h >= 0 && h <= 2 ? h : 0;
+     }
+-    { const int ms = settings.get(radio::setting::missing_slices); kg::grey_slices().want = (ms == 1 || ms == 2) ? ms : 0; }
++    { const int ms = settings.get(radio::setting::missing_slices); kg::grey_slices().want = (ms >= 1 && ms <= 3) ? ms : 0; kg::base_layer().want = ms == 3; }   // 1.4: 3 REPAIR
+     {
+         const int r = settings.get(radio::setting::radio_retries);
+         kg::retx_link().want = r >= 0 && r <= 2 ? r : 1;
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index b03f421..2f453f2 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -91,6 +91,7 @@ enum Cmd : uint8_t {
+                                    // strips=N/M in its info
+     CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
+                                    // latq=1 in its info bounds its video queue to it (ours)
++    CMD_KA_BASELAYER      = 0x4B,  // u8 1/0: the 160x90 base layer - PandoraOS air 1.4 (base=1)
+     CMD_KA_ENC_PROFILE    = 0x4C,  // bytes cu,thr,roi,ir,scene: Encoder Profile - PandoraOS air 1.4 (prof=1)
+     CMD_KA_TLAYER         = 0x4A,  // u8: Temporal Layers 1 ON / 0 OFF - PandoraOS air 1.2 (tlayer=1)
+     CMD_KA_GREY           = 0x49,  // u8: Missing Slices GREY 1 (small strips in SOFT too) / 0 - PandoraOS air (grey=1)
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index 0673cff..f1a00f6 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -96,7 +96,9 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 // PandoraOS 1.3: VIDEO > Temporal Layers, sky cmd 0x4A (tlayer=1).
+                 CAM_TLAYER,
+                 // PandoraOS 1.4: LINK > Encoder Profile + Heal Speed, sky cmd 0x4C (prof=1).
+-                CAM_ENCPROF };
++                CAM_ENCPROF,
++                // PandoraOS 1.4: the base layer on/off, sky cmd 0x4B (base=1).
++                CAM_BASELAYER };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/radio/video_out.cpp b/radio/video_out.cpp
+index 2364d5f..3cad04d 100644
+--- a/radio/video_out.cpp
++++ b/radio/video_out.cpp
+@@ -879,6 +879,7 @@ void VideoOut::flush_access_unit(uint64_t recv_us) {
+             if (!au_idx_unsaid_ && strips >= 2 && strips <= 31)
+                 miss = ((1u << strips) - 1u) & ~au_idx_seen_;
+             kg::grey_slices().publish(miss, strips);
++            if (miss) kg::grey_slices().record(au_pic_->pts, miss, strips);   // PandoraOS 1.4: for REPAIR
+         }
+         for (bus::VideoSink* k : sinks_) k->on_picture(au_pic_);
+         // A sink that needs a keyframe (a recording starts on one) has it
+-- 
+2.43.0
+

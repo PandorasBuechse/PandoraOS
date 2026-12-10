@@ -1,0 +1,113 @@
+From fcb9b26327e849275dd71a02ab558edda1e2b565 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 23:27:54 +0100
+Subject: [PATCH 34/41] PandoraOS 1.4 (test 6): REPAIR works on cached copies
+ of the band - the decoder's DRM buffers are uncached and a band took 75 ms on
+ the VRX (test 5)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/band_repair.cpp | 56 ++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 46 insertions(+), 10 deletions(-)
+
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+index d219c35..a55358c 100644
+--- a/base/band_repair.cpp
++++ b/base/band_repair.cpp
+@@ -9,6 +9,8 @@
+ #include <cstring>
+ #include <vector>
+ #include <cstdlib>
++#include <cstdint>
++#include <cstddef>
+ 
+ namespace bandrepair {
+ int last_shift_x = 0, last_shift_y = 0;
+@@ -18,12 +20,27 @@ inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+ 
+ // The box average of prev over the base pixel (bx, by) - the block of
+ // picture pixels the base pixel stands for - for one component.
++// The rows of prev that are really there (PandoraOS 1.4 test 6): repair_band
++// copies only the band and a margin of the previous picture into cached
++// memory - the decoder's buffers are uncached DRM memory, and reading them
++// pixel by pixel took 75 ms a band on the VRX (test 5) - so every read of
++// prev clamps to this range, not the picture's.
++thread_local int tl_lo = 0, tl_hi = 1 << 30;
++
++inline const uint8_t* prev_row(const Plane& prev, int h, int y, int dy) {
++    int yy = y + dy;
++    const int lo = tl_lo, hi = std::min(h, tl_hi);
++    yy = yy < lo ? lo : yy >= hi ? hi - 1 : yy;
++    return prev.data + (ptrdiff_t)yy * prev.stride;
++}
++inline int prev_x(int w, int x, int dx) { int xx = x + dx; return xx < 0 ? 0 : xx >= w ? w - 1 : xx; }
++
+ int block_mean(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int comp, int ncomp) {
+     const int x0 = bx * w / bw, x1 = std::max(x0 + 1, (bx + 1) * w / bw);
+     const int y0 = by * h / bh, y1 = std::max(y0 + 1, (by + 1) * h / bh);
+     int sum = 0, n = 0;
+     for (int y = y0; y < y1 && y < h; ++y) {
+-        const uint8_t* r = p.data + y * p.stride;
++        const uint8_t* r = prev_row(p, h, y, 0);
+         for (int x = x0; x < x1 && x < w; ++x) { sum += r[x * ncomp + comp]; ++n; }
+     }
+     return n ? (sum + n / 2) / n : 128;
+@@ -37,12 +54,6 @@ int block_mean(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int
+ // prev is read shifted by (dx, dy) samples - the band's motion since the
+ // previous picture (find_shift) - so its detail lands where the base layer
+ // says the content is now. Coordinates are clamped at the picture's edge.
+-inline const uint8_t* prev_row(const Plane& prev, int h, int y, int dy) {
+-    int yy = y + dy;
+-    yy = yy < 0 ? 0 : yy >= h ? h - 1 : yy;
+-    return prev.data + yy * prev.stride;
+-}
+-inline int prev_x(int w, int x, int dx) { int xx = x + dx; return xx < 0 ? 0 : xx >= w ? w - 1 : xx; }
+ 
+ // The box average of prev, shifted by (dx, dy), over base pixel (bx, by).
+ int block_mean_sh(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int comp, int ncomp, int dx, int dy) {
+@@ -181,13 +192,38 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     y1 = std::min(dst.height, (y1 + 1) & ~1);
+     if (y1 <= y0 || dst.width != prev.width || dst.height != prev.height) return 0;
+     if (base && (base->width < 8 || base->height < 8)) base = nullptr;
++    const int w = dst.width, h = dst.height;
++    // The band of prev with a margin (the motion search's reach, see
++    // find_shift) and the band of dst, in cached memory: sequential copies
++    // in and out, all the pixel work in between on the copies.
++    const int sy = base ? std::max(1, h / base->height) : 1;
++    const int margin = ((kCoarse + 1) * sy + 2 + 1) & ~1;
++    const int lo = std::max(0, y0 - margin), hi = std::min(h, y1 + margin);
++    static thread_local std::vector<uint8_t> pbuf, dbuf;
++    const size_t prows = (size_t)(hi - lo), drows = (size_t)(y1 - y0);
++    pbuf.resize(prows * w + (prows / 2) * w);
++    dbuf.resize(drows * w + (drows / 2) * w);
++    for (int y = lo; y < hi; ++y) std::memcpy(pbuf.data() + (size_t)(y - lo) * w, prev.y.data + (ptrdiff_t)y * prev.y.stride, (size_t)w);
++    for (int y = lo / 2; y < hi / 2; ++y) std::memcpy(pbuf.data() + prows * w + (size_t)(y - lo / 2) * w, prev.uv.data + (ptrdiff_t)y * prev.uv.stride, (size_t)w);
++    // Planes whose row y lands on the copy's row y - lo (the pointer is moved
++    // back; every read clamps into [lo, hi) through tl_lo/tl_hi).
++    auto at = [](uint8_t* b, int rows_before, int stride) { return (uint8_t*)((uintptr_t)b - (uintptr_t)((size_t)rows_before * stride)); };
++    Plane cpY{at(pbuf.data(), lo, w), w};
++    Plane cpUV{at(pbuf.data() + prows * w, lo / 2, w), w};
++    Plane cdY{at(dbuf.data(), y0, w), w};
++    Plane cdUV{at(dbuf.data() + drows * w, y0 / 2, w), w};
+     int dx = 0, dy = 0;
+-    if (base) find_shift(prev.y, dst.width, dst.height, base->y, base->width, base->height, y0, y1, dx, dy);
++    tl_lo = lo; tl_hi = hi;
++    if (base) find_shift(cpY, w, h, base->y, base->width, base->height, y0, y1, dx, dy);
+     dx &= ~1; dy &= ~1;   // whole chroma samples
+-    repair_plane(dst.y, prev.y, dst.width, dst.height, base ? &base->y : nullptr,
++    repair_plane(cdY, cpY, w, h, base ? &base->y : nullptr,
+                  base ? base->width : 0, base ? base->height : 0, y0, y1, 1, dx, dy);
+-    repair_plane(dst.uv, prev.uv, dst.width / 2, dst.height / 2, base ? &base->uv : nullptr,
++    tl_lo = lo / 2; tl_hi = hi / 2;
++    repair_plane(cdUV, cpUV, w / 2, h / 2, base ? &base->uv : nullptr,
+                  base ? base->width / 2 : 0, base ? base->height / 2 : 0, y0 / 2, y1 / 2, 2, dx / 2, dy / 2);
++    tl_lo = 0; tl_hi = 1 << 30;
++    for (int y = y0; y < y1; ++y) std::memcpy(dst.y.data + (ptrdiff_t)y * dst.y.stride, dbuf.data() + (size_t)(y - y0) * w, (size_t)w);
++    for (int y = y0 / 2; y < y1 / 2; ++y) std::memcpy(dst.uv.data + (ptrdiff_t)y * dst.uv.stride, dbuf.data() + drows * w + (size_t)(y - y0 / 2) * w, (size_t)w);
+     last_shift_x = dx; last_shift_y = dy;
+     return y1 - y0;
+ }
+-- 
+2.43.0
+

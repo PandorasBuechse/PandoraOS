@@ -1,0 +1,99 @@
+From b0a6fa63e1c979b022ea8830236930191fff13ab Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 23:15:13 +0100
+Subject: [PATCH 33/41] PandoraOS 1.4 (test 5): the decoder's DRM buffers are
+ exported read-write - MPP's mapping was read-only and REPAIR's first write
+ was a SIGSEGV (test 4, every log); a base picture up to 30 ms older serves
+ when the same capture's is not here yet (stale count in the stats line)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/base_layer.hpp         | 17 ++++++++++++++++-
+ hal/rockchip/vdec_rk.cpp    |  8 ++++++--
+ radio/ar8030_link_stats.cpp |  5 +++--
+ 3 files changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+index 66f82bf..d71606d 100644
+--- a/base/base_layer.hpp
++++ b/base/base_layer.hpp
+@@ -51,7 +51,13 @@ struct BaseLayer {
+         f.valid = true;
+         decoded++;
+     }
+-    // The base picture of this pts (within 4 ms), copied out; false: none.
++    // The base picture of this pts, copied out; false: none. The same capture
++    // (within 4 ms) when it is here; else the newest one up to 30 ms older -
++    // the base picture travels after the main picture's slices and is often a
++    // picture or two behind when the main picture is decoded (test 4: no
++    // match at all). One or two pictures old, it still says where the content
++    // is; stale_ counts those.
++    std::atomic<uint32_t> stale{0};
+     bool get(uint64_t pts, BaseFrame& out) {
+         std::lock_guard<std::mutex> lk(m);
+         int best = -1;
+@@ -61,6 +67,15 @@ struct BaseLayer {
+             const uint64_t d = ring[i].pts > pts ? ring[i].pts - pts : pts - ring[i].pts;
+             if (d <= bd) { bd = d; best = i; }
+         }
++        if (best < 0) {
++            uint64_t age = 30000;
++            for (int i = 0; i < kKeep; ++i) {
++                if (!ring[i].valid || ring[i].pts > pts) continue;
++                const uint64_t d = pts - ring[i].pts;
++                if (d <= age) { age = d; best = i; }
++            }
++            if (best >= 0) stale++;
++        }
+         if (best < 0) { unmatched++; return false; }
+         out = ring[best];
+         return true;
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 44c2076..2cd54af 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -160,11 +160,15 @@ void VdecRK::init_buffer(MppFrame frame) {
+ 
+ 		// commit DRM buffer to frame group. CLOEXEC: a script started from
+ 		// here (fpvos-wifi -> hostapd, udhcpd) kept every decoder buffer.
+-		// Read-only, as it always was (flags 0): nothing maps it to write.
++		// DRM_RDWR (PandoraOS 1.4 test 5): the fd was read-only, so MPP's
++		// mapping of the buffer (mpp_buffer_get_ptr) was read-only too, and
++		// the first write of VIDEO > Missing Slices REPAIR into a decoded
++		// picture was a SIGSEGV at the band's first byte (test 4, 8 of 8).
++		// The display imports the same fd; it reads as before.
+ 		struct drm_prime_handle dph;
+ 		memset(&dph, 0, sizeof(struct drm_prime_handle));
+ 		dph.handle = dmcd.handle;
+-		dph.flags = DRM_CLOEXEC;
++		dph.flags = DRM_CLOEXEC | DRM_RDWR;
+ 		dph.fd = -1;
+ 		do {
+ 			ret = ioctl(dev->scanout_fd(), DRM_IOCTL_PRIME_HANDLE_TO_FD, &dph);
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index f21b166..9a95890 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -591,7 +591,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
+             printf("ar8030: rx=%llu bytes nals=%llu frames=%llu lost=%llu telemetry_drained=%llu"
+                    " msp=%llu mcs=%d bw=%s MHz link=%.2f Mbps video=%.2f Mbps dist=%d"
+                    " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d gains=%d/%d"
+-                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld base=%u/%u/%u/%u\n",
++                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld base=%u/%u/%u/%u/%u\n",
+                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
+                    ctrl_bytes,
+                    msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()), last_link_kbps.load() / 1000.0,
+@@ -602,7 +602,8 @@ void Ar8030Link::update_stats(size_t frame_size) {
+                    (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds,
+                    // base layer: headers marked 0xb5 / accepted as base pictures / decoded / pictures repaired
+                    kg::base_layer().marked.load(), kg::base_layer().packets.load(),
+-                   kg::base_layer().decoded.load(), kg::base_layer().repaired.load());
++                   kg::base_layer().decoded.load(), kg::base_layer().repaired.load(),
++                   kg::base_layer().stale.load());   // 5th: repairs that used a base picture up to 30 ms older
+         }
+         bytes_received = 0;
+     }
+-- 
+2.43.0
+

@@ -1,0 +1,241 @@
+From 3c91eabd57420ad24d7c5a1b56d473bbb48e3472 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:24:37 +0100
+Subject: [PATCH 40/41] PandoraOS 1.4 (test 10): picture buffers from the
+ system DMA heap, cached for the CPU (a 270-row copy took 6-9 ms uncached,
+ test 9), cache syncs around REPAIR; the base layer's lateness against its
+ picture measured (baselate= in the stats); self-check every 500th picture
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/base_layer.hpp         | 26 +++++++++++++++++--
+ hal/rockchip/vdec_rk.cpp    | 50 ++++++++++++++++++++++++++++++++++---
+ hal/rockchip/vdec_rk.hpp    |  1 +
+ radio/ar8030_link_stats.cpp |  6 +++--
+ 4 files changed, 76 insertions(+), 7 deletions(-)
+
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+index d71606d..80204c7 100644
+--- a/base/base_layer.hpp
++++ b/base/base_layer.hpp
+@@ -14,6 +14,8 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <mutex>
++#include <algorithm>
++#include "base/time_util.h"
+ 
+ namespace kg {
+ 
+@@ -50,6 +52,26 @@ struct BaseLayer {
+         for (int r = 0; r < h / 2; ++r) std::memcpy(f.uv + r * w, uv + r * uvs, (size_t)w);
+         f.valid = true;
+         decoded++;
++        // Test 10: how late the base is against its picture - the note of the
++        // same capture stamp was made when the main picture was built (its
++        // last slice in); the repair happens right then, so a base later than
++        // that only serves the stale fallback.
++        const uint64_t now = get_time_us();
++        for (const Note& n : notes)
++            if (n.valid && (n.cap_us > pts ? n.cap_us - pts : pts - n.cap_us) <= 4000) {
++                const int64_t late = (int64_t)now - (int64_t)n.t_us;
++                late_sum += late; late_n++;
++                if (late > late_max) late_max = late;
++                if (late <= 0) late_early++;
++                break;
++            }
++    }
++    // The lateness, averaged and reset: for the stats line.
++    int64_t late_sum = 0, late_max = 0; uint32_t late_n = 0, late_early = 0;
++    void lateness(int64_t& avg_us, int64_t& max_us, uint32_t& n, uint32_t& early) {
++        std::lock_guard<std::mutex> lk(m);
++        avg_us = late_n ? late_sum / late_n : 0; max_us = late_max; n = late_n; early = late_early;
++        late_sum = late_max = 0; late_n = late_early = 0;
+     }
+     // The base picture of this pts, copied out; false: none. The same capture
+     // (within 4 ms) when it is here; else the newest one up to 30 ms older -
+@@ -89,14 +111,14 @@ struct BaseLayer {
+     // stamp (us, the air unit's clock). radio/video_out notes each picture's
+     // pair as it is built; get_by_pic looks the stamp up first. Test 3 matched
+     // the number against the stamp and repaired nothing.
+-    struct Note { uint64_t pic = 0, cap_us = 0; bool valid = false; };
++    struct Note { uint64_t pic = 0, cap_us = 0, t_us = 0; bool valid = false; };
+     static constexpr int kNotes = 32;
+     Note notes[kNotes];
+     int next_note = 0;
+     void note(uint64_t pic, uint64_t cap_us) {
+         if (!cap_us) return;
+         std::lock_guard<std::mutex> lk(m);
+-        notes[next_note] = Note{pic, cap_us, true};
++        notes[next_note] = Note{pic, cap_us, get_time_us(), true};
+         next_note = (next_note + 1) % kNotes;
+     }
+     bool get_by_pic(uint64_t pic, BaseFrame& out) {
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index c51283e..0c2cf7e 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -39,6 +39,16 @@ static std::atomic<uint32_t> s_buf_epoch{1};
+ // (a 4 ms wait in test 8, the whole repair budget) and the cached rows saved
+ // only ~0.5 ms of a strip: the A55's time is in the arithmetic, not the reads.
+ static constexpr bool kRepairRgaCopy = false;
++static constexpr bool kCachedPictures = true;   // test 10: picture buffers from the system DMA heap
++
++// The CPU's view of a picture buffer the decoder, display and RGA write and
++// read by DMA (test 10): a sync before the CPU touches it and one after.
++static void picture_sync(int fd, bool start, bool write) {
++    if (fd < 0) return;
++    struct dma_buf_sync sy = {};
++    sy.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (write ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ);
++    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sy);
++}
+ 
+ // Test 7b: the previous picture's rows, copied by the RGA (DMA) into cached
+ // memory. The decoder's buffers are uncached and the A55 reads them at
+@@ -221,10 +231,34 @@ void VdecRK::init_buffer(MppFrame frame) {
+ 		dmcd.bpp = fmt==MPP_FMT_YUV420SP?8:10;
+ 		dmcd.width = hor_stride;
+ 		dmcd.height = ver_stride*2; // documentation say not v*2/3 but v*2 (additional info included)
++		// PandoraOS 1.4 test 10: the picture buffers from the system DMA heap
++		// (/dev/dma_heap/system), which the CPU maps cached - the DRM dumb
++		// buffers are uncached, and REPAIR's reads of a picture ran at ~90 MB/s
++		// (a 270-row copy took 6-9 ms on the VRX, test 9). The decoder, the
++		// display and the RGA all take a dma-buf fd and have IOMMUs; the CPU
++		// syncs the cache around its own access (DMA_BUF_IOCTL_SYNC). The dumb
++		// buffer stays the fallback.
++		int heap_fd = -1;
++		if (kCachedPictures) {
++			int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++			if (heap >= 0) {
++				struct dma_heap_allocation_data ad = {};
++				ad.len = (uint64_t)dmcd.width * (dmcd.bpp / 8) * dmcd.height; ad.fd_flags = O_RDWR | O_CLOEXEC;
++				if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &ad) == 0) heap_fd = (int)ad.fd;
++				close(heap);
++			}
++			if (heap_fd < 0 && i == 0) printf("VdecRK: no cached picture buffers (dma_heap: %s) - DRM dumb buffers\n", strerror(errno));
++		}
++		if (heap_fd < 0) {
+ 		do {
+ 			ret = ioctl(dev->scanout_fd(), DRM_IOCTL_MODE_CREATE_DUMB, &dmcd);
+ 		} while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+ 		assert(!ret);
++		} else {
++			dmcd.handle = 0; dmcd.pitch = dmcd.width * (dmcd.bpp / 8); dmcd.size = (uint64_t)dmcd.pitch * dmcd.height;
++			if (i == 0) printf("VdecRK: picture buffers from the system DMA heap, cached for the CPU (%llu KB each)\n", (unsigned long long)(dmcd.size / 1024));
++			cached_pictures_ = true;
++		}
+ 		// assert(dmcd.pitch==(fmt==MPP_FMT_YUV420SP?hor_stride:hor_stride*10/8));
+ 		// assert(dmcd.size==(fmt == MPP_FMT_YUV420SP?hor_stride:hor_stride*10/8)*ver_stride*2);
+ 
+@@ -239,11 +273,13 @@ void VdecRK::init_buffer(MppFrame frame) {
+ 		memset(&dph, 0, sizeof(struct drm_prime_handle));
+ 		dph.handle = dmcd.handle;
+ 		dph.flags = DRM_CLOEXEC | DRM_RDWR;
+-		dph.fd = -1;
++		dph.fd = heap_fd;
++		if (heap_fd < 0) {
+ 		do {
+ 			ret = ioctl(dev->scanout_fd(), DRM_IOCTL_PRIME_HANDLE_TO_FD, &dph);
+ 		} while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+ 		assert(!ret);
++		}
+ 		MppBufferInfo info;
+ 		memset(&info, 0, sizeof(info));
+ 		info.type = MPP_BUFFER_TYPE_DRM;
+@@ -267,9 +303,11 @@ void VdecRK::init_buffer(MppFrame frame) {
+ 		// buffer given the same handle number meanwhile. The renderer's
+ 		// import makes a handle of its own now. (Its framebuffers are the
+ 		// ones scanned out; the 16 made here never were.)
++		if (heap_fd < 0) {
+ 		struct drm_mode_destroy_dumb dmd = {};
+ 		dmd.handle = dmcd.handle;
+ 		ioctl(dev->scanout_fd(), DRM_IOCTL_MODE_DESTROY_DUMB, &dmd);
++		}
+     }
+ 	// printf("VdecRK: init_buffer loop complete\n");
+ 
+@@ -394,6 +432,8 @@ void VdecRK::run_frame()
+                         if (cur && kg::grey_slices().repair() && fmt == MPP_FMT_YUV420SP &&
+                             kg::grey_slices().lookup((uint64_t)pts, miss, strips) && miss && strips >= 2 && strips <= 31) {
+                             const uint64_t t0 = get_time_us();
++                            const int cur_fd = mpp_buffer_get_fd(buffer);
++                            if (cached_pictures_) { picture_sync(cur_fd, true, true); if (repair_prev_ptr_ && repair_prev_ptr_ != cur) picture_sync(repair_prev_fd_, true, false); }
+                             bandrepair::Picture dst{{cur, hs}, {cur + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             bandrepair::Picture prev = dst;
+                             bool cached = false;
+@@ -444,6 +484,7 @@ void VdecRK::run_frame()
+                                 for (auto& t : th) t.join();
+                                 rows += got.load();
+                             }
++                            if (cached_pictures_) { picture_sync(cur_fd, false, true); if (repair_prev_ptr_ && repair_prev_ptr_ != cur) picture_sync(repair_prev_fd_, false, false); }
+                             if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu left as decoded\n", capped, (unsigned long long)pts);
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+@@ -462,12 +503,14 @@ void VdecRK::run_frame()
+                         // recording needed.
+                         else if (cur && kg::grey_slices().repair() && fmt == MPP_FMT_YUV420SP && !miss &&
+                                  repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs &&
+-                                 (++self_check_n_ % 200) == 0) {
++                                 (++self_check_n_ % 500) == 0) {
+                             kg::BaseFrame bf;
+                             const bool have_base = kg::base_layer().get_by_pic((uint64_t)pts, bf);
+                             if (have_base) {
+-                                const int nstrip = 8, i = (int)(self_check_n_ / 200) % nstrip;
++                                const int nstrip = 8, i = (int)(self_check_n_ / 500) % nstrip;
+                                 const int y0 = (int)((int64_t)i * frm_height / nstrip), y1 = (int)((int64_t)(i + 1) * frm_height / nstrip);
++                                const int cur_fd2 = mpp_buffer_get_fd(buffer);
++                                if (cached_pictures_) { picture_sync(cur_fd2, true, false); picture_sync(repair_prev_fd_, true, false); }
+                                 self_check_buf_.resize((size_t)hs * vs * 3 / 2);
+                                 uint8_t* sc = self_check_buf_.data();
+                                 for (int y = y0; y < y1; ++y) memcpy(sc + (size_t)y * hs, cur + (size_t)y * hs, frm_width);
+@@ -499,6 +542,7 @@ void VdecRK::run_frame()
+                                     return mse > 0 ? 10.0 * log10(255.0 * 255.0 / mse) : 99.0;
+                                 };
+                                 const double stale = psnr(pp), rep = psnr(sc), rep2 = psnr(sc2);
++                                if (cached_pictures_) { picture_sync(cur_fd2, false, false); picture_sync(repair_prev_fd_, false, false); }
+                                 self_check_sum_stale_ += stale; self_check_sum_rep_ += rep; self_check_sum_rep2_ += rep2; self_check_cnt_++;
+                                 // the decision, from the running means once 4 are in: the base
+                                 // layer only when it beats motion-only by 0.5 dB
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index 0a7382e..046f7b5 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -124,6 +124,7 @@ class VdecRK : public Vdec {
+         std::vector<uint8_t> self_check_buf_, self_check_buf2_;
+         int self_check_mode_ = 2;   // 0 previous as it is, 1 motion only, 2 base + motion (the self-check decides)
+         int repair_cache_fd_ = -1;
++        bool cached_pictures_ = false;   // test 10: the picture buffers are CPU-cached (system DMA heap)
+         int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+         void early_loop();
+         void strm_picture_out(int64_t pts, uint64_t now_us);
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 9a95890..63b25e0 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -588,10 +588,12 @@ void Ar8030Link::update_stats(size_t frame_size) {
+             const long rs_db = rs_ok ? (long)(rs_b - rs_b0) : -1, rs_dk = rs_ok ? (long)(rs_k - rs_k0) : -1;
+             const long rs_ds = rs_ok ? (long)(rs_s - rs_s0) : -1;
+             rs_b0 = rs_b; rs_k0 = rs_k; rs_s0 = rs_s;
++            int64_t bl_avg = 0, bl_max = 0; uint32_t bl_n = 0, bl_early = 0;
++            kg::base_layer().lateness(bl_avg, bl_max, bl_n, bl_early);   // test 10: base vs its picture, us (avg/max/n/early)
+             printf("ar8030: rx=%llu bytes nals=%llu frames=%llu lost=%llu telemetry_drained=%llu"
+                    " msp=%llu mcs=%d bw=%s MHz link=%.2f Mbps video=%.2f Mbps dist=%d"
+                    " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d gains=%d/%d"
+-                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld base=%u/%u/%u/%u/%u\n",
++                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld base=%u/%u/%u/%u/%u baselate=%lld/%lld/%u/%u\n",
+                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
+                    ctrl_bytes,
+                    msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()), last_link_kbps.load() / 1000.0,
+@@ -603,7 +605,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
+                    // base layer: headers marked 0xb5 / accepted as base pictures / decoded / pictures repaired
+                    kg::base_layer().marked.load(), kg::base_layer().packets.load(),
+                    kg::base_layer().decoded.load(), kg::base_layer().repaired.load(),
+-                   kg::base_layer().stale.load());   // 5th: repairs that used a base picture up to 30 ms older
++                   kg::base_layer().stale.load(), (long long)bl_avg, (long long)bl_max, bl_n, bl_early);   // 5th: repairs that used a base picture up to 30 ms older
+         }
+         bytes_received = 0;
+     }
+-- 
+2.43.0
+

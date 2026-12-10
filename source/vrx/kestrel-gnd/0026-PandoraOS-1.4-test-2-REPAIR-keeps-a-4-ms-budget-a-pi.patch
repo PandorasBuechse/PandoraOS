@@ -1,0 +1,38 @@
+From 70852fce691c508378fd7389a252b172216ea60d Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:04:57 +0100
+Subject: [PATCH 26/41] PandoraOS 1.4 (test 2): REPAIR keeps a 4 ms budget a
+ picture - strips past it stay as decoded, said in the log
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hal/rockchip/vdec_rk.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index e47da89..29128d0 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -327,12 +327,17 @@ void VdecRK::run_frame()
+                             kg::BaseFrame bf;
+                             const bool have_base = kg::base_layer().get((uint64_t)pts, bf);
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+-                            int rows = 0;
++                            // The latency budget: 4 ms of repair a picture at most (a 100 fps
++                            // picture has 10 ms; the display path keeps its margin), the rest of
++                            // the strips stay as the decoder left them. Counted, so the log shows it.
++                            int rows = 0, capped = 0;
+                             for (int i = 0; i < strips; ++i) {
+                                 if (!(miss >> i & 1u)) continue;
++                                if (get_time_us() - t0 > 4000) { capped++; continue; }
+                                 const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
+                                 rows += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1);
+                             }
++                            if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu left as decoded\n", capped, (unsigned long long)pts);
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+                             const uint64_t dt = get_time_us() - t0;
+-- 
+2.43.0
+

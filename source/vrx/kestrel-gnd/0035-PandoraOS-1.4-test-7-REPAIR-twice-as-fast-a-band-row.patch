@@ -1,0 +1,242 @@
+From 3c0a5c09d9729e8901e47871eff140a3be4b1904 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 23:38:58 +0100
+Subject: [PATCH 35/41] PandoraOS 1.4 (test 7): REPAIR twice as fast a band
+ (row-sum low-pass, gather-free upsample) and up to 3 strips side by side on
+ the cores - a band took 7-9 ms on the A55 (test 6)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/band_repair.cpp     | 129 +++++++++++++++++++++++++--------------
+ hal/rockchip/vdec_rk.cpp |  24 ++++++--
+ 2 files changed, 103 insertions(+), 50 deletions(-)
+
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+index a55358c..da69492 100644
+--- a/base/band_repair.cpp
++++ b/base/band_repair.cpp
+@@ -67,6 +67,42 @@ int block_mean_sh(const Plane& p, int w, int h, int bw, int bh, int bx, int by,
+     return n ? (sum + n / 2) / n : 128;
+ }
+ 
++// The box means of prev shifted by (dx, dy) on the base grid, rows [by0, by1)
++// of one component, into out (row-major, (by1 - by0) x bw). Row sums into a
++// column accumulator first (sequential, vectorised), then one sum a block -
++// not a clamped read and a division a pixel (PandoraOS 1.4 test 7: a band
++// took 7-9 ms on the A55 with the per-pixel way, test 6).
++void lowpass_shift(const Plane& p, int w, int h, int bw, int bh, int by0, int by1, int comp, int ncomp,
++                   int dx, int dy, int16_t* out) {
++    static thread_local std::vector<int32_t> acc, line;
++    acc.assign((size_t)w, 0);
++    line.resize((size_t)w);
++    for (int by = by0; by < by1; ++by) {
++        const int y0 = by * h / bh, y1 = std::min(h, std::max(y0 + 1, (by + 1) * h / bh));
++        std::fill(acc.begin(), acc.end(), 0);
++        for (int y = y0; y < y1; ++y) {
++            const uint8_t* r = prev_row(p, h, y, dy);
++            // the run of x whose source x + dx is inside the row, clamped runs at the ends
++            const int xa = std::max(0, -dx), xb = std::min(w, w - dx);
++            const int lo = r[comp], hi = r[(size_t)(w - 1) * ncomp + comp];
++            for (int x = 0; x < xa; ++x) acc[x] += lo;
++            const uint8_t* rs = r + (ptrdiff_t)(xa + dx) * ncomp + comp;
++            if (ncomp == 1) for (int x = xa; x < xb; ++x) acc[x] += rs[x - xa];
++            else for (int x = xa; x < xb; ++x) acc[x] += rs[(size_t)(x - xa) * ncomp];
++            for (int x = std::max(xa, xb); x < w; ++x) acc[x] += hi;
++        }
++        const int ny = y1 - y0;
++        int16_t* o = out + (size_t)(by - by0) * bw;
++        for (int bx = 0; bx < bw; ++bx) {
++            const int x0 = bx * w / bw, x1 = std::min(w, std::max(x0 + 1, (bx + 1) * w / bw));
++            int sum = 0;
++            for (int x = x0; x < x1; ++x) sum += acc[x];
++            const int n = ny * (x1 - x0);
++            o[bx] = (int16_t)(n ? (sum + n / 2) / n : 128);
++        }
++    }
++}
++
+ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+                   const Plane* base, int bw, int bh, int y0, int y1, int ncomp, int dx, int dy) {
+     if (!base) {
+@@ -78,16 +114,21 @@ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+     const int by0 = std::max(0, y0 * bh / h - 1), by1 = std::min(bh, (y1 * bh + h - 1) / h + 2);
+     const int rows = by1 - by0;
+     // corr = base - lowpass(prev), int16, on the base grid for those rows.
+-    std::vector<int16_t> corr((size_t)rows * bw * ncomp);
+-    for (int by = by0; by < by1; ++by) {
+-        const uint8_t* br = base->data + by * base->stride;
+-        for (int bx = 0; bx < bw; ++bx)
+-            for (int c = 0; c < ncomp; ++c)
+-                corr[((size_t)(by - by0) * bw + bx) * ncomp + c] =
+-                    (int16_t)(br[bx * ncomp + c] - block_mean_sh(prev, w, h, bw, bh, bx, by, c, ncomp, dx, dy));
++    static thread_local std::vector<int16_t> corr, lpc;
++    corr.resize((size_t)rows * bw * ncomp);
++    lpc.resize((size_t)rows * bw);
++    for (int c = 0; c < ncomp; ++c) {
++        lowpass_shift(prev, w, h, bw, bh, by0, by1, c, ncomp, dx, dy, lpc.data());
++        for (int by = by0; by < by1; ++by) {
++            const uint8_t* br = base->data + by * base->stride;
++            const int16_t* l = lpc.data() + (size_t)(by - by0) * bw;
++            int16_t* o = corr.data() + (size_t)(by - by0) * bw * ncomp;
++            for (int bx = 0; bx < bw; ++bx) o[bx * ncomp + c] = (int16_t)(br[bx * ncomp + c] - l[bx]);
++        }
+     }
+     // Column weights, once: x -> base column x0, x0+1 and the weight (0..256).
+-    std::vector<int> cx0(w), cwx(w);
++    static thread_local std::vector<int> cx0, cwx;
++    cx0.resize(w); cwx.resize(w);
+     for (int x = 0; x < w; ++x) {
+         float fx = (x + 0.5f) * bw / w - 0.5f;
+         if (fx < 0) fx = 0;
+@@ -96,44 +137,43 @@ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+         cwx[x] = (int)((fx - cx0[x]) * 256.0f + 0.5f);
+         if (bw < 2) cwx[x] = 0;
+     }
+-    std::vector<int> rowc((size_t)w * ncomp);   // the correction upsampled for one row
++    // Each base row of the correction upsampled across (x256), once: the rows
++    // of the band then blend two of these, a plain per-sample lerp with no
++    // gathers (test 7: the gather a pixel was most of the luma time).
++    static thread_local std::vector<int32_t> hrow;
++    hrow.resize((size_t)rows * w * ncomp);
++    for (int r = 0; r < rows; ++r) {
++        const int16_t* c = corr.data() + (size_t)r * bw * ncomp;
++        int32_t* o = hrow.data() + (size_t)r * w * ncomp;
++        for (int x = 0; x < w; ++x) {
++            const int a = cx0[x], wx = cwx[x];
++            for (int cc = 0; cc < ncomp; ++cc)
++                o[x * ncomp + cc] = c[a * ncomp + cc] * (256 - wx) + c[(a + 1) * ncomp + cc] * wx;
++        }
++    }
++    const int n = w * ncomp;
+     for (int y = y0; y < y1; ++y) {
+         float fy = (y + 0.5f) * bh / h - 0.5f;
+         if (fy < 0) fy = 0;
+         if (fy > bh - 1) fy = (float)(bh - 1);
+         int ry0 = std::min((int)fy, bh - 2 < 0 ? 0 : bh - 2), wy = (int)((fy - ry0) * 256.0f + 0.5f);
+         if (bh < 2) wy = 0;
+-        const int16_t* c0 = corr.data() + (size_t)(ry0 - by0) * bw * ncomp;
+-        const int16_t* c1 = c0 + (size_t)(ry0 + 1 < by1 ? bw : 0) * ncomp;
+-        // vertical blend on the base grid (bw samples), then horizontal per column
+-        for (int bx = 0; bx < bw; ++bx)
+-            for (int c = 0; c < ncomp; ++c)
+-                rowc[(size_t)bx * ncomp + c] = (c0[bx * ncomp + c] * (256 - wy) + c1[bx * ncomp + c] * wy);   // x256
+-        uint8_t* d = dst.data + y * dst.stride;
++        const int32_t* h0 = hrow.data() + (size_t)(ry0 - by0) * n;
++        const int32_t* h1 = h0 + (ry0 + 1 < by1 ? n : 0);
++        uint8_t* d = dst.data + (ptrdiff_t)y * dst.stride;
+         const uint8_t* p = prev_row(prev, h, y, dy);
+-        if (dx == 0 || (dst.data != prev.data)) {
+-            for (int x = 0; x < w; ++x) {
+-                const int a = cx0[x], wx = cwx[x];
+-                const int px = prev_x(w, x, dx);
+-                for (int c = 0; c < ncomp; ++c) {
+-                    const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
+-                    d[x * ncomp + c] = clamp8(p[px * ncomp + c] + v);
+-                }
+-            }
+-        } else {
+-            // in place with a horizontal shift: the source row is this row (dy may
+-            // be 0) - take a copy of it first so reads stay clean
+-            static thread_local std::vector<uint8_t> row;
+-            row.assign(p, p + (size_t)w * ncomp);
+-            for (int x = 0; x < w; ++x) {
+-                const int a = cx0[x], wx = cwx[x];
+-                const int px = prev_x(w, x, dx);
+-                for (int c = 0; c < ncomp; ++c) {
+-                    const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
+-                    d[x * ncomp + c] = clamp8(row[(size_t)px * ncomp + c] + v);
+-                }
+-            }
+-        }
++        // the run of x whose source x + dx is inside the row; the ends clamp
++        const int xa = std::max(0, -dx), xb = std::min(w, w - dx);
++        const int w0 = 256 - wy;
++        for (int x = 0; x < xa; ++x)
++            for (int cc = 0; cc < ncomp; ++cc)
++                d[x * ncomp + cc] = clamp8(p[cc] + ((h0[x * ncomp + cc] * w0 + h1[x * ncomp + cc] * wy) >> 16));
++        const uint8_t* ps = p + (ptrdiff_t)dx * ncomp;
++        for (int i = xa * ncomp; i < xb * ncomp; ++i)
++            d[i] = clamp8(ps[i] + ((h0[i] * w0 + h1[i] * wy) >> 16));
++        for (int x = std::max(xa, xb); x < w; ++x)
++            for (int cc = 0; cc < ncomp; ++cc)
++                d[x * ncomp + cc] = clamp8(p[(size_t)(w - 1) * ncomp + cc] + ((h0[x * ncomp + cc] * w0 + h1[x * ncomp + cc] * wy) >> 16));
+     }
+ }
+ 
+@@ -154,17 +194,16 @@ void find_shift(const Plane& prev, int w, int h, const Plane& base, int bw, int
+     if (by1 <= by0 || bw < 2 * kCoarse + 2) return;
+     const int ly0 = std::max(0, by0 - kCoarse), ly1 = std::min(bh, by1 + kCoarse);
+     const int lrows = ly1 - ly0;
+-    std::vector<uint8_t> lp((size_t)lrows * bw);
+-    for (int by = ly0; by < ly1; ++by)
+-        for (int bx = 0; bx < bw; ++bx)
+-            lp[(size_t)(by - ly0) * bw + bx] = (uint8_t)block_mean(prev, w, h, bw, bh, bx, by, 0, 1);
++    static thread_local std::vector<int16_t> lp;
++    lp.resize((size_t)lrows * bw);
++    lowpass_shift(prev, w, h, bw, bh, ly0, ly1, 0, 1, 0, 0, lp.data());
+     auto mad = [&](int cx, int cy, long& n) -> long {   // x1024 mean abs diff, n = pixels counted
+         long sad = 0; n = 0;
+         for (int by = by0; by < by1; ++by) {
+             const int sy = by + cy;
+             if (sy < ly0 || sy >= ly1) continue;
+             const uint8_t* br = base.data + by * base.stride;
+-            const uint8_t* lr = lp.data() + (size_t)(sy - ly0) * bw;
++            const int16_t* lr = lp.data() + (size_t)(sy - ly0) * bw;
+             const int x0 = std::max(0, -cx), x1 = std::min(bw, bw - cx);
+             for (int bx = x0; bx < x1; ++bx) sad += std::abs(br[bx] - lr[bx + cx]);
+             n += x1 - x0;
+@@ -197,7 +236,7 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     // find_shift) and the band of dst, in cached memory: sequential copies
+     // in and out, all the pixel work in between on the copies.
+     const int sy = base ? std::max(1, h / base->height) : 1;
+-    const int margin = ((kCoarse + 1) * sy + 2 + 1) & ~1;
++    const int margin = (kCoarse * sy + sy + 1) & ~1;
+     const int lo = std::max(0, y0 - margin), hi = std::min(h, y1 + margin);
+     static thread_local std::vector<uint8_t> pbuf, dbuf;
+     const size_t prows = (size_t)(hi - lo), drows = (size_t)(y1 - y0);
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 2cd54af..04427eb 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -4,6 +4,8 @@
+ #include "base/grey_slices.hpp"
+ #include "hal/rockchip/vdec_rk.hpp"
+ #include <atomic>
++#include <thread>
++#include <vector>
+ #include <algorithm>
+ #include "base/ltrace.hpp"
+ 
+@@ -335,11 +337,23 @@ void VdecRK::run_frame()
+                             // picture has 10 ms; the display path keeps its margin), the rest of
+                             // the strips stay as the decoder left them. Counted, so the log shows it.
+                             int rows = 0, capped = 0;
+-                            for (int i = 0; i < strips; ++i) {
+-                                if (!(miss >> i & 1u)) continue;
+-                                if (get_time_us() - t0 > 4000) { capped++; continue; }
+-                                const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
+-                                rows += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1);
++                            // The strips side by side on up to 3 cores (test 7): each band
++                            // is its own rows of dst and its own copies, so they do not
++                            // touch. The budget is checked between rounds.
++                            std::vector<int> todo;
++                            for (int i = 0; i < strips; ++i) if (miss >> i & 1u) todo.push_back(i);
++                            for (size_t k = 0; k < todo.size(); k += 3) {
++                                if (get_time_us() - t0 > 4000) { capped += (int)(todo.size() - k); break; }
++                                std::vector<std::thread> th;
++                                std::atomic<int> got{0};
++                                for (size_t j = k; j < std::min(todo.size(), k + 3); ++j) {
++                                    const int i = todo[j];
++                                    const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
++                                    auto work = [&, y0, y1]() { got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1); };
++                                    if (j + 1 < std::min(todo.size(), k + 3)) th.emplace_back(work); else work();
++                                }
++                                for (auto& t : th) t.join();
++                                rows += got.load();
+                             }
+                             if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu left as decoded\n", capped, (unsigned long long)pts);
+                             kg::base_layer().repaired++;
+-- 
+2.43.0
+

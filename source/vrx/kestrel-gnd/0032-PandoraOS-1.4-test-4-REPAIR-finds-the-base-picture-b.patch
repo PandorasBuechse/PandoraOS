@@ -1,0 +1,136 @@
+From 9f90cb449eb8abe92d14dfdb6d87b70a0181932e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 19:11:37 +0100
+Subject: [PATCH 32/41] PandoraOS 1.4 (test 4): REPAIR finds the base picture
+ by the picture's number (video_out notes number -> capture stamp; test 3
+ matched number against stamp and repaired nothing); the base decoder drains
+ every frame it has and is made anew when it jams
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/base_layer.hpp       | 24 ++++++++++++++++++++++++
+ hal/rockchip/base_dec.cpp | 19 +++++++++++++++----
+ hal/rockchip/vdec_rk.cpp  |  2 +-
+ radio/video_out.cpp       |  5 ++++-
+ 4 files changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+index decf263..66f82bf 100644
+--- a/base/base_layer.hpp
++++ b/base/base_layer.hpp
+@@ -69,6 +69,30 @@ struct BaseLayer {
+         std::lock_guard<std::mutex> lk(m);
+         for (auto& f : ring) f.valid = false;
+     }
++    // PandoraOS 1.4 test 4: the decoder knows a picture by its number (the air
++    // unit's counter, the decoder's pts), the base picture by the capture
++    // stamp (us, the air unit's clock). radio/video_out notes each picture's
++    // pair as it is built; get_by_pic looks the stamp up first. Test 3 matched
++    // the number against the stamp and repaired nothing.
++    struct Note { uint64_t pic = 0, cap_us = 0; bool valid = false; };
++    static constexpr int kNotes = 32;
++    Note notes[kNotes];
++    int next_note = 0;
++    void note(uint64_t pic, uint64_t cap_us) {
++        if (!cap_us) return;
++        std::lock_guard<std::mutex> lk(m);
++        notes[next_note] = Note{pic, cap_us, true};
++        next_note = (next_note + 1) % kNotes;
++    }
++    bool get_by_pic(uint64_t pic, BaseFrame& out) {
++        uint64_t cap = 0;
++        {
++            std::lock_guard<std::mutex> lk(m);
++            for (const Note& n : notes) if (n.valid && n.pic == pic) { cap = n.cap_us; break; }
++        }
++        if (!cap) { unmatched++; return false; }
++        return get(cap, out);
++    }
+ };
+ 
+ inline BaseLayer& base_layer() {
+diff --git a/hal/rockchip/base_dec.cpp b/hal/rockchip/base_dec.cpp
+index 97cdf52..e830131 100644
+--- a/hal/rockchip/base_dec.cpp
++++ b/hal/rockchip/base_dec.cpp
+@@ -97,11 +97,21 @@ void BaseDec::run() {
+             usleep(500);
+         }
+         mpp_packet_deinit(&pkt);
+-        if (tries > 20) { if (++fails_ <= 3) printf("base: the decoder takes no packet\n"); continue; }
+-        // Its picture, polled for a few milliseconds: it is small.
++        if (tries > 20) {
++            // Test 3: stuck for good after ~2300 pictures - its frames were not all
++            // taken (one polled a packet) and it ran out of buffers. Now every
++            // frame is drained below; and should it still jam, it is made anew.
++            if (++fails_ <= 3 || fails_ % 100 == 0) printf("base: the decoder takes no packet (%u)\n", fails_);
++            if (fails_ % 20 == 0) { close(); printf("base: decoder reopened\n"); }
++            continue;
++        }
++        // Its pictures, polled for a few milliseconds, every one that is ready
++        // (the decoder may hold more than one): the last is the newest.
++        int got = 0;
+         for (int i = 0; i < 20; ++i) {
+             MppFrame frame = nullptr;
+-            if (mpi->decode_get_frame(ctx, &frame) || !frame) { usleep(300); continue; }
++            if (mpi->decode_get_frame(ctx, &frame) || !frame) { if (got) break; usleep(300); continue; }
++            got++;
+             if (mpp_frame_get_info_change(frame)) {
+                 mpi->control(ctx, MPP_DEC_SET_INFO_CHANGE_READY, nullptr);
+                 mpp_frame_deinit(&frame);
+@@ -115,8 +125,9 @@ void BaseDec::run() {
+                 const uint8_t* y = (const uint8_t*)mpp_buffer_get_ptr(buf);
+                 if (y) base_layer().put((uint64_t)mpp_frame_get_pts(frame), w, h, y, hs, y + (size_t)hs * vs, hs);
+             }
++            const bool eos = mpp_frame_get_eos(frame);
+             mpp_frame_deinit(&frame);
+-            break;
++            if (eos) break;
+         }
+     }
+     close();
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index cc6199a..44c2076 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -325,7 +325,7 @@ void VdecRK::run_frame()
+                             if (repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs)
+                                 prev = bandrepair::Picture{{repair_prev_ptr_, hs}, {repair_prev_ptr_ + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             kg::BaseFrame bf;
+-                            const bool have_base = kg::base_layer().get((uint64_t)pts, bf);
++                            const bool have_base = kg::base_layer().get_by_pic((uint64_t)pts, bf);
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                             // The latency budget: 4 ms of repair a picture at most (a 100 fps
+                             // picture has 10 ms; the display path keeps its margin), the rest of
+diff --git a/radio/video_out.cpp b/radio/video_out.cpp
+index 3cad04d..cc9adc2 100644
+--- a/radio/video_out.cpp
++++ b/radio/video_out.cpp
+@@ -1,4 +1,5 @@
+ #include "base/grey_slices.hpp"
++#include "base/base_layer.hpp"
+ #include "radio/video_out.hpp"
+ 
+ #include <algorithm>
+@@ -417,6 +418,7 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
+                 // durations).
+                 au_cap_us_ = pt.cap_us;
+                 au_pts_ = pic >= 0 ? pic : frame_pts_;
++                kg::base_layer().note((uint64_t)au_pts_, au_cap_us_);   // PandoraOS 1.4: REPAIR finds the base picture by it
+                 au_nal_type_ = nal_type;   // picture key-ness (IDR vs trailing)
+                 au_pic_->keyframe = keyframe_nal(codec_, nal_type);
+                 au_first_recv_us_ = recv_us;  // zero point for this picture
+@@ -879,7 +881,8 @@ void VideoOut::flush_access_unit(uint64_t recv_us) {
+             if (!au_idx_unsaid_ && strips >= 2 && strips <= 31)
+                 miss = ((1u << strips) - 1u) & ~au_idx_seen_;
+             kg::grey_slices().publish(miss, strips);
+-            if (miss) kg::grey_slices().record(au_pic_->pts, miss, strips);   // PandoraOS 1.4: for REPAIR
++            // PandoraOS 1.4: for REPAIR - by the decoder's pts (the picture's number)
++            if (miss) kg::grey_slices().record((uint64_t)au_pts_, miss, strips);
+         }
+         for (bus::VideoSink* k : sinks_) k->on_picture(au_pic_);
+         // A sink that needs a keyframe (a recording starts on one) has it
+-- 
+2.43.0
+

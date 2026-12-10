@@ -1,0 +1,90 @@
+From 171bf809e6e73358f9faf792cc3fc21f9fe24364 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 23:42:43 +0100
+Subject: [PATCH 36/41] PandoraOS 1.4 (test 7): repair self-check on the
+ hardware - every 200th whole picture a strip is repaired into a scratch copy
+ and compared with the truth (previous vs repaired PSNR, time)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hal/rockchip/vdec_rk.cpp | 41 ++++++++++++++++++++++++++++++++++++++++
+ hal/rockchip/vdec_rk.hpp |  3 +++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 04427eb..ddaea10 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -4,6 +4,7 @@
+ #include "base/grey_slices.hpp"
+ #include "hal/rockchip/vdec_rk.hpp"
+ #include <atomic>
++#include <cmath>
+ #include <thread>
+ #include <vector>
+ #include <algorithm>
+@@ -365,6 +366,46 @@ void VdecRK::run_frame()
+                                        prev.y.data == cur ? "in place" : "from the last buffer",
+                                        bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt);
+                         }
++                        // Test 7: the proof on the hardware. Every 200th whole picture a
++                        // strip is repaired into a scratch copy as if it had been lost, and
++                        // compared with the true decoded strip: PSNR of "previous picture
++                        // left standing" (what the display showed before REPAIR) and of the
++                        // repaired strip, plus the time. Real flight content, no goggles
++                        // recording needed.
++                        else if (cur && kg::grey_slices().repair() && fmt == MPP_FMT_YUV420SP && !miss &&
++                                 repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs &&
++                                 (++self_check_n_ % 200) == 0) {
++                            kg::BaseFrame bf;
++                            const bool have_base = kg::base_layer().get_by_pic((uint64_t)pts, bf);
++                            if (have_base) {
++                                const int nstrip = 8, i = (int)(self_check_n_ / 200) % nstrip;
++                                const int y0 = (int)((int64_t)i * frm_height / nstrip), y1 = (int)((int64_t)(i + 1) * frm_height / nstrip);
++                                self_check_buf_.resize((size_t)hs * vs * 3 / 2);
++                                uint8_t* sc = self_check_buf_.data();
++                                for (int y = y0; y < y1; ++y) memcpy(sc + (size_t)y * hs, cur + (size_t)y * hs, frm_width);
++                                for (int y = y0 / 2; y < (y1 + 1) / 2; ++y) memcpy(sc + (size_t)hs * vs + (size_t)y * hs, cur + (size_t)hs * vs + (size_t)y * hs, frm_width);
++                                bandrepair::Picture scp{{sc, hs}, {sc + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                                const bandrepair::Picture prev{{repair_prev_ptr_, hs}, {repair_prev_ptr_ + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                                bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
++                                const uint64_t t0 = get_time_us();
++                                bandrepair::repair_band(scp, prev, &base, y0, y1);
++                                const uint64_t dt = get_time_us() - t0;
++                                auto psnr = [&](const uint8_t* a) {
++                                    double se = 0;
++                                    for (int y = y0; y < y1; ++y) {
++                                        const uint8_t* p = a + (size_t)y * hs; const uint8_t* q = cur + (size_t)y * hs;
++                                        for (int x = 0; x < (int)frm_width; ++x) { const int d = (int)p[x] - q[x]; se += d * d; }
++                                    }
++                                    const double mse = se / ((double)(y1 - y0) * frm_width);
++                                    return mse > 0 ? 10.0 * log10(255.0 * 255.0 / mse) : 99.0;
++                                };
++                                const double stale = psnr(repair_prev_ptr_), rep = psnr(sc);
++                                self_check_sum_stale_ += stale; self_check_sum_rep_ += rep; self_check_cnt_++;
++                                printf("VdecRK: repair self-check picture %llu strip %d/%d: previous %.1f dB, repaired %.1f dB (motion %d,%d), %llu us; mean %.1f -> %.1f dB over %u\n",
++                                       (unsigned long long)pts, i, nstrip, stale, rep, bandrepair::last_shift_x, bandrepair::last_shift_y,
++                                       (unsigned long long)dt, self_check_sum_stale_ / self_check_cnt_, self_check_sum_rep_ / self_check_cnt_, self_check_cnt_);
++                            }
++                        }
+                         repair_prev_ptr_ = cur;
+                         repair_prev_hs_ = hs;
+                         repair_prev_vs_ = vs;
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index e703980..401f4fa 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -114,6 +114,9 @@ class VdecRK : public Vdec {
+         std::atomic<uint32_t> out_w_{0}, out_h_{0}, out_hs_{0}, out_vs_{0};
+         // PandoraOS 1.4: the last picture out, for REPAIR (its buffer is a reference the decoder holds).
+         uint8_t* repair_prev_ptr_ = nullptr;
++        uint32_t self_check_n_ = 0, self_check_cnt_ = 0;   // test 7: repair self-check
++        double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0;
++        std::vector<uint8_t> self_check_buf_;
+         int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+         void early_loop();
+         void strm_picture_out(int64_t pts, uint64_t now_us);
+-- 
+2.43.0
+

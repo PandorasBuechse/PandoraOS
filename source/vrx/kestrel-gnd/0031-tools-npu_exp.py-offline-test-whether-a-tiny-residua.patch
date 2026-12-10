@@ -1,0 +1,97 @@
+From bcdf5e1a1ca96a497875b0a5023f7cd04fcf322d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:53:45 +0100
+Subject: [PATCH 31/41] tools/npu_exp.py: offline test whether a tiny residual
+ net beats the linear band repair (it does not: +0.0..0.8 dB, less than the
+ CPU motion search)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ tools/npu_exp.py | 74 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+ create mode 100644 tools/npu_exp.py
+
+diff --git a/tools/npu_exp.py b/tools/npu_exp.py
+new file mode 100644
+index 0000000..64657cb
+--- /dev/null
++++ b/tools/npu_exp.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++"""Would an NPU model beat the linear band repair? Offline test on the handheld
++720p frames of the promo video (frames 507-539, luma).
++
++  linear:  band = prev + up(base) - up(lp(prev))            (what the VRX does)
++  cnn:     band = linear + net(prev, up(base), linear)      (a tiny residual net)
++
++Train on pairs 507..527, test on 530..538, 90-row bands at 180/360/540 - the
++same bands band_test uses. PSNR in the band against the true picture.
++"""
++import glob, sys, time
++import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
++
++torch.manual_seed(0); np.random.seed(0)
++W, H, BW, BH = 1280, 720, 256, 144
++
++def pgm(p):
++    f = open(p, 'rb'); f.readline(); w, h = map(int, f.readline().split()); f.readline()
++    return np.frombuffer(f.read(), np.uint8).reshape(h, w).astype(np.float32)
++
++def lp(img):      # box mean on the base grid, as the air unit's VPSS makes the base
++    return img.reshape(BH, H // BH, BW, W // BW).mean(axis=(1, 3))
++
++def up(x):        # bilinear, centre aligned, as band_repair does
++    ys = np.clip((np.arange(H) + 0.5) * BH / H - 0.5, 0, BH - 1); xs = np.clip((np.arange(W) + 0.5) * BW / W - 0.5, 0, BW - 1)
++    y0 = np.minimum(np.floor(ys).astype(int), BH - 2); wy = (ys - y0)[:, None]
++    x0 = np.minimum(np.floor(xs).astype(int), BW - 2); wx = (xs - x0)[None, :]
++    return (x[y0][:, x0] * (1 - wy) * (1 - wx) + x[y0 + 1][:, x0] * wy * (1 - wx)
++            + x[y0][:, x0 + 1] * (1 - wy) * wx + x[y0 + 1][:, x0 + 1] * wy * wx)
++
++def psnr(a, b): return 10 * np.log10(255.0 ** 2 / np.mean((a - b) ** 2))
++
++frames = {i: pgm(f'/tmp/promo/p_{i:04d}.pgm') for i in range(507, 540)}
++def sample(i):    # prev, up(base of cur), linear estimate, cur
++    prev, cur = frames[i], frames[i + 1]
++    ub = up(lp(cur)); lin = np.clip(prev + ub - up(lp(prev)), 0, 255)
++    return prev, ub, lin, cur
++
++train = [sample(i) for i in range(507, 528)]
++test = [sample(i) for i in range(530, 539)]
++
++class Net(nn.Module):
++    def __init__(s, c=16):
++        super().__init__()
++        s.a = nn.Conv2d(3, c, 3, padding=1); s.b = nn.Conv2d(c, c, 3, padding=1); s.c = nn.Conv2d(c, 1, 3, padding=1)
++    def forward(s, x):
++        return s.c(F.relu(s.b(F.relu(s.a(x)))))
++
++net = Net(); opt = torch.optim.Adam(net.parameters(), 1e-3)
++print('params', sum(p.numel() for p in net.parameters()))
++def tens(prev, ub, lin, cur, y0, y1, x0, x1):
++    x = np.stack([prev[y0:y1, x0:x1], ub[y0:y1, x0:x1], lin[y0:y1, x0:x1]]) / 255.0
++    return torch.from_numpy(x[None]).float(), torch.from_numpy(cur[None, None, y0:y1, x0:x1] / 255.0).float()
++
++t0 = time.time()
++for step in range(1500):
++    prev, ub, lin, cur = train[np.random.randint(len(train))]
++    y0 = np.random.randint(0, H - 96); x0 = np.random.randint(0, W - 256)
++    x, y = tens(prev, ub, lin, cur, y0, y0 + 96, x0, x0 + 256)
++    out = x[:, 2:3] + net(x)
++    loss = F.mse_loss(out, y)
++    opt.zero_grad(); loss.backward(); opt.step()
++    if step % 300 == 0: print(f'step {step} loss {loss.item():.5f} {time.time() - t0:.0f}s', flush=True)
++
++net.eval()
++with torch.no_grad():
++    for name, data in (('train', train[:4]), ('test', test)):
++        for k, (prev, ub, lin, cur) in enumerate(data):
++            r = []
++            for y0 in (180, 360, 540):
++                x, y = tens(prev, ub, lin, cur, y0, y0 + 90, 0, W)
++                out = (x[:, 2:3] + net(x)).clamp(0, 1).numpy()[0, 0] * 255
++                r.append(f'band {y0}: stale {psnr(prev[y0:y0+90], cur[y0:y0+90]):.1f}  linear {psnr(lin[y0:y0+90], cur[y0:y0+90]):.1f}  cnn {psnr(out, cur[y0:y0+90]):.1f}')
++            print(name, k, ' | '.join(r))
+-- 
+2.43.0
+

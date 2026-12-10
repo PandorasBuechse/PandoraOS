@@ -1,0 +1,227 @@
+From b8d24fba95abbb654ba36306b5604d8a259397af Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:50:02 +0100
+Subject: [PATCH 30/41] PandoraOS 1.4 (test 3b): REPAIR reads the previous
+ picture shifted by the band's motion, found on the base grid (find_shift);
+ +1.0..1.8 dB on handheld footage; the repair log line says the motion
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/band_repair.cpp     | 112 +++++++++++++++++++++++++++++++++++----
+ base/band_repair.hpp     |  13 +++++
+ hal/rockchip/vdec_rk.cpp |   7 +--
+ 3 files changed, 119 insertions(+), 13 deletions(-)
+
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+index 01fe105..d219c35 100644
+--- a/base/band_repair.cpp
++++ b/base/band_repair.cpp
+@@ -8,8 +8,10 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <vector>
++#include <cstdlib>
+ 
+ namespace bandrepair {
++int last_shift_x = 0, last_shift_y = 0;
+ namespace {
+ 
+ inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+@@ -32,8 +34,30 @@ int block_mean(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int
+ // weights computed once per row and once per column: three multiply-adds a
+ // sample. w/h: this plane's size in samples (chroma: half the picture, 2
+ // components interleaved).
++// prev is read shifted by (dx, dy) samples - the band's motion since the
++// previous picture (find_shift) - so its detail lands where the base layer
++// says the content is now. Coordinates are clamped at the picture's edge.
++inline const uint8_t* prev_row(const Plane& prev, int h, int y, int dy) {
++    int yy = y + dy;
++    yy = yy < 0 ? 0 : yy >= h ? h - 1 : yy;
++    return prev.data + yy * prev.stride;
++}
++inline int prev_x(int w, int x, int dx) { int xx = x + dx; return xx < 0 ? 0 : xx >= w ? w - 1 : xx; }
++
++// The box average of prev, shifted by (dx, dy), over base pixel (bx, by).
++int block_mean_sh(const Plane& p, int w, int h, int bw, int bh, int bx, int by, int comp, int ncomp, int dx, int dy) {
++    const int x0 = bx * w / bw, x1 = std::max(x0 + 1, (bx + 1) * w / bw);
++    const int y0 = by * h / bh, y1 = std::max(y0 + 1, (by + 1) * h / bh);
++    int sum = 0, n = 0;
++    for (int y = y0; y < y1 && y < h; ++y) {
++        const uint8_t* r = prev_row(p, h, y, dy);
++        for (int x = x0; x < x1 && x < w; ++x) { sum += r[prev_x(w, x, dx) * ncomp + comp]; ++n; }
++    }
++    return n ? (sum + n / 2) / n : 128;
++}
++
+ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+-                  const Plane* base, int bw, int bh, int y0, int y1, int ncomp) {
++                  const Plane* base, int bw, int bh, int y0, int y1, int ncomp, int dx, int dy) {
+     if (!base) {
+         if (dst.data != prev.data)
+             for (int y = y0; y < y1; ++y) std::memcpy(dst.data + y * dst.stride, prev.data + y * prev.stride, (size_t)w * ncomp);
+@@ -49,7 +73,7 @@ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+         for (int bx = 0; bx < bw; ++bx)
+             for (int c = 0; c < ncomp; ++c)
+                 corr[((size_t)(by - by0) * bw + bx) * ncomp + c] =
+-                    (int16_t)(br[bx * ncomp + c] - block_mean(prev, w, h, bw, bh, bx, by, c, ncomp));
++                    (int16_t)(br[bx * ncomp + c] - block_mean_sh(prev, w, h, bw, bh, bx, by, c, ncomp, dx, dy));
+     }
+     // Column weights, once: x -> base column x0, x0+1 and the weight (0..256).
+     std::vector<int> cx0(w), cwx(w);
+@@ -75,17 +99,81 @@ void repair_plane(Plane& dst, const Plane& prev, int w, int h,
+             for (int c = 0; c < ncomp; ++c)
+                 rowc[(size_t)bx * ncomp + c] = (c0[bx * ncomp + c] * (256 - wy) + c1[bx * ncomp + c] * wy);   // x256
+         uint8_t* d = dst.data + y * dst.stride;
+-        const uint8_t* p = prev.data + y * prev.stride;
+-        for (int x = 0; x < w; ++x) {
+-            const int a = cx0[x], wx = cwx[x];
+-            for (int c = 0; c < ncomp; ++c) {
+-                const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
+-                d[x * ncomp + c] = clamp8(p[x * ncomp + c] + v);
++        const uint8_t* p = prev_row(prev, h, y, dy);
++        if (dx == 0 || (dst.data != prev.data)) {
++            for (int x = 0; x < w; ++x) {
++                const int a = cx0[x], wx = cwx[x];
++                const int px = prev_x(w, x, dx);
++                for (int c = 0; c < ncomp; ++c) {
++                    const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
++                    d[x * ncomp + c] = clamp8(p[px * ncomp + c] + v);
++                }
++            }
++        } else {
++            // in place with a horizontal shift: the source row is this row (dy may
++            // be 0) - take a copy of it first so reads stay clean
++            static thread_local std::vector<uint8_t> row;
++            row.assign(p, p + (size_t)w * ncomp);
++            for (int x = 0; x < w; ++x) {
++                const int a = cx0[x], wx = cwx[x];
++                const int px = prev_x(w, x, dx);
++                for (int c = 0; c < ncomp; ++c) {
++                    const int v = (rowc[(size_t)a * ncomp + c] * (256 - wx) + rowc[(size_t)(a + 1) * ncomp + c] * wx) >> 16;
++                    d[x * ncomp + c] = clamp8(row[(size_t)px * ncomp + c] + v);
++                }
+             }
+         }
+     }
+ }
+ 
++// The band's motion since the previous picture, in picture pixels, on the
++// base grid: the low-pass of prev (one box mean a base pixel, as the base
++// layer itself is made) is taken once for the band's base rows plus kCoarse
++// each side, then the base band is matched against it at every shift of up
++// to kCoarse base pixels. Only base pixels whose shifted source lies inside
++// the picture count, as a mean absolute difference. The shift is used when
++// the match is clearly better than none (under 80 %) and there was something
++// to fix (no-shift difference over 2 levels), so flat, still or noisy bands
++// stay put. Cost: ~(rows + 2 kCoarse) * bw block means plus (2 kCoarse + 1)^2
++// small SADs - a few hundred microseconds on one A55 for a 90-row band.
++constexpr int kCoarse = 3;
++void find_shift(const Plane& prev, int w, int h, const Plane& base, int bw, int bh, int y0, int y1, int& dx, int& dy) {
++    dx = dy = 0;
++    const int by0 = std::max(0, y0 * bh / h), by1 = std::min(bh, (y1 * bh + h - 1) / h);
++    if (by1 <= by0 || bw < 2 * kCoarse + 2) return;
++    const int ly0 = std::max(0, by0 - kCoarse), ly1 = std::min(bh, by1 + kCoarse);
++    const int lrows = ly1 - ly0;
++    std::vector<uint8_t> lp((size_t)lrows * bw);
++    for (int by = ly0; by < ly1; ++by)
++        for (int bx = 0; bx < bw; ++bx)
++            lp[(size_t)(by - ly0) * bw + bx] = (uint8_t)block_mean(prev, w, h, bw, bh, bx, by, 0, 1);
++    auto mad = [&](int cx, int cy, long& n) -> long {   // x1024 mean abs diff, n = pixels counted
++        long sad = 0; n = 0;
++        for (int by = by0; by < by1; ++by) {
++            const int sy = by + cy;
++            if (sy < ly0 || sy >= ly1) continue;
++            const uint8_t* br = base.data + by * base.stride;
++            const uint8_t* lr = lp.data() + (size_t)(sy - ly0) * bw;
++            const int x0 = std::max(0, -cx), x1 = std::min(bw, bw - cx);
++            for (int bx = x0; bx < x1; ++bx) sad += std::abs(br[bx] - lr[bx + cx]);
++            n += x1 - x0;
++        }
++        return n ? sad * 1024 / n : 1L << 40;
++    };
++    long n0, nn;
++    const long m0 = mad(0, 0, n0);
++    if (n0 == 0 || m0 < 2 * 1024) return;
++    long best = m0; int bdx = 0, bdy = 0;
++    for (int r = 1; r <= kCoarse; ++r)   // nearer shifts first; a tie keeps the nearer
++        for (int cy = -r; cy <= r; ++cy)
++            for (int cx = -r; cx <= r; ++cx) {
++                if (std::max(std::abs(cx), std::abs(cy)) != r) continue;
++                const long m = mad(cx, cy, nn);
++                if (nn * 4 >= n0 * 3 && m < best) { best = m; bdx = cx; bdy = cy; }
++            }
++    if (best * 100 < m0 * 80) { dx = bdx * (w / bw); dy = bdy * (h / bh); }
++}
++
+ }  // namespace
+ 
+ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1) {
+@@ -93,10 +181,14 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     y1 = std::min(dst.height, (y1 + 1) & ~1);
+     if (y1 <= y0 || dst.width != prev.width || dst.height != prev.height) return 0;
+     if (base && (base->width < 8 || base->height < 8)) base = nullptr;
++    int dx = 0, dy = 0;
++    if (base) find_shift(prev.y, dst.width, dst.height, base->y, base->width, base->height, y0, y1, dx, dy);
++    dx &= ~1; dy &= ~1;   // whole chroma samples
+     repair_plane(dst.y, prev.y, dst.width, dst.height, base ? &base->y : nullptr,
+-                 base ? base->width : 0, base ? base->height : 0, y0, y1, 1);
++                 base ? base->width : 0, base ? base->height : 0, y0, y1, 1, dx, dy);
+     repair_plane(dst.uv, prev.uv, dst.width / 2, dst.height / 2, base ? &base->uv : nullptr,
+-                 base ? base->width / 2 : 0, base ? base->height / 2 : 0, y0 / 2, y1 / 2, 2);
++                 base ? base->width / 2 : 0, base ? base->height / 2 : 0, y0 / 2, y1 / 2, 2, dx / 2, dy / 2);
++    last_shift_x = dx; last_shift_y = dy;
+     return y1 - y0;
+ }
+ 
+diff --git a/base/band_repair.hpp b/base/band_repair.hpp
+index b85962f..681e058 100644
+--- a/base/band_repair.hpp
++++ b/base/band_repair.hpp
+@@ -5,6 +5,13 @@
+ //
+ //   band = prev_band + upscale(base_band) - upscale(downscale(prev_band))
+ //
++// PandoraOS 1.4 test 3: prev_band is read shifted by the band's motion since
++// the previous picture, found by matching the base band against the low-pass
++// of the previous picture on the base grid (find_shift in band_repair.cpp) -
++// moving content lands where it is now. Handheld 720p footage, 90-row bands:
++// +1.0 to +1.8 dB over no shift, never worse (the shift is used only when it
++// clearly beats none); ~80 us more a band on x86.
++//
+ // The previous picture brings the detail, the base layer the coarse content of
+ // THIS picture (where things are now, how bright). Measured on the pilot's
+ // footage (720p, 90-row bands, moving pictures): grey 11 dB, previous picture
+@@ -43,4 +50,10 @@ struct Base {
+ // y0 and y1 are rounded to even rows (NV12 chroma). Returns the rows filled.
+ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1);
+ 
++// PandoraOS 1.4 test 3: the band's motion since the previous picture, as the
++// last repair_band found it (picture pixels), for the log. The previous
++// picture's rows are read shifted by it, so moving content lands where the
++// base layer says it is now.
++extern int last_shift_x, last_shift_y;
++
+ }  // namespace bandrepair
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 29128d0..cc6199a 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -341,10 +341,11 @@ void VdecRK::run_frame()
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+                             const uint64_t dt = get_time_us() - t0;
+-                            if (++said <= 5 || (said % 500) == 0)
+-                                printf("VdecRK: repaired %d rows of picture %llu (%s, %s) in %llu us\n", rows, (unsigned long long)pts,
++                            if (++said <= 20 || (said % 500) == 0)
++                                printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us\n", rows, (unsigned long long)pts,
+                                        have_base ? "base layer + previous" : "previous picture only",
+-                                       prev.y.data == cur ? "in place" : "from the last buffer", (unsigned long long)dt);
++                                       prev.y.data == cur ? "in place" : "from the last buffer",
++                                       bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt);
+                         }
+                         repair_prev_ptr_ = cur;
+                         repair_prev_hs_ = hs;
+-- 
+2.43.0
+

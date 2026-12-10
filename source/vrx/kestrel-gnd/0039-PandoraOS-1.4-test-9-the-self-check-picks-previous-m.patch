@@ -1,0 +1,121 @@
+From 096acfcaad7cea9146396b3a96f62d6dee716112 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:10:56 +0100
+Subject: [PATCH 39/41] PandoraOS 1.4 (test 9): the self-check picks previous /
+ motion only / base+motion; repair workers on their own cores (they inherited
+ the decoder's single-core pin); the RGA copy off (it waited behind the screen
+ recorder, test 8)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hal/rockchip/vdec_rk.cpp | 37 ++++++++++++++++++++++++++++---------
+ hal/rockchip/vdec_rk.hpp |  2 +-
+ 2 files changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 5b07be7..c51283e 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -25,6 +25,8 @@
+ #include <cerrno>
+ #include <cstring>
+ #include <unistd.h>
++#include <sched.h>
++#include <pthread.h>
+ #include <sys/mman.h>
+ #include <linux/dma-heap.h>
+ #include <linux/dma-buf.h>
+@@ -33,6 +35,11 @@
+ static std::atomic<uint32_t> s_buf_epoch{1};
+ 
+ 
++// Test 9: off. The RGA copy waited behind the screen recorder's compositing
++// (a 4 ms wait in test 8, the whole repair budget) and the cached rows saved
++// only ~0.5 ms of a strip: the A55's time is in the arithmetic, not the reads.
++static constexpr bool kRepairRgaCopy = false;
++
+ // Test 7b: the previous picture's rows, copied by the RGA (DMA) into cached
+ // memory. The decoder's buffers are uncached and the A55 reads them at
+ // ~100 MB/s: a band's 200 KB of the previous picture cost ~2 ms of the
+@@ -398,7 +405,7 @@ void VdecRK::run_frame()
+                                     hi = std::max(hi, (int)((int64_t)(i + 1) * frm_height / strips));
+                                 }
+                                 lo = std::max(0, lo - 48); hi = std::min((int)frm_height, hi + 48);
+-                                cached = cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, lo, hi);
++                                cached = kRepairRgaCopy && cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, lo, hi);
+                                 uint8_t* pp = cached ? repair_cache_ : repair_prev_ptr_;
+                                 prev = bandrepair::Picture{{pp, hs}, {pp + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             }
+@@ -406,7 +413,7 @@ void VdecRK::run_frame()
+                             // The base layer only while the self-check (below) finds it
+                             // helps: on the VRX (test 7b) a base at 250 kbps lost 5 dB
+                             // against leaving the previous picture, motion-only did not.
+-                            const bool have_base = self_check_use_base_ && kg::base_layer().get_by_pic((uint64_t)pts, bf);
++                            const bool have_base = self_check_mode_ >= 1 && kg::base_layer().get_by_pic((uint64_t)pts, bf);
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                             // The latency budget: 4 ms of repair a picture at most (a 100 fps
+                             // picture has 10 ms; the display path keeps its margin), the rest of
+@@ -424,7 +431,14 @@ void VdecRK::run_frame()
+                                 for (size_t j = k; j < std::min(todo.size(), k + 3); ++j) {
+                                     const int i = todo[j];
+                                     const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
+-                                    auto work = [&, y0, y1]() { got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1); };
++                                    auto work = [&, y0, y1, j, k]() {
++                                        // its own core (test 9): the decoder thread is pinned to one core
++                                        // and the workers inherited that, so the strips ran one after another (test 7/8)
++                                        cpu_set_t cs; CPU_ZERO(&cs);
++                                        const int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
++                                        if (n > 1 && j > k) { CPU_SET((int)((j - k) % n), &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
++                                        got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1, self_check_mode_ == 2);
++                                    };
+                                     if (j + 1 < std::min(todo.size(), k + 3)) th.emplace_back(work); else work();
+                                 }
+                                 for (auto& t : th) t.join();
+@@ -460,7 +474,7 @@ void VdecRK::run_frame()
+                                 for (int y = y0 / 2; y < (y1 + 1) / 2; ++y) memcpy(sc + (size_t)hs * vs + (size_t)y * hs, cur + (size_t)hs * vs + (size_t)y * hs, frm_width);
+                                 bandrepair::Picture scp{{sc, hs}, {sc + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                                 const uint64_t t0 = get_time_us();
+-                                const bool cached = cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, y0 - 48, y1 + 48);
++                                const bool cached = kRepairRgaCopy && cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, std::max(0, y0 - 48), y1 + 48);
+                                 uint8_t* pp = cached ? repair_cache_ : repair_prev_ptr_;
+                                 const bandrepair::Picture prev{{pp, hs}, {pp + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                                 bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+@@ -489,11 +503,16 @@ void VdecRK::run_frame()
+                                 // the decision, from the running means once 4 are in: the base
+                                 // layer only when it beats motion-only by 0.5 dB
+                                 if (self_check_cnt_ >= 4) {
+-                                    const bool use = self_check_sum_rep_ > self_check_sum_rep2_ + 0.5 * self_check_cnt_;
+-                                    if (use != self_check_use_base_) printf("VdecRK: repair: %s from now on (self-check means: base %.1f, motion only %.1f dB)\n",
+-                                                                            use ? "base layer + motion" : "motion only, the base layer left out",
+-                                                                            self_check_sum_rep_ / self_check_cnt_, self_check_sum_rep2_ / self_check_cnt_);
+-                                    self_check_use_base_ = use;
++                                    // the best of the three means, with 0.5 dB in favour of the
++                                    // simpler way: previous as it is (0), motion only (1), base + motion (2)
++                                    const double m0 = self_check_sum_stale_, m1 = self_check_sum_rep2_, m2 = self_check_sum_rep_, h = 0.5 * self_check_cnt_;
++                                    int mode = 0;
++                                    if (m1 > m0 + h) mode = 1;
++                                    if (m2 > (mode ? m1 : m0) + h) mode = 2;
++                                    if (mode != self_check_mode_) printf("VdecRK: repair: %s from now on (self-check means: previous %.1f, motion only %.1f, base+motion %.1f dB)\n",
++                                                                         mode == 2 ? "base layer + motion" : mode == 1 ? "motion only, the base layer left out" : "the previous picture as it is",
++                                                                         m0 / self_check_cnt_, m1 / self_check_cnt_, m2 / self_check_cnt_);
++                                    self_check_mode_ = mode;
+                                 }
+                                 printf("VdecRK: repair self-check picture %llu strip %d/%d: previous %.1f dB, base+motion %.1f dB, motion only %.1f dB (motion %d,%d), %llu/%llu us%s; means %.1f / %.1f / %.1f dB over %u\n",
+                                        (unsigned long long)pts, i, nstrip, stale, rep, rep2, bandrepair::last_shift_x, bandrepair::last_shift_y,
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index 5dcdc2a..0a7382e 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -122,7 +122,7 @@ class VdecRK : public Vdec {
+         uint32_t self_check_n_ = 0, self_check_cnt_ = 0;   // test 7: repair self-check
+         double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0, self_check_sum_rep2_ = 0;
+         std::vector<uint8_t> self_check_buf_, self_check_buf2_;
+-        bool self_check_use_base_ = true;
++        int self_check_mode_ = 2;   // 0 previous as it is, 1 motion only, 2 base + motion (the self-check decides)
+         int repair_cache_fd_ = -1;
+         int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+         void early_loop();
+-- 
+2.43.0
+

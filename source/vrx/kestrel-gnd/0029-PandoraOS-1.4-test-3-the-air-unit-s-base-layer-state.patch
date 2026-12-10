@@ -1,0 +1,77 @@
+From 0f985c3bd74a7779ba61fd69e208116f938a81d6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:41:38 +0100
+Subject: [PATCH 29/41] PandoraOS 1.4 (test 3): the air unit's base-layer state
+ (periodic byte 34) in the log and on the Missing Slices row (BASE ERROR n)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/base_layer.hpp       |  3 +++
+ hud/lang_de.inc           |  1 +
+ hud/osd_menu_rows.cpp     |  2 ++
+ radio/ar8030_link_air.cpp | 10 ++++++++++
+ 4 files changed, 16 insertions(+)
+
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+index 34655d3..decf263 100644
+--- a/base/base_layer.hpp
++++ b/base/base_layer.hpp
+@@ -28,6 +28,9 @@ struct BaseFrame {
+ struct BaseLayer {
+     std::atomic<bool> want{false};
+     std::atomic<bool> air{false};
++    // The air unit's own word (periodic report byte 34, PandoraOS Air 1.4 test 3):
++    // 0 off, 1 encoding, 2 no VPSS channel, 3 encoder create failed, 4 waiting for the main encoder.
++    std::atomic<int> air_state{0};
+     // Counters for the log and the debug line.
+     std::atomic<uint32_t> packets{0}, decoded{0}, repaired{0}, unmatched{0}, marked{0};   // marked: headers with 0xb5, whatever else they say
+ 
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 88d23df..0da008c 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -75,4 +75,5 @@
+     {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "AN: Eine Kopie aller Einstellungen geht auf die Aufnahme-Karte (PandoraOS/settings-backup.yaml). Nach einem frischen Flashen holt sich der VRX seine Einstellungen beim ersten Start aus dieser Kopie zurück. AUS: keine Kopie, und nichts wird zurückgeholt."},
+     {"REPAIR", "REPARIEREN"},
+     {"NO BASE LAYER", "KEINE BASIS-SCHICHT"},
++    {"BASE ERROR", "BASIS-FEHLER"},
+     {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. NOISE: wie GRAU, aber der Streifen zeigt analoges Rauschen. REPARIEREN (1.4): Der Streifen wird aus dem vorigen Bild und der 160x90-Basis-Schicht der Air Unit gefüllt (PandoraOS Air 1.4: dasselbe Bild, winzig, neben dem Video gesendet) - der richtige grobe Inhalt mit dem alten Detail, nichts wird überdeckt. Mit GRAU, NOISE oder REPARIEREN sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 854b73f..88f1750 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1581,7 +1581,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             case 15:   // PandoraOS: Missing Slices
+                 { static const char* kMs[4] = { "GREY", "PICTURE", "NOISE", "REPAIR" };
+                   const int g = menu_grey >= 0 && menu_grey <= 3 ? menu_grey : 0;
++                  const int ast = kg::base_layer().air_state.load();
+                   if (g == 3 && !kg::base_layer().air.load()) snprintf(val_buf, cap, "< %s (%s) >", menu_de("REPAIR"), menu_de("NO BASE LAYER"));
++                  else if (g == 3 && (ast == 2 || ast == 3)) snprintf(val_buf, cap, "< %s (%s %d) >", menu_de("REPAIR"), menu_de("BASE ERROR"), ast);
+                   else snprintf(val_buf, cap, "< %s >", menu_de(kMs[g])); }
+                 break;
+             case 16:   // PandoraOS 1.3: Temporal Layers
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 469bd9d..367d7ea 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -636,6 +636,16 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
+             bool low_power = period.low_power;
+             model_.low_power(low_power);
+ 
++            // PandoraOS 1.4 test 3: byte 34 is the base layer's state on a
++            // kestrel-air that has one (stock and older kestrel-air send 0).
++            if (air_kestrel_ && kg::base_layer().air.load() && (len - 6 - 5) >= 35) {
++                const int st = pl[34];
++                if (st != kg::base_layer().air_state.load()) {
++                    static const char* kSt[5] = { "off", "encoding", "no VPSS channel 1", "encoder create failed", "waiting for the main encoder" };
++                    printf("ar8030: air base layer: %s (%d)\n", st >= 0 && st < 5 ? kSt[st] : "?", st);
++                    kg::base_layer().air_state = st;
++                }
++            }
+             static uint16_t last_b2930 = 0xFFFF;
+             static bool     b2930_seen = false;
+             if (!b2930_seen || b2930 != last_b2930) {
+-- 
+2.43.0
+

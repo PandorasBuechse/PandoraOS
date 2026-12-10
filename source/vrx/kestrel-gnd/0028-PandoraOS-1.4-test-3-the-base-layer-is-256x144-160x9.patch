@@ -1,0 +1,127 @@
+From ef12cf505a9af9ff7c157e654510ff3a8d8c48fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:36:46 +0100
+Subject: [PATCH 28/41] PandoraOS 1.4 (test 3): the base layer is 256x144 -
+ 160x90 was under the CV610 encoder's minimum, so test 2 sent no base picture;
+ the stats line counts base packets marked/accepted/decoded/repaired
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/base_layer.hpp         | 10 +++++-----
+ hal/rockchip/base_dec.cpp   |  4 ++--
+ radio/ar8030_link_stats.cpp |  7 +++++--
+ radio/ar8030_link_video.cpp |  7 ++++---
+ 4 files changed, 16 insertions(+), 12 deletions(-)
+
+diff --git a/base/base_layer.hpp b/base/base_layer.hpp
+index fbb2354..34655d3 100644
+--- a/base/base_layer.hpp
++++ b/base/base_layer.hpp
+@@ -1,6 +1,6 @@
+ #pragma once
+ // PandoraOS 1.4: VIDEO > Missing Slices REPAIR - the air unit's base layer
+-// (kestrel-air video/baselayer.c: the same picture at 160x90, H.265, ~150
++// (kestrel-air video/baselayer.c: the same picture at 256x144, H.265, ~250
+ // kbit/s, on the ground's sky 0x4B) between the radio link, its decoder and
+ // the main decoder's output, where a lost strip of the picture is filled
+ // from the previous picture and this base (base/band_repair.hpp).
+@@ -20,8 +20,8 @@ namespace kg {
+ struct BaseFrame {
+     uint64_t pts = 0;
+     int w = 0, h = 0;
+-    uint8_t y[160 * 90];
+-    uint8_t uv[160 * 90 / 2];
++    uint8_t y[256 * 144];
++    uint8_t uv[256 * 144 / 2];
+     bool valid = false;
+ };
+ 
+@@ -29,7 +29,7 @@ struct BaseLayer {
+     std::atomic<bool> want{false};
+     std::atomic<bool> air{false};
+     // Counters for the log and the debug line.
+-    std::atomic<uint32_t> packets{0}, decoded{0}, repaired{0}, unmatched{0};
++    std::atomic<uint32_t> packets{0}, decoded{0}, repaired{0}, unmatched{0}, marked{0};   // marked: headers with 0xb5, whatever else they say
+ 
+     static constexpr int kKeep = 8;
+     BaseFrame ring[kKeep];
+@@ -38,7 +38,7 @@ struct BaseLayer {
+ 
+     // A decoded base picture (NV12), w x h up to 160x90.
+     void put(uint64_t pts, int w, int h, const uint8_t* y, int ys, const uint8_t* uv, int uvs) {
+-        if (w <= 0 || h <= 0 || w > 160 || h > 90) return;
++        if (w <= 0 || h <= 0 || w > 256 || h > 144) return;
+         std::lock_guard<std::mutex> lk(m);
+         BaseFrame& f = ring[next];
+         next = (next + 1) % kKeep;
+diff --git a/hal/rockchip/base_dec.cpp b/hal/rockchip/base_dec.cpp
+index 6b82611..97cdf52 100644
+--- a/hal/rockchip/base_dec.cpp
++++ b/hal/rockchip/base_dec.cpp
+@@ -1,6 +1,6 @@
+ // See base_dec.hpp. MPP's own buffers (no DRM import: the pictures are tiny
+ // and copied out at once), split_parse on so a whole access unit goes in as
+-// one packet, the frame polled right after it (a 160x90 picture decodes in
++// one packet, the frame polled right after it (a 256x144 picture decodes in
+ // well under a millisecond on the rkvdec).
+ #include "hal/rockchip/base_dec.hpp"
+ 
+@@ -61,7 +61,7 @@ bool BaseDec::open() {
+     mpi->control(ctx, MPP_DEC_SET_IMMEDIATE_OUT, &one);
+     ctx_ = ctx;
+     mpi_ = mpi;
+-    printf("base: decoder up (MPP H.265, 160x90)\n");
++    printf("base: decoder up (MPP H.265, up to 256x144)\n");
+     return true;
+ }
+ 
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index c24c848..f21b166 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -591,7 +591,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
+             printf("ar8030: rx=%llu bytes nals=%llu frames=%llu lost=%llu telemetry_drained=%llu"
+                    " msp=%llu mcs=%d bw=%s MHz link=%.2f Mbps video=%.2f Mbps dist=%d"
+                    " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d gains=%d/%d"
+-                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld\n",
++                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld base=%u/%u/%u/%u\n",
+                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
+                    ctrl_bytes,
+                    msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()), last_link_kbps.load() / 1000.0,
+@@ -599,7 +599,10 @@ void Ar8030Link::update_stats(size_t frame_size) {
+                    air_delay_ms < 0.0f ? 0.0f : air_delay_ms, stale_pics, video_.foreign_slices(),
+                    stat_snr_x10_.load() / 10.0, link_freq_mhz.load(),
+                    stat_gains_.load() & 255, stat_gains_.load() >> 8,
+-                   (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds);
++                   (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds,
++                   // base layer: headers marked 0xb5 / accepted as base pictures / decoded / pictures repaired
++                   kg::base_layer().marked.load(), kg::base_layer().packets.load(),
++                   kg::base_layer().decoded.load(), kg::base_layer().repaired.load());
+         }
+         bytes_received = 0;
+     }
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 6a5e649..e2ef0e2 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -129,12 +129,13 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+         // code inside a header and hand us a shifted fragment. A good header
+         // has a plausible resolution and a non-zero fps.
+         // PandoraOS 1.4: a base-layer packet's header (kestrel-air video/baselayer.c):
+-        // 0xb5 in byte 8, 160x90, tagged, with the main picture's pts in [18..25].
+-        // Its NALs, up to the next header, are one 160x90 access unit for the
++        // 0xb5 in byte 8, up to 256x144, tagged, with the main picture's pts in [18..25].
++        // Its NALs, up to the next header, are one base access unit for the
+         // base decoder; nothing of it touches the main picture or the stats.
+         base_flush();
++        if (len >= 22 && nal[8] == 0xb5) kg::base_layer().marked++;
+         if (len >= 42 && nal[33] == 0x4B && nal[8] == 0xb5 &&
+-            (nal[14] | (nal[15] << 8)) == 160 && (nal[16] | (nal[17] << 8)) == 90) {
++            (nal[14] | (nal[15] << 8)) <= 256 && (nal[16] | (nal[17] << 8)) <= 144) {
+             base_mode_ = true;
+             base_pts_ = 0;
+             for (int i = 7; i >= 0; --i) base_pts_ = (base_pts_ << 8) | nal[18 + i];
+-- 
+2.43.0
+

@@ -1,0 +1,140 @@
+From 569022e9f42296fe2ce9e08648228cc742d1cdc2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 23:48:30 +0100
+Subject: [PATCH 37/41] PandoraOS 1.4 (test 7b): the previous picture's rows
+ for REPAIR copied by the RGA into cached memory - the uncached decoder buffer
+ cost ~2 ms of a 3.3 ms strip on the hardware and serialised the three cores
+ (test 7 log)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hal/rockchip/vdec_rk.cpp | 61 ++++++++++++++++++++++++++++++++++++----
+ hal/rockchip/vdec_rk.hpp |  5 ++++
+ 2 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index ddaea10..cc1f99c 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -20,11 +20,48 @@
+ #include "base/frame_mode.hpp"
+ #include "base/scheduling_helper.hpp"
+ #include "base/time_util.h"
++#include "include/rga/im2d.hpp"
++#include <cstdlib>
+ 
+ // Which set of decoder buffers prime_fds refer to (DecodedUnit::buf_epoch).
+ static std::atomic<uint32_t> s_buf_epoch{1};
+ 
+ 
++// Test 7b: the previous picture's rows, copied by the RGA (DMA) into cached
++// memory. The decoder's buffers are uncached and the A55 reads them at
++// ~100 MB/s: a band's 200 KB of the previous picture cost ~2 ms of the
++// 3.3 ms a strip took on the hardware (test 7), and three strips on three
++// cores shared that one memory path, so they did not overlap. The RGA
++// copies the rows in a fraction of that and the repair reads them cached.
++bool VdecRK::cached_prev_rows(int fd, int hs, int vs, int w, int h, int y0, int y1) {
++    const size_t need = (size_t)hs * vs * 3 / 2;
++    if (repair_cache_size_ != need) {
++        if (repair_cache_h_) { releasebuffer_handle(repair_cache_h_); repair_cache_h_ = 0; }
++        std::free(repair_cache_); repair_cache_ = nullptr; repair_cache_size_ = 0;
++        void* p = nullptr;
++        if (posix_memalign(&p, 4096, need) != 0) return false;
++        repair_cache_ = (uint8_t*)p; repair_cache_size_ = need;
++        repair_cache_h_ = importbuffer_virtualaddr(repair_cache_, (int)need);
++        if (!repair_cache_h_) { printf("VdecRK: RGA cannot import the repair cache\n"); std::free(repair_cache_); repair_cache_ = nullptr; repair_cache_size_ = 0; return false; }
++    }
++    rga_buffer_handle_t sh = importbuffer_fd(fd, (int)need);
++    if (!sh) return false;
++    rga_buffer_t src = wrapbuffer_handle(sh, w, h, RK_FORMAT_YCbCr_420_SP, hs, vs);
++    rga_buffer_t dst = wrapbuffer_handle(repair_cache_h_, w, h, RK_FORMAT_YCbCr_420_SP, hs, vs);
++    y0 &= ~1; y1 = std::min(h, (y1 + 1) & ~1);
++    im_rect r = {0, y0, w, y1 - y0};
++    rga_buffer_t none = {}; im_rect nr = {};
++    const IM_STATUS st = improcess(src, dst, none, r, r, nr, IM_SYNC);
++    releasebuffer_handle(sh);
++    if (st != IM_STATUS_SUCCESS && st != IM_STATUS_NOERROR) {
++        static int said = 0;
++        if (said++ < 3) printf("VdecRK: RGA copy for the repair failed: %s\n", imStrError(st));
++        return false;
++    }
++    return true;
++}
++
++
+ // void VdecRK::init_buffer(MppFrame frame) {
+ // 	RK_U32 width = mpp_frame_get_width(frame);
+ //     RK_U32 height = mpp_frame_get_height(frame);
+@@ -329,8 +366,19 @@ void VdecRK::run_frame()
+                             const uint64_t t0 = get_time_us();
+                             bandrepair::Picture dst{{cur, hs}, {cur + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             bandrepair::Picture prev = dst;
+-                            if (repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs)
+-                                prev = bandrepair::Picture{{repair_prev_ptr_, hs}, {repair_prev_ptr_ + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                            bool cached = false;
++                            if (repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs) {
++                                // the rows the strips need, with the motion search's margin
++                                int lo = (int)frm_height, hi = 0;
++                                for (int i = 0; i < strips; ++i) if (miss >> i & 1u) {
++                                    lo = std::min(lo, (int)((int64_t)i * frm_height / strips));
++                                    hi = std::max(hi, (int)((int64_t)(i + 1) * frm_height / strips));
++                                }
++                                lo = std::max(0, lo - 48); hi = std::min((int)frm_height, hi + 48);
++                                cached = cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, lo, hi);
++                                uint8_t* pp = cached ? repair_cache_ : repair_prev_ptr_;
++                                prev = bandrepair::Picture{{pp, hs}, {pp + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                            }
+                             kg::BaseFrame bf;
+                             const bool have_base = kg::base_layer().get_by_pic((uint64_t)pts, bf);
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+@@ -363,7 +411,7 @@ void VdecRK::run_frame()
+                             if (++said <= 20 || (said % 500) == 0)
+                                 printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us\n", rows, (unsigned long long)pts,
+                                        have_base ? "base layer + previous" : "previous picture only",
+-                                       prev.y.data == cur ? "in place" : "from the last buffer",
++                                       prev.y.data == cur ? "in place" : cached ? "from a cached copy" : "from the last buffer",
+                                        bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt);
+                         }
+                         // Test 7: the proof on the hardware. Every 200th whole picture a
+@@ -385,9 +433,11 @@ void VdecRK::run_frame()
+                                 for (int y = y0; y < y1; ++y) memcpy(sc + (size_t)y * hs, cur + (size_t)y * hs, frm_width);
+                                 for (int y = y0 / 2; y < (y1 + 1) / 2; ++y) memcpy(sc + (size_t)hs * vs + (size_t)y * hs, cur + (size_t)hs * vs + (size_t)y * hs, frm_width);
+                                 bandrepair::Picture scp{{sc, hs}, {sc + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+-                                const bandrepair::Picture prev{{repair_prev_ptr_, hs}, {repair_prev_ptr_ + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+-                                bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                                 const uint64_t t0 = get_time_us();
++                                const bool cached = cached_prev_rows(repair_prev_fd_, hs, vs, (int)frm_width, (int)frm_height, y0 - 48, y1 + 48);
++                                uint8_t* pp = cached ? repair_cache_ : repair_prev_ptr_;
++                                const bandrepair::Picture prev{{pp, hs}, {pp + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
++                                bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                                 bandrepair::repair_band(scp, prev, &base, y0, y1);
+                                 const uint64_t dt = get_time_us() - t0;
+                                 auto psnr = [&](const uint8_t* a) {
+@@ -407,6 +457,7 @@ void VdecRK::run_frame()
+                             }
+                         }
+                         repair_prev_ptr_ = cur;
++                        repair_prev_fd_ = mpp_buffer_get_fd(buffer);
+                         repair_prev_hs_ = hs;
+                         repair_prev_vs_ = vs;
+                     }
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index 401f4fa..f4f16f8 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -114,6 +114,11 @@ class VdecRK : public Vdec {
+         std::atomic<uint32_t> out_w_{0}, out_h_{0}, out_hs_{0}, out_vs_{0};
+         // PandoraOS 1.4: the last picture out, for REPAIR (its buffer is a reference the decoder holds).
+         uint8_t* repair_prev_ptr_ = nullptr;
++        int repair_prev_fd_ = -1;
++        uint8_t* repair_cache_ = nullptr;          // test 7b: cached copy of the previous picture (RGA)
++        size_t repair_cache_size_ = 0;
++        uint32_t repair_cache_h_ = 0;
++        bool cached_prev_rows(int fd, int hs, int vs, int w, int h, int y0, int y1);
+         uint32_t self_check_n_ = 0, self_check_cnt_ = 0;   // test 7: repair self-check
+         double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0;
+         std::vector<uint8_t> self_check_buf_;
+-- 
+2.43.0
+
