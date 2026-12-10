@@ -1,0 +1,307 @@
+From c89151b960276823b8c54e151d20e08916f98e6b Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:55:19 +0100
+Subject: [PATCH 13/17] PandoraOS Air 1.4 (test 2): base layer - a 160x90 H.265
+ copy of each picture on the second encoder channel (VPSS chn 1), on the
+ ground's KA_CMD_BASELAYER (0x4B), marked 0xb5 in KA_H_STRIP_OV with the main
+ picture's pts; info base=1
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ protocol/kestrel_air.h |   2 +-
+ src/camera/pipeline.c  |  12 ++++
+ src/ground/commands.c  |   1 +
+ src/ground/reports.c   |   2 +-
+ src/video/baselayer.c  | 144 +++++++++++++++++++++++++++++++++++++++++
+ src/video/video.c      |  35 ++++++++++
+ src/video/video.h      |   4 ++
+ 7 files changed, 198 insertions(+), 2 deletions(-)
+ create mode 100644 src/video/baselayer.c
+
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index 4b2e1a1..764c3e9 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -79,7 +79,7 @@
+                                // says latq=1 in its info (KA_MSG_INFO)
+ #define KA_CMD_BREAKUP  0x47   // u8 (PandoraOS): Breakup Style, 0 SOFT, 1 GLITCH (more of the link,
+                                // later cuts); an air unit that takes it says breakup=1
+-#define KA_CMD_BASELAYER 0x4B  // u8 (PandoraOS 1.4, reserved): a 160x90 base layer beside the video
++#define KA_CMD_BASELAYER 0x4B  // u8 (PandoraOS 1.4): the 160x90 base-layer stream on/off (video/baselayer.c; info base=1)
+ #define KA_CMD_ENC_PROFILE 0x4C // bytes (PandoraOS 1.4): the encoder profile, every byte optional:
+                                // [1] cu 0 own/1 stock, [2] thr 0 stock/1 SDK, [3] roi 0 never/1 stock/
+                                // 2 QP+6, [4] ir refresh columns 0 default/2..8, [5] scene 0..3/0xff;
+diff --git a/src/camera/pipeline.c b/src/camera/pipeline.c
+index 5ca16ff..c1caf31 100644
+--- a/src/camera/pipeline.c
++++ b/src/camera/pipeline.c
+@@ -110,6 +110,7 @@ static void release_previous(void) {
+     ss_mpi_venc_destroy_chn(VENC_CHN);
+     ss_mpi_vpss_stop_grp(VPSS_GRP);
+     ss_mpi_vpss_disable_chn(VPSS_GRP, VPSS_CHN);
++    ss_mpi_vpss_disable_chn(VPSS_GRP, 1);
+     ss_mpi_vpss_destroy_grp(VPSS_GRP);
+     ss_mpi_isp_exit(VI_PIPE);
+     ss_mpi_vi_disable_chn(VI_PIPE, VI_CHN);
+@@ -500,6 +501,16 @@ static int vpss_setup(void) {
+     chn.border_attr.bottom_width = 1;   // border off; stock's value
+     CHECK(ss_mpi_vpss_set_chn_attr(VPSS_GRP, VPSS_CHN, &chn));
+     CHECK(ss_mpi_vpss_enable_chn(VPSS_GRP, VPSS_CHN));
++    // PandoraOS Air 1.3: channel 1, the 160x90 copy for the base layer
++    // (video/baselayer.c). Scaling costs the VPSS next to nothing; the
++    // encoder behind it is created only when the ground asks.
++    {
++        ot_vpss_chn_attr base = chn;
++        base.width = 160;
++        base.height = 90;
++        if (ss_mpi_vpss_set_chn_attr(VPSS_GRP, 1, &base) != TD_SUCCESS || ss_mpi_vpss_enable_chn(VPSS_GRP, 1) != TD_SUCCESS)
++            puts("camera: no VPSS channel 1: no base layer");
++    }
+     CHECK(ss_mpi_vpss_start_grp(VPSS_GRP));
+ 
+     // The encoder hears about a picture's lines every ld_lines out of VPSS, not
+@@ -543,6 +554,7 @@ void camera_pipeline_destroy(void) {
+     ss_mpi_sys_unbind(&src, &dst);
+     ss_mpi_vpss_stop_grp(VPSS_GRP);
+     ss_mpi_vpss_disable_chn(VPSS_GRP, VPSS_CHN);
++    ss_mpi_vpss_disable_chn(VPSS_GRP, 1);
+     ss_mpi_vpss_destroy_grp(VPSS_GRP);
+     ss_mpi_isp_exit(VI_PIPE);
+     if (isp_running) {
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 03aea3d..3a96055 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -292,6 +292,7 @@ void dispatch(const uint8_t *p, int len) {
+         }
+         break;
+     case 0x23: if (len >= 2) { cfg_set("sys_standby_mode", p[1]); cfg_save(); } break;
++    case KA_CMD_BASELAYER: if (len >= 2) baselayer_set(p[1]); break;
+     case 0x25: if (len >= 2) { cfg_set("video_strategy", p[1]); cfg_save(); radio_set_mcs_policy(); } break;
+     case 0x26:
+         if (len >= 2) video_scale_bitrate(p[1] == 1 ? 9 : p[1] == 2 ? 8 : 10, 10);
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index bdfd4dc..a165594 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -163,7 +163,7 @@ static void send_info(void) {
+         m[0] = KA_MSG_INFO;
+         len = 1 + snprintf(m + 1, sizeof(m) - 1,
+                            "app=kestrel-air\nver=%s\nos=%s\nradio=%s\nkernel=%s\nstock=%s\n"
+-                           "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\n",
++                           "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\nbase=1\n",
+                            KA_VERSION, os, radio, u.release, stock,
+                            model_board_type(), model_name(), camera_sensor_name(), hw_ver,
+                            strstr(fw, "open8030") ? "open8030" : "stock");
+diff --git a/src/video/baselayer.c b/src/video/baselayer.c
+new file mode 100644
+index 0000000..552d89d
+--- /dev/null
++++ b/src/video/baselayer.c
+@@ -0,0 +1,144 @@
++// PandoraOS Air 1.3: the base layer - a tiny second H.265 stream of the same
++// pictures (160x90, ~150 kbit/s) on the CV610's second encoder channel, so the
++// ground can fill a lost slice of the main picture with the right coarse content
++// of THIS picture instead of grey or the old picture (PandoraOS 1.4 VIDEO >
++// Missing Slices REPAIR). Measured on the pilot's own footage: a lost 90-row
++// band filled from the old picture 24 dB, from the base layer alone 25 dB, from
++// both together 37 dB.
++//
++// Off until the ground asks (KA_CMD_BASELAYER 0x4B, u8 1/0): a ground that does
++// not know these packets would decode them as slices of the main picture. The
++// base packets go through the same ring and radio port as the video, marked in
++// header byte KA_H_STRIP_OV (unused without strips) with KA_BASE_MARK, width
++// 160 and height 90, and the main picture's capture pts, by which the ground
++// pairs them. Nothing here touches flash or the radio configuration.
++//
++// Budget: 160x90 at the picture rate costs the encoder ~1.5% of 720p and the
++// link ~150 kbit/s (under 1% of 20 Mbit/s). The channel runs CBR with intra
++// refresh like the main one, so a lost base packet heals by itself.
++#include "video/internal.h"
++
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/select.h>
++#include <unistd.h>
++
++#include "sdk/cv610.h"
++#include "app/settings.h"
++#include "camera/pipeline.h"
++#include "common/clock.h"
++#include "kestrel_air.h"
++#include "video/video.h"
++
++#define BASE_CHN   0          // the encoder's other channel (CHN 1 is the picture)
++#define BASE_VPSS  1          // VPSS channel 1: the 160x90 copy (camera/pipeline.c)
++#define BASE_W     160
++#define BASE_H     90
++#define KA_BASE_MARK 0xb5     // in KA_H_STRIP_OV, with KA_SLICE_STRIP clear
++
++static pthread_t thr;
++static volatile int want, running;
++static int fd = -1;
++
++void video_put_base(const uint8_t *data, uint32_t len, uint64_t pts, uint64_t t_got);   // video.c
++
++static int base_create(void) {
++    ot_venc_chn_attr a;
++    memset(&a, 0, sizeof(a));
++    a.venc_attr.type = OT_PT_H265;
++    a.venc_attr.max_pic_width = BASE_W;
++    a.venc_attr.max_pic_height = BASE_H;
++    a.venc_attr.buf_size = 64 * 1024;
++    a.venc_attr.profile = 0;
++    a.venc_attr.is_by_frame = TD_TRUE;
++    a.venc_attr.pic_width = BASE_W;
++    a.venc_attr.pic_height = BASE_H;
++    a.venc_attr.h265_attr.rcn_ref_share_buf_en = TD_FALSE;
++    a.venc_attr.h265_attr.frame_buf_ratio = 100;
++    a.rc_attr.rc_mode = OT_VENC_RC_MODE_H265_CBR;
++    a.rc_attr.h265_cbr.gop = 100;
++    a.rc_attr.h265_cbr.stats_time = 1;
++    a.rc_attr.h265_cbr.src_frame_rate = src_fps;
++    a.rc_attr.h265_cbr.dst_frame_rate = fps;
++    a.rc_attr.h265_cbr.bit_rate = (td_u32)env_int("KA_BASE_KBPS", 150);
++    a.gop_attr.gop_mode = OT_VENC_GOP_MODE_NORMAL_P;
++    a.gop_attr.normal_p.ip_qp_delta = 2;
++    if (ss_mpi_venc_create_chn(BASE_CHN, &a) != TD_SUCCESS) { puts("base: encoder create failed"); return -1; }
++    // Intra refresh, one column a picture: no keyframe bursts, a lost base
++    // packet is gone in 5 pictures.
++    ot_venc_intra_refresh r = { TD_TRUE, OT_VENC_INTRA_REFRESH_COLUMN, 1, 32 };
++    ss_mpi_venc_set_intra_refresh(BASE_CHN, &r);
++    ot_venc_start_param sp = { -1 };
++    ot_mpp_chn src = { OT_ID_VPSS, 0, BASE_VPSS }, dst = { OT_ID_VENC, 0, BASE_CHN };
++    ss_mpi_venc_start_chn(BASE_CHN, &sp);
++    ss_mpi_sys_bind(&src, &dst);
++    fd = ss_mpi_venc_get_fd(BASE_CHN);
++    printf("base: encoder chn %d, %dx%d @ %d, %u kbps\n", BASE_CHN, BASE_W, BASE_H, fps, a.rc_attr.h265_cbr.bit_rate);
++    return 0;
++}
++
++static void base_destroy(void) {
++    ot_mpp_chn src = { OT_ID_VPSS, 0, BASE_VPSS }, dst = { OT_ID_VENC, 0, BASE_CHN };
++    ss_mpi_sys_unbind(&src, &dst);
++    ss_mpi_venc_stop_chn(BASE_CHN);
++    ss_mpi_venc_destroy_chn(BASE_CHN);
++    fd = -1;
++}
++
++static void *base_thread(void *arg) {
++    (void)arg;
++    static ot_venc_pack packs[8];
++    static uint8_t buf[0x10000];
++    int up = 0;
++    for (;;) {
++        if (!want || !venc_running) {
++            if (up) { base_destroy(); up = 0; puts("base: off"); }
++            if (!want && !running) return NULL;
++            usleep(50000);
++            continue;
++        }
++        if (!up) {
++            if (base_create()) { usleep(1000000); continue; }
++            up = 1;
++        }
++        fd_set fds;
++        struct timeval tv = { 0, 200000 };
++        FD_ZERO(&fds);
++        FD_SET(fd, &fds);
++        if (select(fd + 1, &fds, NULL, NULL, &tv) <= 0) continue;
++        ot_venc_chn_status st;
++        if (ss_mpi_venc_query_status(BASE_CHN, &st) != TD_SUCCESS || !st.cur_packs) continue;
++        ot_venc_stream s;
++        memset(&s, 0, sizeof(s));
++        s.pack = packs;
++        s.pack_cnt = st.cur_packs < 8 ? st.cur_packs : 8;
++        if (ss_mpi_venc_get_stream(BASE_CHN, &s, -1) != TD_SUCCESS) continue;
++        uint64_t t_got = mono_us();
++        uint32_t total = 0;
++        for (unsigned i = 0; i < s.pack_cnt; i++) {
++            uint32_t n = packs[i].len - packs[i].offset;
++            if (total + n > sizeof(buf)) { total = 0; break; }   // too big: this one is skipped
++            memcpy(buf + total, packs[i].addr + packs[i].offset, n);
++            total += n;
++        }
++        uint64_t pts = packs[0].pts;
++        ss_mpi_venc_release_stream(BASE_CHN, &s);
++        if (total) video_put_base(buf, total, pts, t_got);
++    }
++}
++
++// The ground's KA_CMD_BASELAYER: 1 on, 0 off. Idempotent.
++void baselayer_set(int on) {
++    on = on ? 1 : 0;
++    if (on == want) return;
++    want = on;
++    printf("base: %s by the ground\n", on ? "on" : "off");
++    if (on && !running) {
++        running = 1;
++        if (pthread_create(&thr, NULL, base_thread, NULL)) { running = 0; want = 0; puts("base: no thread"); }
++        else pthread_detach(thr);
++    }
++    if (!on) running = 0;
++}
++int baselayer_on(void) { return want; }
+diff --git a/src/video/video.c b/src/video/video.c
+index 4a41061..4de3d44 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -590,6 +590,41 @@ static uint32_t frame_packet(uint8_t *p, uint64_t t_got) {
+ #define COAL_SLICES 12
+ static uint8_t *coal_buf;
+ 
++// PandoraOS Air 1.3: a base-layer picture (video/baselayer.c) as a packet of
++// its own: the slice header with KA_BASE_MARK in KA_H_STRIP_OV, 160x90, the
++// main picture's capture pts (the ground pairs them by it), slice 0 and LAST.
++void video_put_base(const uint8_t *data, uint32_t len, uint64_t pts, uint64_t t_got) {
++    if (!send_enabled || len + HDR + EXT + 4 > 0x10000) return;
++    uint8_t *pkt = ring_reserve(len + HDR + EXT + 4);
++    if (!pkt) return;
++    uint8_t *h = pkt + 4;
++    memset(pkt, 0, HDR + EXT);
++    memcpy(pkt + HDR + EXT, data, len);
++    h[KA_H_TYPE] = 0;
++    memcpy(h + KA_H_LEN, &len, 4);
++    h[KA_H_FPS] = (uint8_t)fps;
++    uint16_t w16 = 160, h16 = 90, seq = 0;
++    memcpy(h + KA_H_PIC, &seq, 2);
++    memcpy(h + KA_H_WIDTH, &w16, 2);
++    memcpy(h + KA_H_HEIGHT, &h16, 2);
++    memcpy(h + KA_H_PTS, &pts, 8);
++    uint32_t now = raw_ms(), rt = now - radio_offset(now);
++    memcpy(h + KA_H_RADIO_MS, &rt, 4);
++    h[KA_H_CAP_MS] = (uint8_t)(now - (uint32_t)(pts / 1000));
++    h[KA_H_EXT_LEN] = EXT;
++    h[KA_H_STRIP_OV] = 0xb5;   // KA_BASE_MARK
++    h[KA_H_SLICE] = KA_SLICE_LAST;
++    h[KA_H_SET_FPS] = (uint8_t)cfg_get("ch0_fps", 120);
++    h[KA_H_TAG] = KA_TAG;
++    h[KA_H_PROTO] = KA_PROTOCOL;
++    h[KA_H_FEAT] = video_features();
++    uint32_t x = ka_xor32(pkt + HDR + EXT, len);
++    uint8_t *e = pkt + HDR;
++    e[0] = 6; e[1] = KA_EXT_XOR;
++    memcpy(e + 2, &x, 4);
++    ring_put(pkt, HDR + EXT + len + 4, t_got);
++}
++
+ static void *send_thread(void *arg) {
+     (void)arg;
+     uint32_t last_check = 0;
+diff --git a/src/video/video.h b/src/video/video.h
+index 0f3db8f..7ac2686 100644
+--- a/src/video/video.h
++++ b/src/video/video.h
+@@ -37,3 +37,7 @@ void video_set_grey(int on);      // PandoraOS 1.1.6: KA_CMD_GREY
+ // What this air app can do (KA_FEAT_* in protocol/kestrel_air.h), announced
+ // in the version message and every slice header.
+ uint8_t video_features(void);
++
++// PandoraOS Air 1.3: the base layer (video/baselayer.c)
++void baselayer_set(int on);
++int  baselayer_on(void);
+-- 
+2.43.0
+

@@ -1,0 +1,101 @@
+From 8622ab77be4f5bc6e79a6b2118f79e54c5b30a06 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:41:38 +0100
+Subject: [PATCH 15/17] PandoraOS Air 1.4 (test 3): the base layer's state in the
+ periodic report (byte 34): off / encoding / no VPSS channel / encoder create
+ failed / waiting
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ src/camera/pipeline.c |  2 ++
+ src/ground/reports.c  |  2 ++
+ src/video/baselayer.c | 11 ++++++++++-
+ 3 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/camera/pipeline.c b/src/camera/pipeline.c
+index 5013d69..e02a372 100644
+--- a/src/camera/pipeline.c
++++ b/src/camera/pipeline.c
+@@ -377,6 +377,7 @@ int camera_has_864p120(void) {
+ // 720-row one would sit well above the centre.
+ // Ours: 720p90 - these sensors run a 720p request at 100 fps (app_ch0_remap).
+ int camera_has_720p90(void) { return 0; }
++int base_vpss_ok;   // VPSS channel 1 (the base layer's copy) is up - video/baselayer.c
+ 
+ int camera_has_864p144(void) {
+     static int known[] = { -1, -1 };
+@@ -510,6 +511,7 @@ static int vpss_setup(void) {
+         base.height = 144;
+         if (ss_mpi_vpss_set_chn_attr(VPSS_GRP, 1, &base) != TD_SUCCESS || ss_mpi_vpss_enable_chn(VPSS_GRP, 1) != TD_SUCCESS)
+             puts("camera: no VPSS channel 1: no base layer");
++        else base_vpss_ok = 1;
+     }
+     CHECK(ss_mpi_vpss_start_grp(VPSS_GRP));
+ 
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 481460c..1a72471 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -130,6 +130,7 @@ static void first_line(const char *path, char *out, size_t cap) {
+ // (ours, they change as it runs) the sensor's readout and exposure times.
+ int tuneprofile_info(char *out, int room);   // ground/tuneprofile.c
+ unsigned baselayer_sent(void);                // video/baselayer.c
++int baselayer_state(void);
+ static void send_info(void) {
+     static char m[512];
+     static int len;
+@@ -291,6 +292,7 @@ static void send_period(void) {
+     m[29] = (uint8_t)((shared.low_power ? 1 : 0) | (shared.venc_running ? 2 : 0) | (shared.stream_pause ? 4 : 0));
+     radio_period_info(&r);
+     m[30] = r.tssi_a; m[31] = r.tssi_b; m[32] = r.gain_a; m[33] = r.gain_b;
++    m[34] = (uint8_t)baselayer_state();   // PandoraOS Air 1.4 test 3: the base layer's state (video/baselayer.c)
+     m[35] = (uint8_t)r.ofs_a; m[36] = (uint8_t)r.ofs_b;
+     m[37] = (uint8_t)shared.venc_get_fail;     // encoder reads that came back empty
+     m[38] = (uint8_t)((++period_counter << 4) | (shared.vsend_fail & 0xf));   // short radio writes
+diff --git a/src/video/baselayer.c b/src/video/baselayer.c
+index e7265e0..78e39a7 100644
+--- a/src/video/baselayer.c
++++ b/src/video/baselayer.c
+@@ -39,6 +39,12 @@
+ 
+ static pthread_t thr;
+ static volatile int want, running;
++// What the ground sees in the periodic report (byte 34, kestrel-air only):
++// 0 off, 1 encoding, 2 no VPSS channel 1, 3 encoder create failed, 4 waiting
++// for the main encoder. Test 2 sent no base picture and nothing said why.
++static volatile int state;
++int baselayer_state(void) { return state; }
++extern int base_vpss_ok;   // camera/pipeline.c
+ static volatile unsigned sent;   // base pictures handed to the radio (info: basepk=)
+ unsigned baselayer_sent(void) { return sent; }
+ static int fd = -1;
+@@ -67,7 +73,7 @@ static int base_create(void) {
+     a.gop_attr.gop_mode = OT_VENC_GOP_MODE_NORMAL_P;
+     a.gop_attr.normal_p.ip_qp_delta = 2;
+     td_s32 cr = ss_mpi_venc_create_chn(BASE_CHN, &a);
+-    if (cr != TD_SUCCESS) { printf("base: encoder create failed: 0x%x (%dx%d)\n", (unsigned)cr, BASE_W, BASE_H); return -1; }
++    if (cr != TD_SUCCESS) { state = 3; printf("base: encoder create failed: 0x%x (%dx%d)\n", (unsigned)cr, BASE_W, BASE_H); return -1; }
+     // Intra refresh, one column a picture: no keyframe bursts, a lost base
+     // packet is gone in 5 pictures.
+     ot_venc_intra_refresh r = { TD_TRUE, OT_VENC_INTRA_REFRESH_COLUMN, 1, 32 };
+@@ -97,13 +103,16 @@ static void *base_thread(void *arg) {
+     for (;;) {
+         if (!want || !venc_running) {
+             if (up) { base_destroy(); up = 0; puts("base: off"); }
++            state = want ? 4 : 0;
+             if (!want && !running) return NULL;
+             usleep(50000);
+             continue;
+         }
+         if (!up) {
++            if (!base_vpss_ok) { state = 2; usleep(1000000); continue; }
+             if (base_create()) { usleep(1000000); continue; }
+             up = 1;
++            state = 1;
+         }
+         fd_set fds;
+         struct timeval tv = { 0, 200000 };
+-- 
+2.43.0
+

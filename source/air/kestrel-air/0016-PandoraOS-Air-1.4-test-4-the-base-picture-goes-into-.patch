@@ -1,0 +1,116 @@
+From e754f48cdc8ab78ea67893868b5d7ac55fa68c30 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 19:11:38 +0100
+Subject: [PATCH 16/17] PandoraOS Air 1.4 (test 4): the base picture goes into
+ the packet ring by the read thread, between two slices - the ring has one
+ writer and the base thread reserving room of its own overwrote slices (test
+ 3: a wrecked picture at full signal, and a crash after 52 s); framed like a
+ slice, with a running counter
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ src/video/video.c | 50 +++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/src/video/video.c b/src/video/video.c
+index d8a6c3a..6a46977 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -60,6 +60,7 @@ int roi_cache[4] = { -1, -1, -1, -1 };
+ volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
+ volatile int busy;               // bit1 local backlog, bit2 link down, bit3 latency (ours)
+ static volatile int send_enabled = 1;
++static void base_drain(void);
+ volatile int cmd_req, cmd_enable;   // send start / stop, taken by the read thread
+ uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
+ static int fps_coef = 10;
+@@ -484,6 +485,7 @@ static void *read_thread(void *arg) {
+         memcpy(e + 2, &x, 4);
+         ring_put(pkt, HDR + EXT + plen + 4, t_got);
+         pkt = NULL;
++        base_drain();   // PandoraOS 1.4: a waiting base picture, after this slice
+ 
+         // fps_coef: at 50/60 fps, long exposures lower the target.
+         int cf = cfg_get("ch0_fps", 120);
+@@ -593,24 +595,54 @@ static uint8_t *coal_buf;
+ // PandoraOS Air 1.3: a base-layer picture (video/baselayer.c) as a packet of
+ // its own: the slice header with KA_BASE_MARK in KA_H_STRIP_OV, 256x144, the
+ // main picture's capture pts (the ground pairs them by it), slice 0 and LAST.
++// PandoraOS 1.4: a base picture (video/baselayer.c) as a packet of its own,
++// in the ring between two slices. The ring has one writer, the read thread
++// above - ring_reserve gives the same room again until ring_put - so the base
++// thread only leaves its picture here (the newest; an older one not yet sent
++// is dropped) and the read thread puts it in, after a slice. The packet is
++// framed like a slice's: start code, header with magic and checksum, extras
++// with the XOR, trailer - so the ground's splitter skips the header whole
++// (256 = 00 01 and a zero counter make a start code inside it) and finds the
++// packet's end. Test 3 sent it bare and the ground fed the base NALs to the
++// main decoder.
++static pthread_mutex_t base_mtx = PTHREAD_MUTEX_INITIALIZER;
++static uint8_t base_buf[0x10000];
++static uint32_t base_len;
++static uint64_t base_pts, base_t_got;
++static uint16_t base_seq;
++
+ void video_put_base(const uint8_t *data, uint32_t len, uint64_t pts, uint64_t t_got) {
+-    if (!send_enabled || len + HDR + EXT + 4 > 0x10000) return;
++    if (!send_enabled || len + HDR + EXT + 4 > sizeof(base_buf)) return;
++    pthread_mutex_lock(&base_mtx);
++    memcpy(base_buf, data, len);
++    base_len = len; base_pts = pts; base_t_got = t_got;
++    pthread_mutex_unlock(&base_mtx);
++}
++
++// The read thread, between slices: the waiting base picture into the ring.
++static void base_drain(void) {
++    if (!base_len) return;
++    pthread_mutex_lock(&base_mtx);
++    const uint32_t len = base_len;
++    if (!len) { pthread_mutex_unlock(&base_mtx); return; }
+     uint8_t *pkt = ring_reserve(len + HDR + EXT + 4);
+-    if (!pkt) return;
++    if (!pkt) { base_len = 0; pthread_mutex_unlock(&base_mtx); return; }   // no room: this one is skipped
+     uint8_t *h = pkt + 4;
+     memset(pkt, 0, HDR + EXT);
+-    memcpy(pkt + HDR + EXT, data, len);
++    memcpy(pkt + HDR + EXT, base_buf, len);
++    pkt[0] = 0; pkt[1] = 0; pkt[2] = 0; pkt[3] = 1;
++    h[KA_H_MAGIC] = 0x80;
+     h[KA_H_TYPE] = 0;
+     memcpy(h + KA_H_LEN, &len, 4);
+     h[KA_H_FPS] = (uint8_t)fps;
+-    uint16_t w16 = 256, h16 = 144, seq = 0;
++    uint16_t w16 = 256, h16 = 144, seq = ++base_seq;
+     memcpy(h + KA_H_PIC, &seq, 2);
+     memcpy(h + KA_H_WIDTH, &w16, 2);
+     memcpy(h + KA_H_HEIGHT, &h16, 2);
+-    memcpy(h + KA_H_PTS, &pts, 8);
++    memcpy(h + KA_H_PTS, &base_pts, 8);
+     uint32_t now = raw_ms(), rt = now - radio_offset(now);
+     memcpy(h + KA_H_RADIO_MS, &rt, 4);
+-    h[KA_H_CAP_MS] = (uint8_t)(now - (uint32_t)(pts / 1000));
++    h[KA_H_CAP_MS] = (uint8_t)(now - (uint32_t)(base_pts / 1000));
+     h[KA_H_EXT_LEN] = EXT;
+     h[KA_H_STRIP_OV] = 0xb5;   // KA_BASE_MARK
+     h[KA_H_SLICE] = KA_SLICE_LAST;
+@@ -618,10 +650,16 @@ void video_put_base(const uint8_t *data, uint32_t len, uint64_t pts, uint64_t t_
+     h[KA_H_TAG] = KA_TAG;
+     h[KA_H_PROTO] = KA_PROTOCOL;
+     h[KA_H_FEAT] = video_features();
++    h[KA_H_SUM] = ka_hdr_sum(h);
+     uint32_t x = ka_xor32(pkt + HDR + EXT, len);
+     uint8_t *e = pkt + HDR;
+     e[0] = 6; e[1] = KA_EXT_XOR;
+     memcpy(e + 2, &x, 4);
++    uint8_t *tr = pkt + HDR + EXT + len;
++    tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
++    const uint64_t t_got = base_t_got;
++    base_len = 0;
++    pthread_mutex_unlock(&base_mtx);
+     ring_put(pkt, HDR + EXT + len + 4, t_got);
+ }
+ 
+-- 
+2.43.0
+
