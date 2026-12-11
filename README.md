@@ -97,6 +97,10 @@ PandoraOS dekodiert jeden Streifen, sobald er da ist, statt auf das ganze Bild z
 - **Drohnenfinder:** Entfernung, wärmer/kälter, mit GPS die letzte Position als QR-Code.
 - **Antennen-Check:** beide Empfangsantennen live.
 
+| Flugbericht | Drohnenfinder | Antennen-Check |
+|---|---|---|
+| ![Flugbericht](docs/media/flugbericht.gif) | ![Drohnenfinder](docs/media/drohnenfinder.gif) | ![Antennen-Check](docs/media/antennen-check.gif) |
+
 [↑ Zurück zur Übersicht](#uebersicht)
 
 <a id="aufnahme"></a>
@@ -111,12 +115,18 @@ Startet auf Wunsch beim Armen. Aufgenommen wird, was du siehst, mit HUD, bis 108
 
 Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum Ein-/Ausblenden und Verschieben, Nachtmodus ohne zusätzliche Latenz, dein Pilotenname im Startbildschirm, 6 Sprachen (Deutsch, English, Español, Italiano, 中文, 日本語).
 
+| Pilotenname | Sprachauswahl |
+|---|---|
+| ![Pilotenname](docs/media/pilotenname.gif) | ![Sprachauswahl](docs/media/sprachauswahl.gif) |
+
 [↑ Zurück zur Übersicht](#uebersicht)
 
 <a id="patcher"></a>
 ### Patcher
 
 Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher wählst du Profil und Einstellungen. Im Download sind keine Caddx-Dateien: Der Patcher lädt die Original-Firmware von Caddx und die KI-Laufzeit von Rockchip und baut das Image auf deinem PC, Bit für Bit geprüft. Er sichert auf Wunsch die alte Karte, prüft die neue und hat einen Brick-Schutz für die Air Unit.
+
+![PandoraOS Patcher 1.5](docs/media/patcher.jpg)
 
 [↑ Zurück zur Übersicht](#uebersicht)
 
