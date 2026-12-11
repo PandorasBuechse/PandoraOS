@@ -136,6 +136,10 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (only needed if it does not run PandoraOS Air 1.4 yet). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
+## Technical details
+
+What exactly changed on which chip (radio, encoder, decoder, healing, NPU, patcher recipe): **[docs/TECHNICAL.md](docs/TECHNICAL.md)**
+
 ## License and source
 
 GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/), rebuild steps in [source/README.md](source/README.md). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP (SIL OFL).
