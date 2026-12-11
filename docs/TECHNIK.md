@@ -1,6 +1,6 @@
 # PandoraOS – technische Dokumentation
 
-Stand: PandoraOS 1.5.2 (VRX Pro), PandoraOS Air 1.4 (Ascent Lite+), Patcher 1.5.
+Stand: PandoraOS 1.5.3 (VRX Pro), PandoraOS Air 1.4.1 (Ascent Lite+), Patcher 1.5.
 Für alle, die wissen wollen, was genau auf welchem Chip passiert. Den Quellcode zu allem hier findest du in [`source/`](../source/).
 
 🇬🇧 [English version](TECHNICAL.md) · [↩ zurück zur README](../README.md)
@@ -52,10 +52,10 @@ Die Original-Konfigurationsdateien der Air Unit werden nie verändert. Was Pando
 
 ## 3. Funk (AR8030, Open8030)
 
-**Wiederholungen.** Ab Werk sendet die Air Unit ein verlorenes Videopaket bis zu 100-mal neu. Am Rand der Reichweite kommt das Bild dadurch über eine halbe Sekunde zu spät an (gemessen ca. 600 ms). PandoraOS setzt den Wert auf 2. Am Rand sind es dann ca. 25 ms, dafür fehlen ab und zu Bildstreifen, die der VRX repariert (siehe [Heilung](#6-heilung-fehlender-streifen)).
-- Einstellung: LINK › Funk-Wiederholungen: NORMAL (100), WENIG (2, Standard), AUS (0, experimentell).
+**Wiederholungen.** Ab Werk sendet die Air Unit ein verlorenes Videopaket bis zu 100-mal neu. Am Rand der Reichweite kommt das Bild dadurch über eine halbe Sekunde zu spät an (gemessen ca. 600 ms). PandoraOS setzt den Wert auf 3 (bis 1.5.2: 2). Am Rand sind es dann ca. 25 ms, dafür fehlen ab und zu Bildstreifen, die der VRX repariert (siehe [Heilung](#6-heilung-fehlender-streifen)).
+- Einstellung: RADIO › Funk-Wiederholungen: AUS (0, experimentell), WENIG (2), 3 (Standard, BALANCED), 6, 12, NORMAL (100). 3, 6 und 12 brauchen Air 1.4.1.
 - Der Wert wird in eine Kopie der Funk-Konfiguration im RAM der Air Unit geschrieben und gilt nach dem nächsten Einschalten der Air Unit.
-- Sicherheitsnetz: Findet die Air Unit mit AUS 2 Minuten lang keinen VRX, geht sie zurück auf WENIG. Startet der Funkchip mit dem neuen Wert nicht, startet die Air Unit mit der Original-Konfiguration.
+- Sicherheitsnetz: Findet die Air Unit mit AUS 2 Minuten lang keinen VRX, geht sie zurück auf 3. Startet der Funkchip mit dem neuen Wert nicht, startet die Air Unit mit der Original-Konfiguration.
 
 **Link-Profile** (`/lib/firmware/open8030.json`): wann der Funk die Datenrate (MCS) senkt und wieder hebt.
 - LOW LATENCY: Eine Funkstufe mit Fehlern ist 2,5 s gesperrt statt 10 s, höchstens 15 s statt 80 s. Nach einem Einbruch ist das Bild sofort wieder scharf.
@@ -172,7 +172,7 @@ Alle Einstellungen stehen in `/etc/kestrel/kestrel-gnd.yaml`. Nach jeder Änderu
 | Profil | Link-Profil, Bandbreite, Funk-Frame, Encoder, Heil-Tempo, Wiederholungen, Glättung, Fehlende Streifen |
 |---|---|
 | LATENZ | so wenig Verzögerung wie möglich, keine Wiederholungen, keine Glättung |
-| BALANCED | Standard: 40 MHz, gute Bitrate, Glättung an |
+| BALANCED | Standard: 40 MHz, gute Bitrate, 3 Wiederholungen, Glättung an |
 | QUALITÄT | bestes Bild auf kurze Distanz |
 | REICHWEITE | Link-Profil REICHWEITE, weniger Bitrate |
 | CADDX ORIGINAL | wie die Werks-Firmware |
@@ -241,7 +241,7 @@ Der VRX schreibt ein Log auf die SD-Karte (`PandoraOS_…`). Nützliche Zeilen:
 
 | Ordner | Inhalt |
 |---|---|
-| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2 |
+| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3 |
 | `source/air/kestrel-air/` | Patch-Serie auf kestrel-air |
 | `source/vrx/rootfs/` | Änderungen am Root-Dateisystem des VRX |
 | `source/vrx/npu/` | Bau des Erkennungsmodells |

@@ -1,6 +1,6 @@
 # PandoraOS – technical documentation
 
-Covers PandoraOS 1.5.2 (VRX Pro), PandoraOS Air 1.4 (Ascent Lite+), Patcher 1.5.
+Covers PandoraOS 1.5.3 (VRX Pro), PandoraOS Air 1.4.1 (Ascent Lite+), Patcher 1.5.
 For anyone who wants to know exactly what runs on which chip. The source for everything here is in [`source/`](../source/).
 
 🇩🇪 [Deutsche Version](TECHNIK.md) · [↩ back to the README](../README.en.md)
@@ -52,10 +52,10 @@ The air unit's original configuration files are never changed. What PandoraOS ch
 
 ## 3. Radio (AR8030, Open8030)
 
-**Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS sets this to 2. At the edge that gives about 25 ms, but now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
-- Setting: LINK › Radio Retries: NORMAL (100), LOW (2, default), OFF (0, experimental).
+**Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS sets this to 3 (up to 1.5.2: 2). At the edge that gives about 25 ms, but now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
+- Setting: RADIO › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1.
 - The value is written to a copy of the radio configuration in the air unit's RAM and applies after the air unit's next power cycle.
-- Safety net: if the air unit finds no VRX for 2 minutes with OFF, it goes back to LOW. If the radio chip doesn't come up with the new value, the air unit starts with the original configuration.
+- Safety net: if the air unit finds no VRX for 2 minutes with OFF, it goes back to 3. If the radio chip doesn't come up with the new value, the air unit starts with the original configuration.
 
 **Link profiles** (`/lib/firmware/open8030.json`): when the radio lowers and raises the data rate (MCS).
 - LOW LATENCY: a radio step with errors is locked for 2.5 s instead of 10 s, at most 15 s instead of 80 s. After a dip the picture is sharp again right away.
@@ -172,7 +172,7 @@ All settings live in `/etc/kestrel/kestrel-gnd.yaml`. After every change the VRX
 | Profile | link profile, bandwidth, radio frame, encoder, heal speed, retries, smoothing, missing strips |
 |---|---|
 | LATENCY | as little delay as possible, no retries, no smoothing |
-| BALANCED | default: 40 MHz, good bitrate, smoothing on |
+| BALANCED | default: 40 MHz, good bitrate, 3 retries, smoothing on |
 | QUALITY | best picture close in |
 | RANGE | RANGE link profile, less bitrate |
 | CADDX ORIGINAL | like the stock firmware |
@@ -241,7 +241,7 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 
 | Folder | Content |
 |---|---|
-| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2 |
+| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3 |
 | `source/air/kestrel-air/` | patch series on kestrel-air |
 | `source/vrx/rootfs/` | changes to the VRX root file system |
 | `source/vrx/npu/` | building the detection model |
