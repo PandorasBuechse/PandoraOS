@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,17 +40,22 @@ import (
 )
 
 type RecipeSource struct {
-	Kind   string          `json:"kind"` // zip, rkaf, ubifs, url, tar, edit
-	Member string          `json:"member,omitempty"`
-	Of     string          `json:"of,omitempty"`
-	Part   string          `json:"part,omitempty"`
-	Offset int64           `json:"offset,omitempty"`
-	Length int64           `json:"length,omitempty"`
-	Path   string          `json:"path,omitempty"`
-	URL    string          `json:"url,omitempty"`
+	Kind   string              `json:"kind"` // zip, rkaf, ubifs, url, tar, edit
+	Member string              `json:"member,omitempty"`
+	Of     string              `json:"of,omitempty"`
+	Part   string              `json:"part,omitempty"`
+	Offset int64               `json:"offset,omitempty"`
+	Length int64               `json:"length,omitempty"`
+	Path   string              `json:"path,omitempty"`
+	URL    string              `json:"url,omitempty"`
 	Ops    [][]json.RawMessage `json:"ops,omitempty"`
-	SHA256 string          `json:"sha256"`
-	Size   int64           `json:"size,omitempty"`
+	SHA256 string              `json:"sha256"`
+	Size   int64               `json:"size,omitempty"`
+	// PandoraOS 1.5: a source the image can do without (the NPU runtime,
+	// fetched from Rockchip): when it cannot be had, its bytes stay zero and
+	// the image is checked against Out.SHA256Without; Label names it.
+	Optional bool   `json:"optional,omitempty"`
+	Label    string `json:"label,omitempty"`
 }
 
 type Fill struct {
@@ -68,6 +74,8 @@ type Recipe struct {
 	Out    struct {
 		Size   int64  `json:"size"`
 		SHA256 string `json:"sha256"`
+		// the image with every optional source left out (zeros)
+		SHA256Without string `json:"sha256_without_optional,omitempty"`
 	} `json:"out"`
 	Caddx struct {
 		SHA256 string   `json:"sha256"`
@@ -81,6 +89,8 @@ type Recipe struct {
 
 	path    string
 	skelOff int64
+	// set by assemble when an optional source was left out
+	Warn string `json:"-"`
 }
 
 func readRecipe(path string) (*Recipe, error) {
@@ -133,6 +143,8 @@ type assembler struct {
 	cache  string
 	data   map[string][]byte
 	status func(string)
+	// optional sources that could not be had, and why
+	skipped map[string]string
 }
 
 func (a *assembler) source(id string) ([]byte, error) {
@@ -167,7 +179,11 @@ func (a *assembler) source(id string) ([]byte, error) {
 			b, err = ubifsCached(a, s.Of, s.Offset, u, s.Path)
 		}
 	case "url":
-		b, err = fetchCached(s.URL, s.SHA256, a.cache)
+		label := s.Label
+		if label == "" {
+			label = "HiSilicon-Bibliotheken"
+		}
+		b, err = fetchCached(s.URL, s.SHA256, a.cache, label)
 	case "tar":
 		var tgz []byte
 		if tgz, err = a.source(s.Of); err == nil {
@@ -214,13 +230,27 @@ func ubifsCached(a *assembler, of string, off int64, u []byte, path string) ([]b
 func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, done, total int64)) error {
 	defer func() { ubifsTrees = map[string]map[string][]byte{} }()
 	a := &assembler{r: r, zip: zipPath, cache: cache, data: map[string][]byte{},
-		status: func(s string) { prog(s, 0, 0) }}
+		status: func(s string) { prog(s, 0, 0) }, skipped: map[string]string{}}
+	r.Warn = ""
 	// every source first: a missing or wrong one stops before anything is written
 	prog("Prüfe die Caddx-Firmware …", 0, 0)
-	for id := range r.Sources {
+	for id, s := range r.Sources {
 		if _, err := a.source(id); err != nil {
+			if s.Optional && r.Out.SHA256Without != "" {
+				a.skipped[id] = err.Error()
+				log.Println("optionale Quelle fehlt:", id, err)
+				continue
+			}
 			return err
 		}
+	}
+	for id := range a.skipped {
+		label := r.Sources[id].Label
+		if label == "" {
+			label = id
+		}
+		r.Warn = label + " konnte nicht geladen werden (keine Internetverbindung?). PandoraOS wird ohne sie geschrieben: " +
+			"die Objektwarnung fehlt dann, alles andere funktioniert. Später einfach noch einmal patchen."
 	}
 	tmp := out + ".part"
 	os.MkdirAll(filepath.Dir(out), 0o755)
@@ -275,6 +305,9 @@ func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, do
 	z := newDeflater()
 	defer z.close()
 	for i, fl := range r.Fills {
+		if _, skip := a.skipped[fl.S]; skip {
+			continue // stays zero, as in the image checked without it
+		}
 		b, err := a.source(fl.S)
 		if err != nil {
 			return err
@@ -316,7 +349,11 @@ func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, do
 	if _, err := io.Copy(cw, bufio.NewReaderSize(f, 4<<20)); err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != r.Out.SHA256 {
+	want := r.Out.SHA256
+	if len(a.skipped) > 0 {
+		want = r.Out.SHA256Without
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		return errors.New("das zusammengebaute Image stimmt nicht Bit für Bit mit dem geprüften überein - abgebrochen, es wird nichts geschrieben")
 	}
 	f.Close()
@@ -714,17 +751,17 @@ func readUBIFS(u []byte) (map[string][]byte, error) {
 }
 
 // fetchCached downloads url once into cache (checked by its SHA-256).
-func fetchCached(url, want, cache string) ([]byte, error) {
+func fetchCached(url, want, cache, label string) ([]byte, error) {
 	p := filepath.Join(cache, "quellen", want)
 	if b, err := os.ReadFile(p); err == nil && sha256hex(b) == want {
 		return b, nil
 	}
 	b, err := get(url)
 	if err != nil {
-		return nil, fmt.Errorf("HiSilicon-Bibliotheken nicht ladbar (%s): %w", url, err)
+		return nil, fmt.Errorf("%s nicht ladbar (%s): %w", label, url, err)
 	}
 	if sha256hex(b) != want {
-		return nil, errors.New("HiSilicon-Bibliotheken: Prüfsumme stimmt nicht")
+		return nil, fmt.Errorf("%s: Prüfsumme stimmt nicht", label)
 	}
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, b, 0o644)

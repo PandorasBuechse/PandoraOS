@@ -30,6 +30,9 @@ type PresetOption struct {
 	Label string `json:"label"`
 	Tag   string `json:"tag"`
 	Note  string `json:"note,omitempty"`
+	// 1.4 (PandoraOS 1.5): the values this choice sets for other keys - the
+	// profile's (RADIO > Profile); those keys' own choices give way to them.
+	Sets map[string]string `json:"sets,omitempty"`
 }
 
 type PresetItem struct {
@@ -109,11 +112,37 @@ func (p *Preset) validate(chosen map[string]string) error {
 	return nil
 }
 
+// effective: chosen with every chosen (or default) option's "sets" laid over
+// it - a profile decides the keys it sets, whatever came for them.
+func (p *Preset) effective(chosen map[string]string) map[string]string {
+	out := make(map[string]string, len(chosen))
+	for k, v := range chosen {
+		out[k] = v
+	}
+	for _, g := range p.Catalog.Groups {
+		for _, it := range g.Items {
+			v, ok := chosen[it.Key]
+			if !ok {
+				v = it.Default
+			}
+			for _, o := range it.Options {
+				if o.Value == v {
+					for k, sv := range o.Sets {
+						out[k] = sv
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 // compose: the yaml as tools/make_yaml.py writes it - the base, a marker
 // line, one line per catalogue item in catalogue order (its chosen value or
 // its default; an empty value writes no line: the setting stays unset), the
 // item's "also" lines, then lines of '#' up to exactly Size bytes.
 func (p *Preset) compose(chosen map[string]string) ([]byte, error) {
+	chosen = p.effective(chosen)
 	var b strings.Builder
 	b.WriteString(p.Base)
 	b.WriteString("# --- chosen in the PandoraOS Patcher (or the catalogue's defaults) ---\n")

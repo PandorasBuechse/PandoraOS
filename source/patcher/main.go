@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.3.1"
+const version = "1.5"
 
 //go:embed web
 var webFS embed.FS
@@ -68,6 +68,7 @@ type Job struct {
 	Result   string `json:"result,omitempty"`
 	Started  int64  `json:"started"`
 	Need     string `json:"need,omitempty"` // "caddx": the Caddx zip is needed (download failed)
+	Warn     string `json:"warn,omitempty"` // built, but without an optional part (the NPU runtime)
 	Page     string `json:"page,omitempty"`
 	What     string `json:"what,omitempty"`
 }
@@ -348,6 +349,7 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	j.Warn = rc.Warn
 	j.Finished = true
 	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out, Checked: out}
 	if rc.Preset != nil && rc.Kind == "vrx" {
