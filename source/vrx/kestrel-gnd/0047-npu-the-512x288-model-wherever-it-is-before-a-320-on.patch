@@ -1,0 +1,40 @@
+From 4858b486fd89714a507687e9578af7989580736e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:42:16 +0100
+Subject: [PATCH 6/6] npu: the 512x288 model wherever it is, before a 320 one
+ in npu/ on the card
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ app/npu_detect.cpp | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/app/npu_detect.cpp b/app/npu_detect.cpp
+index a12000d..ea36e5e 100644
+--- a/app/npu_detect.cpp
++++ b/app/npu_detect.cpp
+@@ -240,14 +240,17 @@ void run() {
+     // and wins, for trying another model. The 512x288 model first: the
+     // 320x320 one saw the 16:9 picture as 320x180 inside grey (test 3: no car).
+     std::string lib, mdl, dir;
+-    for (const char* d : {"/media/dvr/npu", "/usr/share/pandora/npu"}) {
++    // The better model wherever it is: test 3's npu/ on the card holds the 320 one.
++    static const char* const kDirs[] = {"/media/dvr/npu", "/usr/share/pandora/npu"};
++    for (const char* d : kDirs) {
+         const std::string l = std::string(d) + "/librknnrt.so";
+         if (lib.empty() && access(l.c_str(), R_OK) == 0) lib = l;
+-        for (const char* m : {"yolov8n-512x288-rk3568.rknn", "yolov8n-320-rk3568.rknn"}) {
++    }
++    for (const char* m : {"yolov8n-512x288-rk3568.rknn", "yolov8n-320-rk3568.rknn"})
++        for (const char* d : kDirs) {
+             const std::string f = std::string(d) + "/" + m;
+             if (mdl.empty() && access(f.c_str(), R_OK) == 0) { mdl = f; dir = d; }
+         }
+-    }
+     if (lib.empty() || mdl.empty()) {
+         printf("npu: %s missing (not on the system, nor npu/ on the card) - no object warning\n",
+                lib.empty() ? "the NPU runtime (librknnrt.so)" : "the detection model");
+-- 
+2.43.0
+

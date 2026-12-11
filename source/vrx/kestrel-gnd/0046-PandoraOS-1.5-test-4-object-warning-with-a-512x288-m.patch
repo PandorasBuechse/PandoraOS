@@ -1,0 +1,244 @@
+From dead6b5b31779afb6bd850b3252b86facf445e24 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:39:38 +0100
+Subject: [PATCH 5/6] PandoraOS 1.5 (test 4): object warning with a 512x288
+ model (the 16:9 picture without grey round it, 1.6x the detail - test 3 saw
+ no car at 320x320), drawn from 0.40 (people) / 0.30 (vehicles) when also
+ there in one of the two pictures before, the best scores in the log; runtime
+ and model from /usr/share/pandora/npu (put there by the patcher), npu/ on the
+ card first
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ app/npu_detect.cpp | 108 +++++++++++++++++++++++++++++++++------------
+ 1 file changed, 79 insertions(+), 29 deletions(-)
+
+diff --git a/app/npu_detect.cpp b/app/npu_detect.cpp
+index 0fa5ab5..a12000d 100644
+--- a/app/npu_detect.cpp
++++ b/app/npu_detect.cpp
+@@ -8,6 +8,7 @@
+ #include <condition_variable>
+ #include <linux/dma-buf.h>
+ #include <mutex>
++#include <string>
+ #include <sys/ioctl.h>
+ 
+ #include <algorithm>
+@@ -191,27 +192,29 @@ void offer(const std::shared_ptr<DecodedUnit>& du) {
+ // The picture letterboxed into the model's 320x320 RGB (grey 114 round it,
+ // as it was trained), each pixel the mean of 2x2 of the picture's luma.
+ struct Fit { float s, padx, pady; int nw, nh; };
+-Fit to_rgb320(const DecodedUnit& f, uint8_t* rgb) {
++Fit to_rgb(const DecodedUnit& f, uint8_t* rgb, int IW, int IH) {
+     const int w = (int)f.width, h = (int)f.height;
+     Fit fit;
+-    fit.s = std::min(320.0f / w, 320.0f / h);
++    fit.s = std::min((float)IW / w, (float)IH / h);
+     fit.nw = std::max(1, (int)(w * fit.s + 0.5f));
+     fit.nh = std::max(1, (int)(h * fit.s + 0.5f));
+-    fit.padx = (320 - fit.nw) / 2;
+-    fit.pady = (320 - fit.nh) / 2;
+-    memset(rgb, 114, 320 * 320 * 3);
++    fit.nw = std::min(fit.nw, IW);
++    fit.nh = std::min(fit.nh, IH);
++    fit.padx = (IW - fit.nw) / 2;
++    fit.pady = (IH - fit.nh) / 2;
++    memset(rgb, 114, (size_t)IW * IH * 3);
+     const uint8_t* Y = f.cpu + f.offsets[0];
+     const uint8_t* UV = f.cpu + f.offsets[1];
+     const int ys = (int)f.pitches[0], uvs = (int)f.pitches[1];
+     auto cl = [](int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
+-    int sxs[320];
++    std::vector<int> sxs(fit.nw);
+     for (int x = 0; x < fit.nw; x++) sxs[x] = std::min(w - 2, (int)((x + 0.5f) / fit.s)) & ~1;
+     for (int y = 0; y < fit.nh; y++) {
+         const int sy = std::min(h - 2, (int)((y + 0.5f) / fit.s)) & ~1;
+         const uint8_t* r0 = Y + (size_t)sy * ys;
+         const uint8_t* r1 = r0 + ys;
+         const uint8_t* uv = UV + (size_t)(sy / 2) * uvs;
+-        uint8_t* o = rgb + ((size_t)(y + (int)fit.pady) * 320 + (int)fit.padx) * 3;
++        uint8_t* o = rgb + ((size_t)(y + (int)fit.pady) * IW + (int)fit.padx) * 3;
+         for (int x = 0; x < fit.nw; x++, o += 3) {
+             const int sx = sxs[x];
+             const int l = ((r0[sx] + r0[sx + 1] + r1[sx] + r1[sx + 1] + 2) >> 2) - 16;
+@@ -232,18 +235,28 @@ double pct(std::vector<double> v, double q) {
+ 
+ void run() {
+     sleep(5);
+-    const char* dir = "/media/dvr/npu";
+-    char lib[256], mdl[256], pic[256];
+-    snprintf(lib, sizeof lib, "%s/librknnrt.so", dir);
+-    snprintf(mdl, sizeof mdl, "%s/yolov8n-320-rk3568.rknn", dir);
+-    snprintf(pic, sizeof pic, "%s/bus320.rgb", dir);
+-    if (access(lib, R_OK) != 0 || access(mdl, R_OK) != 0) {
+-        printf("npu: no npu/ (librknnrt.so, yolov8n-320-rk3568.rknn) on the card - no object warning\n");
++    // PandoraOS 1.5 test 4: the patcher puts the runtime (fetched from
++    // Rockchip) and the model on the system; npu/ on the card still works
++    // and wins, for trying another model. The 512x288 model first: the
++    // 320x320 one saw the 16:9 picture as 320x180 inside grey (test 3: no car).
++    std::string lib, mdl, dir;
++    for (const char* d : {"/media/dvr/npu", "/usr/share/pandora/npu"}) {
++        const std::string l = std::string(d) + "/librknnrt.so";
++        if (lib.empty() && access(l.c_str(), R_OK) == 0) lib = l;
++        for (const char* m : {"yolov8n-512x288-rk3568.rknn", "yolov8n-320-rk3568.rknn"}) {
++            const std::string f = std::string(d) + "/" + m;
++            if (mdl.empty() && access(f.c_str(), R_OK) == 0) { mdl = f; dir = d; }
++        }
++    }
++    if (lib.empty() || mdl.empty()) {
++        printf("npu: %s missing (not on the system, nor npu/ on the card) - no object warning\n",
++               lib.empty() ? "the NPU runtime (librknnrt.so)" : "the detection model");
+         fflush(stdout);
+         return;
+     }
++    printf("npu: runtime %s, model %s\n", lib.c_str(), mdl.c_str());
+     driver_version();
+-    void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
++    void* h = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+     if (!h) { printf("npu: cannot load the runtime: %s\n", dlerror()); fflush(stdout); return; }
+     auto init = (int (*)(ctx_t*, void*, uint32_t, uint32_t, void*))dlsym(h, "rknn_init");
+     auto query = (int (*)(ctx_t, int, void*, uint32_t))dlsym(h, "rknn_query");
+@@ -254,7 +267,7 @@ void run() {
+     if (!init || !query || !inputs_set || !runf || !outputs_get || !outputs_release) {
+         printf("npu: the runtime lacks a function\n"); fflush(stdout); return;
+     }
+-    std::vector<uint8_t> model = slurp(mdl);
++    std::vector<uint8_t> model = slurp(mdl.c_str());
+     ctx_t ctx = 0;
+     double t0 = now_ms();
+     int r = init(&ctx, model.data(), (uint32_t)model.size(), 0, nullptr);
+@@ -264,11 +277,14 @@ void run() {
+     if (query(ctx, Q_SDK_VERSION, &v, sizeof v) == 0) printf("npu: runtime %s, driver %s\n", v.api, v.drv);
+     IoNum io = {};
+     query(ctx, Q_IN_OUT_NUM, &io, sizeof io);
+-    TensorAttr out[6] = {};
+-    if (io.n_output != 6) { printf("npu: not the expected model\n"); fflush(stdout); return; }
++    TensorAttr in = {}, out[6] = {};
++    query(ctx, Q_INPUT_ATTR, &in, sizeof in);
++    const int IH = (int)in.dims[1], IW = (int)in.dims[2];
++    printf("npu: model input %dx%d\n", IW, IH);
++    if (IW < 32 || IH < 32 || IW > 1280 || IH > 1280 || io.n_output != 6) { printf("npu: not the expected model\n"); fflush(stdout); return; }
+     for (uint32_t i = 0; i < 6; i++) { out[i].index = i; query(ctx, Q_OUTPUT_ATTR, &out[i], sizeof out[i]); }
+ 
+-    std::vector<uint8_t> rgb(320 * 320 * 3);
++    std::vector<uint8_t> rgb((size_t)IW * IH * 3);
+     auto infer = [&](bool all, bool vehicles, float th, double* t_run) {
+         Input ii = {0, rgb.data(), (uint32_t)rgb.size(), 0, T_UINT8, F_NHWC};
+         Output o[6] = {};
+@@ -285,14 +301,18 @@ void run() {
+     };
+     // The test picture once, if it is there: the model reads as it should.
+     {
++        char pic[320];
++        if (IW == 320 && IH == 320) snprintf(pic, sizeof pic, "%s/bus320.rgb", dir.c_str());
++        else snprintf(pic, sizeof pic, "%s/bus%dx%d.rgb", dir.c_str(), IW, IH);
+         std::vector<uint8_t> t = slurp(pic);
+         if (t.size() == rgb.size()) {
+             rgb = t;
+             static const char* names[] = {"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"};
+-            std::vector<Det> d = infer(true, true, 0.4f, nullptr);
++            std::vector<Det> d = infer(true, true, 0.3f, nullptr);
+             printf("npu: test picture -");
+             for (const Det& x : d) printf(" %s %.2f", x.c < 8 ? names[x.c] : "other", x.p);
+-            printf(" (expected: bus ~0.85 and three people ~0.63)\n");
++            printf(IW == 320 ? " (expected: bus ~0.85 and three people ~0.63)\n"
++                             : " (expected: bus ~0.88, people ~0.85 0.65 0.62)\n");
+         }
+     }
+     detect::g_available.store(true);
+@@ -303,6 +323,14 @@ void run() {
+ 
+     std::vector<double> t_prep, t_run, t_all;
+     uint64_t n_pics = 0, n_person = 0, n_vehicle = 0, stat_from = mono_us();
++    float best_person = 0, best_vehicle = 0;
++    std::vector<detect::Box> hist1, hist2;
++    auto box_iou = [](const detect::Box& a, const detect::Box& b) {
++        const float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
++        const float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
++        const float I = ix * iy, U = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I;
++        return U > 0 ? I / U : 0.f;
++    };
+     int last_n = 0;
+     for (;;) {
+         std::shared_ptr<DecodedUnit> du;
+@@ -321,7 +349,7 @@ void run() {
+         {
+             struct dma_buf_sync sy = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+             if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
+-            fit = to_rgb320(*du, rgb.data());
++            fit = to_rgb(*du, rgb.data(), IW, IH);
+             sy.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+             if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
+         }
+@@ -331,23 +359,44 @@ void run() {
+         const double b = now_ms();
+         const int mode = detect::g_mode.load(std::memory_order_relaxed);
+         double tr = 0;
+-        std::vector<Det> d = mode > 0 ? infer(false, mode >= 2, 0.45f, &tr) : std::vector<Det>{};
++        // Test 4: from 0.25 for the log's best values; drawn from 0.40
++        // (people) and 0.30 (vehicles), and only what was also there in one
++        // of the two pictures before (2 of 3) - a lower bar without a frame
++        // flashing up for one picture.
++        std::vector<Det> d = mode > 0 ? infer(false, mode >= 2, 0.25f, &tr) : std::vector<Det>{};
+         detect::Result res;
+         res.at_us = at ? at : mono_us();
+         bool person = false, vehicle = false;
++        std::vector<detect::Box> cand;
+         for (const Det& x : d) {
+             const int k = kind_of(x.c);
+-            if (k < 0 || (k == detect::kVehicle && x.p < 0.5f)) continue;
+-            if (res.n >= 16) break;
+-            detect::Box& bx = res.b[res.n++];
++            if (k < 0) continue;
++            float& best = k == detect::kPerson ? best_person : best_vehicle;
++            if (x.p > best) best = x.p;
++            if (x.p < (k == detect::kPerson ? 0.40f : 0.30f)) continue;
++            detect::Box bx;
+             bx.x0 = std::max(0.f, std::min(1.f, (x.x0 - fit.padx) / fit.nw));
+             bx.x1 = std::max(0.f, std::min(1.f, (x.x1 - fit.padx) / fit.nw));
+             bx.y0 = std::max(0.f, std::min(1.f, (x.y0 - fit.pady) / fit.nh));
+             bx.y1 = std::max(0.f, std::min(1.f, (x.y1 - fit.pady) / fit.nh));
+             bx.p = x.p;
+             bx.kind = k;
+-            (k == detect::kPerson ? person : vehicle) = true;
++            cand.push_back(bx);
++        }
++        auto seen_before = [&](const detect::Box& bx) {
++            for (const auto* h : {&hist1, &hist2})
++                for (const detect::Box& o : *h)
++                    if (o.kind == bx.kind && box_iou(o, bx) >= 0.2f) return true;
++            return false;
++        };
++        for (const detect::Box& bx : cand) {
++            if (!seen_before(bx)) continue;
++            if (res.n >= 16) break;
++            res.b[res.n++] = bx;
++            (bx.kind == detect::kPerson ? person : vehicle) = true;
+         }
++        hist2.swap(hist1);
++        hist1.swap(cand);
+         detect::publish(res);
+         last_n = res.n;
+         busy.store(false, std::memory_order_relaxed);
+@@ -359,13 +408,14 @@ void run() {
+         const uint64_t now = mono_us();
+         if (now - stat_from >= 30000000ULL) {
+             printf("npu: object warning - %llu pictures in %.0f s, picture %.2f, run p50 %.2f p99 %.2f, all p50 %.2f p99 %.2f ms; "
+-                   "people in %llu, vehicles in %llu\n",
++                   "people in %llu (best %.2f), vehicles in %llu (best %.2f)\n",
+                    (unsigned long long)n_pics, (now - stat_from) / 1e6, pct(t_prep, 0.5), pct(t_run, 0.5),
+                    pct(t_run, 0.99), pct(t_all, 0.5), pct(t_all, 0.99), (unsigned long long)n_person,
+-                   (unsigned long long)n_vehicle);
++                   best_person, (unsigned long long)n_vehicle, best_vehicle);
+             fflush(stdout);
+             t_prep.clear(); t_run.clear(); t_all.clear();
+             n_pics = n_person = n_vehicle = 0;
++            best_person = best_vehicle = 0;
+             stat_from = now;
+         }
+     }
+-- 
+2.43.0
+

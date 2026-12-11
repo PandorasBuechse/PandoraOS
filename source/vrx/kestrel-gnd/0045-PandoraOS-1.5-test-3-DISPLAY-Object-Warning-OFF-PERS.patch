@@ -1,0 +1,1295 @@
+From 504508aca3c9ca47400ab7b07c9131b539e18e69 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:15:23 +0100
+Subject: [PATCH 4/6] PandoraOS 1.5 (test 3): DISPLAY > Object Warning (OFF,
+ PERSONS, ALL) - the NPU looks at up to 20 decoded pictures a second (YOLOv8n
+ 320, letterboxed from the decoder's buffer by the CPU) and the HUD frames
+ people and vehicles; the screen recording counts its slots by time when the
+ screen's rate changes under it (test 2: set up at 120 Hz, 100 Hz with the
+ link - 109 s of video for 124 s); the repair syncs only the rows it touches
+ (Rockchip partial sync; the whole-buffer syncs were the fixed ~1.6 ms of each
+ repair)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ CMakeLists.txt           |   6 +-
+ app/main.cpp             |  11 +-
+ app/npu_detect.cpp       | 378 +++++++++++++++++++++++++++++++++++++++
+ app/npu_detect.hpp       |   8 +
+ app/npu_probe.cpp        | 202 ---------------------
+ app/npu_probe.hpp        |   8 -
+ base/detect.cpp          |  39 ++++
+ base/detect.hpp          |  47 +++++
+ dvr/dvr.cpp              |  59 +++++-
+ hal/picture.hpp          |   4 +
+ hal/rockchip/vdec_rk.cpp |  67 ++++++-
+ hud/hud_detect.cpp       |  72 ++++++++
+ hud/lang_de.inc          |   7 +
+ hud/osd.cpp              |   2 +
+ hud/osd.hpp              |   4 +-
+ hud/osd_frame.cpp        |   1 +
+ hud/osd_menu_rows.cpp    |  19 ++
+ hud/settings.hpp         |   3 +
+ 18 files changed, 708 insertions(+), 229 deletions(-)
+ create mode 100644 app/npu_detect.cpp
+ create mode 100644 app/npu_detect.hpp
+ delete mode 100644 app/npu_probe.cpp
+ delete mode 100644 app/npu_probe.hpp
+ create mode 100644 base/detect.cpp
+ create mode 100644 base/detect.hpp
+ create mode 100644 hud/hud_detect.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c0b61e8..c3caec4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -143,7 +143,7 @@ kestrel_module(utils FOLDERS utils DEPS third_party
+ kestrel_module(base FOLDERS base DEPS utils
+     SOURCES base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/frame_log.cpp
+             base/ltrace.cpp base/video_pool.cpp base/restart.cpp base/settings.cpp base/shell.cpp
+-            base/frame_mode.cpp base/latency_guard.cpp base/band_repair.cpp
++            base/frame_mode.cpp base/detect.cpp base/latency_guard.cpp base/band_repair.cpp
+     LIBS pthread m)
+ set(_hal_srcs hal/ffmpeg/vdec_ffmpeg.cpp hal/frame_length.cpp hal/plane_rules.cpp hal/wifi_ap.cpp
+               hal/rockchip/vop2_frame_length.cpp hal/hdmi_beep.cpp)
+@@ -194,7 +194,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_night.cpp
+-            hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
++            hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+@@ -204,7 +204,7 @@ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+-add_executable(${TARGET} app/main.cpp app/npu_probe.cpp app/options.cpp app/signals.cpp app/input.cpp app/wiring.cpp
++add_executable(${TARGET} app/main.cpp app/npu_detect.cpp app/options.cpp app/signals.cpp app/input.cpp app/wiring.cpp
+                          radio/bb_sdk_shim.cpp)
+ target_link_libraries(${TARGET} kg_app kg_version ${GFX_LIBRARIES} ${_ar8030_libs})
+ if(AR8030_LIB)
+diff --git a/app/main.cpp b/app/main.cpp
+index 8126188..ab1eb3a 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -32,7 +32,8 @@
+ #include "render/gl_context.hpp"   // g_disable_gl
+ #include "web/settings.hpp"
+ #include "web/webstream.hpp"
+-#include "app/npu_probe.hpp"
++#include "app/npu_detect.hpp"
++#include "base/detect.hpp"
+ 
+ // The settings file: loaded first thing in main(), and handed to each part
+ // that keeps settings.
+@@ -255,7 +256,13 @@ int main(int argc, char **argv)
+     wifi_ap_set_page_port(g_settings.get(web::setting::web_port));
+     if (g_settings.get(web::setting::web_stream))
+         WebStream::instance().start(g_settings.get(web::setting::web_port));
+-    npu_probe_start();   // PandoraOS 1.5 test: only with npu/ on the card
++    // PandoraOS 1.5: DISPLAY > Object Warning - only with npu/ on the card.
++    detect::g_mode.store(g_settings.get(hud::setting::detect_warn));
++    if (osd) {
++        std::weak_ptr<OSD> w = osd;
++        detect::set_wake([w] { if (auto o = w.lock()) o->signal_render(prof::kWakeOther); });
++    }
++    npu_detect_start();
+ 
+ 
+     if (osd) {
+diff --git a/app/npu_detect.cpp b/app/npu_detect.cpp
+new file mode 100644
+index 0000000..0fa5ab5
+--- /dev/null
++++ b/app/npu_detect.cpp
+@@ -0,0 +1,378 @@
++#include "app/npu_detect.hpp"
++
++#include "base/detect.hpp"
++#include "hal/picture.hpp"
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <linux/dma-buf.h>
++#include <mutex>
++#include <sys/ioctl.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <thread>
++#include <time.h>
++#include <unistd.h>
++#include <vector>
++#ifndef NPU_HOST_TEST
++#include <xf86drm.h>
++#endif
++
++namespace {
++
++// The runtime's C interface (librknnrt 2.x, aarch64), only what is used here.
++typedef uint64_t ctx_t;
++struct SdkVersion { char api[256]; char drv[256]; };
++struct IoNum { uint32_t n_input, n_output; };
++struct TensorAttr {
++    uint32_t index, n_dims, dims[16];
++    char name[256];
++    uint32_t n_elems, size;
++    int fmt, type, qnt_type;
++    int8_t fl;
++    int32_t zp;
++    float scale;
++    uint32_t w_stride, size_with_stride;
++    uint8_t pass_through;
++    uint32_t h_stride;
++};
++struct Input { uint32_t index; void* buf; uint32_t size; uint8_t pass_through; int type; int fmt; };
++struct Output { uint8_t want_float, is_prealloc; uint32_t index; void* buf; uint32_t size; };
++enum { Q_IN_OUT_NUM = 0, Q_INPUT_ATTR = 1, Q_OUTPUT_ATTR = 2, Q_SDK_VERSION = 5 };
++enum { T_UINT8 = 3, F_NHWC = 1 };
++
++double now_ms() {
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
++}
++
++std::vector<uint8_t> slurp(const char* p) {
++    std::vector<uint8_t> b;
++    FILE* f = fopen(p, "rb");
++    if (!f) return b;
++    fseek(f, 0, SEEK_END);
++    long n = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    if (n > 0) { b.resize(n); if (fread(b.data(), 1, n, f) != (size_t)n) b.clear(); }
++    fclose(f);
++    return b;
++}
++
++void driver_version() {
++#ifndef NPU_HOST_TEST
++    for (int i = 0; i < 8; i++) {
++        char p[32];
++        snprintf(p, sizeof p, "/dev/dri/card%d", i);
++        int fd = open(p, O_RDWR | O_CLOEXEC);
++        if (fd < 0) continue;
++        drmVersionPtr v = drmGetVersion(fd);
++        if (v) {
++            if (v->name && strcmp(v->name, "rknpu") == 0)
++                printf("npu: driver %s %d.%d.%d (%s) on %s\n", v->name, v->version_major, v->version_minor,
++                       v->version_patchlevel, v->date ? v->date : "", p);
++            drmFreeVersion(v);
++        }
++        close(fd);
++    }
++#endif
++}
++
++struct Det { float p; int c; float x0, y0, x1, y1; };
++
++float iou(const Det& a, const Det& b) {
++    float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
++    float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
++    float I = ix * iy;
++    return I / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I);
++}
++
++// COCO classes the warning cares about: a person, and the vehicles
++// (bicycle, car, motorcycle, bus, truck).
++int kind_of(int c) {
++    if (c == 0) return detect::kPerson;
++    if (c == 1 || c == 2 || c == 3 || c == 5 || c == 7) return detect::kVehicle;
++    return -1;
++}
++
++// YOLOv8 cut before its head (box: 64 = 4 sides x 16 bins, cls: 80 logits),
++// strides 8/16/32: the boxes over th, one per class and place after NMS.
++// all: every class (the start-up test picture); else only those kind_of
++// knows, vehicles only with vehicles.
++std::vector<Det> decode(Output* o, const TensorAttr* a, float th, bool all, bool vehicles) {
++    std::vector<Det> d;
++    const int strides[3] = {8, 16, 32};
++    const float lth = std::log(th / (1 - th));
++    static const int kWanted[] = {0, 1, 2, 3, 5, 7};
++    for (int s = 0; s < 3; s++) {
++        const float* box = (const float*)o[s].buf;
++        const float* cls = (const float*)o[s + 3].buf;
++        const int H = a[s].dims[2], W = a[s].dims[3], C = a[s + 3].dims[1];
++        for (int y = 0; y < H; y++)
++            for (int x = 0; x < W; x++) {
++                int bc = 0;
++                float bl = -1e9f;
++                if (all) {
++                    for (int c = 0; c < C; c++) {
++                        float l = cls[(c * H + y) * W + x];
++                        if (l > bl) { bl = l; bc = c; }
++                    }
++                } else {
++                    for (int c : kWanted) {
++                        if (c >= C || (c != 0 && !vehicles)) continue;
++                        float l = cls[(c * H + y) * W + x];
++                        if (l > bl) { bl = l; bc = c; }
++                    }
++                }
++                if (bl < lth) continue;
++                float dist[4];
++                for (int k = 0; k < 4; k++) {
++                    float m = -1e9f, e[16], sum = 0, acc = 0;
++                    for (int j = 0; j < 16; j++) m = std::max(m, box[((k * 16 + j) * H + y) * W + x]);
++                    for (int j = 0; j < 16; j++) { e[j] = std::exp(box[((k * 16 + j) * H + y) * W + x] - m); sum += e[j]; }
++                    for (int j = 0; j < 16; j++) acc += e[j] / sum * j;
++                    dist[k] = acc;
++                }
++                const float st = strides[s];
++                d.push_back({1 / (1 + std::exp(-bl)), bc, (x + 0.5f - dist[0]) * st, (y + 0.5f - dist[1]) * st,
++                             (x + 0.5f + dist[2]) * st, (y + 0.5f + dist[3]) * st});
++            }
++    }
++    std::sort(d.begin(), d.end(), [](const Det& a, const Det& b) { return a.p > b.p; });
++    std::vector<Det> keep;
++    for (const Det& x : d) {
++        bool ok = true;
++        for (const Det& k : keep) if (k.c == x.c && iou(k, x) >= 0.45f) { ok = false; break; }
++        if (ok) keep.push_back(x);
++    }
++    return keep;
++}
++
++// The picture handed over by the decoder, and what keeps its buffer from
++// being decoded into until it has been read.
++std::mutex job_m;
++std::condition_variable job_cv;
++std::shared_ptr<DecodedUnit> job;
++std::shared_ptr<void> job_hold;
++std::atomic<bool> busy{false};
++std::atomic<uint64_t> last_take_us{0};
++constexpr uint64_t kEveryUs = 50000;   // 20 a second at most
++
++uint64_t mono_us() {
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000ULL + ts.tv_nsec / 1000;
++}
++
++void offer(const std::shared_ptr<DecodedUnit>& du) {
++    if (detect::g_mode.load(std::memory_order_relaxed) <= 0) return;
++    if (busy.load(std::memory_order_relaxed)) return;
++    const uint64_t now = mono_us();
++    if (now - last_take_us.load(std::memory_order_relaxed) < kEveryUs) return;
++    if (!du || du->early || !du->cpu || !du->hold || !du->buf || !du->width || !du->height) return;
++    if (du->drm_pixel_format != 0x3231564e /* NV12 */) return;
++    std::unique_lock<std::mutex> lk(job_m, std::try_to_lock);
++    if (!lk) return;
++    job_hold = du->hold(du->buf);
++    job = du;
++    busy.store(true, std::memory_order_relaxed);
++    last_take_us.store(now, std::memory_order_relaxed);
++    lk.unlock();
++    job_cv.notify_one();
++}
++
++// The picture letterboxed into the model's 320x320 RGB (grey 114 round it,
++// as it was trained), each pixel the mean of 2x2 of the picture's luma.
++struct Fit { float s, padx, pady; int nw, nh; };
++Fit to_rgb320(const DecodedUnit& f, uint8_t* rgb) {
++    const int w = (int)f.width, h = (int)f.height;
++    Fit fit;
++    fit.s = std::min(320.0f / w, 320.0f / h);
++    fit.nw = std::max(1, (int)(w * fit.s + 0.5f));
++    fit.nh = std::max(1, (int)(h * fit.s + 0.5f));
++    fit.padx = (320 - fit.nw) / 2;
++    fit.pady = (320 - fit.nh) / 2;
++    memset(rgb, 114, 320 * 320 * 3);
++    const uint8_t* Y = f.cpu + f.offsets[0];
++    const uint8_t* UV = f.cpu + f.offsets[1];
++    const int ys = (int)f.pitches[0], uvs = (int)f.pitches[1];
++    auto cl = [](int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
++    int sxs[320];
++    for (int x = 0; x < fit.nw; x++) sxs[x] = std::min(w - 2, (int)((x + 0.5f) / fit.s)) & ~1;
++    for (int y = 0; y < fit.nh; y++) {
++        const int sy = std::min(h - 2, (int)((y + 0.5f) / fit.s)) & ~1;
++        const uint8_t* r0 = Y + (size_t)sy * ys;
++        const uint8_t* r1 = r0 + ys;
++        const uint8_t* uv = UV + (size_t)(sy / 2) * uvs;
++        uint8_t* o = rgb + ((size_t)(y + (int)fit.pady) * 320 + (int)fit.padx) * 3;
++        for (int x = 0; x < fit.nw; x++, o += 3) {
++            const int sx = sxs[x];
++            const int l = ((r0[sx] + r0[sx + 1] + r1[sx] + r1[sx + 1] + 2) >> 2) - 16;
++            const int u = uv[sx] - 128, v = uv[sx + 1] - 128;
++            o[0] = cl((298 * l + 409 * v + 128) >> 8);
++            o[1] = cl((298 * l - 100 * u - 208 * v + 128) >> 8);
++            o[2] = cl((298 * l + 516 * u + 128) >> 8);
++        }
++    }
++    return fit;
++}
++
++double pct(std::vector<double> v, double q) {
++    if (v.empty()) return 0.0;
++    std::sort(v.begin(), v.end());
++    return v[std::min(v.size() - 1, (size_t)(q * v.size()))];
++}
++
++void run() {
++    sleep(5);
++    const char* dir = "/media/dvr/npu";
++    char lib[256], mdl[256], pic[256];
++    snprintf(lib, sizeof lib, "%s/librknnrt.so", dir);
++    snprintf(mdl, sizeof mdl, "%s/yolov8n-320-rk3568.rknn", dir);
++    snprintf(pic, sizeof pic, "%s/bus320.rgb", dir);
++    if (access(lib, R_OK) != 0 || access(mdl, R_OK) != 0) {
++        printf("npu: no npu/ (librknnrt.so, yolov8n-320-rk3568.rknn) on the card - no object warning\n");
++        fflush(stdout);
++        return;
++    }
++    driver_version();
++    void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
++    if (!h) { printf("npu: cannot load the runtime: %s\n", dlerror()); fflush(stdout); return; }
++    auto init = (int (*)(ctx_t*, void*, uint32_t, uint32_t, void*))dlsym(h, "rknn_init");
++    auto query = (int (*)(ctx_t, int, void*, uint32_t))dlsym(h, "rknn_query");
++    auto inputs_set = (int (*)(ctx_t, uint32_t, Input*))dlsym(h, "rknn_inputs_set");
++    auto runf = (int (*)(ctx_t, void*))dlsym(h, "rknn_run");
++    auto outputs_get = (int (*)(ctx_t, uint32_t, Output*, void*))dlsym(h, "rknn_outputs_get");
++    auto outputs_release = (int (*)(ctx_t, uint32_t, Output*))dlsym(h, "rknn_outputs_release");
++    if (!init || !query || !inputs_set || !runf || !outputs_get || !outputs_release) {
++        printf("npu: the runtime lacks a function\n"); fflush(stdout); return;
++    }
++    std::vector<uint8_t> model = slurp(mdl);
++    ctx_t ctx = 0;
++    double t0 = now_ms();
++    int r = init(&ctx, model.data(), (uint32_t)model.size(), 0, nullptr);
++    printf("npu: rknn_init -> %d in %.1f ms (model %zu KB)\n", r, now_ms() - t0, model.size() / 1024);
++    if (r != 0) { fflush(stdout); return; }
++    SdkVersion v = {};
++    if (query(ctx, Q_SDK_VERSION, &v, sizeof v) == 0) printf("npu: runtime %s, driver %s\n", v.api, v.drv);
++    IoNum io = {};
++    query(ctx, Q_IN_OUT_NUM, &io, sizeof io);
++    TensorAttr out[6] = {};
++    if (io.n_output != 6) { printf("npu: not the expected model\n"); fflush(stdout); return; }
++    for (uint32_t i = 0; i < 6; i++) { out[i].index = i; query(ctx, Q_OUTPUT_ATTR, &out[i], sizeof out[i]); }
++
++    std::vector<uint8_t> rgb(320 * 320 * 3);
++    auto infer = [&](bool all, bool vehicles, float th, double* t_run) {
++        Input ii = {0, rgb.data(), (uint32_t)rgb.size(), 0, T_UINT8, F_NHWC};
++        Output o[6] = {};
++        for (int i = 0; i < 6; i++) { o[i].want_float = 1; o[i].index = i; }
++        std::vector<Det> d;
++        inputs_set(ctx, 1, &ii);
++        const double a = now_ms();
++        if (runf(ctx, nullptr) != 0) return d;
++        if (t_run) *t_run = now_ms() - a;
++        if (outputs_get(ctx, 6, o, nullptr) != 0) return d;
++        d = decode(o, out, th, all, vehicles);
++        outputs_release(ctx, 6, o);
++        return d;
++    };
++    // The test picture once, if it is there: the model reads as it should.
++    {
++        std::vector<uint8_t> t = slurp(pic);
++        if (t.size() == rgb.size()) {
++            rgb = t;
++            static const char* names[] = {"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"};
++            std::vector<Det> d = infer(true, true, 0.4f, nullptr);
++            printf("npu: test picture -");
++            for (const Det& x : d) printf(" %s %.2f", x.c < 8 ? names[x.c] : "other", x.p);
++            printf(" (expected: bus ~0.85 and three people ~0.63)\n");
++        }
++    }
++    detect::g_available.store(true);
++    detect::g_offer.store(&offer);
++    printf("npu: object warning ready (%s)\n",
++           detect::g_mode.load() == 0 ? "OFF" : detect::g_mode.load() == 1 ? "PERSONS" : "ALL");
++    fflush(stdout);
++
++    std::vector<double> t_prep, t_run, t_all;
++    uint64_t n_pics = 0, n_person = 0, n_vehicle = 0, stat_from = mono_us();
++    int last_n = 0;
++    for (;;) {
++        std::shared_ptr<DecodedUnit> du;
++        std::shared_ptr<void> hold;
++        {
++            std::unique_lock<std::mutex> lk(job_m);
++            if (!job_cv.wait_for(lk, std::chrono::seconds(1), [] { return job != nullptr; })) {
++                if (last_n) { detect::publish(detect::Result{}); last_n = 0; }   // the video stopped
++                continue;
++            }
++            du.swap(job);
++            hold.swap(job_hold);
++        }
++        const double a = now_ms();
++        Fit fit;
++        {
++            struct dma_buf_sync sy = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
++            fit = to_rgb320(*du, rgb.data());
++            sy.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
++        }
++        const uint64_t at = du->dec_end_ts;
++        hold.reset();
++        du.reset();
++        const double b = now_ms();
++        const int mode = detect::g_mode.load(std::memory_order_relaxed);
++        double tr = 0;
++        std::vector<Det> d = mode > 0 ? infer(false, mode >= 2, 0.45f, &tr) : std::vector<Det>{};
++        detect::Result res;
++        res.at_us = at ? at : mono_us();
++        bool person = false, vehicle = false;
++        for (const Det& x : d) {
++            const int k = kind_of(x.c);
++            if (k < 0 || (k == detect::kVehicle && x.p < 0.5f)) continue;
++            if (res.n >= 16) break;
++            detect::Box& bx = res.b[res.n++];
++            bx.x0 = std::max(0.f, std::min(1.f, (x.x0 - fit.padx) / fit.nw));
++            bx.x1 = std::max(0.f, std::min(1.f, (x.x1 - fit.padx) / fit.nw));
++            bx.y0 = std::max(0.f, std::min(1.f, (x.y0 - fit.pady) / fit.nh));
++            bx.y1 = std::max(0.f, std::min(1.f, (x.y1 - fit.pady) / fit.nh));
++            bx.p = x.p;
++            bx.kind = k;
++            (k == detect::kPerson ? person : vehicle) = true;
++        }
++        detect::publish(res);
++        last_n = res.n;
++        busy.store(false, std::memory_order_relaxed);
++        const double c = now_ms();
++        n_pics++;
++        n_person += person;
++        n_vehicle += vehicle;
++        if (t_all.size() < 4000) { t_prep.push_back(b - a); t_run.push_back(tr); t_all.push_back(c - a); }
++        const uint64_t now = mono_us();
++        if (now - stat_from >= 30000000ULL) {
++            printf("npu: object warning - %llu pictures in %.0f s, picture %.2f, run p50 %.2f p99 %.2f, all p50 %.2f p99 %.2f ms; "
++                   "people in %llu, vehicles in %llu\n",
++                   (unsigned long long)n_pics, (now - stat_from) / 1e6, pct(t_prep, 0.5), pct(t_run, 0.5),
++                   pct(t_run, 0.99), pct(t_all, 0.5), pct(t_all, 0.99), (unsigned long long)n_person,
++                   (unsigned long long)n_vehicle);
++            fflush(stdout);
++            t_prep.clear(); t_run.clear(); t_all.clear();
++            n_pics = n_person = n_vehicle = 0;
++            stat_from = now;
++        }
++    }
++}
++
++}  // namespace
++
++void npu_detect_start() {
++    std::thread([] { run(); }).detach();
++}
+diff --git a/app/npu_detect.hpp b/app/npu_detect.hpp
+new file mode 100644
+index 0000000..ceef62e
+--- /dev/null
++++ b/app/npu_detect.hpp
+@@ -0,0 +1,8 @@
++#pragma once
++// PandoraOS 1.5: the object warning on the VRX Pro's NPU (base/detect.hpp).
++// Only when the card holds npu/ on the recordings partition: librknnrt.so
++// (Rockchip's runtime, not shipped - its licence) and yolov8n-320-rk3568.rknn.
++// Started once; the model is loaded in its own thread, then up to 20 decoded
++// pictures a second are looked at for people and vehicles while
++// DISPLAY > Object Warning is on.
++void npu_detect_start();
+diff --git a/app/npu_probe.cpp b/app/npu_probe.cpp
+deleted file mode 100644
+index 9e7ef61..0000000
+--- a/app/npu_probe.cpp
++++ /dev/null
+@@ -1,202 +0,0 @@
+-#include "app/npu_probe.hpp"
+-
+-#include <algorithm>
+-#include <cmath>
+-#include <cstdint>
+-#include <cstdio>
+-#include <cstring>
+-#include <dlfcn.h>
+-#include <fcntl.h>
+-#include <thread>
+-#include <time.h>
+-#include <unistd.h>
+-#include <vector>
+-#ifndef NPU_HOST_TEST
+-#include <xf86drm.h>
+-#endif
+-
+-namespace {
+-
+-// The runtime's C interface (librknnrt 2.x, aarch64), only what is used here.
+-typedef uint64_t ctx_t;
+-struct SdkVersion { char api[256]; char drv[256]; };
+-struct IoNum { uint32_t n_input, n_output; };
+-struct TensorAttr {
+-    uint32_t index, n_dims, dims[16];
+-    char name[256];
+-    uint32_t n_elems, size;
+-    int fmt, type, qnt_type;
+-    int8_t fl;
+-    int32_t zp;
+-    float scale;
+-    uint32_t w_stride, size_with_stride;
+-    uint8_t pass_through;
+-    uint32_t h_stride;
+-};
+-struct Input { uint32_t index; void* buf; uint32_t size; uint8_t pass_through; int type; int fmt; };
+-struct Output { uint8_t want_float, is_prealloc; uint32_t index; void* buf; uint32_t size; };
+-enum { Q_IN_OUT_NUM = 0, Q_INPUT_ATTR = 1, Q_OUTPUT_ATTR = 2, Q_SDK_VERSION = 5 };
+-enum { T_UINT8 = 3, F_NHWC = 1 };
+-
+-double now_ms() {
+-    timespec ts;
+-    clock_gettime(CLOCK_MONOTONIC, &ts);
+-    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+-}
+-
+-std::vector<uint8_t> slurp(const char* p) {
+-    std::vector<uint8_t> b;
+-    FILE* f = fopen(p, "rb");
+-    if (!f) return b;
+-    fseek(f, 0, SEEK_END);
+-    long n = ftell(f);
+-    fseek(f, 0, SEEK_SET);
+-    if (n > 0) { b.resize(n); if (fread(b.data(), 1, n, f) != (size_t)n) b.clear(); }
+-    fclose(f);
+-    return b;
+-}
+-
+-void driver_version() {
+-#ifndef NPU_HOST_TEST
+-    for (int i = 0; i < 8; i++) {
+-        char p[32];
+-        snprintf(p, sizeof p, "/dev/dri/card%d", i);
+-        int fd = open(p, O_RDWR | O_CLOEXEC);
+-        if (fd < 0) continue;
+-        drmVersionPtr v = drmGetVersion(fd);
+-        if (v) {
+-            if (v->name && strcmp(v->name, "rknpu") == 0)
+-                printf("npu: driver %s %d.%d.%d (%s) on %s\n", v->name, v->version_major, v->version_minor,
+-                       v->version_patchlevel, v->date ? v->date : "", p);
+-            drmFreeVersion(v);
+-        }
+-        close(fd);
+-    }
+-#endif
+-}
+-
+-struct Det { float p; int c; float x0, y0, x1, y1; };
+-
+-float iou(const Det& a, const Det& b) {
+-    float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
+-    float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
+-    float I = ix * iy;
+-    return I / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I);
+-}
+-
+-// YOLOv8 cut before its head (box: 64 = 4 sides x 16 bins, cls: 80 logits),
+-// strides 8/16/32: the boxes over th, one per class and place after NMS.
+-std::vector<Det> decode(Output* o, const TensorAttr* a, float th) {
+-    std::vector<Det> d;
+-    const int strides[3] = {8, 16, 32};
+-    for (int s = 0; s < 3; s++) {
+-        const float* box = (const float*)o[s].buf;
+-        const float* cls = (const float*)o[s + 3].buf;
+-        const int H = a[s].dims[2], W = a[s].dims[3], C = a[s + 3].dims[1];
+-        const float lth = std::log(th / (1 - th));
+-        for (int y = 0; y < H; y++)
+-            for (int x = 0; x < W; x++) {
+-                int bc = 0;
+-                float bl = -1e9f;
+-                for (int c = 0; c < C; c++) {
+-                    float l = cls[(c * H + y) * W + x];
+-                    if (l > bl) { bl = l; bc = c; }
+-                }
+-                if (bl < lth) continue;
+-                float dist[4];
+-                for (int k = 0; k < 4; k++) {
+-                    float m = -1e9f, e[16], sum = 0, acc = 0;
+-                    for (int j = 0; j < 16; j++) m = std::max(m, box[((k * 16 + j) * H + y) * W + x]);
+-                    for (int j = 0; j < 16; j++) { e[j] = std::exp(box[((k * 16 + j) * H + y) * W + x] - m); sum += e[j]; }
+-                    for (int j = 0; j < 16; j++) acc += e[j] / sum * j;
+-                    dist[k] = acc;
+-                }
+-                const float st = strides[s];
+-                d.push_back({1 / (1 + std::exp(-bl)), bc, (x + 0.5f - dist[0]) * st, (y + 0.5f - dist[1]) * st,
+-                             (x + 0.5f + dist[2]) * st, (y + 0.5f + dist[3]) * st});
+-            }
+-    }
+-    std::sort(d.begin(), d.end(), [](const Det& a, const Det& b) { return a.p > b.p; });
+-    std::vector<Det> keep;
+-    for (const Det& x : d) {
+-        bool ok = true;
+-        for (const Det& k : keep) if (k.c == x.c && iou(k, x) >= 0.45f) { ok = false; break; }
+-        if (ok) keep.push_back(x);
+-    }
+-    return keep;
+-}
+-
+-void run() {
+-    sleep(20);
+-    const char* dir = "/media/dvr/npu";
+-    char lib[256], mdl[256], pic[256];
+-    snprintf(lib, sizeof lib, "%s/librknnrt.so", dir);
+-    snprintf(mdl, sizeof mdl, "%s/yolov8n-320-rk3568.rknn", dir);
+-    snprintf(pic, sizeof pic, "%s/bus320.rgb", dir);
+-    if (access(lib, R_OK) != 0 || access(mdl, R_OK) != 0) return;   // no probe on this card
+-    printf("npu: probe start\n");
+-    driver_version();
+-    void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+-    if (!h) { printf("npu: cannot load the runtime: %s\n", dlerror()); fflush(stdout); return; }
+-    auto init = (int (*)(ctx_t*, void*, uint32_t, uint32_t, void*))dlsym(h, "rknn_init");
+-    auto query = (int (*)(ctx_t, int, void*, uint32_t))dlsym(h, "rknn_query");
+-    auto inputs_set = (int (*)(ctx_t, uint32_t, Input*))dlsym(h, "rknn_inputs_set");
+-    auto runf = (int (*)(ctx_t, void*))dlsym(h, "rknn_run");
+-    auto outputs_get = (int (*)(ctx_t, uint32_t, Output*, void*))dlsym(h, "rknn_outputs_get");
+-    auto outputs_release = (int (*)(ctx_t, uint32_t, Output*))dlsym(h, "rknn_outputs_release");
+-    auto destroy = (int (*)(ctx_t))dlsym(h, "rknn_destroy");
+-    if (!init || !query || !inputs_set || !runf || !outputs_get || !outputs_release || !destroy) {
+-        printf("npu: the runtime lacks a function\n"); fflush(stdout); return;
+-    }
+-    std::vector<uint8_t> model = slurp(mdl);
+-    ctx_t ctx = 0;
+-    double t0 = now_ms();
+-    int r = init(&ctx, model.data(), (uint32_t)model.size(), 0, nullptr);
+-    printf("npu: rknn_init -> %d in %.1f ms (model %zu KB)\n", r, now_ms() - t0, model.size() / 1024);
+-    if (r != 0) { fflush(stdout); return; }
+-    SdkVersion v = {};
+-    if (query(ctx, Q_SDK_VERSION, &v, sizeof v) == 0) printf("npu: runtime %s, driver %s\n", v.api, v.drv);
+-    IoNum io = {};
+-    query(ctx, Q_IN_OUT_NUM, &io, sizeof io);
+-    TensorAttr in = {}, out[6] = {};
+-    query(ctx, Q_INPUT_ATTR, &in, sizeof in);
+-    printf("npu: %u in (%ux%ux%u), %u out\n", io.n_input, in.dims[1], in.dims[2], in.dims[3], io.n_output);
+-    if (io.n_output != 6) { printf("npu: not the expected model\n"); destroy(ctx); fflush(stdout); return; }
+-    for (uint32_t i = 0; i < 6; i++) { out[i].index = i; query(ctx, Q_OUTPUT_ATTR, &out[i], sizeof out[i]); }
+-    std::vector<uint8_t> rgb = slurp(pic);
+-    if (rgb.size() != 320 * 320 * 3) rgb.assign(320 * 320 * 3, 114);
+-    Input ii = {0, rgb.data(), (uint32_t)rgb.size(), 0, T_UINT8, F_NHWC};
+-    std::vector<double> t_run, t_all;
+-    std::vector<Det> dets;
+-    for (int n = 0; n < 220; n++) {
+-        Output o[6] = {};
+-        for (int i = 0; i < 6; i++) { o[i].want_float = 1; o[i].index = i; }
+-        double a = now_ms();
+-        inputs_set(ctx, 1, &ii);
+-        double b = now_ms();
+-        if (runf(ctx, nullptr) != 0) { printf("npu: rknn_run failed\n"); break; }
+-        double c = now_ms();
+-        outputs_get(ctx, 6, o, nullptr);
+-        if (n == 0) dets = decode(o, out, 0.4f);
+-        double d = now_ms();
+-        outputs_release(ctx, 6, o);
+-        if (n >= 20) { t_run.push_back(c - b); t_all.push_back(d - a); }   // the first 20 warm up
+-    }
+-    auto pct = [](std::vector<double> v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(q * v.size()))]; };
+-    printf("npu: %zu inferences 320x320 - run p50 %.2f p99 %.2f ms, with input and float outputs p50 %.2f p99 %.2f ms\n",
+-           t_run.size(), pct(t_run, 0.5), pct(t_run, 0.99), pct(t_all, 0.5), pct(t_all, 0.99));
+-    static const char* names[] = {"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"};
+-    printf("npu: test picture -");
+-    for (const Det& x : dets)
+-        printf(" %s %.2f [%.0f,%.0f-%.0f,%.0f]", x.c < 8 ? names[x.c] : "other", x.p, x.x0, x.y0, x.x1, x.y1);
+-    printf(" (expected: bus ~0.85 and three people ~0.63)\n");
+-    destroy(ctx);
+-    printf("npu: probe done\n");
+-    fflush(stdout);
+-}
+-
+-}  // namespace
+-
+-void npu_probe_start() {
+-    std::thread([] { run(); }).detach();
+-}
+diff --git a/app/npu_probe.hpp b/app/npu_probe.hpp
+deleted file mode 100644
+index 3becf5b..0000000
+--- a/app/npu_probe.hpp
++++ /dev/null
+@@ -1,8 +0,0 @@
+-#pragma once
+-// PandoraOS 1.5 (test 1): does the VRX Pro's NPU run, and how fast? Once,
+-// 20 s after start, in its own thread, only when the card holds npu/ on the
+-// recordings partition: librknnrt.so (Rockchip's runtime, not shipped - its
+-// licence), yolov8n-320-rk3568.rknn and bus320.rgb (a test picture). The log
+-// says the NPU driver's version, the runtime's, the inference time and what it
+-// found in the test picture (expected: a bus and three people).
+-void npu_probe_start();
+diff --git a/base/detect.cpp b/base/detect.cpp
+new file mode 100644
+index 0000000..52d42ce
+--- /dev/null
++++ b/base/detect.cpp
+@@ -0,0 +1,39 @@
++#include "base/detect.hpp"
++
++#include <mutex>
++
++namespace detect {
++
++std::atomic<int> g_mode{2};
++std::atomic<bool> g_available{false};
++std::atomic<OfferFn> g_offer{nullptr};
++
++namespace {
++std::mutex m;
++Result last;
++std::function<void()> wake;
++}
++
++void publish(const Result& r) {
++    std::function<void()> w;
++    {
++        std::lock_guard<std::mutex> lk(m);
++        const bool changed = r.n > 0 || last.n > 0;
++        last = r;
++        if (changed) w = wake;
++    }
++    if (w) w();
++}
++
++bool latest(Result& out) {
++    std::lock_guard<std::mutex> lk(m);
++    out = last;
++    return out.at_us != 0;
++}
++
++void set_wake(std::function<void()> fn) {
++    std::lock_guard<std::mutex> lk(m);
++    wake = std::move(fn);
++}
++
++}  // namespace detect
+diff --git a/base/detect.hpp b/base/detect.hpp
+new file mode 100644
+index 0000000..05c4199
+--- /dev/null
++++ b/base/detect.hpp
+@@ -0,0 +1,47 @@
++#pragma once
++// PandoraOS 1.5: the object warning (DISPLAY > Object Warning). The NPU
++// (app/npu_detect.cpp) looks at a decoded picture now and then and puts what
++// it found here; the HUD (hud/hud_detect.cpp) draws it over the video.
++
++#include <atomic>
++#include <cstdint>
++#include <functional>
++#include <memory>
++
++struct DecodedUnit;
++
++namespace detect {
++
++enum Kind { kPerson = 0, kVehicle = 1 };
++
++struct Box {
++    float x0, y0, x1, y1;   // 0..1 of the picture, y down
++    float p;
++    int kind;
++};
++
++struct Result {
++    uint64_t at_us = 0;     // CLOCK_MONOTONIC, when the picture was decoded
++    int n = 0;
++    Box b[16];
++};
++
++// 0 OFF, 1 PERSONS, 2 ALL (persons and vehicles).
++extern std::atomic<int> g_mode;
++// The NPU runtime and model are there and loaded (npu/ on the card).
++extern std::atomic<bool> g_available;
++
++// The decoder offers each whole picture; the detector takes one when it is
++// free and due. Cheap when it is not (a load and a compare).
++using OfferFn = void (*)(const std::shared_ptr<DecodedUnit>&);
++extern std::atomic<OfferFn> g_offer;
++inline void offer(const std::shared_ptr<DecodedUnit>& du) {
++    if (OfferFn f = g_offer.load(std::memory_order_relaxed)) f(du);
++}
++
++void publish(const Result& r);
++bool latest(Result& out);
++// Called after a publish that changes what is drawn (the HUD's wake).
++void set_wake(std::function<void()> fn);
++
++}  // namespace detect
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 5e7587e..fd3525f 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -252,6 +252,7 @@ void DVR::run_screen_rga() {
+ 	if (!leader) disp_dev->start_screen_tap();
+ 
+ 	// Sampler counters, read after it is joined.
++	uint64_t modes_changed = 0;
+ 	uint64_t n_slots = 0, n_same = 0, n_late = 0, n_busy = 0, n_fail = 0, n_nothing = 0;
+ 	uint32_t blend_hist[256] = {0};   // RGA time, 0.25 ms buckets (to 64 ms; test 11's 64 topped out at 16)
+ 	uint64_t st_copy = 0, st_scale = 0, st_blend = 0, st_n = 0;   // the steps' sums (scaled composites)
+@@ -265,21 +266,58 @@ void DVR::run_screen_rga() {
+ 	std::thread sampler;
+ 	if (!leader) sampler = std::thread([&] {
+ 		pthread_setname_np(pthread_self(), "dvr-sampler");
+-		const int div = rga_div;
++		const int div0 = rga_div;
+ 		int parity = 0;
+-		uint32_t n = 0, seq0 = 0;
+-		bool have0 = false;
++		uint32_t n = 0;
+ 		int64_t last_slot = -1;
+ 		bool have_last = false, last_video = false;
+ 		uint64_t last_pts = 0, last_dec = 0, last_gen = 0;
+ 		uint32_t last_epoch = 0;
+ 		int lvx = 0, lvy = 0, lvw = 0, lvh = 0;
+ 		int lsx = 0, lsy = 0, lsw = 0, lsh = 0;   // and the part of the picture in it
++		// The slots counted by refreshes while the screen keeps the rate the
++		// file was set up for. When the mode changes under a recording (started
++		// at the 120 Hz no-video mode, then 100 Hz with the link), they are
++		// counted by time from there on: test 2's file, set to 60 fps on
++		// every 2nd 120 Hz refresh, kept every 2nd 100 Hz one (50 a second)
++		// stamped 60 - 109 s of video for 124 s. Back to the set rate:
++		// refreshes again, from where the time put it.
++		const double set_period = screen_fps_exact > 0 ? 1e6 / (screen_fps_exact * div0) : 0;
++		const double stamp_us = rga_slot_ticks / 0.09;
++		bool by_time = false;
++		bool have_base = false;
++		int64_t base_slot = 0;
++		uint32_t base_seq = 0;
++		uint64_t base_vb = 0, prev_vb = 0, last_vb = 0;
++		double dt_avg = set_period;
++		int off_count = 0, on_count = 0;
+ 		while (sampling) {
+ 			uint32_t seq;
+ 			uint64_t vb;
+ 			if (!disp_dev->wait_vblank(&seq, &vb)) { usleep(10000); continue; }
+ 			tap.drain_graveyard();
++			if (prev_vb && vb > prev_vb && set_period > 0) {
++				const double dt = (double)(vb - prev_vb);
++				if (dt < set_period * 3) dt_avg += (dt - dt_avg) * 0.125;
++				const bool off = std::fabs(dt_avg / set_period - 1) > 0.04;
++				off_count = off ? off_count + 1 : 0;
++				on_count = off ? 0 : on_count + 1;
++				const bool want_time = by_time ? on_count < 32 : off_count >= 16;
++				if (want_time != by_time && have_base) {
++					// Rebase: the next slot continues the time since the last one.
++					int64_t gap = last_vb ? llround((double)(vb - last_vb) / stamp_us) : 1;
++					if (gap < 1) gap = 1;
++					base_slot = last_slot + gap;
++					base_seq = seq;
++					base_vb = vb;
++					by_time = want_time;
++					modes_changed++;
++					printf("DVR: the screen's rate changed under the recording (%.2f Hz, set up for %.2f) - slots counted %s\n",
++					       1e6 / dt_avg, 1e6 / set_period, by_time ? "by time" : "by refreshes again");
++				}
++			}
++			prev_vb = vb;
++			const int div = by_time ? 1 : div0;
+ 			if (div > 1) {
+ 				// Sample the refresh after the one pictures land on: 60 fps
+ 				// video on a 120 Hz screen is then taken once per picture,
+@@ -288,11 +326,13 @@ void DVR::run_screen_rga() {
+ 					int dom = tap.dominant_parity(div);
+ 					if (dom >= 0) parity = (dom + 1) % div;
+ 				}
+-				if ((int)(seq % div) != parity) continue;
++				if ((int)((seq - base_seq) % div) != parity) continue;
+ 			}
+-			if (!have0) { seq0 = seq; have0 = true; }
+-			const int64_t slot = ((int64_t)(uint32_t)(seq - seq0) + div / 2) / div;
+-			if (slot <= last_slot) continue;      // the sampled parity moved
++			if (!have_base) { base_seq = seq; base_vb = vb; have_base = true; }
++			const int64_t slot = by_time
++				? base_slot + llround((double)(vb - base_vb) / stamp_us)
++				: base_slot + ((int64_t)(uint32_t)(seq - base_seq) + div / 2) / div;
++			if (slot <= last_slot) continue;      // the sampled parity moved, or two refreshes in one slot
+ 			// Just after the vblank, so its flip event is in.
+ 			const uint64_t at = vb + 1500;
+ 			struct timespec ts = { (time_t)(at / 1000000), (long)((at % 1000000) * 1000) };
+@@ -319,6 +359,7 @@ void DVR::run_screen_rga() {
+ 				{ std::lock_guard<std::mutex> lk(qm); shots.push_back({-1, slot}); }
+ 				qcv.notify_one();
+ 				last_slot = slot;
++				last_vb = vb;
+ 				continue;
+ 			}
+ 			int idx = -1;
+@@ -358,6 +399,7 @@ void DVR::run_screen_rga() {
+ 			{ std::lock_guard<std::mutex> lk(qm); shots.push_back({idx, slot}); }
+ 			qcv.notify_one();
+ 			last_slot = slot;
++			last_vb = vb;
+ 		}
+ 	});
+ 
+@@ -544,6 +586,9 @@ void DVR::run_screen_rga() {
+ 	       (unsigned long long)n_slots, (unsigned long long)n_same, (unsigned long long)n_late,
+ 	       (unsigned long long)n_busy, (unsigned long long)n_fail, (unsigned long long)n_nothing,
+ 	       med_i * 0.25, p99_i * 0.25, blend_max / 1000.0);
++	if (modes_changed)
++		printf("DVR: the screen's rate changed %llu times during the recording - slots kept to real time\n",
++		       (unsigned long long)modes_changed);
+ 	if (st_n)
+ 		printf("DVR: scaled composites %llu: copy %.2f, scale %.2f, blend %.2f ms on average\n",
+ 		       (unsigned long long)st_n, st_copy / 1000.0 / st_n, st_scale / 1000.0 / st_n, st_blend / 1000.0 / st_n);
+diff --git a/hal/picture.hpp b/hal/picture.hpp
+index 114776a..c452629 100644
+--- a/hal/picture.hpp
++++ b/hal/picture.hpp
+@@ -45,6 +45,10 @@ struct DecodedUnit{
+     // Bumped each time the decoder replaces its buffers: prime_fd numbers
+     // are only unique within one epoch.
+     uint32_t buf_epoch = 0;
++    // PandoraOS 1.5: the CPU's mapping of that buffer (offsets/pitches apply),
++    // for the object warning's look at the picture; null where there is none.
++    // Not data[]: a picture with data[0] is copied as a software frame.
++    uint8_t* cpu = nullptr;
+ 
+     // A streamed picture shown early: only its first slice(s) are decoded yet,
+     // the rest is on its way into the same buffer. bottom_eta_us says when the
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 343e03a..2aed514 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -1,3 +1,4 @@
++#include "base/detect.hpp"
+ #include "base/kf_watch.hpp"
+ #include "base/band_repair.hpp"
+ #include "base/base_layer.hpp"
+@@ -50,6 +51,40 @@ static void picture_sync(int fd, bool start, bool write) {
+     ioctl(fd, DMA_BUF_IOCTL_SYNC, &sy);
+ }
+ 
++// PandoraOS 1.5 (test 3): only the rows the repair touches, Y and UV - the
++// Rockchip kernel's partial sync. The whole-buffer sync of the picture, the
++// previous one and the one before it was the fixed ~1.6 ms of every repair
++// (test 2: 90 rows 3.4 ms, 180 rows 5.2 ms). Where the kernel has no
++// partial sync, the whole buffer as before (said once).
++struct dma_buf_sync_partial_rk { uint64_t flags; uint32_t offset; uint32_t len; };
++#define DMA_BUF_IOCTL_SYNC_PARTIAL_RK _IOW(DMA_BUF_BASE, 2, struct dma_buf_sync_partial_rk)
++static std::atomic<int> s_partial_sync{1};   // 1 untried/works, 0 not in this kernel
++static void picture_sync_rows(int fd, bool start, bool write, int hs, int vs, int y0, int y1) {
++    if (fd < 0) return;
++    if (y0 < 0) y0 = 0;
++    if (y1 > vs) y1 = vs;
++    if (s_partial_sync.load(std::memory_order_relaxed) && y1 > y0) {
++        const uint64_t fl = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (write ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ);
++        const uint64_t total = (uint64_t)hs * vs * 3 / 2;
++        auto part = [&](uint64_t a, uint64_t b) {
++            a &= ~(uint64_t)63;
++            b = (b + 63) & ~(uint64_t)63;
++            if (b > total) b = total & ~(uint64_t)63;
++            if (b <= a) return true;
++            dma_buf_sync_partial_rk sp{fl, (uint32_t)a, (uint32_t)(b - a)};
++            return ioctl(fd, DMA_BUF_IOCTL_SYNC_PARTIAL_RK, &sp) == 0;
++        };
++        const uint64_t uv = (uint64_t)hs * vs;
++        if (part((uint64_t)hs * y0, (uint64_t)hs * y1) &&
++            part(uv + (uint64_t)hs * (y0 / 2), uv + (uint64_t)hs * ((y1 + 1) / 2)))
++            return;
++        if (s_partial_sync.exchange(0))
++            printf("VdecRK: no partial cache sync in this kernel (%s) - the whole picture is synced for the repair\n", strerror(errno));
++        if (!start) { picture_sync(fd, false, write); return; }
++    }
++    picture_sync(fd, start, write);
++}
++
+ // Test 7b: the previous picture's rows, copied by the RGA (DMA) into cached
+ // memory. The decoder's buffers are uncached and the A55 reads them at
+ // ~100 MB/s: a band's 200 KB of the previous picture cost ~2 ms of the
+@@ -433,7 +468,19 @@ void VdecRK::run_frame()
+                             kg::grey_slices().lookup((uint64_t)pts, miss, strips) && miss && strips >= 2 && strips <= 31) {
+                             const uint64_t t0 = get_time_us();
+                             const int cur_fd = mpp_buffer_get_fd(buffer);
+-                            if (cached_pictures_) { picture_sync(cur_fd, true, true); if (repair_prev_ptr_ && repair_prev_ptr_ != cur) picture_sync(repair_prev_fd_, true, false); }
++                            // The rows the missing strips take, and with the motion search's margin.
++                            int mlo = (int)frm_height, mhi = 0;
++                            for (int i = 0; i < strips; ++i) if (miss >> i & 1u) {
++                                mlo = std::min(mlo, (int)((int64_t)i * frm_height / strips));
++                                mhi = std::max(mhi, (int)((int64_t)(i + 1) * frm_height / strips));
++                            }
++                            const int plo = std::max(0, mlo - 64), phi = std::min((int)frm_height, mhi + 64);
++                            const bool prev_sync = repair_prev_ptr_ && repair_prev_ptr_ != cur;
++                            if (cached_pictures_) {
++                                picture_sync_rows(cur_fd, true, true, hs, vs, plo, phi);
++                                if (prev_sync) picture_sync_rows(repair_prev_fd_, true, false, hs, vs, plo, phi);
++                            }
++                            const uint64_t t_sync0 = get_time_us() - t0;
+                             bandrepair::Picture dst{{cur, hs}, {cur + (size_t)hs * vs, hs}, (int)frm_width, (int)frm_height};
+                             bandrepair::Picture prev = dst;
+                             bool cached = false;
+@@ -468,11 +515,11 @@ void VdecRK::run_frame()
+                                     ylo = std::min(ylo, (int)((int64_t)i * frm_height / strips));
+                                     yhi = std::max(yhi, (int)((int64_t)(i + 1) * frm_height / strips));
+                                 }
+-                                if (cached_pictures_) picture_sync(repair_prev2_fd_, true, false);
++                                if (cached_pictures_) picture_sync_rows(repair_prev2_fd_, true, false, hs, vs, ylo - 8, yhi + 8);
+                                 bf.w = 256; bf.h = 144;
+                                 const bandrepair::Plane p2{repair_prev2_ptr_, hs};
+                                 bandrepair::downscale_rows(p2, (int)frm_width, (int)frm_height, bf.y, bf.w, bf.h, ylo, yhi);
+-                                if (cached_pictures_) picture_sync(repair_prev2_fd_, false, false);
++                                if (cached_pictures_) picture_sync_rows(repair_prev2_fd_, false, false, hs, vs, ylo - 8, yhi + 8);
+                                 const bandrepair::Base past{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                                 bandrepair::motion_from_history(prev, past, ylo, yhi, hist_shift[0], hist_shift[1]);
+                             }
+@@ -507,16 +554,20 @@ void VdecRK::run_frame()
+                                 for (auto& t : th) t.join();
+                                 rows += got.load();
+                             }
+-                            if (cached_pictures_) { picture_sync(cur_fd, false, true); if (repair_prev_ptr_ && repair_prev_ptr_ != cur) picture_sync(repair_prev_fd_, false, false); }
++                            const uint64_t t_work = get_time_us() - t0;
++                            if (cached_pictures_) {
++                                picture_sync_rows(cur_fd, false, true, hs, vs, plo, phi);
++                                if (prev_sync) picture_sync_rows(repair_prev_fd_, false, false, hs, vs, plo, phi);
++                            }
+                             if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu left as decoded\n", capped, (unsigned long long)pts);
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+                             const uint64_t dt = get_time_us() - t0;
+                             if (++said <= 20 || (said % 500) == 0)
+-                                printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us\n", rows, (unsigned long long)pts,
++                                printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us (syncs %llu+%llu us, %s)\n", rows, (unsigned long long)pts,
+                                        self_check_mode_ == 2 && have_base ? "base layer + previous" : prev2_ok ? "previous + motion from history" : "previous picture only",
+                                        prev.y.data == cur ? "in place" : cached ? "from a cached copy" : "from the last buffer",
+-                                       bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt);
++                                       bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt, (unsigned long long)t_sync0, (unsigned long long)(dt - t_work), s_partial_sync.load() ? "rows" : "whole");
+                         }
+                         // Test 7: the proof on the hardware. Every 200th whole picture a
+                         // strip is repaired into a scratch copy as if it had been lost, and
+@@ -698,6 +749,10 @@ void VdecRK::emit_decoded(std::shared_ptr<DecodedUnit> du, MppBuffer buffer) {
+     du->buf = buffer;
+     du->hold = hold_mpp_buffer;
+     du->buf_epoch = s_buf_epoch.load(std::memory_order_relaxed);
++    // PandoraOS 1.5: the CPU's view of it, for the object warning's look
++    // (base/detect.hpp), which takes one now and then and holds it meanwhile.
++    du->cpu = (uint8_t*)mpp_buffer_get_ptr(buffer);
++    if (!frame_sink_) detect::offer(du);
+     if (frame_sink_) {
+         mpp_buffer_inc_ref(buffer);
+         du->frame_ref = std::shared_ptr<void>(buffer, [](void* b) {
+diff --git a/hud/hud_detect.cpp b/hud/hud_detect.cpp
+new file mode 100644
+index 0000000..359f27b
+--- /dev/null
++++ b/hud/hud_detect.cpp
+@@ -0,0 +1,72 @@
++// PandoraOS 1.5: DISPLAY > Object Warning - what the NPU found in the picture
++// (base/detect.hpp), drawn over the video: a corner frame round each person
++// (orange) and vehicle (yellow), and a line at the top saying what is there.
++// Only while the video runs and the finding is fresh (under 250 ms).
++
++#include "hud/osd.hpp"
++#include "hud/osd_detail.hpp"
++
++#include "base/detect.hpp"
++
++#include <algorithm>
++#include <cstdio>
++
++void OSD::draw_detections(Frame& f) {
++    const int mode = detect::g_mode.load(std::memory_order_relaxed);
++    if (mode <= 0 || !f.video_active || menu_open) return;
++    detect::Result r;
++    if (!detect::latest(r) || r.n <= 0) return;
++    const uint64_t now = get_time_us();
++    if (now > r.at_us + 250000ULL) return;
++    const float fw = f.frustum_w, fh = f.frustum_h;
++    canvas_->set_transform(f.mvp_c);
++    canvas_->set_feather(0.0f);
++    const float k = fh * 2.0f / 720.0f;   // one design pixel (720 rows)
++    auto X = [&](float nx) { return -fw + nx * 2.0f * fw; };
++    auto Y = [&](float ny) { return fh - ny * 2.0f * fh; };
++    auto quad = [&](float x0, float y0, float x1, float y1, float a, float r, float g, float b) {
++        canvas_->poly({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, a, r, g, b);
++    };
++    constexpr float kCap = 0.73f * 40.0f / 64.0f, kBase = 16.0f / 64.0f;
++    auto text = [&](const char* s, float x, float y, float cap, int align, float r, float g, float b) {
++        const float sc = cap * k / kCap, w = canvas_->text_width(s, sc);
++        const float tx = x - (align == 1 ? w * 0.5f : align == 2 ? w : 0.0f);
++        canvas_->text(s, tx, y - sc * kBase, sc, false, r, g, b);
++    };
++    bool person = false, vehicle = false;
++    const float t = 3.0f * k;   // line width
++    for (int i = 0; i < r.n; i++) {
++        const detect::Box& b = r.b[i];
++        if (b.kind == detect::kVehicle && mode < 2) continue;
++        const bool p = b.kind == detect::kPerson;
++        (p ? person : vehicle) = true;
++        const float cr = 1.0f, cg = p ? 0.55f : 0.85f, cb = p ? 0.10f : 0.15f;
++        const float x0 = X(b.x0), x1 = X(b.x1), y0 = Y(b.y0), y1 = Y(b.y1);   // y0 top (larger)
++        const float w = x1 - x0, h = y0 - y1;
++        if (w <= 0 || h <= 0) continue;
++        const float lx = std::min(w * 0.3f, 40.0f * k), ly = std::min(h * 0.3f, 40.0f * k);
++        // Dark under-stroke first, so the frame reads on bright and dark ground.
++        for (int pass = 0; pass < 2; pass++) {
++            const float e = pass ? 0.0f : k, a = pass ? 0.95f : 0.45f;
++            const float R = pass ? cr : 0, G = pass ? cg : 0, B = pass ? cb : 0;
++            quad(x0 - e, y0 + e, x0 + lx + e, y0 - t - e, a, R, G, B);
++            quad(x0 - e, y0 + e, x0 + t + e, y0 - ly - e, a, R, G, B);
++            quad(x1 - lx - e, y0 + e, x1 + e, y0 - t - e, a, R, G, B);
++            quad(x1 - t - e, y0 + e, x1 + e, y0 - ly - e, a, R, G, B);
++            quad(x0 - e, y1 + t + e, x0 + lx + e, y1 - e, a, R, G, B);
++            quad(x0 - e, y1 + ly + e, x0 + t + e, y1 - e, a, R, G, B);
++            quad(x1 - lx - e, y1 + t + e, x1 + e, y1 - e, a, R, G, B);
++            quad(x1 - t - e, y1 + ly + e, x1 + e, y1 - e, a, R, G, B);
++        }
++        if (h > 40.0f * k) text(tr(p ? "PERSON" : "VEHICLE"), x0 + t + 3 * k, y0 - t - 18 * k, 13, 0, cr, cg, cb);
++    }
++    if (person || vehicle) {
++        const char* what = person && vehicle ? tr("PERSON + VEHICLE") : person ? tr("PERSON") : tr("VEHICLE");
++        const char* line = what;
++        const float cap = 18, sc = cap * k / kCap, w = canvas_->text_width(line, sc);
++        const float yb = fh - 92.0f * k;   // under the top strip
++        quad(-w * 0.5f - 14 * k, yb + 30 * k, w * 0.5f + 14 * k, yb - 8 * k, 0.55f, 0.0f, 0.0f, 0.0f);
++        text(line, 0.0f, yb, cap, 1, 1.0f, person ? 0.55f : 0.85f, person ? 0.10f : 0.15f);
++    }
++    signal_render(prof::kWakeAnim);   // gone again when it is no longer fresh
++}
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 46ce108..8ed4ed2 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -11,6 +11,13 @@
+     {"< LIGHT >", "DEZENT"},
+     {"< OFF >", "AUS"},
+     {"< ON >", "AN"},
++    {"Object Warning", "Objektwarnung"},
++    {"< PERSONS >", "PERSONEN"},
++    {"< ALL >", "ALLE"},
++    {"PERSON", "PERSON"},
++    {"VEHICLE", "FAHRZEUG"},
++    {"PERSON + VEHICLE", "PERSON + FAHRZEUG"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs the npu folder on the card (Rockchip's runtime and the model). The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Ein Rahmen um Personen (orange) und Fahrzeuge (gelb), die der KI-Chip des VRX im Bild findet, und oben eine Zeile, was da ist. PERSONEN: nur Personen. ALLE: Personen und Fahrzeuge. Braucht den Ordner npu auf der Karte (Rockchips Laufzeit und das Modell). Die Bildlatenz bleibt gleich; der Rahmen erscheint etwa 20 ms nach dem Bild."},
+     {"Up/Down: choose · OK: confirm", "Hoch/Runter: wählen · OK: bestätigen"},
+     {"PILOT NAME", "PILOTENNAME"},
+     {"max. 16 characters", "max. 16 Zeichen"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 353effc..8e8cdec 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -1,4 +1,5 @@
+ // The OSD: its construction, the HUD's thread (run) and how often it draws.
++#include <algorithm>
+ #include "base/grey_slices.hpp"
+ #include "hud/osd_detail.hpp"
+ 
+@@ -81,6 +82,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     dvr_screen = settings_.get(dvr::setting::dvr_screen);
+     dvr_dir_ = settings_.get(dvr::setting::dvr_dir);
+     menu_brightness = settings_.get(hud::setting::brightness);
++    menu_detect_ = std::max(0, std::min(2, settings_.get(hud::setting::detect_warn)));
+     if (dev) dev->set_display_property("brightness", menu_brightness);
+     night_init();   // DISPLAY > Night Mode: the screen's curve now, the camera once linked
+     menu_dvr_source = dvr_source_now();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 7f1bd4a..c57c1a7 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -638,6 +638,7 @@ class OSD : public display::VideoListener {
+         // vtx-standby-detection-via-cmd05-bytes2930.md.
+         std::atomic<bool> vtx_low_power{false};
+         int  menu_brightness = 50;     // HDMI connector brightness, 0..100
++        int  menu_detect_ = 2;         // PandoraOS 1.5: Object Warning, 0 OFF 1 PERSONS 2 ALL
+         // 30 s max-hold energy per radio channel index, and when it was last set
+         // (0: never). As many as gnd::ScanSample carries: at 32 the radio's 42
+         // channels wrote past the end of both arrays.
+@@ -705,7 +706,7 @@ class OSD : public display::VideoListener {
+         // so a listed index goes through disp_row(). Screen Mode, before them,
+         // never moves (its pending choice is menu_dirty[3][kDispScreenMode]).
+         enum DisplayRow {
+-            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight,
++            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight, kDispDetect,
+             kDispHdrAdvanced, kDispScreenMode, kDispRefreshSync, kDispSyncMargin, kDispFrameMode,
+             kDispSyncSlice
+         };
+@@ -1125,6 +1126,7 @@ class OSD : public display::VideoListener {
+         void draw_top_strip(Frame& f);
+         void draw_link_edge(Frame& f);
+         void draw_grey_slices(Frame& f);   // PandoraOS 1.3: under the HUD
++        void draw_detections(Frame& f);    // PandoraOS 1.5: DISPLAY > Object Warning
+         void draw_bind(Frame& f);                // hud_lock.cpp
+         void draw_arena_left(Frame& f);          // hud_arena.cpp
+         void draw_arena_right(Frame& f);
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index d8c005c..18b0daa 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -20,6 +20,7 @@ void OSD::render_frame() {
+     draw_idle_title(f);
+     draw_shade(f);
+     draw_grey_slices(f);           // PandoraOS 1.3: lost strips, under the HUD
++    draw_detections(f);            // PandoraOS 1.5: people and vehicles the NPU saw
+     frame_wings(f);
+     draw_top_strip(f);
+     draw_bind(f);
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index a5edbcc..db77e67 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1,5 +1,6 @@
+ // The menu's rows: what each tab lists, what each row shows and its help,
+ // the values a row walks through, and what a change to it does.
++#include "base/detect.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
+ #include "base/base_layer.hpp"
+@@ -804,6 +805,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                               "its night tuning, strong noise reduction, less sharpening and less colour. "
+                               "Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like "
+                               "STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies."},
++            // PandoraOS 1.5: base/detect.hpp, app/npu_detect.cpp.
++            {"Object Warning", 1, "A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in "
++                                  "the picture, and a line at the top saying what is there. PERSONS: only people. "
++                                  "ALL: people and vehicles. Needs the npu folder on the card (Rockchip's runtime "
++                                  "and the model). The picture's latency stays the same; the frame shows about "
++                                  "20 ms after the picture."},
+             // How pictures are timed onto the screen: worth leaving alone
+             // unless chasing latency or smoothness. The screen's mode first,
+             // as Refresh Sync can only hold one that suits the camera.
+@@ -1390,6 +1397,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // Only stages the choice: the display is set up once, at start,
+             // so Enter saves it and restarts kestrel (osd_keys.cpp).
+             menu_screen_mode = menu_step(screen_mode_menu(), dir, (int)screen_modes().size() + 1);
++        } else if (row == kDispDetect) {
++            menu_detect_ = menu_step(menu_detect_, dir, 3);
++            if (!menu_stepping_) {
++                detect::g_mode.store(menu_detect_);
++                settings_.set(hud::setting::detect_warn, menu_detect_);
++            }
+         } else if (row == kDispNight) {
+             // Only stages the choice: Enter applies it (osd_keys.cpp), as it
+             // tells the air unit.
+@@ -1780,6 +1793,12 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s >", screen_mode_label(screen_mode_menu()).c_str());
+             } else if (row == kDispBrightness) {
+                 snprintf(val_buf, cap, "< %d >", menu_brightness);
++            } else if (row == kDispDetect) {
++                static const char* const kDetectLabels[3] = {"OFF", "PERSONS", "ALL"};
++                if (!detect::g_available.load() && menu_detect_ > 0)
++                    snprintf(val_buf, cap, "< %s > (NO NPU)", kDetectLabels[menu_detect_]);
++                else
++                    snprintf(val_buf, cap, "< %s >", kDetectLabels[menu_detect_ < 0 || menu_detect_ > 2 ? 0 : menu_detect_]);
+             } else if (row == kDispNight) {
+                 snprintf(val_buf, cap, "< %s >", kNightLabels[menu_night_ < 0 || menu_night_ > 3 ? 0 : menu_night_]);
+             } else if (row == kDispUiScale) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index e19a2f4..ee66920 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -58,6 +58,9 @@ inline constexpr Setting<int> night_dnr_fixed{"night_dnr_fixed", 0};
+ inline constexpr Setting<std::string> pilot_name{"pilot_name", "PandorasBuechse"};
+ // PandoraOS 1.2: menus, start screen and cards - 0 off, 1 light, 2 full.
+ inline constexpr Setting<int> anim_level{"anim_level", 2};
++// PandoraOS 1.5: DISPLAY > Object Warning - 0 OFF, 1 PERSONS, 2 ALL (people and
++// vehicles), drawn from the NPU's look at the picture (base/detect.hpp).
++inline constexpr Setting<int> detect_warn{"detect_warn", 2};
+ // PandoraOS 1.3: SYSTEM > Warn Tones on the HDMI audio, 0 OFF (default), 1 ON.
+ inline constexpr Setting<int> warn_tones{"warn_tones", 0};
+ // PandoraOS 1.4: SYSTEM > Settings Backup - a copy of the settings on the recordings card,
+-- 
+2.43.0
+

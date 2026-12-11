@@ -1,0 +1,181 @@
+From 97a62bcc959282b58019559843b7abd50a31dfe3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:48:56 +0100
+Subject: [PATCH 1/6] PandoraOS 1.4 (test 12): the history motion searched once
+ a picture over all the missing strips, the strips shifted copies (a strip
+ took 3.4-3.8 ms with a search each, test 11); downscale_rows row-wise
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/band_repair.cpp     | 51 +++++++++++++++++++++++++++++++---------
+ base/band_repair.hpp     |  4 +++-
+ hal/rockchip/vdec_rk.cpp | 27 ++++++++++++++-------
+ 3 files changed, 61 insertions(+), 21 deletions(-)
+
+diff --git a/base/band_repair.cpp b/base/band_repair.cpp
+index 3c08508..fa3285d 100644
+--- a/base/band_repair.cpp
++++ b/base/band_repair.cpp
+@@ -249,22 +249,50 @@ void find_shift(const Plane& prev, int w, int h, const Plane& base, int bw, int
+ void downscale_rows(const Plane& pic, int w, int h, uint8_t* out, int bw, int bh, int y0, int y1) {
+     const int sx = std::max(1, w / bw), sy = std::max(1, h / bh);
+     int by0 = std::max(0, y0 * bh / h - kCoarse - 1), by1 = std::min(bh, (y1 * bh + h - 1) / h + kCoarse + 1);
++    static thread_local std::vector<int32_t> acc;
++    acc.assign((size_t)bw, 0);
+     for (int by = by0; by < by1; ++by) {
+         const int ya = std::min(h, by * sy), yb = std::min(h, ya + sy);
+-        uint8_t* o = out + (size_t)by * bw;
+-        for (int bx = 0; bx < bw; ++bx) {
+-            const int xa = std::min(w, bx * sx), xb = std::min(w, xa + sx);
+-            int sum = 0, n = 0;
+-            for (int y = ya; y < yb; ++y) {
+-                const uint8_t* r = pic.data + (ptrdiff_t)y * pic.stride;
+-                for (int x = xa; x < xb; ++x) { sum += r[x]; ++n; }
++        std::fill(acc.begin(), acc.end(), 0);
++        // rows summed into bw columns, sequentially (test 12: the per-block
++        // loops read the rows 25 times over and took ~1.5 ms a strip)
++        for (int y = ya; y < yb; ++y) {
++            const uint8_t* r = pic.data + (ptrdiff_t)y * pic.stride;
++            for (int bx = 0; bx < bw; ++bx) {
++                const uint8_t* q = r + (size_t)bx * sx;
++                int sum = 0;
++                for (int x = 0; x < sx; ++x) sum += q[x];
++                acc[bx] += sum;
+             }
+-            o[bx] = (uint8_t)(n ? (sum + n / 2) / n : 128);
+         }
++        const int n = (yb - ya) * sx;
++        uint8_t* o = out + (size_t)by * bw;
++        for (int bx = 0; bx < bw; ++bx) o[bx] = (uint8_t)(n ? (acc[bx] + n / 2) / n : 128);
+     }
+ }
+ 
+-int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base, int shift_sign) {
++// Test 12: the motion of prev against past (the picture before it, box-
++// downscaled with downscale_rows) in the rows [y0, y1), once for a picture
++// rather than once a strip; the shift to carry forward (already negated).
++void motion_from_history(const Picture& prev, const Base& past, int y0, int y1, int& dx, int& dy) {
++    dx = dy = 0;
++    const int w = prev.width, h = prev.height;
++    const int sy = std::max(1, h / past.height);
++    const int margin = (kCoarse * sy + sy + 1) & ~1;
++    const int lo = std::max(0, y0 - margin), hi = std::min(h, y1 + margin);
++    static thread_local std::vector<uint8_t> pbuf;
++    const size_t prows = (size_t)(hi - lo);
++    pbuf.resize(prows * w);
++    for (int y = lo; y < hi; ++y) std::memcpy(pbuf.data() + (size_t)(y - lo) * w, prev.y.data + (ptrdiff_t)y * prev.y.stride, (size_t)w);
++    Plane cpY{(uint8_t*)((uintptr_t)pbuf.data() - (uintptr_t)((size_t)lo * w)), w};
++    tl_lo = lo; tl_hi = hi;
++    find_shift(cpY, w, h, past.y, past.width, past.height, y0, y1, dx, dy);
++    tl_lo = 0; tl_hi = 1 << 30;
++    dx = -dx; dy = -dy;
++    last_shift_x = dx; last_shift_y = dy;
++}
++
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base, int shift_sign, const int* fixed_shift) {
+     y0 = std::max(0, y0 & ~1);
+     y1 = std::min(dst.height, (y1 + 1) & ~1);
+     if (y1 <= y0 || dst.width != prev.width || dst.height != prev.height) return 0;
+@@ -274,7 +302,7 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     // find_shift) and the band of dst, in cached memory: sequential copies
+     // in and out, all the pixel work in between on the copies.
+     const int sy = base ? std::max(1, h / base->height) : 1;
+-    const int margin = (kCoarse * sy + sy + 1) & ~1;
++    const int margin = fixed_shift ? ((std::max(std::abs(fixed_shift[1]), 0) + 2) & ~1) : ((kCoarse * sy + sy + 1) & ~1);
+     const int lo = std::max(0, y0 - margin), hi = std::min(h, y1 + margin);
+     static thread_local std::vector<uint8_t> pbuf, dbuf;
+     const size_t prows = (size_t)(hi - lo), drows = (size_t)(y1 - y0);
+@@ -291,7 +319,8 @@ int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int
+     Plane cdUV{at(dbuf.data() + drows * w, y0 / 2, w), w};
+     int dx = 0, dy = 0;
+     tl_lo = lo; tl_hi = hi;
+-    if (base) find_shift(cpY, w, h, base->y, base->width, base->height, y0, y1, dx, dy);
++    if (fixed_shift) { dx = fixed_shift[0]; dy = fixed_shift[1]; shift_sign = 1; }
++    else if (base) find_shift(cpY, w, h, base->y, base->width, base->height, y0, y1, dx, dy);
+     // Test 11: the "base" may be the picture before prev (box-downscaled): then
+     // prev shifted by d matches the past, and the present is prev shifted the
+     // other way (constant motion) - shift_sign -1.
+diff --git a/base/band_repair.hpp b/base/band_repair.hpp
+index cc0623c..91ae7fc 100644
+--- a/base/band_repair.hpp
++++ b/base/band_repair.hpp
+@@ -50,7 +50,9 @@ struct Base {
+ // y0 and y1 are rounded to even rows (NV12 chroma). Returns the rows filled.
+ // use_base false: the base finds the motion only, no correction from it (the self-check's comparison)
+ // shift_sign -1: base is the picture before prev (downscale_rows), the motion is extrapolated
+-int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base = true, int shift_sign = 1);
++// fixed_shift {dx, dy}: no search, prev shifted by it (motion_from_history's result)
++int repair_band(Picture& dst, const Picture& prev, const Base* base, int y0, int y1, bool use_base = true, int shift_sign = 1, const int* fixed_shift = nullptr);
++void motion_from_history(const Picture& prev, const Base& past, int y0, int y1, int& dx, int& dy);
+ void downscale_rows(const Plane& pic, int w, int h, uint8_t* out, int bw, int bh, int y0, int y1);
+ 
+ // PandoraOS 1.4 test 3: the band's motion since the previous picture, as the
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 9b5637d..343e03a 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -459,17 +459,24 @@ void VdecRK::run_frame()
+                             // 20-30 ms after its picture (test 10) and cannot serve.
+                             const bool prev2_ok = self_check_mode_ == 1 && repair_prev2_ptr_ && repair_prev2_ptr_ != cur && repair_prev2_ptr_ != repair_prev_ptr_ &&
+                                                   repair_prev_ptr_ && repair_prev_ptr_ != cur && repair_prev_hs_ == hs && repair_prev_vs_ == vs;
+-                            const bool have_base = self_check_mode_ == 2 ? kg::base_layer().get_by_pic((uint64_t)pts, bf) : prev2_ok;
++                            const bool have_base = self_check_mode_ == 2 ? kg::base_layer().get_by_pic((uint64_t)pts, bf) : false;
++                            int hist_shift[2] = {0, 0};
+                             if (prev2_ok) {
++                                // once a picture (test 12): the rows of all the missing strips
++                                int ylo = (int)frm_height, yhi = 0;
++                                for (int i = 0; i < strips; ++i) if (miss >> i & 1u) {
++                                    ylo = std::min(ylo, (int)((int64_t)i * frm_height / strips));
++                                    yhi = std::max(yhi, (int)((int64_t)(i + 1) * frm_height / strips));
++                                }
+                                 if (cached_pictures_) picture_sync(repair_prev2_fd_, true, false);
+                                 bf.w = 256; bf.h = 144;
+                                 const bandrepair::Plane p2{repair_prev2_ptr_, hs};
+-                                for (int i = 0; i < strips; ++i) if (miss >> i & 1u)
+-                                    bandrepair::downscale_rows(p2, (int)frm_width, (int)frm_height, bf.y, bf.w, bf.h,
+-                                                               (int)((int64_t)i * frm_height / strips), (int)((int64_t)(i + 1) * frm_height / strips));
++                                bandrepair::downscale_rows(p2, (int)frm_width, (int)frm_height, bf.y, bf.w, bf.h, ylo, yhi);
+                                 if (cached_pictures_) picture_sync(repair_prev2_fd_, false, false);
++                                const bandrepair::Base past{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
++                                bandrepair::motion_from_history(prev, past, ylo, yhi, hist_shift[0], hist_shift[1]);
+                             }
+-                            const int shift_sign = self_check_mode_ == 1 ? -1 : 1;
++                            const int shift_sign = 1;
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                             // The latency budget: 4 ms of repair a picture at most (a 100 fps
+                             // picture has 10 ms; the display path keeps its margin), the rest of
+@@ -493,7 +500,7 @@ void VdecRK::run_frame()
+                                         cpu_set_t cs; CPU_ZERO(&cs);
+                                         const int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+                                         if (n > 1 && j > k) { CPU_SET((int)((j - k) % n), &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
+-                                        got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1, self_check_mode_ == 2, shift_sign);
++                                        got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1, self_check_mode_ == 2, shift_sign, prev2_ok ? hist_shift : nullptr);
+                                     };
+                                     if (j + 1 < std::min(todo.size(), k + 3)) th.emplace_back(work); else work();
+                                 }
+@@ -507,7 +514,7 @@ void VdecRK::run_frame()
+                             const uint64_t dt = get_time_us() - t0;
+                             if (++said <= 20 || (said % 500) == 0)
+                                 printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us\n", rows, (unsigned long long)pts,
+-                                       self_check_mode_ == 2 && have_base ? "base layer + previous" : self_check_mode_ == 1 && have_base ? "previous + motion from history" : "previous picture only",
++                                       self_check_mode_ == 2 && have_base ? "base layer + previous" : prev2_ok ? "previous + motion from history" : "previous picture only",
+                                        prev.y.data == cur ? "in place" : cached ? "from a cached copy" : "from the last buffer",
+                                        bandrepair::last_shift_x, bandrepair::last_shift_y, (unsigned long long)dt);
+                         }
+@@ -556,8 +563,10 @@ void VdecRK::run_frame()
+                                     if (cached_pictures_) picture_sync(repair_prev2_fd_, false, false);
+                                 }
+                                 bandrepair::Base base2{{bf2.y, bf2.w}, {bf2.uv, bf2.w}, bf2.w, bf2.h};
+-                                bandrepair::repair_band(scp2, prev, p2ok ? &base2 : nullptr, y0, y1, false, -1);
+-                                const int hx = -bandrepair::last_shift_x, hy = -bandrepair::last_shift_y;
++                                int hsh[2] = {0, 0};
++                                if (p2ok) bandrepair::motion_from_history(prev, base2, y0, y1, hsh[0], hsh[1]);
++                                bandrepair::repair_band(scp2, prev, nullptr, y0, y1, false, 1, p2ok ? hsh : nullptr);
++                                const int hx = hsh[0], hy = hsh[1];
+                                 const uint64_t dt2 = get_time_us() - t1;
+                                 auto psnr = [&](const uint8_t* a) {
+                                     double se = 0;
+-- 
+2.43.0
+

@@ -1,0 +1,277 @@
+From aa2a1bec875eaaa17a574245311b15a69fc7644a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 01:23:31 +0100
+Subject: [PATCH 3/6] PandoraOS 1.5 (test 2): NPU probe - with npu/ on the
+ recordings partition (librknnrt.so, yolov8n-320-rk3568.rknn, bus320.rgb) the
+ log says the NPU driver and runtime versions, the inference time and the test
+ picture's detections
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ CMakeLists.txt    |   2 +-
+ app/main.cpp      |   2 +
+ app/npu_probe.cpp | 202 ++++++++++++++++++++++++++++++++++++++++++++++
+ app/npu_probe.hpp |   8 ++
+ 4 files changed, 213 insertions(+), 1 deletion(-)
+ create mode 100644 app/npu_probe.cpp
+ create mode 100644 app/npu_probe.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 26f759b..c0b61e8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -204,7 +204,7 @@ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+-add_executable(${TARGET} app/main.cpp app/options.cpp app/signals.cpp app/input.cpp app/wiring.cpp
++add_executable(${TARGET} app/main.cpp app/npu_probe.cpp app/options.cpp app/signals.cpp app/input.cpp app/wiring.cpp
+                          radio/bb_sdk_shim.cpp)
+ target_link_libraries(${TARGET} kg_app kg_version ${GFX_LIBRARIES} ${_ar8030_libs})
+ if(AR8030_LIB)
+diff --git a/app/main.cpp b/app/main.cpp
+index 314a2b2..8126188 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -32,6 +32,7 @@
+ #include "render/gl_context.hpp"   // g_disable_gl
+ #include "web/settings.hpp"
+ #include "web/webstream.hpp"
++#include "app/npu_probe.hpp"
+ 
+ // The settings file: loaded first thing in main(), and handed to each part
+ // that keeps settings.
+@@ -254,6 +255,7 @@ int main(int argc, char **argv)
+     wifi_ap_set_page_port(g_settings.get(web::setting::web_port));
+     if (g_settings.get(web::setting::web_stream))
+         WebStream::instance().start(g_settings.get(web::setting::web_port));
++    npu_probe_start();   // PandoraOS 1.5 test: only with npu/ on the card
+ 
+ 
+     if (osd) {
+diff --git a/app/npu_probe.cpp b/app/npu_probe.cpp
+new file mode 100644
+index 0000000..9e7ef61
+--- /dev/null
++++ b/app/npu_probe.cpp
+@@ -0,0 +1,202 @@
++#include "app/npu_probe.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <thread>
++#include <time.h>
++#include <unistd.h>
++#include <vector>
++#ifndef NPU_HOST_TEST
++#include <xf86drm.h>
++#endif
++
++namespace {
++
++// The runtime's C interface (librknnrt 2.x, aarch64), only what is used here.
++typedef uint64_t ctx_t;
++struct SdkVersion { char api[256]; char drv[256]; };
++struct IoNum { uint32_t n_input, n_output; };
++struct TensorAttr {
++    uint32_t index, n_dims, dims[16];
++    char name[256];
++    uint32_t n_elems, size;
++    int fmt, type, qnt_type;
++    int8_t fl;
++    int32_t zp;
++    float scale;
++    uint32_t w_stride, size_with_stride;
++    uint8_t pass_through;
++    uint32_t h_stride;
++};
++struct Input { uint32_t index; void* buf; uint32_t size; uint8_t pass_through; int type; int fmt; };
++struct Output { uint8_t want_float, is_prealloc; uint32_t index; void* buf; uint32_t size; };
++enum { Q_IN_OUT_NUM = 0, Q_INPUT_ATTR = 1, Q_OUTPUT_ATTR = 2, Q_SDK_VERSION = 5 };
++enum { T_UINT8 = 3, F_NHWC = 1 };
++
++double now_ms() {
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
++}
++
++std::vector<uint8_t> slurp(const char* p) {
++    std::vector<uint8_t> b;
++    FILE* f = fopen(p, "rb");
++    if (!f) return b;
++    fseek(f, 0, SEEK_END);
++    long n = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    if (n > 0) { b.resize(n); if (fread(b.data(), 1, n, f) != (size_t)n) b.clear(); }
++    fclose(f);
++    return b;
++}
++
++void driver_version() {
++#ifndef NPU_HOST_TEST
++    for (int i = 0; i < 8; i++) {
++        char p[32];
++        snprintf(p, sizeof p, "/dev/dri/card%d", i);
++        int fd = open(p, O_RDWR | O_CLOEXEC);
++        if (fd < 0) continue;
++        drmVersionPtr v = drmGetVersion(fd);
++        if (v) {
++            if (v->name && strcmp(v->name, "rknpu") == 0)
++                printf("npu: driver %s %d.%d.%d (%s) on %s\n", v->name, v->version_major, v->version_minor,
++                       v->version_patchlevel, v->date ? v->date : "", p);
++            drmFreeVersion(v);
++        }
++        close(fd);
++    }
++#endif
++}
++
++struct Det { float p; int c; float x0, y0, x1, y1; };
++
++float iou(const Det& a, const Det& b) {
++    float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
++    float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
++    float I = ix * iy;
++    return I / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I);
++}
++
++// YOLOv8 cut before its head (box: 64 = 4 sides x 16 bins, cls: 80 logits),
++// strides 8/16/32: the boxes over th, one per class and place after NMS.
++std::vector<Det> decode(Output* o, const TensorAttr* a, float th) {
++    std::vector<Det> d;
++    const int strides[3] = {8, 16, 32};
++    for (int s = 0; s < 3; s++) {
++        const float* box = (const float*)o[s].buf;
++        const float* cls = (const float*)o[s + 3].buf;
++        const int H = a[s].dims[2], W = a[s].dims[3], C = a[s + 3].dims[1];
++        const float lth = std::log(th / (1 - th));
++        for (int y = 0; y < H; y++)
++            for (int x = 0; x < W; x++) {
++                int bc = 0;
++                float bl = -1e9f;
++                for (int c = 0; c < C; c++) {
++                    float l = cls[(c * H + y) * W + x];
++                    if (l > bl) { bl = l; bc = c; }
++                }
++                if (bl < lth) continue;
++                float dist[4];
++                for (int k = 0; k < 4; k++) {
++                    float m = -1e9f, e[16], sum = 0, acc = 0;
++                    for (int j = 0; j < 16; j++) m = std::max(m, box[((k * 16 + j) * H + y) * W + x]);
++                    for (int j = 0; j < 16; j++) { e[j] = std::exp(box[((k * 16 + j) * H + y) * W + x] - m); sum += e[j]; }
++                    for (int j = 0; j < 16; j++) acc += e[j] / sum * j;
++                    dist[k] = acc;
++                }
++                const float st = strides[s];
++                d.push_back({1 / (1 + std::exp(-bl)), bc, (x + 0.5f - dist[0]) * st, (y + 0.5f - dist[1]) * st,
++                             (x + 0.5f + dist[2]) * st, (y + 0.5f + dist[3]) * st});
++            }
++    }
++    std::sort(d.begin(), d.end(), [](const Det& a, const Det& b) { return a.p > b.p; });
++    std::vector<Det> keep;
++    for (const Det& x : d) {
++        bool ok = true;
++        for (const Det& k : keep) if (k.c == x.c && iou(k, x) >= 0.45f) { ok = false; break; }
++        if (ok) keep.push_back(x);
++    }
++    return keep;
++}
++
++void run() {
++    sleep(20);
++    const char* dir = "/media/dvr/npu";
++    char lib[256], mdl[256], pic[256];
++    snprintf(lib, sizeof lib, "%s/librknnrt.so", dir);
++    snprintf(mdl, sizeof mdl, "%s/yolov8n-320-rk3568.rknn", dir);
++    snprintf(pic, sizeof pic, "%s/bus320.rgb", dir);
++    if (access(lib, R_OK) != 0 || access(mdl, R_OK) != 0) return;   // no probe on this card
++    printf("npu: probe start\n");
++    driver_version();
++    void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
++    if (!h) { printf("npu: cannot load the runtime: %s\n", dlerror()); fflush(stdout); return; }
++    auto init = (int (*)(ctx_t*, void*, uint32_t, uint32_t, void*))dlsym(h, "rknn_init");
++    auto query = (int (*)(ctx_t, int, void*, uint32_t))dlsym(h, "rknn_query");
++    auto inputs_set = (int (*)(ctx_t, uint32_t, Input*))dlsym(h, "rknn_inputs_set");
++    auto runf = (int (*)(ctx_t, void*))dlsym(h, "rknn_run");
++    auto outputs_get = (int (*)(ctx_t, uint32_t, Output*, void*))dlsym(h, "rknn_outputs_get");
++    auto outputs_release = (int (*)(ctx_t, uint32_t, Output*))dlsym(h, "rknn_outputs_release");
++    auto destroy = (int (*)(ctx_t))dlsym(h, "rknn_destroy");
++    if (!init || !query || !inputs_set || !runf || !outputs_get || !outputs_release || !destroy) {
++        printf("npu: the runtime lacks a function\n"); fflush(stdout); return;
++    }
++    std::vector<uint8_t> model = slurp(mdl);
++    ctx_t ctx = 0;
++    double t0 = now_ms();
++    int r = init(&ctx, model.data(), (uint32_t)model.size(), 0, nullptr);
++    printf("npu: rknn_init -> %d in %.1f ms (model %zu KB)\n", r, now_ms() - t0, model.size() / 1024);
++    if (r != 0) { fflush(stdout); return; }
++    SdkVersion v = {};
++    if (query(ctx, Q_SDK_VERSION, &v, sizeof v) == 0) printf("npu: runtime %s, driver %s\n", v.api, v.drv);
++    IoNum io = {};
++    query(ctx, Q_IN_OUT_NUM, &io, sizeof io);
++    TensorAttr in = {}, out[6] = {};
++    query(ctx, Q_INPUT_ATTR, &in, sizeof in);
++    printf("npu: %u in (%ux%ux%u), %u out\n", io.n_input, in.dims[1], in.dims[2], in.dims[3], io.n_output);
++    if (io.n_output != 6) { printf("npu: not the expected model\n"); destroy(ctx); fflush(stdout); return; }
++    for (uint32_t i = 0; i < 6; i++) { out[i].index = i; query(ctx, Q_OUTPUT_ATTR, &out[i], sizeof out[i]); }
++    std::vector<uint8_t> rgb = slurp(pic);
++    if (rgb.size() != 320 * 320 * 3) rgb.assign(320 * 320 * 3, 114);
++    Input ii = {0, rgb.data(), (uint32_t)rgb.size(), 0, T_UINT8, F_NHWC};
++    std::vector<double> t_run, t_all;
++    std::vector<Det> dets;
++    for (int n = 0; n < 220; n++) {
++        Output o[6] = {};
++        for (int i = 0; i < 6; i++) { o[i].want_float = 1; o[i].index = i; }
++        double a = now_ms();
++        inputs_set(ctx, 1, &ii);
++        double b = now_ms();
++        if (runf(ctx, nullptr) != 0) { printf("npu: rknn_run failed\n"); break; }
++        double c = now_ms();
++        outputs_get(ctx, 6, o, nullptr);
++        if (n == 0) dets = decode(o, out, 0.4f);
++        double d = now_ms();
++        outputs_release(ctx, 6, o);
++        if (n >= 20) { t_run.push_back(c - b); t_all.push_back(d - a); }   // the first 20 warm up
++    }
++    auto pct = [](std::vector<double> v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(q * v.size()))]; };
++    printf("npu: %zu inferences 320x320 - run p50 %.2f p99 %.2f ms, with input and float outputs p50 %.2f p99 %.2f ms\n",
++           t_run.size(), pct(t_run, 0.5), pct(t_run, 0.99), pct(t_all, 0.5), pct(t_all, 0.99));
++    static const char* names[] = {"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck"};
++    printf("npu: test picture -");
++    for (const Det& x : dets)
++        printf(" %s %.2f [%.0f,%.0f-%.0f,%.0f]", x.c < 8 ? names[x.c] : "other", x.p, x.x0, x.y0, x.x1, x.y1);
++    printf(" (expected: bus ~0.85 and three people ~0.63)\n");
++    destroy(ctx);
++    printf("npu: probe done\n");
++    fflush(stdout);
++}
++
++}  // namespace
++
++void npu_probe_start() {
++    std::thread([] { run(); }).detach();
++}
+diff --git a/app/npu_probe.hpp b/app/npu_probe.hpp
+new file mode 100644
+index 0000000..3becf5b
+--- /dev/null
++++ b/app/npu_probe.hpp
+@@ -0,0 +1,8 @@
++#pragma once
++// PandoraOS 1.5 (test 1): does the VRX Pro's NPU run, and how fast? Once,
++// 20 s after start, in its own thread, only when the card holds npu/ on the
++// recordings partition: librknnrt.so (Rockchip's runtime, not shipped - its
++// licence), yolov8n-320-rk3568.rknn and bus320.rgb (a test picture). The log
++// says the NPU driver's version, the runtime's, the inference time and what it
++// found in the test picture (expected: a bus and three people).
++void npu_probe_start();
+-- 
+2.43.0
+
