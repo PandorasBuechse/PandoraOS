@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2 (VRX Pro) · Air 1.4 und Patcher 1.5 unverändert
+Kleines Update mit Fehlerbehebungen. Die Air Unit muss nicht neu gepatcht werden.
+- **Heilung ohne Ruckler**: Ab und zu brauchte eine Reparatur 6–30 ms statt 1–4 ms, das war als kurzer Ruckler zu sehen. Das kam von der Reparatur-Art mit Bewegung aus den letzten Bildern. Die Heilung startet jetzt mit „vorheriges Bild wie es ist“ (etwa 0,5 ms pro Streifen) und prüft vor jedem Streifen, ob die 4 ms um sind. Im Testflug lag die langsamste Reparatur bei 2,6 ms. Die Variante mit Bewegung nimmt der Selbsttest nur noch, wenn sie klar besser ist.
+- **Focus Mode „Aus“ ist jetzt wirklich aus**: Der VRX schickte bei „Aus“ den Wert für „Automatisch“. Die Air Unit hat den Focus Mode dann bei ganz schwachem Funk selbst eingeschaltet, und die Bildränder wurden grob.
+
 ## 1.5.1 (VRX Pro) · Air 1.4 und Patcher 1.5 unverändert
 Kleines Update mit Fehlerbehebungen. Die Air Unit muss nicht neu gepatcht werden.
 - **Aufnahme beim Armen in voller Bildrate**: Die Auto-Aufnahme lief nur auf einem Prozessorkern, den sich schon Bildschirm und Menü teilen. Ein Bild brauchte etwa 40 ms statt 12 ms, das Video war ruckelig (etwa 10 Bilder pro Sekunde). Jetzt nutzt die Aufnahme alle vier Kerne, egal wie sie gestartet wird. Damit ist auch der kurze Hänger des Live-Bilds nach dem Stopp der Aufnahme weg.

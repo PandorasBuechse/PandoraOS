@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · ☕ **[Buy me a coffee (1 €)](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)**
 
-Current: **PandoraOS 1.5.1** (VRX Pro) and **PandoraOS Air 1.4** (Ascent Lite+).
+Current: **PandoraOS 1.5.2** (VRX Pro) and **PandoraOS Air 1.4** (Ascent Lite+).
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
