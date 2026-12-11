@@ -10,7 +10,7 @@ This is the complete source for **PandoraOS 1.4 (VRX Pro)**, **PandoraOS Air 1.4
 | `vrx/rootfs/` | the only other changes to the VRX file system: Open8030 link profile config, MPP headers for the build sysroot | fpvOS root file system / sysroot |
 | `vrx/translations/` | menu translations and the scripts that generate them | used by kestrel-gnd |
 | `vrx/assets/`, `vrx/fonts/` | boot background, fonts with their licenses (SIL OFL) | |
-| `air/kestrel-air/` | 17 patches, the Ascent Lite+ air app up to PandoraOS Air 1.4 (0012–0017: base layer, encoder profile, heal speed) | [gehee/kestrel-air](https://github.com/gehee/kestrel-air) at `3a84d7e` |
+| `air/kestrel-air/` | 18 patches, the Ascent Lite+ air app up to PandoraOS Air 1.4.1 (0012–0017: base layer, encoder profile, heal speed; 0018: radio retries 3, 6 and 12) | [gehee/kestrel-air](https://github.com/gehee/kestrel-air) at `3a84d7e` |
 | `patcher/` | the Windows patcher 1.3.1, complete (`tools/build_recipe.py` builds a `.pandora` recipe from an image, `tools/add_preset.py` embeds the settings catalogue) (Go + web UI; the air unit flasher code comes from [fpvOS_flasher](https://github.com/gehee/fpvOS_flasher)) | standalone |
 
 ## Rebuilding the source tree
