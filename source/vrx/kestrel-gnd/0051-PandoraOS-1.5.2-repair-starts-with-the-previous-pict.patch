@@ -1,0 +1,163 @@
+From c66a430ff13f93eb5d03da780868be7c8f49f45a Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <366401143+PandorasBuechse@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:55:25 +0100
+Subject: [PATCH] PandoraOS 1.5.2: repair starts with the previous picture as
+ it is, copied strip by strip on the decoder thread with the 4 ms budget
+ checked before each (the history-motion way took 6-30 ms at times: 3-4 ms
+ before the first strip, rounds of worker threads up to 21 ms); workers on any
+ core but the decoder's; no cache sync on the picture before prev; slow
+ repairs over 6 ms logged with their parts. Focus Mode Off sent as 2 (Off),
+ not 0 (AUTO: the air unit blurred the sides itself at MCS 0)
+
+---
+ hal/rockchip/vdec_rk.cpp  | 40 ++++++++++++++++++++++++++++++++++-----
+ hal/rockchip/vdec_rk.hpp  |  2 +-
+ radio/ar8030_link_air.cpp |  2 +-
+ radio/ar8030_sky.cpp      |  7 +++++--
+ 4 files changed, 42 insertions(+), 9 deletions(-)
+
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 16aa865..541287a 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -515,14 +515,20 @@ void VdecRK::run_frame()
+                                     ylo = std::min(ylo, (int)((int64_t)i * frm_height / strips));
+                                     yhi = std::max(yhi, (int)((int64_t)(i + 1) * frm_height / strips));
+                                 }
+-                                if (cached_pictures_) picture_sync_rows(repair_prev2_fd_, true, false, hs, vs, ylo - 8, yhi + 8);
++                                // 1.5.2: no cache sync on the picture before prev. It is a
++                                // finished picture the CPU has not written; the sync ioctl
++                                // could wait on the decoder, which still reads it as a
++                                // reference (repairs of 22-30 ms in flight, all in this mode,
++                                // syncs of cur/prev under 0.2 ms). Only a motion estimate is
++                                // taken from it, at 1/5 size.
+                                 bf.w = 256; bf.h = 144;
+                                 const bandrepair::Plane p2{repair_prev2_ptr_, hs};
+                                 bandrepair::downscale_rows(p2, (int)frm_width, (int)frm_height, bf.y, bf.w, bf.h, ylo, yhi);
+-                                if (cached_pictures_) picture_sync_rows(repair_prev2_fd_, false, false, hs, vs, ylo - 8, yhi + 8);
+                                 const bandrepair::Base past{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                                 bandrepair::motion_from_history(prev, past, ylo, yhi, hist_shift[0], hist_shift[1]);
+                             }
++                            const uint64_t t_prep = get_time_us() - t0;
++                            uint64_t t_round_max = 0;
+                             const int shift_sign = 1;
+                             bandrepair::Base base{{bf.y, bf.w}, {bf.uv, bf.w}, bf.w, bf.h};
+                             // The latency budget: 4 ms of repair a picture at most (a 100 fps
+@@ -534,6 +540,7 @@ void VdecRK::run_frame()
+                             // touch. The budget is checked between rounds.
+                             std::vector<int> todo;
+                             for (int i = 0; i < strips; ++i) if (miss >> i & 1u) todo.push_back(i);
++                            const int caller_cpu = sched_getcpu();
+                             for (size_t k = 0; k < todo.size(); k += 3) {
+                                 if (get_time_us() - t0 > 4000) {
+                                     // 1.6: over the budget, the rest is not left as decoded
+@@ -557,6 +564,19 @@ void VdecRK::run_frame()
+                                     capped += (int)(todo.size() - k);
+                                     break;
+                                 }
++                                const uint64_t t_round0 = get_time_us();
++                                // 1.5.2 test2: the previous picture as it is (mode 0) is a copy,
++                                // ~0.5 ms a strip: on this thread, one strip at a time, the budget
++                                // checked before each. No threads to start and wait for (test1:
++                                // a round of three took 21 ms once).
++                                if (!have_base && !prev2_ok) {
++                                    const int i = todo[k];
++                                    const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
++                                    rows += bandrepair::repair_band(dst, prev, nullptr, y0, y1, false, shift_sign, nullptr);
++                                    t_round_max = std::max<uint64_t>(t_round_max, get_time_us() - t_round0);
++                                    k -= 2;   // the loop steps 3
++                                    continue;
++                                }
+                                 std::vector<std::thread> th;
+                                 std::atomic<int> got{0};
+                                 for (size_t j = k; j < std::min(todo.size(), k + 3); ++j) {
+@@ -565,15 +585,22 @@ void VdecRK::run_frame()
+                                     auto work = [&, y0, y1, j, k]() {
+                                         // its own core (test 9): the decoder thread is pinned to one core
+                                         // and the workers inherited that, so the strips ran one after another (test 7/8)
+-                                        cpu_set_t cs; CPU_ZERO(&cs);
+-                                        const int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+-                                        if (n > 1 && j > k) { CPU_SET((int)((j - k) % n), &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
++                                        // 1.5.2: any core but the decoder's, the scheduler picks a
++                                        // free one. Pinned to core 1 or 2 a worker could wait behind
++                                        // the radio thread (real-time, higher) on that core.
++                                        if (j > k) {
++                                            cpu_set_t cs; CPU_ZERO(&cs);
++                                            const int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
++                                            for (int c = 0; c < n; ++c) if (c != caller_cpu) CPU_SET(c, &cs);
++                                            if (n > 1) pthread_setaffinity_np(pthread_self(), sizeof cs, &cs);
++                                        }
+                                         got += bandrepair::repair_band(dst, prev, have_base ? &base : nullptr, y0, y1, self_check_mode_ == 2, shift_sign, prev2_ok ? hist_shift : nullptr);
+                                     };
+                                     if (j + 1 < std::min(todo.size(), k + 3)) th.emplace_back(work); else work();
+                                 }
+                                 for (auto& t : th) t.join();
+                                 rows += got.load();
++                                t_round_max = std::max<uint64_t>(t_round_max, get_time_us() - t_round0);
+                             }
+                             const uint64_t t_work = get_time_us() - t0;
+                             if (cached_pictures_) {
+@@ -584,6 +611,9 @@ void VdecRK::run_frame()
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+                             const uint64_t dt = get_time_us() - t0;
++                            if (dt > 6000)
++                                printf("VdecRK: slow repair, picture %llu: %llu us - before the strips %llu us (syncs %llu), slowest round %llu us\n",
++                                       (unsigned long long)pts, (unsigned long long)dt, (unsigned long long)t_prep, (unsigned long long)t_sync0, (unsigned long long)t_round_max);
+                             if (++said <= 20 || (said % 500) == 0)
+                                 printf("VdecRK: repaired %d rows of picture %llu (%s, %s, motion %d,%d) in %llu us (syncs %llu+%llu us, %s)\n", rows, (unsigned long long)pts,
+                                        self_check_mode_ == 2 && have_base ? "base layer + previous" : prev2_ok ? "previous + motion from history" : "previous picture only",
+diff --git a/hal/rockchip/vdec_rk.hpp b/hal/rockchip/vdec_rk.hpp
+index 9ddff0b..a529272 100644
+--- a/hal/rockchip/vdec_rk.hpp
++++ b/hal/rockchip/vdec_rk.hpp
+@@ -124,7 +124,7 @@ class VdecRK : public Vdec {
+         uint32_t self_check_n_ = 0, self_check_cnt_ = 0;   // test 7: repair self-check
+         double self_check_sum_stale_ = 0, self_check_sum_rep_ = 0, self_check_sum_rep2_ = 0;
+         std::vector<uint8_t> self_check_buf_, self_check_buf2_;
+-        int self_check_mode_ = 1;   // 0 previous as it is, 1 previous + motion from history, 2 base + motion (the self-check decides)
++        int self_check_mode_ = 0;   // 0 previous as it is, 1 previous + motion from history, 2 base + motion (the self-check decides)
+         int repair_cache_fd_ = -1;
+         bool cached_pictures_ = false;   // test 10: the picture buffers are CPU-cached (system DMA heap)
+         int repair_prev_hs_ = 0, repair_prev_vs_ = 0;
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 367d7ea..eb7c8dd 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -927,7 +927,7 @@ void Ar8030Link::apply_pending_settings() {
+             // {u8 chn, u8 enable} - ar_ldy_gnd's own debug line for this
+             // command is "GUI_CMD_SET_CHN_FOCUS, chn=%d, en=%d". chn 0 is
+             // the FPV stream, the only channel this menu ever controls.
+-            uint8_t v[2] = { 0, (uint8_t)item.second };
++            uint8_t v[2] = { 0, (uint8_t)(item.second == 1 ? 1 : 2) };   // 1.5.2: 2 is Off, 0 AUTO
+             f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_ENCPROF) {
+             uint8_t v[5];
+diff --git a/radio/ar8030_sky.cpp b/radio/ar8030_sky.cpp
+index 0cd34f5..564dc5a 100644
+--- a/radio/ar8030_sky.cpp
++++ b/radio/ar8030_sky.cpp
+@@ -104,7 +104,10 @@ bool patch_config_payload(uint8_t *payload, size_t len, const SkyConfig &c) {
+     put16(payload + OFF_CH0_W, c.ch0_w);
+     put16(payload + OFF_CH0_H, c.ch0_h);
+     payload[OFF_CH0_FPS] = c.ch0_fps;
+-    payload[OFF_FOCUS]   = c.focus_en;
++    // 1.5.2: on the wire 0 is AUTO, 1 On, 2 Off (the air unit's ch0_focus_en,
++    // stock's too). The menu's Off was sent as 0 - AUTO: with a weak link
++    // (MCS 0) the air unit blurred the picture's sides by itself.
++    payload[OFF_FOCUS]   = c.focus_en == 1 ? 1 : 2;
+     put16(payload + OFF_CH1_W, c.ch1_w);
+     put16(payload + OFF_CH1_H, c.ch1_h);
+     payload[OFF_CH1_FPS] = c.ch1_fps;
+@@ -125,7 +128,7 @@ bool read_config_payload(const uint8_t *payload, size_t len, SkyConfig *o) {
+     o->ch0_w = get16(payload + OFF_CH0_W);
+     o->ch0_h = get16(payload + OFF_CH0_H);
+     o->ch0_fps = payload[OFF_CH0_FPS];
+-    o->focus_en = payload[OFF_FOCUS];
++    o->focus_en = payload[OFF_FOCUS] == 1 ? 1 : 0;   // 0 AUTO / 2 Off -> Off here
+     o->ch1_w = get16(payload + OFF_CH1_W);
+     o->ch1_h = get16(payload + OFF_CH1_H);
+     o->ch1_fps = payload[OFF_CH1_FPS];
+-- 
+2.43.0
+
