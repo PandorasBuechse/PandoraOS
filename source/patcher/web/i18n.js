@@ -19,6 +19,7 @@ const P = [
   ['Übernehme die Einstellungen ins Image …', 'Putting the settings into the image …'],
   ['mit den Standard-Einstellungen', 'with the default settings'],
   ['geänderten Einstellung(en)', 'changed setting(s)'],
+  ['vom Profil gesetzt', 'set by the profile'],
   ['EMPFOHLEN', 'RECOMMENDED'], ['NICHT EMPFOHLEN', 'NOT RECOMMENDED'], ['EXPERIMENTELL', 'EXPERIMENTAL'],
   ['empfohlen', 'recommended'], ['nicht empfohlen', 'not recommended'], ['experimentell', 'experimental'],
   // Tools panel (1.2)

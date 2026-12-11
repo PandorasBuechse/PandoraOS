@@ -73,7 +73,28 @@ function presetDialog(catalog) {
     for (const el of body.querySelectorAll('[data-key]')) v[el.dataset.key] = el.value;
     return v;
   };
+  // 1.4: a choice that sets other keys (the profile): those follow it and are
+  // locked; a choice without "sets" (EIGENE) frees them again.
+  const locked = {};
+  const follow = () => {
+    for (const k in locked) delete locked[k];
+    for (const it of items) {
+      const el = body.querySelector(`[data-key="${it.key}"]`);
+      if (!el || !it.options) continue;
+      const owned = new Set();
+      for (const o of it.options) for (const k of Object.keys(o.sets || {})) owned.add(k);
+      if (!owned.size) continue;
+      const o = it.options.find((x) => x.value === el.value);
+      for (const k of owned) {
+        const t = body.querySelector(`[data-key="${k}"]`);
+        if (!t) continue;
+        if (o && o.sets && k in o.sets) { t.value = o.sets[k]; t.disabled = true; locked[k] = o.label; }
+        else t.disabled = false;
+      }
+    }
+  };
   const paint = () => {
+    follow();
     const v = read();
     let n = 0;
     for (const it of items) {
@@ -84,7 +105,9 @@ function presetDialog(catalog) {
       const o = it.options?.find((x) => x.value === v[it.key]);
       const note = $(`pn-${it.key}`);
       note.className = `pnote ${o?.tag ?? ''}`;
-      note.innerHTML = o ? `${TAGS[o.tag] ? `<span class="tag ${o.tag}">${T(TAGS[o.tag])}</span>` : ''} ${esc(o.note ?? '')}` : '';
+      note.innerHTML = locked[it.key] ? `<span class="tag neutral">${T('vom Profil gesetzt')}</span> ${esc(locked[it.key])}`
+        : o ? `${TAGS[o.tag] ? `<span class="tag ${o.tag}">${T(TAGS[o.tag])}</span>` : ''} ${esc(o.note ?? '')}` : '';
+      el.classList.toggle('locked', !!locked[it.key]);
     }
     $('preset-sum').textContent = n ? T(`${n} Einstellung(en) geändert`) : T('Alles auf Standard (empfohlen)');
   };
@@ -149,6 +172,7 @@ async function waitJob(which, label) {
     bar(which, null);
     if (j.need === 'caddx') { const e = new Error(j.error); e.caddx = j.page; throw e; }
     if (j.error) throw new Error(j.error);
+    if (j.warn) await ask('Hinweis', `<p>${j.warn}</p>`, 'OK');
     return j;
   }
 }
