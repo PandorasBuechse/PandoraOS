@@ -4,7 +4,7 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · ☕ **[Kaffeekasse (1 €)](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)**
 
-Aktuell: **PandoraOS 1.5.2** (VRX Pro) und **PandoraOS Air 1.4** (Ascent Lite+).
+Aktuell: **PandoraOS 1.5.3** (VRX Pro) und **PandoraOS Air 1.4.1** (Ascent Lite+).
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
@@ -14,7 +14,7 @@ Aktuell: **PandoraOS 1.5.2** (VRX Pro) und **PandoraOS Air 1.4** (Ascent Lite+).
 ## Was ändert sich gegenüber der Caddx-Firmware?
 
 1. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
-2. [**Am Rand aktuell**](#rand) – höchstens 2 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
+2. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
 3. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
 4. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
 5. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
@@ -50,7 +50,7 @@ Ab Werk sendet die Air Unit jedes verlorene Videopaket bis zu 100-mal neu. Am Ra
 <a id="heilung"></a>
 ### Heilung
 
-Die Caddx-Firmware lässt einen verlorenen Bildstreifen bis zu 100-mal neu senden. Dann fehlt selten etwas, aber am Rand hängt das Bild hinterher. PandoraOS wiederholt höchstens 2-mal. Fehlt danach noch ein Streifen, nimmt PandoraOS den Streifen aus dem vorigen Bild und verschiebt ihn um die gemessene Bewegung. Alle 500 Bilder testet sich der VRX selbst und nimmt die Methode, die gerade am besten passt. Ein Streifen von 90 Zeilen braucht 0,6 bis 2 ms, nie mehr als 4 ms pro Bild. RAUSCHEN, GRAU und BILD sind weiter wählbar.
+Die Caddx-Firmware lässt einen verlorenen Bildstreifen bis zu 100-mal neu senden. Dann fehlt selten etwas, aber am Rand hängt das Bild hinterher. PandoraOS wiederholt im Profil BALANCED 3-mal (wählbar 0 bis 12). Fehlt danach noch ein Streifen, nimmt PandoraOS den Streifen aus dem vorigen Bild und verschiebt ihn um die gemessene Bewegung. Alle 500 Bilder testet sich der VRX selbst und nimmt die Methode, die gerade am besten passt. Ein Streifen von 90 Zeilen braucht 0,6 bis 2 ms, nie mehr als 4 ms pro Bild. RAUSCHEN, GRAU und BILD sind weiter wählbar.
 
 ![Heilung bei schwachem Signal](docs/media/heilung.gif)
 
@@ -64,7 +64,7 @@ Statt vieler einzelner Schalter wählst du unter **RADIO › Profil** ein Profil
 | Profil | Wofür |
 |---|---|
 | LATENZ | So wenig Verzögerung wie möglich. Keine Funk-Wiederholungen, keine Glättung. |
-| **BALANCED** | Standard für jeden Tag. 40 MHz, gute Bitrate, Glättung an. |
+| **BALANCED** | Standard für jeden Tag. 40 MHz, gute Bitrate, 3 Funk-Wiederholungen, Glättung an. |
 | QUALITÄT | Das schönste Bild in der Nähe. |
 | REICHWEITE | Am weitesten, dafür weniger Bitrate. |
 | CADDX ORIGINAL | Wie die Werks-Firmware. |

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3 (VRX Pro) + Air 1.4.1 (Ascent Lite+) · Patcher 1.5 unverändert
+Kleines Update. Für die neuen Wiederholungswerte müssen VRX und Air Unit neu gepatcht werden.
+- **RADIO › Profil lässt sich wieder umstellen**: Seit 1.5 hat OK in der Zeile „Profil“ sofort BALANCED übernommen, ein anderes Profil war nicht wählbar. Jetzt: OK, mit Hoch/Runter wählen, OK.
+- **Funk-Wiederholungen 3, 6 und 12** (mit Air 1.4.1): zur Auswahl stehen AUS (0), WENIG (2), 3, 6, 12 und NORMAL (100). **BALANCED nutzt jetzt 3** statt 2. Im Testflug war das Bild damit spürbar ruhiger, eine Wiederholung kostet nur ein paar Millisekunden, und nur wenn wirklich ein Paket verloren geht. LATENZ bleibt bei 0, QUALITÄT bei 2, REICHWEITE und CADDX ORIGINAL bei 100. 6 und 12 gibt es unter EIGENE.
+- Wer bisher BALANCED mit WENIG hatte, wird einmal automatisch auf 3 umgestellt (auch beim Zurückspielen einer alten Einstellungs-Sicherung).
+- Mit Air 1.4 läuft 1.5.3 wie bisher: das Menü zeigt dann nur 0, 2 und 100, BALANCED nutzt 2.
+- **Air 1.4.1**: kennt die neuen Werte, speichert sie in `radio_retx_n` (die alte Datei wird für ältere Versionen mitgeschrieben). Ohne gespeicherten Wert startet sie mit 3. Das Sicherheitsnetz bei AUS geht jetzt auf 3 zurück.
+
 ## 1.5.2 (VRX Pro) · Air 1.4 und Patcher 1.5 unverändert
 Kleines Update mit Fehlerbehebungen. Die Air Unit muss nicht neu gepatcht werden.
 - **Heilung ohne Ruckler**: Ab und zu brauchte eine Reparatur 6–30 ms statt 1–4 ms, das war als kurzer Ruckler zu sehen. Das kam von der Reparatur-Art mit Bewegung aus den letzten Bildern. Die Heilung startet jetzt mit „vorheriges Bild wie es ist“ (etwa 0,5 ms pro Streifen) und prüft vor jedem Streifen, ob die 4 ms um sind. Im Testflug lag die langsamste Reparatur bei 2,6 ms. Die Variante mit Bewegung nimmt der Selbsttest nur noch, wenn sie klar besser ist.

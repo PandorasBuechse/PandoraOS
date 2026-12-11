@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · ☕ **[Buy me a coffee (1 €)](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)**
 
-Current: **PandoraOS 1.5.2** (VRX Pro) and **PandoraOS Air 1.4** (Ascent Lite+).
+Current: **PandoraOS 1.5.3** (VRX Pro) and **PandoraOS Air 1.4.1** (Ascent Lite+).
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -14,7 +14,7 @@ Current: **PandoraOS 1.5.2** (VRX Pro) and **PandoraOS Air 1.4** (Ascent Lite+).
 ## What changes compared to the Caddx firmware?
 
 1. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-2. [**Current at the edge**](#edge) – at most 2 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+2. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
 3. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
 4. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
 5. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
@@ -50,7 +50,7 @@ From the factory the air unit resends every lost video packet up to 100 times. A
 <a id="healing"></a>
 ### Healing
 
-The Caddx firmware has a lost picture strip resent up to 100 times. Then little goes missing, but at the edge the picture lags behind. PandoraOS retries at most twice. If a strip is still missing, PandoraOS takes the strip from the previous picture and shifts it by the measured motion. Every 500 pictures the VRX tests itself and uses the method that works best right now. A strip of 90 rows takes 0.6 to 2 ms, never more than 4 ms per picture. NOISE, GREY and PICTURE are still there.
+The Caddx firmware has a lost picture strip resent up to 100 times. Then little goes missing, but at the edge the picture lags behind. PandoraOS retries 3 times in the BALANCED profile (0 to 12 to choose from). If a strip is still missing, PandoraOS takes the strip from the previous picture and shifts it by the measured motion. Every 500 pictures the VRX tests itself and uses the method that works best right now. A strip of 90 rows takes 0.6 to 2 ms, never more than 4 ms per picture. NOISE, GREY and PICTURE are still there.
 
 ![Healing with a weak signal](docs/media/heilung.gif)
 
@@ -64,7 +64,7 @@ Instead of lots of single switches you pick a profile under **RADIO › Profile*
 | Profile | For |
 |---|---|
 | LATENCY | As little delay as possible. No radio retries, no smoothing. |
-| **BALANCED** | The everyday default. 40 MHz, good bitrate, smoothing on. |
+| **BALANCED** | The everyday default. 40 MHz, good bitrate, 3 radio retries, smoothing on. |
 | QUALITY | The best picture close in. |
 | RANGE | Furthest, with less bitrate. |
 | CADDX ORIGINAL | Like the stock firmware. |
