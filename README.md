@@ -18,7 +18,7 @@ Aktuell: **PandoraOS 1.5.1** (VRX Pro) und **PandoraOS Air 1.4** (Ascent Lite+).
 3. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
 4. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
 5. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
-6. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX.
+6. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
 7. [**Aufnahme**](#aufnahme) – zusätzlich GPS-Spur (.gpx) und das HUD im Video.
 8. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen.
 9. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm.
@@ -96,6 +96,7 @@ PandoraOS dekodiert jeden Streifen, sobald er da ist, statt auf das ganze Bild z
 - **Flugbericht** nach jedem Flug: verlorene Pakete und Bilder, Signal, Distanz, Akku, Signalnote. Auf der Karte gespeichert und am Handy ansehbar.
 - **Drohnenfinder:** Entfernung, wärmer/kälter, mit GPS die letzte Position als QR-Code.
 - **Antennen-Check:** beide Empfangsantennen live.
+- **15 s volle Sendeleistung nach dem Disarmen** *(neu in 1.5.1)*: Die Air Unit geht erst danach auf Standby, auch wenn der Flugcontroller nach einem Crash nichts mehr sendet. So siehst du noch, wo die Drohne liegt.
 
 | Flugbericht | Drohnenfinder | Antennen-Check |
 |---|---|---|

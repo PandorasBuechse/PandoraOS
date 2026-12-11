@@ -18,7 +18,7 @@ Current: **PandoraOS 1.5.1** (VRX Pro) and **PandoraOS Air 1.4** (Ascent Lite+).
 3. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
 4. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
 5. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-6. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX.
+6. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
 7. [**Recording**](#recording) – adds a GPS track (.gpx) and the HUD in the video.
 8. [**6 languages instead of 2**](#interface) – arrange the HUD freely.
 9. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program.
@@ -96,6 +96,7 @@ PandoraOS decodes every strip as soon as it is there instead of waiting for the 
 - **Flight report** after every flight: lost packets and pictures, signal, distance, battery, signal grade. Saved on the card and viewable on your phone.
 - **Drone finder:** distance, warmer/colder, and with GPS the last position as a QR code.
 - **Antenna check:** both receive antennas live.
+- **15 s full power after disarming** *(new in 1.5.1)*: the air unit only goes to standby after that, also when the flight controller goes silent after a crash. So you can still see where the quad is.
 
 | Flight report | Drone finder | Antenna check |
 |---|---|---|
