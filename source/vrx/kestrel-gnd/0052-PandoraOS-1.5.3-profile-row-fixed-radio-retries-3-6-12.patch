@@ -1,0 +1,376 @@
+From 02407e75ac0ab4282a7f264b29a41ffa643b42fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 00:33:47 +0100
+Subject: [PATCH] PandoraOS 1.5.3: RADIO > Profile can be chosen again
+ (the row was an action, Enter applied BALANCED at once); Radio Retries 3, 6
+ and 12 with PandoraOS Air 1.4.1 (retx_ext=1), BALANCED runs 3 (a VRX saved
+ with BALANCED and LOW moves to 3 once), the menu lists the counts fewest
+ first
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ base/retx_link.hpp          | 79 +++++++++++++++++++++++++++++--------
+ hud/hud_menu.cpp            |  5 +--
+ hud/hud_pandora.cpp         |  3 +-
+ hud/osd_detail.hpp          |  4 +-
+ hud/osd_frame.cpp           |  9 +++--
+ hud/osd_keys.cpp            |  9 +++--
+ hud/osd_menu_rows.cpp       | 30 +++++++-------
+ radio/ar8030_link_air.cpp   | 10 +++--
+ radio/ar8030_link_stats.cpp |  2 +-
+ radio/ar8030_policy.hpp     | 12 +++++-
+ radio/settings.hpp          |  3 +-
+ 11 files changed, 113 insertions(+), 53 deletions(-)
+
+diff --git a/base/retx_link.hpp b/base/retx_link.hpp
+index ead4306..2596f88 100644
+--- a/base/retx_link.hpp
++++ b/base/retx_link.hpp
+@@ -1,29 +1,28 @@
+ #pragma once
+ // PandoraOS: RADIO > Radio Retries between the OSD and the radio link.
+-//   0 NORMAL (stock: 100 on the video channel, said as 6), 1 LOW (2, the
+-//   default), 2 OFF (0) - the air radio's video
+-//   retransmissions (sky 0x48, kestrel-air retx=1). The air unit's radio reads
+-//   them only when it boots: a change is saved there and takes effect when the
+-//   air unit is powered up again; until then the menu and the HUD say so.
++//   Levels: 0 NORMAL (stock: 100 on the video channel), 1 LOW (2), 2 OFF (0),
++//   and from PandoraOS Air 1.4.1 (retx_ext=1) 3: 3 (the default, BALANCED),
++//   4: 6, 5: 12 - the air radio's video retransmissions (sky 0x48,
++//   kestrel-air retx=1). The air unit's radio reads them only when it boots:
++//   a change is saved there and takes effect when the air unit is powered up
++//   again; until then the menu and the HUD say so.
++//   An older air unit says 6 for stock (its own name for NORMAL) and knows
++//   levels 0-2 only: 3-5 go to it as LOW (retx_fit).
+ #include <atomic>
++#include <cstdio>
+ 
+ namespace kg {
+ 
+-inline int retx_count_of(int level) { return level == 1 ? 2 : level == 2 ? 0 : 6; }
+-// The count as the menu says it: the air unit says 6 for stock, whose video
+-// channel runs 100.
+-inline int retx_shown(int count) { return count == 6 ? 100 : count; }
++inline constexpr int kRetxLevels = 6;
++inline constexpr int kRetxDefault = 3;    // 3 retries: BALANCED's
+ 
+ struct RetxLink {
+-    std::atomic<int> want{1};          // the level chosen (saved on the VRX), LOW by default
++    std::atomic<int> want{kRetxDefault}; // the level chosen (saved on the VRX)
+     std::atomic<bool> air{false};      // the linked air unit takes it (retx=1)
++    std::atomic<bool> ext{false};      // ...and levels 3-5, counts as they are (retx_ext=1, Air 1.4.1)
+     std::atomic<int> now{-1};          // retries the air unit's radio booted with, -1 unknown
+-    std::atomic<bool> reverted{false}; // its safety net put OFF back to LOW: for the OSD to save and say
+-    // Retries chosen but not running: the air unit must be powered up again.
+-    bool restart_needed() const {
+-        const int n = now.load();
+-        return air.load() && n >= 0 && n != retx_count_of(want.load());
+-    }
++    std::atomic<bool> reverted{false}; // its safety net put OFF back to the default: for the OSD to save and say
++    bool restart_needed() const;
+ };
+ 
+ inline RetxLink& retx_link() {
+@@ -31,4 +30,52 @@ inline RetxLink& retx_link() {
+     return r;
+ }
+ 
++// The level this air unit takes: an older one has no 3-5 (LOW instead).
++inline int retx_fit(int level) {
++    if (level < 0 || level >= kRetxLevels) level = kRetxDefault;
++    return !retx_link().ext.load() && level >= 3 ? 1 : level;
++}
++// The count as the air unit says it for a level.
++inline int retx_count_of(int level) {
++    static const int kExt[kRetxLevels] = { 100, 2, 0, 3, 6, 12 };
++    level = retx_fit(level);
++    if (retx_link().ext.load()) return kExt[level];
++    return level == 1 ? 2 : level == 2 ? 0 : 6;
++}
++// The count as the menu says it: an older air unit says 6 for stock, whose
++// video channel runs 100.
++inline int retx_shown(int count) { return !retx_link().ext.load() && count == 6 ? 100 : count; }
++// The air unit's level the menu default goes back to (the safety net's).
++inline int retx_default() { return retx_fit(kRetxDefault); }
++
++// The menu's order, fewest first: OFF (0), LOW (2), 3, 6, 12, NORMAL (100).
++inline int retx_order_count() { return retx_link().ext.load() ? 6 : 3; }
++inline int retx_order_level(int i) {
++    static const int kExt[6] = { 2, 1, 3, 4, 5, 0 };
++    static const int kOld[3] = { 2, 1, 0 };
++    const int n = retx_order_count();
++    if (i < 0) i = 0;
++    if (i >= n) i = n - 1;
++    return retx_link().ext.load() ? kExt[i] : kOld[i];
++}
++inline int retx_order_index(int level) {
++    level = retx_fit(level);
++    for (int i = 0; i < retx_order_count(); i++) if (retx_order_level(i) == level) return i;
++    return 1;
++}
++// The value as the menu writes it: "NORMAL (100)", "LOW (2)", "OFF (0)", or the
++// count alone for 3, 6 and 12. name: the word in the menu's language (or null).
++inline void retx_text(char *b, size_t cap, int level, const char *(*tr)(const char *)) {
++    static const char *kName[3] = { "NORMAL", "LOW", "OFF" };
++    level = retx_fit(level);
++    const int n = retx_shown(retx_count_of(level));
++    if (level <= 2) snprintf(b, cap, "%s (%d)", tr ? tr(kName[level]) : kName[level], n);
++    else snprintf(b, cap, "%d", n);
++}
++
++inline bool RetxLink::restart_needed() const {
++    const int n = now.load();
++    return air.load() && n >= 0 && n != retx_count_of(want.load());
++}
++
+ }  // namespace kg
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index d9cccb9..b4f2ab1 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -569,12 +569,9 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+         px_poly(tri, 3, red, blink ? 1.0f : 0.55f);
+         px_text("!", tx + ts * 0.5f, ty + ts * 0.80f, 44 * u0, 1, T.ground, 1.0f);
+         px_text(tr("AIR UNIT NEU STARTEN!"), x + w * 0.5f, y + 182 * u0, 58 * u0, 1, red, 1.0f);
+-        static const char* kRetx[3] = { "NORMAL", "LOW", "OFF" };
+-        const int want = kg::retx_link().want.load();
+         char b[192];
+-        const int wl = want >= 0 && want <= 2 ? want : 1;
+         char wv[64];
+-        snprintf(wv, sizeof(wv), "%s (%d)", menu_de(kRetx[wl]), kg::retx_shown(kg::retx_count_of(wl)));
++        kg::retx_text(wv, sizeof(wv), kg::retx_link().want.load(), menu_de);
+         snprintf(b, sizeof(b), tr("Funk-Wiederholungen: %s gespeichert."), wv);
+         px_text(b, x + w * 0.5f, y + 252 * u0, 30 * u0, 1, white, 1.0f);
+         px_text(tr("Erst nach dem Aus- und Einschalten der Air Unit aktiv."), x + w * 0.5f, y + 300 * u0, 30 * u0, 1, white, 1.0f);
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 724b40f..e3ef96a 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -709,7 +709,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             if (kf) snprintf(kf_sub, sizeof(kf_sub), "%u Keyframes in 5 s statt ca. 1 \xE2\x80\x93 Air Unit neu starten",
+                              kg::kf_watch().last.load());
+             const char* msg = restart ? "AIR UNIT NEU STARTEN \xE2\x80\x93 FUNK-WIEDERHOLUNGEN"
+-                            : rev     ? "FUNK-WIEDERHOLUNGEN AUF WENIG ZUR\xC3\x9C" "CKGESETZT"
++                            : rev     ? (kg::retx_link().ext.load() ? "FUNK-WIEDERHOLUNGEN AUF 3 ZUR\xC3\x9C" "CKGESETZT"
++                                                                  : "FUNK-WIEDERHOLUNGEN AUF WENIG ZUR\xC3\x9C" "CKGESETZT")
+                                       : "ENCODER DER AIR UNIT SENDET GANZE BILDER";
+             const char* sub = restart ? "Erst nach Aus- und Einschalten der Air Unit aktiv"
+                             : rev     ? "Die Air Unit hatte mit AUS 2 Min. keine Verbindung"
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index 4dad9b2..c03fd2f 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -154,13 +154,13 @@ struct LinkPreset {
+     int frame;     // Radio Frame mode: 2 SHORT, 0 STANDARD
+     int enc;       // Encoder Profile: 0 STANDARD 1 DETAIL 2 RANGE
+     int heal;      // Heal Speed: 0 NORMAL 1 FAST 2 FASTEST
+-    int retx;      // Radio Retries: 0 NORMAL 1 LOW 2 OFF (the air unit after a power cycle)
++    int retx;      // Radio Retries level (base/retx_link.hpp): 0 NORMAL 1 LOW 2 OFF 3: 3 (the air unit after a power cycle)
+     int smooth;    // Smoothing: 0 OFF 1 ON
+     int slices;    // Missing Slices: 0 GREY 1 PICTURE 2 NOISE 3 REPAIR
+ };
+ static const LinkPreset kLinkPresets[] = {
+     { "LATENCY",        0, 40, 2, 0, 1, 2, 0, 3 },
+-    { "BALANCED",       1, 40, 2, 0, 1, 1, 1, 3 },
++    { "BALANCED",       1, 40, 2, 0, 1, 3, 1, 3 },
+     { "QUALITY",        2, 40, 2, 1, 0, 1, 1, 3 },
+     { "RANGE",          3, 10, 0, 2, 2, 0, 1, 3 },
+     { "CADDX ORIGINAL", 1, 40, 0, 0, 0, 0, 0, 2 },
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 18b0daa..58fa90f 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -267,13 +267,14 @@ void OSD::frame_timers() {
+     // PandoraOS: the air unit's safety net put Radio Retries back from OFF to
+     // LOW (no link with OFF): saved here too, and the HUD says so.
+     if (kg::retx_link().reverted.exchange(false)) {
+-        settings_.set(radio::setting::radio_retries, 1);
+-        kg::retx_link().want = 1;
+-        menu_ar_retx = 1;
++        const int d = kg::retx_default();
++        settings_.set(radio::setting::radio_retries, d);
++        kg::retx_link().want = d;
++        menu_ar_retx = d;
+         retx_card_until_us_ = 0;
+         retx_revert_until_us_ = get_time_us() + 20000000ULL;
+         render_requested = true;
+-        printf("menu: Radio Retries back to LOW - the air unit had no link with OFF\n");
++        printf("menu: Radio Retries back to the default - the air unit had no link with OFF\n");
+     }
+     if (retx_card_until_us_ && get_time_us() >= retx_card_until_us_) { retx_card_until_us_ = 0; render_requested = true; }
+     if (wifi_card_until_us_ && get_time_us() >= wifi_card_until_us_) {
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index d455f0f..722524b 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -674,10 +674,11 @@ void OSD::handle_key(int key) {
+                             if (lp.slices == 1) kg::grey_slices().mask = 0;
+                             menu_grey = lp.slices;
+                             // Radio Retries: the air unit takes it at its next power-up.
+-                            if (kg::retx_link().air.load() && menu_ar_retx != lp.retx) {
+-                                menu_ar_retx = lp.retx;
+-                                settings_.set(radio::setting::radio_retries, lp.retx);
+-                                kg::retx_link().want = lp.retx;
++                            if (kg::retx_link().air.load() && menu_ar_retx != kg::retx_fit(lp.retx)) {
++                                const int lr = kg::retx_fit(lp.retx);
++                                menu_ar_retx = lr;
++                                settings_.set(radio::setting::radio_retries, lr);
++                                kg::retx_link().want = lr;
+                                 kg::retx_link().reverted = false;
+                                 retx_revert_until_us_ = 0;
+                                 const bool need = kg::retx_link().restart_needed();
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index f063fc5..f74eb5f 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -97,7 +97,7 @@ int OSD::preset_match() const {
+         if (kArMaxBwVals[menu_ar_maxbw % kArMaxBwCount] != bw) continue;
+         if (kArFrameVals[menu_ar_frame % kArFrameCount] != p.frame) continue;
+         if (menu_ar_encprof != p.enc || menu_ar_heal != p.heal) continue;
+-        if (kg::retx_link().air.load() && menu_ar_retx != p.retx) continue;
++        if (kg::retx_link().air.load() && kg::retx_fit(menu_ar_retx) != kg::retx_fit(p.retx)) continue;
+         if (menu_smooth != p.smooth || menu_grey != p.slices) continue;
+         return i;
+     }
+@@ -707,11 +707,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "what it needs, up to that level."}); break;
+                 case 20: items.push_back(kg::retx_link().air.load()
+                     ? MenuItem{it.first, 1,
+-                        "How often the air unit's radio sends a lost video packet again. NORMAL (100): "
+-                        "the stock value, a clean picture that lags at the edge of range. LOW (2, the "
+-                        "default): less lag at the edge, some breakup. OFF (0, experimental): no resends "
+-                        "like HDZero, the least lag and the most breakup. Only after the air unit is "
+-                        "powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself."}
++                        "How often the air unit's radio sends a lost video packet again. OFF (0, experimental): "
++                        "no resends like HDZero, the least lag and the most breakup. LOW (2), 3 (the default), "
++                        "6, 12: more closes more gaps, for a few ms more lag when packets are lost. NORMAL (100): "
++                        "the stock value, a clean picture that lags at the edge of range. 3, 6 and 12 need "
++                        "PandoraOS Air 1.4.1. Only after the air unit is powered off and on again! With OFF "
++                        "and no link in 2 min it goes back to 3 by itself."}
+                     : MenuItem{it.first, 0, "Needs PandoraOS Air 1.1.6 or newer.", nullptr, true}); break;
+                 case 21: items.push_back(kg::encprof_link().air.load()
+                     ? MenuItem{it.first, 1,
+@@ -726,7 +727,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                         "columns of every picture. Faster heals a breakup sooner, for some bitrate. "
+                         "Enter applies it (one keyframe)."}
+                     : MenuItem{it.first, 0, "Needs PandoraOS Air 1.4 or newer.", nullptr, true}); break;
+-                case 23: items.push_back({it.first, 3,
++                case 23: items.push_back({it.first, 1,
+                     "Sets everything for the picture at once. LATENCY: the least lag - no radio resends, "
+                     "no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. "
+                     "RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, "
+@@ -1318,7 +1319,8 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                    break;
+                case 8: menu_ar_standby = menu_step(menu_ar_standby ? 1 : 0, dir, 2) != 0; break;  // forced on Enter
+                case 20:   // PandoraOS: Radio Retries, saved on Enter
+-                   if (kg::retx_link().air.load()) menu_ar_retx = menu_step(menu_ar_retx, dir, 3);
++                   if (kg::retx_link().air.load())   // fewest first: OFF, LOW, 3, 6, 12, NORMAL
++                       menu_ar_retx = kg::retx_order_level(menu_step(kg::retx_order_index(menu_ar_retx), dir, kg::retx_order_count()));
+                    break;
+                case 11:   // applied on Enter; stock's radio: 20 or 40 only
+                    if (link_view().radio_fw == 1) menu_ar_maxbw = menu_step(menu_ar_maxbw, dir, kArMaxBwCount);
+@@ -1716,14 +1718,14 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 case 20: {  // PandoraOS: Radio Retries
+                     // The count with it, as the radio runs it (NORMAL: 100), in
+                     // the menu's language already (the word translated here).
+-                    static const char* kRetx[3] = { "NORMAL", "LOW", "OFF" };
+                     if (!kg::retx_link().air.load()) { snprintf(val_buf, cap, "PANDORA AIR ONLY"); break; }
+-                    const int r = menu_ar_retx >= 0 && menu_ar_retx <= 2 ? menu_ar_retx : 1;
+-                    const bool restart = !menu_stepping_ && menu_focus != 2 && r == kg::retx_link().want.load() &&
++                    const int r = kg::retx_fit(menu_ar_retx);
++                    const bool restart = !menu_stepping_ && menu_focus != 2 && r == kg::retx_fit(kg::retx_link().want.load()) &&
+                                          kg::retx_link().restart_needed();
+-                    const int n = kg::retx_shown(kg::retx_count_of(r));
+-                    if (restart) snprintf(val_buf, cap, "< %s (%d) - %s >", menu_de(kRetx[r]), n, menu_de("RESTART AIR"));
+-                    else snprintf(val_buf, cap, "< %s (%d) >", menu_de(kRetx[r]), n);
++                    char t[32];
++                    kg::retx_text(t, sizeof(t), r, menu_de);
++                    if (restart) snprintf(val_buf, cap, "< %s - %s >", t, menu_de("RESTART AIR"));
++                    else snprintf(val_buf, cap, "< %s >", t);
+                     break;
+                 }
+                 case 11:    // Max Bandwidth
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index eb7c8dd..aa774af 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1119,19 +1119,21 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             // choice goes back to LOW before anything else is sent, the OSD
+             // saves it and says so.
+             {
+-                bool rx = false, rev = false;
++                bool rx = false, rev = false, rext = false;
+                 int rnow = -1;
+                 for (const auto &e : kv) {
+                     if (e.first == "retx" && e.second == "1") rx = true;
+                     if (e.first == "retx_now") rnow = (int)strtol(e.second.c_str(), nullptr, 10);
+                     if (e.first == "retx_reverted" && e.second == "1") rev = true;
++                    if (e.first == "retx_ext" && e.second == "1") rext = true;   // Air 1.4.1: levels 3-5, counts as they are
+                 }
+                 kg::RetxLink &rl = kg::retx_link();
+-                if (rx && rev && rl.want.load() != 1) {
+-                    rl.want = 1;
++                if (rl.ext.exchange(rext) != rext) retx_sent_ = -1;
++                if (rx && rev && rl.want.load() != kg::retx_default()) {
++                    rl.want = kg::retx_default();
+                     retx_sent_ = -1;
+                     rl.reverted = true;
+-                    printf("ar8030: the air unit put Radio Retries back to LOW itself (no link with OFF)\n");
++                    printf("ar8030: the air unit put Radio Retries back to the default itself (no link with OFF)\n");
+                 } else if (rx && rev) {
+                     retx_sent_ = -1;   // LOW again, which clears its note
+                     rl.reverted = true;
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 3c9e8d0..637b5d1 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -471,7 +471,7 @@ void Ar8030Link::stats_run() {
+             // PandoraOS: Radio Retries to an air unit that takes it (retx=1):
+             // saved there, live at its next power-up.
+             if (kg::retx_link().air.load() && link_state_.load() == 2) {
+-                const int r = kg::retx_link().want.load();
++                const int r = kg::retx_fit(kg::retx_link().want.load());
+                 if (r != retx_sent_.load()) { retx_sent_ = r; request_setting(CAM_RETX, r); }
+             }
+             // DISPLAY > Night Mode to an air unit that applies it (night=1).
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index d25e2c3..7be7b34 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -40,8 +40,16 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     }
+     { const int ms = settings.get(radio::setting::missing_slices); kg::grey_slices().want = (ms >= 1 && ms <= 3) ? ms : 0; kg::base_layer().want = ms == 3; }   // 1.4: 3 REPAIR
+     {
+-        const int r = settings.get(radio::setting::radio_retries);
+-        kg::retx_link().want = r >= 0 && r <= 2 ? r : 1;
++        int r = settings.get(radio::setting::radio_retries);
++        // PandoraOS 1.5.3: BALANCED runs 3 retries (it ran LOW, 2): a VRX
++        // saved with BALANCED and LOW moves along with it, once.
++        if (r == 1 && settings.get(radio::setting::link_preset) == 1 &&
++            settings.get(radio::setting::retx_v2) != 1) {
++            r = kg::kRetxDefault;
++            settings.set(radio::setting::radio_retries, r);
++        }
++        if (settings.get(radio::setting::retx_v2) != 1) settings.set(radio::setting::retx_v2, 1);
++        kg::retx_link().want = r >= 0 && r < kg::kRetxLevels ? r : kg::kRetxDefault;
+     }
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+ }
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index 3dce3ad..995df6e 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -22,7 +22,8 @@ inline constexpr Setting<int> latency_limit_ms{"latency_limit_ms", 0};
+ // PandoraOS: VIDEO > Breakup Style, 0 SOFT, 1 GLITCH (base/breakup_link.hpp).
+ inline constexpr Setting<int> breakup_style{"breakup_style", 0};
+ // PandoraOS: RADIO > Radio Retries, 0 NORMAL, 1 LOW, 2 OFF (base/retx_link.hpp).
+-inline constexpr Setting<int> radio_retries{"radio_retries", 1};
++inline constexpr Setting<int> radio_retries{"radio_retries", 3};   // 1.5.3: 3 retries (level 3)
++inline constexpr Setting<int> retx_v2{"retx_v2", 0};   // 1.5.3: BALANCED moved from LOW to 3 once
+ inline constexpr Setting<int> temporal_layers{"temporal_layers", 0};   // PandoraOS 1.3: 0 OFF, 1 ON (sky 0x4A)
+ // PandoraOS 1.4: LINK > Encoder Profile (0 STANDARD, 1 DETAIL, 2 RANGE) and Heal Speed (0 NORMAL, 1 FAST, 2 FASTEST), base/encprof_link.hpp.
+ inline constexpr Setting<int> enc_profile{"enc_profile", 0};
+-- 
+2.43.0
+
