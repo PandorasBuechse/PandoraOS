@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.1 (VRX Pro) · Air 1.4 und Patcher 1.5 unverändert
+Kleines Update mit Fehlerbehebungen. Die Air Unit muss nicht neu gepatcht werden.
+- **Aufnahme beim Armen in voller Bildrate**: Die Auto-Aufnahme lief nur auf einem Prozessorkern, den sich schon Bildschirm und Menü teilen. Ein Bild brauchte etwa 40 ms statt 12 ms, das Video war ruckelig (etwa 10 Bilder pro Sekunde). Jetzt nutzt die Aufnahme alle vier Kerne, egal wie sie gestartet wird. Damit ist auch der kurze Hänger des Live-Bilds nach dem Stopp der Aufnahme weg.
+- **1080p und andere Bildmodi**: Nach einem Wechsel des Bildmodus fordert der VRX ein vollständiges Bild an. Vorher blieb das Bild nach dem Wechsel kaputt.
+- **Sendeleistung nach dem Disarmen**: Die Air Unit bleibt nach dem Disarmen noch 15 Sekunden auf voller Leistung, erst dann geht sie auf Standby-Leistung. Das gilt auch, wenn der Flugcontroller verstummt (z. B. nach einem Crash). Wird in den 15 s wieder gearmt, bleibt die Leistung oben.
+- **HUD zeigt den Bildmodus der Kamera** (z. B. `720p100`) statt der gezählten Bilder der letzten Sekunde, die zwischen 100 und 99 sprangen. Fehlen wirklich Bilder, steht der gemessene Wert in Gelb da.
+- **Heilung**: Reicht die Zeit für eine Reparatur nicht, werden die restlichen Streifen aus dem vorigen Bild übernommen statt kaputt stehen zu bleiben. Der Selbsttest wechselt die Methode erst bei einem deutlichen Vorteil (1,5 dB), dadurch weniger Bildversatz bei gutem Empfang.
+- **Glättung**: Ein seltener Fall, in dem ein schon altes Bild noch einmal gezeigt wurde (kurzer Sprung zurück), ist behoben.
+- **DISPLAY › Betaflight-Warnungen** (AN): zeigt, warum der Flugcontroller nicht armt (aus den Arming-Flags von Betaflight), und FAILSAFE / RX LOSS / CRASH im Flug. Rote Warnung, wenn die Air Unit verbunden ist, der Flugcontroller aber nichts mehr sendet.
+- **Objektwarnung ruhiger**: Ein Objekt wird erst nach 3 Treffern gezeigt und kurz gehalten, Rahmen werden geglättet, sehr kleine und sehr große Rahmen ignoriert.
+- Aufnahme: ein ausgelassener Bildschirm-Refresh wird nicht mehr für einen Wechsel der Bildrate gehalten.
+
 ## 1.5 (VRX Pro) · Air 1.4 unverändert · Patcher 1.5
 - **DISPLAY › Objektwarnung** (AUS / PERSONEN / ALLE, Standard ALLE): Der KI-Chip des VRX (Rockchip-NPU) sucht in etwa 18 Bildern pro Sekunde nach Personen und Fahrzeugen (YOLOv8n, 512×288, INT8). Rahmen in Orange (Person) und Gelb (Fahrzeug), oben PERSON / FAHRZEUG. Anzeige ab 0,40 (Personen) bzw. 0,30 (Fahrzeuge), wenn das Objekt in 2 von 3 Bildern gefunden wurde. Rechenzeit 15 ms, mit Bildvorbereitung 25 ms, die Bildlatenz ändert sich nicht. Im Log alle 30 s die besten Werte.
 - **RADIO › Profil**: LATENZ, BALANCED (Standard), QUALITÄT, REICHWEITE, CADDX ORIGINAL setzen Link-Profil, Bandbreite, Funk-Frame, Encoder-Profil, Heil-Tempo, Funk-Wiederholungen, Glättung und Fehlende Streifen zusammen. EIGENE zeigt alle Einzelzeilen.
