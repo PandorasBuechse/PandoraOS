@@ -1,6 +1,6 @@
 # PandoraOS – technische Dokumentation
 
-Stand: PandoraOS 1.5 (VRX Pro), PandoraOS Air 1.4 (Ascent Lite+), Patcher 1.5.
+Stand: PandoraOS 1.5.1 (VRX Pro), PandoraOS Air 1.4 (Ascent Lite+), Patcher 1.5.
 Für alle, die wissen wollen, was genau auf welchem Chip passiert. Den Quellcode zu allem hier findest du in [`source/`](../source/).
 
 🇬🇧 [English version](TECHNICAL.md) · [↩ zurück zur README](../README.md)
@@ -241,7 +241,7 @@ Der VRX schreibt ein Log auf die SD-Karte (`PandoraOS_…`). Nützliche Zeilen:
 
 | Ordner | Inhalt |
 |---|---|
-| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5 |
+| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5, 0048–0050 = 1.5.1 |
 | `source/air/kestrel-air/` | Patch-Serie auf kestrel-air |
 | `source/vrx/rootfs/` | Änderungen am Root-Dateisystem des VRX |
 | `source/vrx/npu/` | Bau des Erkennungsmodells |
