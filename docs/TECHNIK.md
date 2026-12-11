@@ -1,0 +1,253 @@
+# PandoraOS – technische Dokumentation
+
+Stand: PandoraOS 1.5 (VRX Pro), PandoraOS Air 1.4 (Ascent Lite+), Patcher 1.5.
+Für alle, die wissen wollen, was genau auf welchem Chip passiert. Den Quellcode zu allem hier findest du in [`source/`](../source/).
+
+🇬🇧 [English version](TECHNICAL.md) · [↩ zurück zur README](../README.md)
+
+## Inhalt
+
+1. [Hardware und Ausgangslage](#1-hardware-und-ausgangslage)
+2. [Was wo läuft](#2-was-wo-läuft)
+3. [Funk (AR8030, Open8030)](#3-funk-ar8030-open8030)
+4. [Encoder der Air Unit (Hi3516CV610)](#4-encoder-der-air-unit-hi3516cv610)
+5. [Dekodieren auf dem VRX (RK3568, MPP)](#5-dekodieren-auf-dem-vrx-rk3568-mpp)
+6. [Heilung fehlender Streifen](#6-heilung-fehlender-streifen)
+7. [Glättung und Bildausgabe](#7-glättung-und-bildausgabe)
+8. [Objektwarnung auf der NPU](#8-objektwarnung-auf-der-npu)
+9. [Aufnahme (DVR)](#9-aufnahme-dvr)
+10. [Einstellungen und Profile](#10-einstellungen-und-profile)
+11. [Patcher und Rezept-Format](#11-patcher-und-rezept-format)
+12. [Brick-Schutz der Air Unit](#12-brick-schutz-der-air-unit)
+13. [Logs und Messwerte](#13-logs-und-messwerte)
+14. [Quellcode](#14-quellcode)
+
+---
+
+## 1. Hardware und Ausgangslage
+
+| Gerät | SoC | Funk | Speicher, von dem PandoraOS läuft |
+|---|---|---|---|
+| Ascent VRX Pro | Rockchip RK3568 (4× Cortex-A55, Mali-G52, NPU) | Artosyn AR8030 | microSD-Karte |
+| Ascent Lite+ | HiSilicon Hi3516CV610 | Artosyn AR8030 | NAND, zweite Firmware-Bank |
+
+Grundlage ist [fpvOS](https://github.com/gehee/fpvOS) von gehee. fpvOS ersetzt die Caddx-Software auf beiden Seiten:
+- **kestrel-gnd** auf dem VRX: Empfang, Dekodieren, Bildausgabe, HUD, Menü, Aufnahme.
+- **kestrel-air** auf der Air Unit: Kamera, Encoder, Senden.
+- **Open8030** als Konfiguration und Steuerung des Funkchips.
+
+PandoraOS ist eine Patch-Serie auf kestrel-gnd und kestrel-air, dazu Änderungen am Root-Dateisystem und ein eigener Patcher.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 2. Was wo läuft
+
+**VRX Pro:** Der VRX bootet PandoraOS von der SD-Karte. Auf den internen Speicher wird nichts geschrieben. Ohne Karte startet die Caddx-Firmware wie vorher.
+
+**Ascent Lite+:** Die Air Unit hat zwei Firmware-Bänke. PandoraOS Air wird in eine Bank geflasht, die Caddx-Firmware bleibt in der anderen. „Zurück auf Caddx-Firmware“ im Patcher schaltet die Startbank um.
+
+Die Original-Konfigurationsdateien der Air Unit werden nie verändert. Was PandoraOS am Funk ändert, steht in einer Kopie im Arbeitsspeicher (siehe [Funk](#3-funk-ar8030-open8030)).
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 3. Funk (AR8030, Open8030)
+
+**Wiederholungen.** Ab Werk sendet die Air Unit ein verlorenes Videopaket bis zu 100-mal neu. Am Rand der Reichweite kommt das Bild dadurch über eine halbe Sekunde zu spät an (gemessen ca. 600 ms). PandoraOS setzt den Wert auf 2. Am Rand sind es dann ca. 25 ms, dafür fehlen ab und zu Bildstreifen, die der VRX repariert (siehe [Heilung](#6-heilung-fehlender-streifen)).
+- Einstellung: LINK › Funk-Wiederholungen: NORMAL (100), WENIG (2, Standard), AUS (0, experimentell).
+- Der Wert wird in eine Kopie der Funk-Konfiguration im RAM der Air Unit geschrieben und gilt nach dem nächsten Einschalten der Air Unit.
+- Sicherheitsnetz: Findet die Air Unit mit AUS 2 Minuten lang keinen VRX, geht sie zurück auf WENIG. Startet der Funkchip mit dem neuen Wert nicht, startet die Air Unit mit der Original-Konfiguration.
+
+**Link-Profile** (`/lib/firmware/open8030.json`): wann der Funk die Datenrate (MCS) senkt und wieder hebt.
+- LOW LATENCY: Eine Funkstufe mit Fehlern ist 2,5 s gesperrt statt 10 s, höchstens 15 s statt 80 s. Nach einem Einbruch ist das Bild sofort wieder scharf.
+- REICHWEITE (eigenes, viertes Profil): senkt die Datenrate erst nach vielen Fehlern, höchstens MCS 6. Bei gutem Signal weiter MCS 8 auf 40 MHz.
+
+**Bandbreite:** 40 / 20 / 10 MHz. Weniger Bandbreite bündelt die Sendeleistung, ca. +3 dB je Halbierung, bei weniger Bitrate.
+
+**Funk-Frame:** SHORT oder STANDARD. STANDARD bringt ca. +3 dB auf dem Rückkanal und kostet ein paar Millisekunden.
+
+**Bitrate:** Die Videobitrate wird auf 65 % der gemessenen Linkkapazität begrenzt, damit Spitzen nicht im Funk hängen bleiben.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 4. Encoder der Air Unit (Hi3516CV610)
+
+Der VRX schickt der Air Unit eigene Befehle über den Rückkanal. Die Air Unit bestätigt sie und meldet Temperatur und Sendeleistung zurück (`thermal=`, `txdbm=` im Log).
+
+| Befehl | Inhalt |
+|---|---|
+| `0x4B` | Basis-Schicht an/aus |
+| `0x4C` | Encoder-Profil und Heil-Tempo |
+
+**Intra-Refresh (Heil-Tempo):** Statt ganzer Keyframes frischt der Encoder je Bild einige Spalten mit Intra-Blöcken auf. NORMAL 4, SCHNELL 6, SCHNELLSTE 8 Spalten. Mit 8 ist ein Bildfehler nach ca. 16 statt 32 Bildern verschwunden, kostet ca. 10 % mehr Bitrate.
+
+**Encoder-Profil:** STANDARD, DETAIL (feinere Blockentscheidungen bei gutem Link) und REICHWEITE (bei dünnem Link wird der Bildrand gröber statt flach grau). Die Werte liegen nur im RAM der Air Unit, der VRX schickt sie nach jedem Verbinden neu.
+
+**Basis-Schicht:** Ein zusätzliches grobes Bild in 256×144 mit ca. 2 % der Bitrate (150–1500 kbit/s, folgt dem Hauptencoder). Der VRX prüft es als eine von drei Reparatur-Varianten. Auf der Hardware kommt es 20–30 ms nach seinem Bild an und wird deshalb selten gewählt. Im Log steht die Verspätung als `baselate=`.
+
+**Streifen (Slices):** Jedes Bild wird in mehreren Streifen kodiert und gesendet. Geht ein Paket verloren, fehlt nur der Streifen, nicht das ganze Bild.
+
+**Hitzeschutz:** Ab 95 °C begrenzt die Air Unit auf 100 mW. Das HUD zeigt dann gelb „HEISS 100 mW“.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 5. Dekodieren auf dem VRX (RK3568, MPP)
+
+Dekodiert wird mit dem Hardware-Decoder des RK3568 über Rockchips MPP.
+
+- **Scheibchenweise:** Jeder Streifen geht an den Decoder, sobald er da ist. Nach dem letzten Streifen ist das Bild in unter 1 ms fertig. Wird erst das komplette Bild dekodiert, sind es ca. 5 ms.
+- **Bildspeicher im CPU-Cache:** Die Decoder-Puffer kommen aus dem System-DMA-Heap (gecacht) statt aus ungecachten DRM-Puffern. Die Reparatur liest das vorige Bild dadurch etwa 10-mal schneller.
+- **Teil-Cache-Abgleich:** Weil die Puffer gecacht sind, müssen CPU und Decoder ihren Cache abgleichen. PandoraOS gleicht nur die Zeilen ab, die repariert werden, über Rockchips `DMA_BUF_IOCTL_SYNC_PARTIAL` (Offset und Länge auf 64 Byte ausgerichtet). Kennt der Kernel das nicht, wird der ganze Puffer abgeglichen. Für 90 Zeilen sinkt die Zeit von ca. 3,4 ms auf 0,6–2 ms.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 6. Heilung fehlender Streifen
+
+Fehlt ein Streifen, schaut der VRX, welche Zeilen betroffen sind, und repariert sie im dekodierten Bild. Drei Methoden stehen zur Wahl:
+
+1. Streifen aus dem vorigen Bild übernehmen.
+2. Streifen aus dem vorigen Bild, verschoben um die Bewegung, die aus den beiden Bildern davor gemessen wird.
+3. Basis-Schicht der Air Unit, mit derselben Bewegung.
+
+**Selbsttest:** Alle 500 Bilder repariert der VRX probeweise einen Streifen, den er eigentlich hat, und vergleicht das Ergebnis mit dem echten Bild. Die Methode mit dem kleinsten Fehler wird benutzt, bis zum nächsten Test.
+
+**Zeitbudget:** höchstens 4 ms pro Bild. Ein Streifen mit 90 Zeilen braucht 0,6–2 ms.
+
+Weiter wählbar unter VIDEO › Fehlende Streifen: RAUSCHEN (bewegtes Rauschen unter dem HUD, wie analog), GRAU, BILD (Decoder-Inhalt stehen lassen).
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 7. Glättung und Bildausgabe
+
+Der VRX gibt jedes Bild ca. 1,2 ms vor dem nächsten Bildschirm-Refresh an die Anzeige. So wartet ein fertiges Bild nicht einen ganzen Refresh.
+
+**Das Problem:** Funk kommt nicht gleichmäßig an. Landen zwei Bilder vor demselben Refresh, wird nur das neuere angezeigt. Ohne Glättung waren das 8–10 % aller Bilder. Man sieht kleine Ruckler, auch bei gutem Empfang.
+
+**Glättung:** Das ältere Bild wird gezeigt, das neuere einen Refresh später (bei 100 Hz 10 ms). Nie gezeigte Bilder fallen auf ca. 1 %. Im Schnitt kostet das ca. 3 ms. Läuft der VRX länger hinterher, holt er nach höchstens 250 ms auf, indem er wieder ein Bild auslässt. Im Profil LATENZ ist die Glättung aus.
+
+Gemessen Kamera bis Bildschirm, 720p100 mit Glättung: Median 27–31 ms.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 8. Objektwarnung auf der NPU
+
+Der RK3568 hat eine NPU, die die Caddx-Firmware nicht benutzt. PandoraOS lässt darauf ein Erkennungsmodell laufen.
+
+**Modell:** YOLOv8n (Ultralytics, AGPL-3.0), Eingang 512×288, INT8-quantisiert für den RK3568. Das Netz wird vor dem Erkennungskopf abgeschnitten. Die NPU liefert die sechs Faltungsausgänge (Box und Klasse für drei Maßstäbe). DFL-Dekodierung und NMS laufen auf der CPU (`app/npu_detect.cpp`). Gebaut wird das Modell mit [`source/vrx/npu/make_model.py`](../source/vrx/npu/make_model.py). Beim Quantisieren müssen Bilder mit Personen und Autos dabei sein, sonst klemmt der Quantisierer die Klassenausgänge ab und jeder Wert kommt als 0,50 heraus.
+
+**Laufzeit:** Rockchips `librknnrt.so` 2.5.0, geladen per `dlopen`. Die Datei liegt nicht im Repo und nicht im Release. Der Patcher lädt sie beim Patchen von Rockchips GitHub (`airockchip/rknn-toolkit2`, v2.5.0), prüft die SHA256 und schreibt sie zusammen mit dem Modell nach `/usr/share/pandora/npu/`. Ohne Internet schreibt der Patcher PandoraOS ohne Objektwarnung.
+
+**Ablauf je Bild:**
+1. Der Decoder legt das fertige Bild in den Speicher. kestrel-gnd reicht es an den Erkennungs-Thread weiter (`detect::offer`), ohne die Bildausgabe aufzuhalten.
+2. Das NV12-Bild wird auf 512×288 RGB verkleinert (NHWC, uint8).
+3. Die NPU rechnet ca. 15 ms, mit Bildvorbereitung ca. 25 ms. Das ergibt ca. 18 Bilder pro Sekunde.
+4. Erkennungen ab 0,25 werden dekodiert. Angezeigt wird eine Person ab 0,40, ein Fahrzeug ab 0,30.
+5. Ein Rahmen erscheint erst, wenn das Objekt in 2 von 3 Bildern hintereinander gefunden wurde (Überlappung IoU ≥ 0,2). So blitzen Fehlalarme nicht auf.
+6. Das HUD zeichnet Eckrahmen (orange Person, gelb Fahrzeug) und oben PERSON / FAHRZEUG.
+
+Die Bildlatenz ändert sich dadurch nicht, gemessen 26–33 ms vorher wie nachher.
+
+**Suchreihenfolge:** Zuerst das 512×288-Modell, dann ein 320er, jeweils zuerst in `npu/` auf der Karte (`/media/dvr/npu`), dann in `/usr/share/pandora/npu`. Ein eigenes Modell auf der Karte hat also Vorrang, das 512er wird aber immer vor einem 320er genommen.
+
+**Einstellung:** DISPLAY › Objektwarnung: AUS / PERSONEN / ALLE.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 9. Aufnahme (DVR)
+
+Aufgenommen wird das Bild, wie es auf dem Bildschirm ankommt, mit HUD, bis 1080p.
+
+- **Bildrate:** Wechselt der Bildschirm während einer Aufnahme die Bildrate (z. B. 120 → 100 Hz beim Verbinden), zählt die Aufnahme die Bilder nach echter Zeit. Vorher lief so ein Video etwa 12 % zu schnell.
+- **1080p:** Das Bild wird vor dem Skalieren 1:1 kopiert, so bleibt die volle Bildrate.
+- **Begleitdateien:** `.srt` mit Akku, Höhe, Tempo, GPS, SNR, MCS und Bitrate (5 Hz) und `.gpx` als GPS-Spur. Beide werden alle 2 s auf die Karte geschrieben.
+- **Auto-Aufnahme:** startet beim Armen, stoppt 5 s nach dem Disarmen. Den Status bekommt der VRX per MSP vom Flight Controller.
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 10. Einstellungen und Profile
+
+Alle Einstellungen stehen in `/etc/kestrel/kestrel-gnd.yaml`. Nach jeder Änderung schreibt der VRX eine Kopie nach `PandoraOS/settings-backup.yaml` auf die Karte. Nach einem frischen Flashen übernimmt er sie beim ersten Start.
+
+**Profile** (RADIO › Profil) setzen mehrere Werte auf einmal:
+
+| Profil | Link-Profil, Bandbreite, Funk-Frame, Encoder, Heil-Tempo, Wiederholungen, Glättung, Fehlende Streifen |
+|---|---|
+| LATENZ | so wenig Verzögerung wie möglich, keine Wiederholungen, keine Glättung |
+| BALANCED | Standard: 40 MHz, gute Bitrate, Glättung an |
+| QUALITÄT | bestes Bild auf kurze Distanz |
+| REICHWEITE | Link-Profil REICHWEITE, weniger Bitrate |
+| CADDX ORIGINAL | wie die Werks-Firmware |
+| EIGENE | alle Einzelwerte von Hand |
+
+Die genauen Werte je Profil stehen im Patch `0043-PandoraOS-1.5-test-1-RADIO-Profile…` und in der Einstellungsliste des Patchers (`settings-catalog.json`, steckt im Rezept).
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 11. Patcher und Rezept-Format
+
+Der Patcher ist ein Go-Programm. Er startet einen kleinen Webserver auf `127.0.0.1` und öffnet seine Oberfläche in Edge oder Chrome.
+
+**Keine fremden Dateien im Release.** Ein PandoraOS-Image enthält Teile der Caddx-Firmware (Bootloader, Funkchip-Firmware, Treiber) und seit 1.5 Rockchips NPU-Laufzeit. Die werden nicht weitergegeben. Stattdessen gibt es eine Rezeptdatei (`.pandora`):
+
+```
+PNDR1\n
+uint32 (LE)  Länge des JSON-Kopfs
+JSON         Quellen, Füllungen, Größe und SHA256 des fertigen Images
+zstd         Skelett: das Image, in dem alle fremden Bytes genullt sind
+```
+
+**Quellen**, aus denen der Patcher die Lücken füllt:
+- `zip`: Datei aus `Ascent_V18.21.10.zip` von Caddx
+- `rkaf`: Partition aus einem Rockchip-Update-Image in der ZIP
+- `ubifs`: Datei aus einem UBIFS-Image
+- `tar`: Datei aus einem Archiv
+- `url`: Download, z. B. die NPU-Laufzeit von Rockchips GitHub
+- `edit`: kleine Änderung an einer gefüllten Datei
+
+Eine Quelle kann `optional` sein. Fehlt sie (kein Internet), bleiben ihre Bytes Null, und der Patcher prüft gegen `sha256_without_optional`.
+
+**Prüfung:** Das fertige Image muss Bit für Bit die SHA256 im Rezept haben, sonst wird nichts geschrieben.
+
+**Einstellungen vorab:** Die Auswahl im Patcher landet nur im 16-KiB-Block der Einstellungsdatei. Alles andere bleibt das geprüfte Image.
+
+**Ohne Oberfläche:** `PandoraOS-Patcher.exe -assemble REZEPT.pandora Ascent_V18.21.10.zip AUSGABE.img`
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 12. Brick-Schutz der Air Unit
+
+Bevor die Air Unit geflasht wird, prüft der Patcher das Image:
+- Dateiname und Größe gegen die Tabelle im Image-Kopf
+- CRC32 aus dem Kopf gegen den berechneten Wert
+- alle UBI-Blöcke lesbar, UBIFS-Superblock vorhanden
+- **Space-Fixup-Flag gesetzt** (UBIFS mit `mkfs.ubifs -F` gebaut)
+
+Ohne dieses Flag kann das Dateisystem der Air Unit beim ersten Start nicht richtig eingerichtet werden, und sie startet nicht mehr. Fehlt es, flasht der Patcher nicht.
+
+Startet eine Air Unit gar nicht mehr, kann der Patcher Notfall-Rettungsdateien erstellen. Darüber lässt sich das Dateisystem über den USB-Brennmodus des Chips neu schreiben, ohne Bootloader und Werkskalibrierung anzufassen. Details: [RETTUNG-AIRUNIT.md](RETTUNG-AIRUNIT.md).
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 13. Logs und Messwerte
+
+Der VRX schreibt ein Log auf die SD-Karte (`PandoraOS_…`). Nützliche Zeilen:
+- Statistik mit Bitrate, verlorenen Streifen, Reparaturen mit Dauer und Bewegung, `base=` und `baselate=`
+- Heilung: `(syncs a+b us, rows|whole)`, also ob der Teil-Cache-Abgleich greift
+- Aufnahme: Zusammenfassung, wie oft der Bildschirm die Bildrate gewechselt hat
+- Objektwarnung: alle 30 s, in wie vielen Bildern Personen und Fahrzeuge gefunden wurden, mit dem besten Wert, dazu Zeiten für Vorbereitung und NPU
+
+[↑ Zurück zum Inhalt](#inhalt)
+
+## 14. Quellcode
+
+| Ordner | Inhalt |
+|---|---|
+| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5 |
+| `source/air/kestrel-air/` | Patch-Serie auf kestrel-air |
+| `source/vrx/rootfs/` | Änderungen am Root-Dateisystem des VRX |
+| `source/vrx/npu/` | Bau des Erkennungsmodells |
+| `source/vrx/translations/` | Texte in allen Sprachen |
+| `source/patcher/` | Patcher (Go), Oberfläche, Rezept-Werkzeuge |
+
+Lizenz: GPL v3 wie fpvOS. Erkennungsmodell: YOLOv8n, AGPL-3.0. Die NPU-Laufzeit gehört Rockchip und wird nur vom Patcher geladen.
+
+[↑ Zurück zum Inhalt](#inhalt)
