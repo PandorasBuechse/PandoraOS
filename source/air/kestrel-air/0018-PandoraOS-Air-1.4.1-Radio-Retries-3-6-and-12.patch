@@ -1,0 +1,243 @@
+From c6515df9706ce6b28d2ad71da92d17792fdce0b1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 00:33:47 +0100
+Subject: [PATCH] PandoraOS Air 1.4.1: Radio Retries 3, 6 and 12
+ (levels 3-5), counts said as they are (retx_ext=1, stock 100), saved in
+ radio_retx_n (radio_retx still written for older images), nothing saved is 3;
+ start.sh checks the config copy for any count's length
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ pandora-air/start.sh | 41 +++++++++++++++++++++++-----------------
+ src/ground/reports.c |  4 ++--
+ src/radio/retx.c     | 45 ++++++++++++++++++++++++++++++++------------
+ src/radio/retx.h     | 10 ++++++----
+ 4 files changed, 65 insertions(+), 35 deletions(-)
+
+diff --git a/pandora-air/start.sh b/pandora-air/start.sh
+index a3018eb..8c5e50c 100755
+--- a/pandora-air/start.sh
++++ b/pandora-air/start.sh
+@@ -78,30 +78,36 @@ if [ -e $air/open8030/always ] && { [ "$board_type" = 472 ] || [ "$board_type" =
+ 		echo "air: Open8030 radio firmware $(cat $air/open8030/version 2>/dev/null) ($bb_cfg)"
+ fi
+ 
+-# PandoraOS: Radio Retries (the goggle's RADIO > Radio Retries, saved by
+-# kestrel-air in $air/radio_retx as the level's number: 6 NORMAL, 2 LOW - the
+-# default, also with nothing saved -, 0 OFF).
++# PandoraOS: Radio Retries (the VRX's RADIO > Radio Retries, saved by
++# kestrel-air in $air/radio_retx_n as the count: 0 OFF, 2, 3 - the default,
++# also with nothing saved -, 6, 12, 100 stock). Air 1.4.1: before it, the
++# file was radio_retx with 6 for stock (read when radio_retx_n is not there).
+ # The air unit is the radio's AP: its video goes out on the AP's own channel,
+ # "br", whose retx_count is 100 in the stock config (1.1.4 changed "slot", the
+-# goggle's 2.5 MHz uplink, and nothing changed on the picture). LOW and OFF put
+-# 2 or 0 there; "slot" keeps its 6. The radio reads them only when it boots, so
++# goggle's 2.5 MHz uplink, and nothing changed on the picture). Anything but
++# stock goes there; "slot" keeps its 6. The radio reads them only when it boots, so
+ # they go in the RAM copy above (/tmp/o8030), never in the stock files. The
+-# copy is checked - the same lines, the size shorter by exactly the digits
+-# taken out, br's line once with the new value, slot's 6 still there - and on
++# copy is checked - the same lines, the size changed by exactly the digits
++# swapped, br's line once with the new value, slot's 6 still there - and on
+ # anything else the stock copy goes back. Without Open8030's copy: stock.
+-retx=6
++retx=100
+ retx_note=
+-retx_want=$(cat $air/radio_retx 2>/dev/null)
+-# PandoraOS Air 1.1.6: nothing saved (a fresh flash) is LOW, the default.
+-[ -n "$retx_want" ] || retx_want=2
++if [ -s $air/radio_retx_n ]; then
++	retx_want=$(cat $air/radio_retx_n 2>/dev/null)
++else
++	retx_want=$(cat $air/radio_retx 2>/dev/null)
++	[ "$retx_want" = 6 ] && retx_want=100
++fi
++# Nothing saved (a fresh flash) is 3, the default (Air 1.4.1; LOW, 2, before).
++[ -n "$retx_want" ] || retx_want=3
+ case "$retx_want" in
+-2|0)
++0|2|3|6|12)
+ 	cfg=/tmp/o8030/$bb_cfg
+ 	if [ "$(cat /sys/module/firmware_class/parameters/path)" = /tmp/o8030 ] && [ -s "$cfg" ] &&
+ 	   [ "$(grep -c '"retx_count":100,$' "$cfg")" = 1 ] && [ "$(grep -c '"retx_count":6$' "$cfg")" = 1 ]; then
+ 		awk -v n="$retx_want" '{ if ($0 ~ /"retx_count":100,$/) sub(/"retx_count":100,$/, "\"retx_count\":" n ","); print }' \
+ 			"$cfg" > "$cfg.new"
+-		if [ "$(wc -c < "$cfg.new")" = "$(( $(wc -c < "$cfg") - 2 ))" ] &&
++		if [ "$(wc -c < "$cfg.new")" = "$(( $(wc -c < "$cfg") - 3 + ${#retx_want} ))" ] &&
+ 		   [ "$(wc -l < "$cfg.new")" = "$(wc -l < "$cfg")" ] &&
+ 		   [ "$(grep -c "\"retx_count\":$retx_want,\$" "$cfg.new")" = 1 ] &&
+ 		   [ "$(grep -c '"retx_count":100,$' "$cfg.new")" = 0 ] &&
+@@ -154,12 +160,13 @@ if [ $ours = 1 ] && [ -x $air/kestrel-air ] && insmod $air/arlink.ko fw_name=$bb
+ 		dmesg | grep -iE 'arlink|mmc0' | tail -n 8
+ 		# PandoraOS: fewer radio retries in the config and no radio: the
+ 		# stock config again, and NORMAL saved, before the second try.
+-		if [ "$retx" != 6 ]; then
++		if [ "$retx" != 100 ]; then
+ 			cp /usrdata/fpv/boot_ar8030/$bb_cfg /tmp/o8030/$bb_cfg
++			echo 100 > $air/radio_retx_n.new && mv $air/radio_retx_n.new $air/radio_retx_n
+ 			echo 6 > $air/radio_retx.new && mv $air/radio_retx.new $air/radio_retx && sync
+-			retx=6
+-			printf 'radio_retx=6\nradio_retx_note=no_radio\n' >> /tmp/air-radio
+-			echo "air: radio retries back to stock 6 (no radio with fewer)"
++			retx=100
++			printf 'radio_retx=100\nradio_retx_note=no_radio\n' >> /tmp/air-radio
++			echo "air: radio retries back to stock 100 (no radio with fewer)"
+ 		fi
+ 		if [ -x $air/usb/chip-load ]; then
+ 			$air/usb/chip-load "$(cat /sys/module/firmware_class/parameters/path)" $bb_fw $bb_cfg
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 1a72471..5cffc44 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -198,8 +198,8 @@ static void send_info(void) {
+     if (strips_max > 1) snprintf(strips, sizeof(strips), "strips=%d/%d\n", strips_now, strips_max);
+     // PandoraOS: Radio Retries (KA_CMD_RETX): what the radio booted with,
+     // and whether the safety net put the saved value back to 6.
+-    char retx[64];
+-    snprintf(retx, sizeof(retx), "retx=1\nretx_now=%d\ngrey=1\n%s", retx_active(),
++    char retx[80];
++    snprintf(retx, sizeof(retx), "retx=1\nretx_ext=1\nretx_now=%d\ngrey=1\n%s", retx_active(),
+              retx_reverted() ? "retx_reverted=1\n" : "");
+     retx_info_sent();
+     // PandoraOS 1.4: the encoder profile (KA_CMD_ENC_PROFILE), the TX power
+diff --git a/src/radio/retx.c b/src/radio/retx.c
+index ea953ce..226a9c6 100644
+--- a/src/radio/retx.c
++++ b/src/radio/retx.c
+@@ -7,9 +7,16 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
+-// The saved value: one number, read by air/start.sh at boot.
++// The saved value: the count itself (0 2 3 6 12, 100 stock), read by
++// air/start.sh at boot. PandoraOS Air 1.4.1: a file of its own - the older
++// one (radio_retx) said 6 for stock, which is now a count; it is still
++// written (6 stock, 0 OFF, 2 for the rest) so an older air image finds its
++// nearest value, and read when the new one is not there yet.
+ #ifndef RETX_PATH
+-#define RETX_PATH     "/usrdata/fpv/air/radio_retx"
++#define RETX_PATH     "/usrdata/fpv/air/radio_retx_n"
++#endif
++#ifndef RETX_OLD_PATH
++#define RETX_OLD_PATH "/usrdata/fpv/air/radio_retx"
+ #endif
+ // Left by the safety net below, so the goggle hears of it after the next boot.
+ #ifndef REVERTED_PATH
+@@ -23,6 +30,8 @@
+ #ifndef NO_LINK_MS
+ #define NO_LINK_MS    120000
+ #endif
++#define RETX_STOCK    100
++#define RETX_DEFAULT  3
+ 
+ static int active = -2, saved = -2, reverted = -1, told, linked, done;
+ static char note[32];
+@@ -30,21 +39,24 @@ static uint64_t start_ms;
+ 
+ int retx_count_of(int level) {
+     switch (level) {
+-    case 0: return 6;
++    case 0: return RETX_STOCK;
+     case 1: return 2;
+     case 2: return 0;
++    case 3: return 3;
++    case 4: return 6;
++    case 5: return 12;
+     default: return -1;
+     }
+ }
+ 
+-static int valid(int n) { return n == 6 || n == 2 || n == 0; }
++static int valid(int n) { return n == 0 || n == 2 || n == 3 || n == 6 || n == 12 || n == RETX_STOCK; }
+ 
+ static void write_count(FILE *f, const void *data) { fprintf(f, "%d\n", *(const int *)data); }
+ static void write_flag(FILE *f, const void *data) { (void)data; fputs("1\n", f); }
+ 
+ static void read_active(void) {
+     if (active != -2) return;
+-    active = 6;   // start.sh said nothing: it ran no radio change (stock)
++    active = RETX_STOCK;   // start.sh said nothing: it ran no radio change (stock)
+     FILE *f = fopen(RADIO_INFO, "r");
+     if (!f) return;
+     char line[96];
+@@ -64,12 +76,19 @@ const char *retx_note(void) { read_active(); return note; }
+ 
+ int retx_saved(void) {
+     if (saved != -2) return saved;
+-    saved = 2;   // PandoraOS Air 1.1.6: nothing saved is LOW, start.sh's default too
++    saved = RETX_DEFAULT;   // Air 1.4.1: nothing saved is 3, start.sh's default too
+     FILE *f = fopen(RETX_PATH, "r");
+     if (f) {
+         int n;
+         if (fscanf(f, "%d", &n) == 1 && valid(n)) saved = n;
+         fclose(f);
++        return saved;
++    }
++    f = fopen(RETX_OLD_PATH, "r");   // saved by an older air image: 6 was stock
++    if (f) {
++        int n;
++        if (fscanf(f, "%d", &n) == 1 && (n == 6 || n == 2 || n == 0)) saved = n == 6 ? RETX_STOCK : n;
++        fclose(f);
+     }
+     return saved;
+ }
+@@ -85,6 +104,8 @@ static int save(int n) {
+         perror("retx: saving " RETX_PATH);
+         return -1;
+     }
++    const int old = n == RETX_STOCK ? 6 : n == 0 ? 0 : 2;
++    if (file_replace(RETX_OLD_PATH, write_count, &old)) perror("retx: saving " RETX_OLD_PATH);
+     saved = n;
+     return 0;
+ }
+@@ -109,14 +130,14 @@ void retx_tick(void) {
+                *retx_note() ? ", start.sh: " : "", retx_note());
+     }
+     if (radio_connected()) linked = 1;
+-    // PandoraOS Air 1.1.6: only OFF (0, experimental) is watched; LOW is the
+-    // default and links like stock (2026-12-08 tests), and a goggle switched
+-    // on late must not throw it away.
++    // PandoraOS Air 1.1.6: only OFF (0, experimental) is watched; the others
++    // link like stock (2026-12-08 tests), and a goggle switched on late must
++    // not throw them away.
+     if (linked || retx_active() != 0) { done = 1; return; }
+     if (mono_ms() - start_ms < NO_LINK_MS) return;
+     done = 1;
+-    printf("retx: no link in %d s with radio retries 0: back to LOW (2), the default, for the next power-up\n",
+-           NO_LINK_MS / 1000);
+-    save(2);
++    printf("retx: no link in %d s with radio retries 0: back to %d, the default, for the next power-up\n",
++           NO_LINK_MS / 1000, RETX_DEFAULT);
++    save(RETX_DEFAULT);
+     if (file_replace(REVERTED_PATH, write_flag, NULL) == 0) reverted = 1;
+ }
+diff --git a/src/radio/retx.h b/src/radio/retx.h
+index 3589a9e..c3fb452 100644
+--- a/src/radio/retx.h
++++ b/src/radio/retx.h
+@@ -5,14 +5,16 @@
+ // boots, so a new value is saved here and air/start.sh puts it in its RAM copy
+ // of the config at the next power-up; the stock files are never written.
+ //
+-//   level 0 NORMAL (6: the video channel's stock 100), 1 LOW (2, the default
+-//   since 1.1.6), 2 OFF (0). OFF with no link in 2 min goes back to LOW.
++//   level 0 NORMAL (the video channel's stock 100), 1 LOW (2), 2 OFF (0),
++//   and from Air 1.4.1 3: 3 (the default), 4: 6, 5: 12. Counts are said as
++//   they are (retx_ext=1; older air images said 6 for stock). OFF with no
++//   link in 2 min goes back to 3.
+ 
+ int  retx_count_of(int level);     // -1 for an unknown level
+ void retx_set_level(int level);    // ground command KA_CMD_RETX: saved for the next boot
+-int  retx_active(void);            // what the radio booted with (6 if start.sh said nothing)
++int  retx_active(void);            // what the radio booted with (100 if start.sh said nothing)
+ int  retx_saved(void);             // what the next boot will use
+-int  retx_reverted(void);          // the safety net put OFF back to LOW (until the goggle answers)
++int  retx_reverted(void);          // the safety net put OFF back to 3 (until the goggle answers)
+ const char *retx_note(void);       // start.sh's note ("" when none)
+ void retx_tick(void);              // every 100 ms from the app's loop
+ void retx_info_sent(void);         // the goggle has been told (KA_MSG_INFO)
+-- 
+2.43.0
+
