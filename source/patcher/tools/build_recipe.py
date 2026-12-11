@@ -27,6 +27,13 @@ HISI_URL = ('https://gist.githubusercontent.com/gehee/faf2c7f263052e51ad992b4048
             '8027553bacdf51a7ea9a509fdfa7034e2d22549c/ascent-lite-libs-8aa59e0.tar.gz')
 HISI_SHA = '10402f6a94d1873a4048a39044b22800d876f81f9cd5065b85d5c14c87bd693d'
 AIR_FPV_OFF = 0x78b3a1
+# PandoraOS 1.5: Rockchip's NPU runtime (not free to pass on): the patcher
+# fetches it from Rockchip's own repository. Optional: without it the image
+# is written all the same, with no object warning.
+RKNNRT_URL = ('https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.5.0/'
+              'rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so')
+RKNNRT_SHA = '4b6cc575bedf8952b13db4b1190fa3b3d2ac213f00be774ff6ccd19d651970c0'
+RKNNRT_LOCAL = '/tmp/dl/rt_v2.5.0.so'
 
 sha = lambda b: hashlib.sha256(b).hexdigest()
 H = lambda b: hashlib.blake2b(b, digest_size=12).digest()
@@ -163,6 +170,13 @@ def write_recipe(out, kind, T, sources, fills, extra):
         'sources': sources, 'fills': fills,
     }
     meta.update(extra)
+    opt = {k for k, v in sources.items() if v.get('optional')}
+    if opt:
+        w = bytearray(T)
+        for f in fills:
+            if f['s'] in opt:
+                w[f['o']:f['o'] + f['n']] = bytes(f['n'])
+        meta['out']['sha256_without_optional'] = sha(w)
     js = json.dumps(meta, separators=(',', ':')).encode()
     z = zstandard.ZstdCompressor(level=19, threads=-1).compress(bytes(skel))
     with open(out, 'wb') as f:
@@ -205,6 +219,12 @@ def build_vrx(img, out):
         srcs[sid] = b
         sources[sid] = {'kind': 'ubifs', 'of': 'vrx.img', 'offset': ubi_off, 'length': 0,
                         'path': stockpath, 'sha256': sha(b), 'size': len(b)}
+    if os.path.isfile(RKNNRT_LOCAL):
+        b = open(RKNNRT_LOCAL, 'rb').read()
+        assert sha(b) == RKNNRT_SHA
+        srcs['npu.rt'] = b
+        sources['npu.rt'] = {'kind': 'url', 'url': RKNNRT_URL, 'sha256': RKNNRT_SHA, 'size': len(b),
+                             'optional': True, 'label': 'Die NPU-Laufzeit von Rockchip'}
     idx = index_sources(srcs)
     fills = []
     match(T, 0, len(T), srcs, idx, fills)

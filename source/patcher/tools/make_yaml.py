@@ -37,6 +37,13 @@ video_halves: 1
 
 def compose(catalog, chosen):
     """BASE + one line per catalogue key (chosen value or default) + padding."""
+    chosen = dict(chosen)
+    # 1.5: an option's "sets" (the profile) decides the keys it names
+    for g in catalog['groups']:
+        for it in g['items']:
+            v = chosen.get(it['key'], it['default'])
+            for o in it.get('options', []):
+                if o['value'] == v: chosen.update(o.get('sets', {}))
     lines = [BASE, "# --- chosen in the PandoraOS Patcher (or the catalogue's defaults) ---\n"]
     for g in catalog['groups']:
         for it in g['items']:
