@@ -1,0 +1,155 @@
+From d582bc37f4cfd95e55de844d1db63b151b73be8d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 16:56:48 +0100
+Subject: [PATCH 49/50] PandoraOS 1.5.1 (part 2): object warning tracks objects
+ (3 hits to show, held ~0.3 s, boxes smoothed, tiny and huge boxes ignored);
+ DVR no longer mistakes a skipped vblank for a rate change
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ app/npu_detect.cpp | 58 ++++++++++++++++++++++++++++++++--------------
+ dvr/dvr.cpp        | 11 +++++++--
+ 2 files changed, 50 insertions(+), 19 deletions(-)
+
+diff --git a/app/npu_detect.cpp b/app/npu_detect.cpp
+index ea36e5e..219a2c1 100644
+--- a/app/npu_detect.cpp
++++ b/app/npu_detect.cpp
+@@ -327,7 +327,8 @@ void run() {
+     std::vector<double> t_prep, t_run, t_all;
+     uint64_t n_pics = 0, n_person = 0, n_vehicle = 0, stat_from = mono_us();
+     float best_person = 0, best_vehicle = 0;
+-    std::vector<detect::Box> hist1, hist2;
++    struct Track { detect::Box b{}; float score = 0; int hits = 0, miss = 0; bool shown = false; };
++    std::vector<Track> tracks;
+     auto box_iou = [](const detect::Box& a, const detect::Box& b) {
+         const float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
+         const float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
+@@ -342,6 +343,7 @@ void run() {
+             std::unique_lock<std::mutex> lk(job_m);
+             if (!job_cv.wait_for(lk, std::chrono::seconds(1), [] { return job != nullptr; })) {
+                 if (last_n) { detect::publish(detect::Result{}); last_n = 0; }   // the video stopped
++                tracks.clear();
+                 continue;
+             }
+             du.swap(job);
+@@ -362,10 +364,13 @@ void run() {
+         const double b = now_ms();
+         const int mode = detect::g_mode.load(std::memory_order_relaxed);
+         double tr = 0;
+-        // Test 4: from 0.25 for the log's best values; drawn from 0.40
+-        // (people) and 0.30 (vehicles), and only what was also there in one
+-        // of the two pictures before (2 of 3) - a lower bar without a frame
+-        // flashing up for one picture.
++        // 1.6: a small tracker instead of "2 of 3". Every detection from
++        // 0.25 feeds a track (same kind, overlapping); a track goes up only
++        // after 3 hits with its smoothed score over 0.40 (people) / 0.35
++        // (vehicles), and then stays up - box smoothed - until its score
++        // falls under 0.25 or it is missed 5 pictures running (~0.3 s).
++        // Boxes under 0.15 % or over 60 % of the picture never count: tiny
++        // ones are mostly noise, huge ones a wall or the ground.
+         std::vector<Det> d = mode > 0 ? infer(false, mode >= 2, 0.25f, &tr) : std::vector<Det>{};
+         detect::Result res;
+         res.at_us = at ? at : mono_us();
+@@ -376,30 +381,49 @@ void run() {
+             if (k < 0) continue;
+             float& best = k == detect::kPerson ? best_person : best_vehicle;
+             if (x.p > best) best = x.p;
+-            if (x.p < (k == detect::kPerson ? 0.40f : 0.30f)) continue;
+             detect::Box bx;
+             bx.x0 = std::max(0.f, std::min(1.f, (x.x0 - fit.padx) / fit.nw));
+             bx.x1 = std::max(0.f, std::min(1.f, (x.x1 - fit.padx) / fit.nw));
+             bx.y0 = std::max(0.f, std::min(1.f, (x.y0 - fit.pady) / fit.nh));
+             bx.y1 = std::max(0.f, std::min(1.f, (x.y1 - fit.pady) / fit.nh));
++            const float area = (bx.x1 - bx.x0) * (bx.y1 - bx.y0);
++            if (area < 0.0015f || area > 0.60f) continue;
+             bx.p = x.p;
+             bx.kind = k;
+             cand.push_back(bx);
+         }
+-        auto seen_before = [&](const detect::Box& bx) {
+-            for (const auto* h : {&hist1, &hist2})
+-                for (const detect::Box& o : *h)
+-                    if (o.kind == bx.kind && box_iou(o, bx) >= 0.2f) return true;
+-            return false;
+-        };
+-        for (const detect::Box& bx : cand) {
+-            if (!seen_before(bx)) continue;
+-            if (res.n >= 16) break;
++        std::vector<bool> used(cand.size(), false);
++        for (Track& t : tracks) {
++            int bi = -1; float bv = 0.3f;
++            for (size_t i = 0; i < cand.size(); ++i) {
++                if (used[i] || cand[i].kind != t.b.kind) continue;
++                const float v = box_iou(t.b, cand[i]);
++                if (v >= bv) { bv = v; bi = (int)i; }
++            }
++            if (bi < 0) { t.miss++; t.score *= 0.85f; continue; }
++            used[bi] = true;
++            const detect::Box& c = cand[bi];
++            t.b.x0 = 0.5f * t.b.x0 + 0.5f * c.x0; t.b.x1 = 0.5f * t.b.x1 + 0.5f * c.x1;
++            t.b.y0 = 0.5f * t.b.y0 + 0.5f * c.y0; t.b.y1 = 0.5f * t.b.y1 + 0.5f * c.y1;
++            t.score = 0.6f * t.score + 0.4f * c.p;
++            t.hits++; t.miss = 0;
++        }
++        for (size_t i = 0; i < cand.size(); ++i)
++            if (!used[i] && tracks.size() < 32) { Track t; t.b = cand[i]; t.score = cand[i].p; t.hits = 1; tracks.push_back(t); }
++        for (Track& t : tracks) {
++            const float on = t.b.kind == detect::kPerson ? 0.40f : 0.35f;
++            if (!t.shown && t.hits >= 3 && t.score >= on) t.shown = true;
++            if (t.shown && (t.score < 0.25f || t.miss >= 5)) t.shown = false, t.miss = 99;
++        }
++        tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [](const Track& t) {
++            return t.miss >= (t.shown ? 5 : 2);
++        }), tracks.end());
++        for (const Track& t : tracks) {
++            if (!t.shown || res.n >= 16) continue;
++            detect::Box bx = t.b; bx.p = t.score;
+             res.b[res.n++] = bx;
+             (bx.kind == detect::kPerson ? person : vehicle) = true;
+         }
+-        hist2.swap(hist1);
+-        hist1.swap(cand);
+         detect::publish(res);
+         last_n = res.n;
+         busy.store(false, std::memory_order_relaxed);
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index fd3525f..22fc22d 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -289,6 +289,7 @@ void DVR::run_screen_rga() {
+ 		int64_t base_slot = 0;
+ 		uint32_t base_seq = 0;
+ 		uint64_t base_vb = 0, prev_vb = 0, last_vb = 0;
++		uint32_t prev_seq = 0;
+ 		double dt_avg = set_period;
+ 		int off_count = 0, on_count = 0;
+ 		while (sampling) {
+@@ -296,8 +297,13 @@ void DVR::run_screen_rga() {
+ 			uint64_t vb;
+ 			if (!disp_dev->wait_vblank(&seq, &vb)) { usleep(10000); continue; }
+ 			tap.drain_graveyard();
+-			if (prev_vb && vb > prev_vb && set_period > 0) {
+-				const double dt = (double)(vb - prev_vb);
++			// 1.6: per refresh, from the refresh counter too - a sample that
++			// takes longer than a refresh makes the next wait skip one, and
++			// counting that as one long refresh read 100 Hz as ~74 Hz and
++			// switched a steady recording to counting by time (50 fps files
++			// at ~10 real pictures a second, the encoder far behind).
++			if (prev_vb && vb > prev_vb && seq != prev_seq && set_period > 0) {
++				const double dt = (double)(vb - prev_vb) / (double)(uint32_t)(seq - prev_seq);
+ 				if (dt < set_period * 3) dt_avg += (dt - dt_avg) * 0.125;
+ 				const bool off = std::fabs(dt_avg / set_period - 1) > 0.04;
+ 				off_count = off ? off_count + 1 : 0;
+@@ -317,6 +323,7 @@ void DVR::run_screen_rga() {
+ 				}
+ 			}
+ 			prev_vb = vb;
++			prev_seq = seq;
+ 			const int div = by_time ? 1 : div0;
+ 			if (div > 1) {
+ 				// Sample the refresh after the one pictures land on: 60 fps
+-- 
+2.43.0
+

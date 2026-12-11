@@ -1,0 +1,386 @@
+From 33915c6e2132c2d1b7bae2c3c616210243f8a130 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <pandorasbuechse@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:21:04 +0100
+Subject: [PATCH 50/50] PandoraOS 1.5.1 (part 3): 1080p and other modes usable after a
+ mode change (keyframe requested); air unit keeps full power 15 s after disarm
+ / FC silent; HUD shows the camera's mode (720p100); repair copies the rest
+ from the previous picture when over budget, stricter self-check; smoothing no
+ longer shows a stale picture; auto record on arm uses all CPU cores (RGA ~12
+ ms instead of ~40 ms); RGA buffers from a CMA heap first, DVR diagnostics
+
+---
+ display/renderer.cpp            |   8 ++
+ dvr/dvr.cpp                     | 132 ++++++++++++++++++++++++++++++++
+ hal/rockchip/rga_compositor.cpp |  14 +++-
+ hal/rockchip/vdec_rk.cpp        |  30 +++++++-
+ hud/hud_pandora.cpp             |  28 ++++++-
+ hud/osd.hpp                     |   5 ++
+ radio/ar8030_link_stats.cpp     |   5 ++
+ 7 files changed, 214 insertions(+), 8 deletions(-)
+
+diff --git a/display/renderer.cpp b/display/renderer.cpp
+index 9306d76..91f5f1e 100644
+--- a/display/renderer.cpp
++++ b/display/renderer.cpp
+@@ -613,6 +613,14 @@ void Renderer::run(){
+                 }
+                 // Nothing was waiting: caught up (Smoothing is a refresh behind no more).
+                 if (!latest_frame) smooth_behind_since_ = 0;
++                // 1.6: a picture taken without Smoothing (it went off for a moment,
++                // the camera's rate measured off by a lost picture) makes the ones
++                // still held back old: they went up after it - the picture jumped back.
++                if (!smooth_q_.empty()) {
++                    smooth_overflow_ += (unsigned)smooth_q_.size();
++                    smooth_q_.clear();
++                    smooth_behind_since_ = 0;
++                }
+                 latest_frame = du;
+                 got_new = true;
+             }
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 22fc22d..144685c 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -3,6 +3,9 @@
+ 
+ #include "dvr/dvr.hpp"
+ #include <cmath>
++#include <dirent.h>
++#include <string>
++#include <cstdio>
+ #include "platform/platform.hpp"
+ #include <unistd.h>
+ #include <time.h>
+@@ -638,9 +641,120 @@ void DVR::stop() {
+ 	cv.notify_one();
+ }
+ 
++
++// 1.6: the screen recording's RGA work (copy, scale, blend) ran 3-4x slower in
++// some recordings - mostly the first of a session - and the video then came
++// out at ~10 pictures a second. All three steps slow alike points at the DDR
++// clock: the dmc's governor raises it on its own measure, too late or not at
++// all for the RGA. While a recording runs the DDR is held at its top rate and
++// its governor put back afterwards. Logged, so the next log shows the rates.
++namespace {
++struct DdrBoost {
++    std::string gov, dir;
++    bool held = false;
++    std::vector<std::pair<std::string, std::string>> cpu_;
++    static std::string rd(const char* p) {
++        char b[128] = {0};
++        FILE* f = fopen(p, "r");
++        if (!f) return "";
++        if (!fgets(b, sizeof b, f)) b[0] = 0;
++        fclose(f);
++        std::string s(b);
++        while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
++        return s;
++    }
++    static bool wr(const char* p, const std::string& v) {
++        FILE* f = fopen(p, "w");
++        if (!f) return false;
++        const bool ok = fputs(v.c_str(), f) >= 0;
++        return fclose(f) == 0 && ok;
++    }
++    DdrBoost() {
++        // its name: "dmc" on some kernels, the controller's address on others
++        dir = "/sys/class/devfreq/dmc";
++        if (rd((dir + "/governor").c_str()).empty()) {
++            dir.clear();
++            if (DIR* d = opendir("/sys/class/devfreq")) {
++                while (dirent* e = readdir(d)) {
++                    const std::string n = e->d_name;
++                    if (n.find("dmc") != std::string::npos) { dir = "/sys/class/devfreq/" + n; break; }
++                }
++                closedir(d);
++            }
++        }
++        // 1.6: the CPU's clock too. The RGA driver builds its page tables
++        // for every job on the CPU (the buffers are scattered pages); with the
++        // cores clocked down - nothing else busy - all three steps ran 3-4x
++        // slower, the recording got ~10 pictures a second (logs 6.12.).
++        {
++            std::string list;
++            if (DIR* d = opendir("/sys/class/devfreq")) {
++                while (dirent* e = readdir(d)) if (e->d_name[0] != '.') { list += " "; list += e->d_name; }
++                closedir(d);
++            }
++            printf("DVR: devfreq:%s\n", list.empty() ? " (none)" : list.c_str());
++            std::string heaps;
++            if (DIR* d = opendir("/dev/dma_heap")) {
++                while (dirent* e = readdir(d)) if (e->d_name[0] != '.') { heaps += " "; heaps += e->d_name; }
++                closedir(d);
++            }
++            printf("DVR: dma heaps:%s\n", heaps.empty() ? " (none)" : heaps.c_str());
++            // how broken up memory is (free blocks of 4K, 8K, ... 4M) and CMA left
++            if (FILE* f = fopen("/proc/buddyinfo", "r")) {
++                char l[256];
++                while (fgets(l, sizeof l, f)) printf("DVR: buddyinfo %s", l);
++                fclose(f);
++            }
++            if (FILE* f = fopen("/proc/meminfo", "r")) {
++                char l[128];
++                while (fgets(l, sizeof l, f))
++                    if (!strncmp(l, "MemFree", 7) || !strncmp(l, "Cma", 3)) printf("DVR: %s", l);
++                fclose(f);
++            }
++            if (DIR* d = opendir("/sys/devices/system/cpu/cpufreq")) {
++                while (dirent* e = readdir(d)) {
++                    const std::string n = e->d_name;
++                    if (n.rfind("policy", 0) != 0) continue;
++                    const std::string p = "/sys/devices/system/cpu/cpufreq/" + n;
++                    const std::string g = rd((p + "/scaling_governor").c_str());
++                    const std::string f0 = rd((p + "/scaling_cur_freq").c_str());
++                    if (g.empty()) continue;
++                    const bool ok = g != "performance" && wr((p + "/scaling_governor").c_str(), "performance");
++                    if (ok) cpu_.push_back({p, g});
++                    usleep(5000);
++                    printf("DVR: CPU %s %s kHz (%s) -> %s kHz (%s)\n", n.c_str(), f0.c_str(), g.c_str(),
++                           rd((p + "/scaling_cur_freq").c_str()).c_str(),
++                           ok ? "performance while recording" : g == "performance" ? "already performance" : "could not raise");
++                }
++                closedir(d);
++            }
++        }
++        const std::string G = dir + "/governor";
++        gov = dir.empty() ? "" : rd(G.c_str());
++        const std::string f0 = rd((dir + "/cur_freq").c_str());
++        if (gov.empty()) { printf("DVR: no DDR governor to raise (no dmc in /sys/class/devfreq)\n"); return; }
++        held = gov != "performance" && wr(G.c_str(), "performance");
++        usleep(20000);
++        printf("DVR: DDR %s Hz (%s) -> %s Hz (%s)\n", f0.c_str(), gov.c_str(),
++               rd((dir + "/cur_freq").c_str()).c_str(), held ? "performance while recording" :
++               gov == "performance" ? "already performance" : "could not raise");
++    }
++    ~DdrBoost() {
++        for (auto& c : cpu_) {
++            wr((c.first + "/scaling_governor").c_str(), c.second);
++            printf("DVR: CPU governor back to %s\n", c.second.c_str());
++        }
++        if (held) {
++            wr((dir + "/governor").c_str(), gov);
++            printf("DVR: DDR governor back to %s\n", gov.c_str());
++        }
++    }
++};
++}
+ void DVR::run_dvr() {
+ 	printf("DVR::run_dvr start.\n");
+ 	if (record_screen) {
++		DdrBoost ddr;
+ 		run_screen_rga();
+ 		if (mux) {
+ 			MP4E_close(mux);
+@@ -842,11 +956,29 @@ class OrdinaryScheduling {
+                 struct sched_param p = {};
+                 pthread_setschedparam(pthread_self(), SCHED_OTHER, &p);
+             }
++            // PandoraOS 1.6 test9: the CPU set too. Auto record on arm starts
++            // from the OSD thread, which is pinned to core 0 with Main and the
++            // DRM event thread (both real-time): every recording thread made
++            // from there inherited that one core and waited behind them - the
++            // RGA composite took ~40 ms instead of ~12 (REC button: not pinned).
++            aff_ok_ = pthread_getaffinity_np(pthread_self(), sizeof aff_, &aff_) == 0;
++            if (aff_ok_) {
++                cpu_set_t all; CPU_ZERO(&all);
++                const long n = sysconf(_SC_NPROCESSORS_CONF);
++                for (long i = 0; i < n && i < CPU_SETSIZE; ++i) CPU_SET(i, &all);
++                if (CPU_EQUAL(&all, &aff_)) aff_ok_ = false;
++                else if (pthread_setaffinity_np(pthread_self(), sizeof all, &all) == 0)
++                    printf("DVR: recording threads on all %ld cores (the starting thread was pinned)\n", n);
++                else aff_ok_ = false;
++            }
+         }
+         ~OrdinaryScheduling() {
++            if (aff_ok_) pthread_setaffinity_np(pthread_self(), sizeof aff_, &aff_);
+             if (restore_) pthread_setschedparam(pthread_self(), policy_, &param_);
+         }
+     private:
++        cpu_set_t aff_;
++        bool aff_ok_ = false;
+         int policy_ = SCHED_OTHER;
+         struct sched_param param_ = {};
+         bool restore_ = false;
+diff --git a/hal/rockchip/rga_compositor.cpp b/hal/rockchip/rga_compositor.cpp
+index 881cef8..686fa34 100644
+--- a/hal/rockchip/rga_compositor.cpp
++++ b/hal/rockchip/rga_compositor.cpp
+@@ -57,7 +57,11 @@ bool RgaCompositor::ensure_stage(size_t size) {
+     if (stage_) { releasebuffer_handle(stage_); stage_ = 0; }
+     if (stage_fd_ >= 0) { close(stage_fd_); stage_fd_ = -1; }
+     stage_size_ = 0;
+-    const char* heaps[] = { "/dev/dma_heap/system-uncached-dma32", "/dev/dma_heap/system-dma32",
++    // 1.6: one piece of memory first (the CMA heap: RGA2 needs no page
++    // table for it). Scattered pages from the system heap made every RGA
++    // step 3-4x slower once memory was broken up after a while of video.
++    const char* heaps[] = { "/dev/dma_heap/linux,cma", "/dev/dma_heap/reserved", "/dev/dma_heap/cma",
++                            "/dev/dma_heap/system-uncached-dma32", "/dev/dma_heap/system-dma32",
+                             "/dev/dma_heap/system" };
+     for (const char* heap : heaps) {
+         int hfd = open(heap, O_RDWR | O_CLOEXEC);
+@@ -103,7 +107,11 @@ bool RgaCompositor::ensure_scratch() {
+     const size_t size = (size_t)w_ * h_ * 3 / 2;
+     // RGA2's MMU addresses the first 4 GB only; the goggle has 1 GB, but ask
+     // for it anyway where the heap exists.
+-    const char* heaps[] = { "/dev/dma_heap/system-uncached-dma32", "/dev/dma_heap/system-dma32",
++    // 1.6: one piece of memory first (the CMA heap: RGA2 needs no page
++    // table for it). Scattered pages from the system heap made every RGA
++    // step 3-4x slower once memory was broken up after a while of video.
++    const char* heaps[] = { "/dev/dma_heap/linux,cma", "/dev/dma_heap/reserved", "/dev/dma_heap/cma",
++                            "/dev/dma_heap/system-uncached-dma32", "/dev/dma_heap/system-dma32",
+                             "/dev/dma_heap/system" };
+     for (const char* heap : heaps) {
+         int hfd = open(heap, O_RDWR | O_CLOEXEC);
+@@ -119,7 +127,7 @@ bool RgaCompositor::ensure_scratch() {
+         scratch_fd_ = (int)d.fd;
+         scratch_map_ = (uint8_t*)p;
+         scratch_ = importbuffer_fd(scratch_fd_, (int)size);
+-        if (scratch_) return true;
++        if (scratch_) { printf("RGA: screen-size scratch in %s (%zu KB)\n", heap, size / 1024); return true; }
+         munmap(p, size); scratch_map_ = nullptr;
+         close(scratch_fd_); scratch_fd_ = -1;
+     }
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 2aed514..16aa865 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -535,7 +535,28 @@ void VdecRK::run_frame()
+                             std::vector<int> todo;
+                             for (int i = 0; i < strips; ++i) if (miss >> i & 1u) todo.push_back(i);
+                             for (size_t k = 0; k < todo.size(); k += 3) {
+-                                if (get_time_us() - t0 > 4000) { capped += (int)(todo.size() - k); break; }
++                                if (get_time_us() - t0 > 4000) {
++                                    // 1.6: over the budget, the rest is not left as decoded
++                                    // any more. A lost strip in this buffer holds what the
++                                    // buffer held before - a picture some 100-200 ms old,
++                                    // other colours, other view - and it is the reference
++                                    // for the pictures after it, so the old view stayed
++                                    // until the air's refresh swept past (seen in flight:
++                                    // the picture jumping back). The previous picture
++                                    // copied as it is takes ~0.2 ms a strip.
++                                    for (size_t j = k; j < todo.size(); ++j) {
++                                        const int i = todo[j];
++                                        const int y0 = (int)((int64_t)i * frm_height / strips), y1 = (int)((int64_t)(i + 1) * frm_height / strips);
++                                        if (prev.y.data == dst.y.data) break;
++                                        for (int y = y0; y < y1; ++y)
++                                            memcpy(dst.y.data + (size_t)y * dst.y.stride, prev.y.data + (size_t)y * prev.y.stride, frm_width);
++                                        for (int y = y0 / 2; y < (y1 + 1) / 2; ++y)
++                                            memcpy(dst.uv.data + (size_t)y * dst.uv.stride, prev.uv.data + (size_t)y * prev.uv.stride, frm_width);
++                                        rows += y1 - y0;
++                                    }
++                                    capped += (int)(todo.size() - k);
++                                    break;
++                                }
+                                 std::vector<std::thread> th;
+                                 std::atomic<int> got{0};
+                                 for (size_t j = k; j < std::min(todo.size(), k + 3); ++j) {
+@@ -559,7 +580,7 @@ void VdecRK::run_frame()
+                                 picture_sync_rows(cur_fd, false, true, hs, vs, plo, phi);
+                                 if (prev_sync) picture_sync_rows(repair_prev_fd_, false, false, hs, vs, plo, phi);
+                             }
+-                            if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu left as decoded\n", capped, (unsigned long long)pts);
++                            if (capped) printf("VdecRK: repair budget: %d strip(s) of picture %llu copied from the previous picture as it is\n", capped, (unsigned long long)pts);
+                             kg::base_layer().repaired++;
+                             static uint32_t said = 0;
+                             const uint64_t dt = get_time_us() - t0;
+@@ -636,7 +657,10 @@ void VdecRK::run_frame()
+                                 if (self_check_cnt_ >= 4) {
+                                     // the best of the three means, with 0.5 dB in favour of the
+                                     // simpler way: previous as it is (0), motion only (1), base + motion (2)
+-                                    const double m0 = self_check_sum_stale_, m1 = self_check_sum_rep2_, m2 = self_check_sum_rep_, h = 0.5 * self_check_cnt_;
++                                    // 1.6: 1.5 dB, not 0.5 - a strip moved by a wrong guess
++                                    // shows as a step in the picture and the pictures after
++                                    // it build on it; the previous picture as it is only lags.
++                                    const double m0 = self_check_sum_stale_, m1 = self_check_sum_rep2_, m2 = self_check_sum_rep_, h = 1.5 * self_check_cnt_;
+                                     int mode = 0;
+                                     if (m1 > m0 + h) mode = 1;
+                                     if (m2 > (mode ? m1 : m0) + h) mode = 2;
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 9bf8a35..724b40f 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -76,6 +76,24 @@ void OSD::flight_report_track(const CanopyIn& in) {
+     const uint64_t now = get_time_us();
+     kg::FlightStats& fs = kg::flight_stats();
+     const int arm = in.bf.arm;               // 1 armed, 0 disarmed, else unknown
++    // PandoraOS 1.6: after a disarm (a crash, a turtle) the air unit would
++    // drop to its standby power at once and the picture could go. Its standby
++    // is switched off for 15 s, then on again - only if it was on.
++    // FC silent for 1.5 s with the link up counts like a disarm (a crash
++    // that cut the FC): the 15 s start then, too.
++    const int arm_eff = (in.bf.fc_seen && in.bf.fc_quiet_ms > 1500) ? 0 : arm;
++    if (standby_last_arm_ == 1 && arm_eff != 1 && in.link_up && air_standby.load()) {
++        parts_.air_unit.set_standby(false);
++        standby_held_ = true;
++        standby_hold_until_us_ = now + 15000000ULL;
++        printf("standby: disarmed - full power for 15 s\n");
++    }
++    if (standby_held_ && (arm_eff == 1 || now >= standby_hold_until_us_) && in.link_up) {
++        parts_.air_unit.set_standby(true);
++        standby_held_ = false;
++        printf("standby: back on (%s)\n", arm_eff == 1 ? "armed again" : "15 s over");
++    }
++    standby_last_arm_ = arm_eff;
+     if (arm == 1 && !f.armed) {
+         f = FlightReport();                  // a new flight: the old card goes
+         f.armed = true;
+@@ -462,7 +480,13 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     if (L.shown(hudlayout::kMode)) {
+         const float chip_y = chip_y0 + oy(hudlayout::kMode), chip_base = chip_base0 + oy(hudlayout::kMode);
+         char vm[24] = {0};
+-        if (in.v_h > 0 && in.fps > 0) snprintf(vm, sizeof(vm), "%dp%d", in.v_h, in.fps);
++        // 1.6: the camera's rate, not the count of the last second (100 and 99
++        // in turns). A rate off every camera's by 3 or more - pictures really
++        // missing - stays as measured, in amber.
++        const int vfps = in.fps > 0 ? canopy::snapped_fps(in.fps) : 0;
++        const bool vfps_off = in.fps > 0 && std::abs(vfps - in.fps) == 0 &&
++            [&]{ for (int r : {24,25,30,48,50,60,90,100,120}) if (r == in.fps) return false; return true; }();
++        if (in.v_h > 0 && vfps > 0) snprintf(vm, sizeof(vm), "%dp%d", in.v_h, vfps);
+         const char* fm = bf.arm == 0 ? "DISARMED" : (bf.have_mode && bf.mode[0] ? bf.mode : nullptr);
+         if (vm[0] || fm) {
+             float w = pad * 2;
+@@ -473,7 +497,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             glass(x0, chip_y, w, chip_h, chip_r);
+             edit_mark(hudlayout::kMode, x0, chip_y, w, chip_h, chip_r);
+             float x = x0 + pad;
+-            if (vm[0]) x += text(vm, x, chip_base, chip_cap, 0, kWhite);
++            if (vm[0]) x += text(vm, x, chip_base, chip_cap, 0, vfps_off ? kAmber : kWhite);
+             if (vm[0] && fm) { dot(x + P(13.0f), chip_base + P(chip_cap) * 0.5f, P(5.0f), quiet); x += P(26.0f); }
+             if (fm) {
+                 text(fm, x, chip_base, chip_cap, 0, bf.arm == 1 ? acc : bf.arm == 0 ? kAmber : kWhite);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 0440b97..663ea79 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -626,6 +626,11 @@ class OSD : public display::VideoListener {
+         uint64_t retx_card_until_us_ = 0;   // the "power the air unit up again" card over the menu
+         uint64_t wifi_card_until_us_ = 0;   // PandoraOS 1.3: the uFL antenna card; a second Enter turns WiFi on
+         uint64_t retx_revert_until_us_ = 0; // the HUD's note that the air unit went back to LOW
++        // PandoraOS 1.6: full power for 15 s after a disarm (crash recovery):
++        // the air's standby is switched off at the disarm and on again after.
++        bool standby_held_ = false;        // we switched the air's standby off
++        uint64_t standby_hold_until_us_ = 0;
++        int standby_last_arm_ = -1;
+         bool menu_ar_standby = false;  // the menu's value: seeded from air_standby,
+                                        // toggled to force standby on/off (momentary,
+                                        // never persisted - the air still overrides it)
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 63b25e0..3c9e8d0 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -716,6 +716,11 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
+                    hdr_height_, hdr_fps_, h, fps);
+             video_.relearn();
+             if (strips_) strips_->relearn();
++            // 1.6: and a keyframe with the new size's parameter sets. With
++            // intra refresh the air unit sends none of its own, and the
++            // decoder went on with the old size's SPS (1080p: a wrecked
++            // picture until the next mode change).
++            request_air_idr();
+             air_readout_us_ = 0;   // the air unit says the new mode's within 2 s
+         }
+         hdr_height_ = h;
+-- 
+2.43.0
+

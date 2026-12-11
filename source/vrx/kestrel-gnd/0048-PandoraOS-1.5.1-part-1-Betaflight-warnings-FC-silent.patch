@@ -1,0 +1,314 @@
+From ad5daec6e1cc2245b3ce48fc088a70907fc7c9b3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 13:04:11 +0100
+Subject: [PATCH 48/50] PandoraOS 1.5.1 (part 1): DISPLAY > Betaflight Warnings
+ (ON) - why the FC won't arm, from Betaflight's arming disable flags in
+ MSP_STATUS, and FAILSAFE / RX LOSS / CRASH in flight; a red warning when the
+ air unit is linked but the FC has gone silent
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018gc9qkFBE217dB4MFN7Ch1
+---
+ hud/hud_pandora.cpp         | 71 +++++++++++++++++++++++++++++++++++++
+ hud/lang_de.inc             | 31 +++++++++++++++-
+ hud/osd.cpp                 |  1 +
+ hud/osd.hpp                 |  4 ++-
+ hud/osd_menu_rows.cpp       | 13 +++++--
+ hud/settings.hpp            |  3 ++
+ msp/msp_osd.cpp             | 20 +++++++++++
+ msp/msp_osd.hpp             |  1 +
+ system/flight_telemetry.hpp |  4 +++
+ 9 files changed, 144 insertions(+), 4 deletions(-)
+
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 2fc1ea3..9bf8a35 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -711,6 +711,77 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             if (restart) signal_render(prof::kWakeAnim);
+         }
+     }
++    // ---- PandoraOS 1.6: the flight controller's word -----------------------
++    // No data from the FC with the air unit linked (msp/msp_osd.cpp: MSP_STATUS,
++    // which the air unit polls several times a second): after a crash the FC
++    // can be off or its UART loose while the air unit runs on. Only once the
++    // FC has answered on this link, so a quad without an MSP UART stays quiet.
++    {
++        const bool link_up = osd_vars.radio_link.state == gnd::kLinkUp;
++        const bool quiet = link_up && in.bf.fc_seen && in.bf.fc_quiet_ms > 1500;
++        if (!quiet) fc_lost_since_us_ = 0;
++        else if (!fc_lost_since_us_) fc_lost_since_us_ = now - (uint64_t)in.bf.fc_quiet_ms * 1000ULL;
++        // Betaflight's arming disable flags: all of them while disarmed (why it
++        // won't arm), in flight only failsafe, RX loss and a crash.
++        static const char* const kArmDis[30] = {
++            "NO GYRO", "FAILSAFE", "RX LOSS", "DISARM FIRST", "FAILSAFE SWITCH", "RUNAWAY TAKEOFF",
++            "CRASH DETECTED", "THROTTLE NOT LOW", "TOO TILTED", "STILL BOOTING", "PREARM", "CPU LOAD",
++            "CALIBRATING", "CLI OPEN", "OSD MENU OPEN", "BST", "CONFIGURATOR", "PARALYZE",
++            "GPS: NO FIX", "RESCUE SWITCH", "NO RPM TELEMETRY", "REBOOT REQUIRED", "DSHOT BITBANG",
++            "ACC NOT CALIBRATED", "MOTOR PROTOCOL", "CRASHFLIP", "ALT HOLD", "POS HOLD", "AUTOPILOT", "ARM SWITCH ON"};
++        char why[240] = "";
++        bool in_flight = false;
++        if (menu_bfwarn_ && link_up && !quiet && in.bf.have_arm_dis && in.bf.arm_dis && in.bf.arm != -1) {
++            in_flight = in.bf.arm == 1;
++            const uint32_t fl = in.bf.arm_dis;
++            const int n = in.bf.arm_dis_n;
++            size_t len = 0;
++            for (int b = 0; b < 32 && b < n; b++) {
++                if (!(fl & (1u << b))) continue;
++                if (in_flight && b != 1 && b != 2 && b != 6) continue;
++                // ARM_SWITCH is always Betaflight's last flag; older ones have fewer.
++                const char* lab = b == n - 1 ? "ARM SWITCH ON" : b < 29 ? kArmDis[b] : nullptr;
++                if (!lab) continue;
++                len += snprintf(why + len, sizeof(why) - len, "%s%s", len ? "  \xC2\xB7  " : "", menu_de(lab));
++                if (len >= sizeof(why) - 1) break;
++            }
++        }
++        if ((quiet || why[0]) && menu_t < 0.99f && !(report_up && !quiet)) {
++            char sub[160];
++            const char* msg;
++            Rgb col;
++            if (quiet) {
++                msg = menu_de("NO DATA FROM THE FLIGHT CONTROLLER");
++                snprintf(sub, sizeof(sub), menu_de("Air unit linked, FC silent for %d s \xE2\x80\x93 check its power and UART"),
++                         (int)((now - fc_lost_since_us_) / 1000000ULL));
++                col = kRed;
++            } else {
++                msg = in_flight ? menu_de("BETAFLIGHT WARNING") : menu_de("ARMING BLOCKED");
++                snprintf(sub, sizeof(sub), "%s", why);
++                col = in_flight ? kRed : kAmber;
++            }
++            const float cap = 28.0f, cap2 = 19.0f;
++            const float w = std::max(width(msg, cap), width(sub, cap2)) + P(64.0f) + P(80.0f), h = P(104.0f);
++            const float x0 = -w * 0.5f;
++            // Under the middle banners (battery, radio retries), clear of them.
++            float y0 = fh * 0.42f - h * 0.5f - P(128.0f);
++            if (stage && !report_up) y0 -= P(74.0f);
++            const bool urgent = quiet || in_flight;
++            const float a = urgent ? (blink_on ? 1.0f : 0.45f) : 1.0f;
++            dim = base_dim * (1.0f - menu_t);
++            rrect(x0, y0, w, h, P(20.0f), 0.35f * a, col);
++            rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.78f, ground);
++            rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.22f * a, col);
++            const float base = y0 + h - P(26.0f) - P(cap);
++            const float tx = x0 + P(32.0f), ty = base - P(2.0f), ts = P(cap + 4.0f);
++            canvas_->poly({{tx, ty}, {tx + ts, ty}, {tx + ts * 0.5f, ty + ts * 0.9f}}, a * dim, col.r, col.g, col.b);
++            text("!", tx + ts * 0.5f, ty + P(3.0f), cap * 0.62f, 1, ground);
++            text(msg, tx + ts + P(18.0f), base, cap, 0, col, urgent ? (0.6f + 0.4f * a) : 1.0f);
++            text(sub, tx + ts + P(18.0f), y0 + P(20.0f), cap2, 0, kWhite);
++            dim = base_dim;
++            if (urgent) signal_render(prof::kWakeAnim);
++        }
++    }
+     // ---- 1.1.5: LINK > Antenna Check ---------------------------------------
+     // The link's SNR and the gain of each of the goggle's two receive chains
+     // (the radio's AGC: it turns a chain up when its antenna hears less, so
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 8ed4ed2..bad364d 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -11,13 +11,42 @@
+     {"< LIGHT >", "DEZENT"},
+     {"< OFF >", "AUS"},
+     {"< ON >", "AN"},
++    {"Betaflight Warnings", "Betaflight-Warnungen"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Warum der Flight Controller nicht armt (Gas nicht unten, zu schräg, Arm-Schalter an, CLI offen ...), solange er disarmed ist, und im Flug FAILSAFE, KEIN RC-SIGNAL und CRASH. Kommt per MSP von Betaflight, kein OSD-Element nötig."},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "KEINE DATEN VOM FLIGHT CONTROLLER"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "Air Unit verbunden, FC seit %d s still – Strom und UART prüfen"},
++    {"ARMING BLOCKED", "ARMEN GESPERRT"},
++    {"BETAFLIGHT WARNING", "BETAFLIGHT-WARNUNG"},
++    {"NO GYRO", "KEIN GYRO"},
++    {"RX LOSS", "KEIN RC-SIGNAL"},
++    {"DISARM FIRST", "ERST DISARMEN"},
++    {"FAILSAFE SWITCH", "FAILSAFE-SCHALTER"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY-SCHUTZ"},
++    {"CRASH DETECTED", "CRASH ERKANNT"},
++    {"THROTTLE NOT LOW", "GAS NICHT UNTEN"},
++    {"TOO TILTED", "ZU SCHRÄG"},
++    {"STILL BOOTING", "STARTET NOCH"},
++    {"PREARM", "PREARM-SCHALTER"},
++    {"CPU LOAD", "CPU-LAST"},
++    {"CALIBRATING", "KALIBRIERT"},
++    {"CLI OPEN", "CLI OFFEN"},
++    {"OSD MENU OPEN", "OSD-MENÜ OFFEN"},
++    {"CONFIGURATOR", "CONFIGURATOR VERBUNDEN"},
++    {"GPS: NO FIX", "GPS: KEIN FIX"},
++    {"RESCUE SWITCH", "RESCUE-SCHALTER"},
++    {"NO RPM TELEMETRY", "KEINE RPM-TELEMETRIE"},
++    {"REBOOT REQUIRED", "NEUSTART NÖTIG"},
++    {"ACC NOT CALIBRATED", "ACC NICHT KALIBRIERT"},
++    {"MOTOR PROTOCOL", "MOTORPROTOKOLL"},
++    {"CRASHFLIP", "TURTLE-MODUS"},
++    {"ARM SWITCH ON", "ARM-SCHALTER AN"},
+     {"Object Warning", "Objektwarnung"},
+     {"< PERSONS >", "PERSONEN"},
+     {"< ALL >", "ALLE"},
+     {"PERSON", "PERSON"},
+     {"VEHICLE", "FAHRZEUG"},
+     {"PERSON + VEHICLE", "PERSON + FAHRZEUG"},
+-    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs the npu folder on the card (Rockchip's runtime and the model). The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Ein Rahmen um Personen (orange) und Fahrzeuge (gelb), die der KI-Chip des VRX im Bild findet, und oben eine Zeile, was da ist. PERSONEN: nur Personen. ALLE: Personen und Fahrzeuge. Braucht den Ordner npu auf der Karte (Rockchips Laufzeit und das Modell). Die Bildlatenz bleibt gleich; der Rahmen erscheint etwa 20 ms nach dem Bild."},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Ein Rahmen um Personen (orange) und Fahrzeuge (gelb), die der KI-Chip des VRX im Bild findet, und oben eine Zeile, was da ist. PERSONEN: nur Personen. ALLE: Personen und Fahrzeuge. Braucht Rockchips Laufzeit, die der Patcher mit dem Modell installiert. Die Bildlatenz bleibt gleich; der Rahmen erscheint etwa 20 ms nach dem Bild."},
+     {"Up/Down: choose · OK: confirm", "Hoch/Runter: wählen · OK: bestätigen"},
+     {"PILOT NAME", "PILOTENNAME"},
+     {"max. 16 characters", "max. 16 Zeichen"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 8e8cdec..b8a257f 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -83,6 +83,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     dvr_dir_ = settings_.get(dvr::setting::dvr_dir);
+     menu_brightness = settings_.get(hud::setting::brightness);
+     menu_detect_ = std::max(0, std::min(2, settings_.get(hud::setting::detect_warn)));
++    menu_bfwarn_ = settings_.get(hud::setting::bf_warn) ? 1 : 0;
+     if (dev) dev->set_display_property("brightness", menu_brightness);
+     night_init();   // DISPLAY > Night Mode: the screen's curve now, the camera once linked
+     menu_dvr_source = dvr_source_now();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index c57c1a7..0440b97 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -639,6 +639,8 @@ class OSD : public display::VideoListener {
+         std::atomic<bool> vtx_low_power{false};
+         int  menu_brightness = 50;     // HDMI connector brightness, 0..100
+         int  menu_detect_ = 2;         // PandoraOS 1.5: Object Warning, 0 OFF 1 PERSONS 2 ALL
++        int  menu_bfwarn_ = 1;         // PandoraOS 1.6: Betaflight Warnings, 0 OFF 1 ON
++        uint64_t fc_lost_since_us_ = 0;   // PandoraOS 1.6: the FC went quiet with the link up
+         // 30 s max-hold energy per radio channel index, and when it was last set
+         // (0: never). As many as gnd::ScanSample carries: at 32 the radio's 42
+         // channels wrote past the end of both arrays.
+@@ -706,7 +708,7 @@ class OSD : public display::VideoListener {
+         // so a listed index goes through disp_row(). Screen Mode, before them,
+         // never moves (its pending choice is menu_dirty[3][kDispScreenMode]).
+         enum DisplayRow {
+-            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight, kDispDetect,
++            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight, kDispDetect, kDispBfWarn,
+             kDispHdrAdvanced, kDispScreenMode, kDispRefreshSync, kDispSyncMargin, kDispFrameMode,
+             kDispSyncSlice
+         };
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index db77e67..f063fc5 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -808,9 +808,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             // PandoraOS 1.5: base/detect.hpp, app/npu_detect.cpp.
+             {"Object Warning", 1, "A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in "
+                                   "the picture, and a line at the top saying what is there. PERSONS: only people. "
+-                                  "ALL: people and vehicles. Needs the npu folder on the card (Rockchip's runtime "
+-                                  "and the model). The picture's latency stays the same; the frame shows about "
++                                  "ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs "
++                                  "with the model. The picture's latency stays the same; the frame shows about "
+                                   "20 ms after the picture."},
++            // PandoraOS 1.6: msp/msp_osd.cpp (MSP_STATUS), hud/hud_pandora.cpp.
++            {"Betaflight Warnings", 1, "Why the flight controller won't arm (throttle not low, too tilted, "
++                                       "arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and "
++                                       "CRASH in flight. Read from Betaflight over MSP, no OSD element needed."},
+             // How pictures are timed onto the screen: worth leaving alone
+             // unless chasing latency or smoothness. The screen's mode first,
+             // as Refresh Sync can only hold one that suits the camera.
+@@ -1403,6 +1407,9 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 detect::g_mode.store(menu_detect_);
+                 settings_.set(hud::setting::detect_warn, menu_detect_);
+             }
++        } else if (row == kDispBfWarn) {
++            menu_bfwarn_ = menu_step(menu_bfwarn_, dir, 2);
++            if (!menu_stepping_) settings_.set(hud::setting::bf_warn, menu_bfwarn_);
+         } else if (row == kDispNight) {
+             // Only stages the choice: Enter applies it (osd_keys.cpp), as it
+             // tells the air unit.
+@@ -1799,6 +1806,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s > (NO NPU)", kDetectLabels[menu_detect_]);
+                 else
+                     snprintf(val_buf, cap, "< %s >", kDetectLabels[menu_detect_ < 0 || menu_detect_ > 2 ? 0 : menu_detect_]);
++            } else if (row == kDispBfWarn) {
++                snprintf(val_buf, cap, "< %s >", menu_bfwarn_ ? "ON" : "OFF");
+             } else if (row == kDispNight) {
+                 snprintf(val_buf, cap, "< %s >", kNightLabels[menu_night_ < 0 || menu_night_ > 3 ? 0 : menu_night_]);
+             } else if (row == kDispUiScale) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index ee66920..97c5c49 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -61,6 +61,9 @@ inline constexpr Setting<int> anim_level{"anim_level", 2};
+ // PandoraOS 1.5: DISPLAY > Object Warning - 0 OFF, 1 PERSONS, 2 ALL (people and
+ // vehicles), drawn from the NPU's look at the picture (base/detect.hpp).
+ inline constexpr Setting<int> detect_warn{"detect_warn", 2};
++// PandoraOS 1.6: DISPLAY > Betaflight Warnings - why the FC won't arm (its
++// arming disable flags), and FAILSAFE / RX LOSS / CRASH in flight. 1 ON.
++inline constexpr Setting<int> bf_warn{"bf_warn", 1};
+ // PandoraOS 1.3: SYSTEM > Warn Tones on the HDMI audio, 0 OFF (default), 1 ON.
+ inline constexpr Setting<int> warn_tones{"warn_tones", 0};
+ // PandoraOS 1.4: SYSTEM > Settings Backup - a copy of the settings on the recordings card,
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 1742607..3125972 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -749,6 +749,14 @@ BfTelem MspOsd::get_telem() {
+     // dependency on the pilot having enabled an OSD element, and for arm state
+     // they are the only honest source. Both go stale after two seconds, so a
+     // dropped link stops asserting a state rather than freezing on the last.
++    if (msp_status_us_) {   // PandoraOS 1.6: the FC answered once; how long ago
++        t.fc_seen = true;
++        const uint64_t q = (now - msp_status_us_) / 1000ULL;
++        t.fc_quiet_ms = q > 600000ULL ? 600000 : (int)q;
++    }
++    if (msp_status_us_ && now - msp_status_us_ < 2000000ULL && msp_have_arm_dis_) {
++        t.have_arm_dis = true; t.arm_dis = msp_arm_dis_; t.arm_dis_n = msp_arm_dis_n_;
++    }
+     if (msp_status_us_ && now - msp_status_us_ < 2000000ULL) {
+         t.arm = msp_arm_;
+         t.osd_src &= ~BfTelem::kElArm;
+@@ -872,6 +880,17 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+     }
+     msp_arm_ = armed;
+     msp_status_us_ = now;
++    // PandoraOS 1.6: the arming disable flags. After the profile bytes (13-14)
++    // come a count of extra flight mode bytes (15) and those bytes, then the
++    // flag count and the flags as u32 (Betaflight's msp.c, STATUS and STATUS_EX).
++    if (n >= 16) {
++        const size_t x = 16 + (p[15] & 0x0f);
++        if (n >= x + 5) {
++            msp_arm_dis_n_ = p[x];
++            msp_arm_dis_ = (uint32_t)p[x + 1] | ((uint32_t)p[x + 2] << 8) | ((uint32_t)p[x + 3] << 16) | ((uint32_t)p[x + 4] << 24);
++            msp_have_arm_dis_ = msp_arm_dis_n_ > 0 && msp_arm_dis_n_ <= 32;
++        }
++    }
+ }
+ 
+ // MSP_ANALOG. The legacy layout is 7 bytes; Betaflight appends a centivolt
+@@ -1347,6 +1366,7 @@ void MspOsd::reset_screen() {
+     msp_arm_ = -1;
+     msp_armed_since_ = 0;
+     msp_status_us_   = 0;
++    msp_have_arm_dis_ = false;
+     msp_have_rssi_   = msp_have_pack_v_ = msp_have_amps_ = false;
+     msp_rssi_pct_    = 0;
+     msp_pack_v_      = msp_amps_ = 0.0f;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index d08d52e..962071a 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -151,6 +151,7 @@ class MspOsd {
+         MspTelem mt_;
+         uint64_t mt_us_[6] = {0, 0, 0, 0, 0, 0};    // by MspTelem::Group, bit 0 first
+         uint64_t msp_frame_us_ = 0;
++        uint32_t msp_arm_dis_ = 0; int msp_arm_dis_n_ = 0; bool msp_have_arm_dis_ = false;   // PandoraOS 1.6
+         std::atomic<uint32_t> n_msp_{0}, n_msp_bytes_{0};
+         void apply_polled_locked(unsigned groups);
+         // The camera's tilt on the airframe, taken each time the aircraft is armed (cam_tilt.hpp).
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index a50320d..9cda6dc 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -43,6 +43,10 @@ struct BfTelem {
+     bool  have_gps      = false; int gps_fix = 0, sats = 0;    // fix: 0 none, 1 2D, 2 3D
+     bool  have_pos      = false; double lat = 0.0, lon = 0.0;
+     bool  have_home     = false; int home_dist_m = 0, home_dir_deg = 0;   // to home
++    // PandoraOS 1.6: Betaflight's arming disable flags (MSP_STATUS), and how
++    // long the flight controller has been silent while it had answered before.
++    bool  have_arm_dis = false; uint32_t arm_dis = 0; int arm_dis_n = 0;   // n: the FC's flag count (its last = ARM_SWITCH)
++    bool  fc_seen = false;      int fc_quiet_ms = 0;
+     // -1 unknown (nothing in the OSD says either way), 0 disarmed, 1 armed.
+     int   arm = -1;
+     uint64_t stamp_us = 0;      // when this screen was committed
+-- 
+2.43.0
+
