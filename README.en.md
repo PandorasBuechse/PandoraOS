@@ -2,7 +2,7 @@
 
 **Free firmware for the Caddx Ascent VRX Pro and the Ascent Lite+ air unit.** Built on [fpvOS](https://github.com/gehee/fpvOS) by gehee. Without fpvOS there would be no PandoraOS.
 
-🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · ☕ **[Buy me a coffee (1 €)](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)**
+🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
 Current: **PandoraOS 1.6** (VRX Pro), **PandoraOS Air 1.6** (Ascent Lite+) and **Patcher 1.6**.
 
