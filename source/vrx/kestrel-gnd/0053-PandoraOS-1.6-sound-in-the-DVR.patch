@@ -1,0 +1,2047 @@
+From 2541460718281cf8ac02fa748a82a0b739405d76 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 14:26:55 +0100
+Subject: [PATCH] PandoraOS 1.6: sound in the DVR
+
+The air unit's microphone (PandoraOS Air 1.6) as an AAC track beside the
+picture. RECORD > Sound (on by default) asks the air unit for sound (sky
+command 0x4D). The radio side takes the audio packets out of the video stream
+(KA_AUDIO_MARK), decodes the IMA ADPCM blocks and hands them with their
+capture time to the recorder. The recorder places each block by its capture
+time against the picture's (screen recordings: by when each picture went up;
+stream recordings: by capture time), fills gaps and the time before the link
+with silence, corrects the drift between the two clocks and writes an AAC
+track (8 kHz mono, 32 kbit/s) with minimp4. Recordings started before the link
+get sound once it is there. Cut-short recordings are recovered with their
+sound. Test harness: tools/test/dvr_audio_test.cpp, dvr_audio_check.py.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                |   2 +-
+ base/audio_link.hpp           |  92 ++++++++++
+ base/ka_audio.h               | 198 ++++++++++++++++++++
+ dvr/audio_track.cpp           | 333 ++++++++++++++++++++++++++++++++++
+ dvr/audio_track.hpp           | 118 ++++++++++++
+ dvr/dvr.cpp                   |  48 ++++-
+ dvr/dvr.hpp                   |   7 +-
+ dvr/dvr_library.cpp           |   7 +-
+ dvr/dvr_recover.cpp           | 123 +++++++++----
+ dvr/export_source.cpp         |   7 +-
+ dvr/settings.hpp              |   3 +
+ hud/lang_de.inc               |   2 +
+ hud/osd.cpp                   |   3 +
+ hud/osd.hpp                   |   1 +
+ hud/osd_menu_rows.cpp         |  14 +-
+ radio/ar8030_link.cpp         |   2 +-
+ radio/ar8030_link.hpp         |  10 +-
+ radio/ar8030_link_air.cpp     |  32 +++-
+ radio/ar8030_link_stats.cpp   |   9 +
+ radio/ar8030_link_video.cpp   |  59 ++++++
+ radio/ar8030_sky.hpp          |   1 +
+ radio/radio.hpp               |   5 +-
+ radio/video_out.cpp           |   2 +
+ third_party/minimp4.h         |  12 +-
+ tools/test/dvr_audio_check.py |  58 ++++++
+ tools/test/dvr_audio_test.cpp | 238 ++++++++++++++++++++++++
+ 26 files changed, 1329 insertions(+), 57 deletions(-)
+ create mode 100644 base/audio_link.hpp
+ create mode 100644 base/ka_audio.h
+ create mode 100644 dvr/audio_track.cpp
+ create mode 100644 dvr/audio_track.hpp
+ create mode 100644 tools/test/dvr_audio_check.py
+ create mode 100644 tools/test/dvr_audio_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c3caec4..6c428e7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -189,7 +189,7 @@ kestrel_module(platform FOLDERS platform DEPS hal bsp render display
+     SOURCES platform/caps.cpp platform/kms_gles.cpp platform/gles_hud_layer.cpp ${KESTREL_PLATFORM_SRC}
+     LIBS ${GFX_LIBRARIES} ${DRM_LIBRARIES})
+ kestrel_module(dvr FOLDERS dvr DEPS platform system
+-    SOURCES dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/dvr_sink.cpp dvr/writer.cpp dvr/mp4.cpp
++    SOURCES dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track.cpp dvr/dvr_sink.cpp dvr/writer.cpp dvr/mp4.cpp
+             dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+diff --git a/base/audio_link.hpp b/base/audio_link.hpp
+new file mode 100644
+index 0000000..f30cef8
+--- /dev/null
++++ b/base/audio_link.hpp
+@@ -0,0 +1,92 @@
++#pragma once
++// PandoraOS: the air unit's microphone, from the radio to the recordings
++// (base/ka_audio.h: the packets; kestrel-air src/audio, pandora-audio).
++//
++//   air/air_rate: the linked air unit can send sound (info audio=1, arate=).
++//   enabled:      RECORD > Sound (dvr_audio) is ON.
++//   recording:    recordings that take sound now; while there is one the air
++//                 unit is asked to send (sky 0x4D bit 0).
++//   publish:      each block, decoded, to the recordings that listen.
++//   note_pic:     a picture's number and its capture time (the air unit's
++//                 clock, unwrapped as the radio unwraps its capture stamps):
++//                 the screen recording finds what time a picture it shows
++//                 was taken, which is what puts the sound on the picture.
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <functional>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++namespace kg {
++
++struct AudioPcm {
++    uint64_t pts_us = 0;     // the first sample's capture, the air unit's clock (unwrapped), us
++    uint32_t rate = 0;       // Hz
++    uint16_t seq = 0;        // the air unit's block sequence
++    bool resync = false;     // its capture restarted: the time decides, not the sequence
++    std::vector<int16_t> pcm;
++};
++
++class AudioLink {
++public:
++    std::atomic<bool> air{false};
++    std::atomic<bool> air_known{false};   // an air unit's info came in (air is then its answer)
++    std::atomic<int> air_rate{0};
++    std::atomic<bool> enabled{true};
++    std::atomic<int> recording{0};
++    std::atomic<uint64_t> blocks{0}, bad{0}, lost{0};
++
++    using Sink = std::function<void(const AudioPcm&)>;
++    int subscribe(Sink s) {
++        std::lock_guard<std::mutex> lk(m_);
++        const int id = ++next_id_;
++        sinks_[id] = std::make_shared<Sink>(std::move(s));
++        return id;
++    }
++    void unsubscribe(int id) {
++        std::lock_guard<std::mutex> lk(m_);
++        sinks_.erase(id);
++    }
++    void publish(const AudioPcm& a) {
++        std::vector<std::shared_ptr<Sink>> s;
++        {
++            std::lock_guard<std::mutex> lk(m_);
++            for (auto& kv : sinks_) s.push_back(kv.second);
++        }
++        for (auto& f : s) (*f)(a);
++    }
++
++    // The newest kPics pictures' capture times, by their number.
++    void note_pic(uint64_t pic, uint64_t cap_us) {
++        if (!cap_us) return;
++        std::lock_guard<std::mutex> lk(pm_);
++        pics_[pic_next_] = { pic, cap_us };
++        pic_next_ = (pic_next_ + 1) % kPics;
++    }
++    bool cap_of(uint64_t pic, uint64_t* cap_us) {
++        std::lock_guard<std::mutex> lk(pm_);
++        for (const auto& p : pics_)
++            if (p.cap && p.pic == pic) { *cap_us = p.cap; return true; }
++        return false;
++    }
++
++private:
++    std::mutex m_;
++    int next_id_ = 0;
++    std::map<int, std::shared_ptr<Sink>> sinks_;
++    static constexpr int kPics = 128;
++    struct Pic { uint64_t pic = 0, cap = 0; };
++    std::mutex pm_;
++    Pic pics_[kPics];
++    int pic_next_ = 0;
++};
++
++inline AudioLink& audio_link() {
++    static AudioLink a;
++    return a;
++}
++
++}  // namespace kg
+diff --git a/base/ka_audio.h b/base/ka_audio.h
+new file mode 100644
+index 0000000..3470da1
+--- /dev/null
++++ b/base/ka_audio.h
+@@ -0,0 +1,198 @@
++// ka_audio.h - PandoraOS: the air unit's microphone on the radio, for the
++// VRX's recordings. Plain C, header only, no dependencies: kestrel-air and
++// kestrel-gnd each keep a copy of this file, byte for byte.
++//
++// The sound goes in the video stream as packets of their own, framed like a
++// slice (kestrel_air.h): 00 00 00 01 | header (42) | extras (12) | payload |
++// ee 29 55 9f. The header has KA_AUDIO_MARK in byte 8 (KA_H_STRIP_OV), the
++// tag, KA_SLICE_LAST, the first sample's capture time in KA_H_PTS. The
++// payload is 00 00 00 01, then KA_AUDIO_NAL, then the block below with
++// emulation prevention (as H.26x: 03 after 00 00 when the next byte is 00-03),
++// so nothing in it can be read as a start code. A ground that never asked for
++// sound (KA_CMD_AUDIO) never gets one.
++//
++// The block, little-endian: KA_AUDIO_HDR bytes, then the samples as 4-bit
++// IMA ADPCM (two a byte, the first in the low nibble), coded from the state
++// in the header - every block decodes on its own, a lost one is a gap.
++//   0  u8  version (KA_AUDIO_VERSION)
++//   1  u8  codec (KA_AUDIO_CODEC_IMA4)
++//   2  u16 sequence: +1 a block, a gap in it is a lost block
++//   4  u32 sample rate (Hz)
++//   8  u64 the first sample's capture time, us, the air unit's CLOCK_MONOTONIC
++//          (the clock of KA_H_PTS)
++//  16  u16 samples in the block
++//  18  s16 the coder's predictor before the first sample
++//  20  u8  the coder's step index before the first sample
++//  21  u8  flags (KA_AUDIO_F_*)
++//  22  u16 reserved (0)
++//  24  u32 CRC-32 (IEEE) of bytes 0..23 and the ADPCM bytes
++#ifndef KESTREL_AIR_AUDIO_H
++#define KESTREL_AIR_AUDIO_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define KA_CMD_AUDIO          0x4D   // ground -> air, u8: bit 0 send the microphone now (a
++                                     // recording runs), bit 1 the ground records sound at all
++                                     // (the air unit starts its capture, now and at power-up)
++#define KA_AUDIO_MARK         0xa5   // header byte 8 of a sound packet
++#define KA_AUDIO_NAL          0x5A   // the payload's first byte after its start code
++#define KA_AUDIO_VERSION      1
++#define KA_AUDIO_CODEC_IMA4   1
++#define KA_AUDIO_HDR          28
++#define KA_AUDIO_MAX_SAMPLES  2048
++#define KA_AUDIO_F_RESYNC     0x01   // the air unit's capture restarted: the time decides, not the sequence
++// The most a payload takes: start code, NAL byte, the block with every
++// third byte an escape.
++#define KA_AUDIO_MAX_PAYLOAD  (5 + (KA_AUDIO_HDR + KA_AUDIO_MAX_SAMPLES / 2) * 3 / 2 + 2)
++
++// ---- IMA ADPCM ------------------------------------------------------------------
++static const int16_t ka_ima_step[89] = {
++    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
++    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
++    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
++    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
++    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
++    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
++    32767 };
++static const int8_t ka_ima_index[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
++
++typedef struct { int32_t pred; int32_t index; } ka_ima_state;
++
++// One nibble's decode, from and into st (the encoder runs the same step, so
++// both ends hold the same state).
++static inline int16_t ka_ima_step_one(ka_ima_state *st, unsigned nib) {
++    const int step = ka_ima_step[st->index];
++    int diff = step >> 3;
++    if (nib & 4) diff += step;
++    if (nib & 2) diff += step >> 1;
++    if (nib & 1) diff += step >> 2;
++    int p = st->pred + ((nib & 8) ? -diff : diff);
++    if (p > 32767) p = 32767;
++    if (p < -32768) p = -32768;
++    st->pred = p;
++    int ix = st->index + ka_ima_index[nib & 15];
++    st->index = ix < 0 ? 0 : ix > 88 ? 88 : ix;
++    return (int16_t)p;
++}
++
++static inline unsigned ka_ima_encode_one(ka_ima_state *st, int16_t s) {
++    const int step = ka_ima_step[st->index];
++    int diff = (int)s - st->pred;
++    unsigned nib = 0;
++    if (diff < 0) { nib = 8; diff = -diff; }
++    if (diff >= step) { nib |= 4; diff -= step; }
++    if (diff >= step >> 1) { nib |= 2; diff -= step >> 1; }
++    if (diff >= step >> 2) nib |= 1;
++    ka_ima_step_one(st, nib);   // the decoder's state, so the two never part
++    return nib;
++}
++
++// n samples into (n + 1) / 2 bytes.
++static inline void ka_ima_encode(ka_ima_state *st, const int16_t *pcm, unsigned n, uint8_t *out) {
++    for (unsigned i = 0; i < n; i++) {
++        const unsigned nib = ka_ima_encode_one(st, pcm[i]);
++        if (i & 1) out[i >> 1] |= (uint8_t)(nib << 4);
++        else out[i >> 1] = (uint8_t)nib;
++    }
++}
++
++static inline void ka_ima_decode(ka_ima_state *st, const uint8_t *in, unsigned n, int16_t *pcm) {
++    for (unsigned i = 0; i < n; i++)
++        pcm[i] = ka_ima_step_one(st, (in[i >> 1] >> ((i & 1) * 4)) & 15);
++}
++
++// ---- CRC-32 (IEEE 802.3, reflected, as zlib's) ------------------------------------
++static inline uint32_t ka_crc32(uint32_t crc, const uint8_t *b, size_t n) {
++    crc = ~crc;
++    for (size_t i = 0; i < n; i++) {
++        crc ^= b[i];
++        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++    }
++    return ~crc;
++}
++
++static inline void ka_put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
++static inline void ka_put32(uint8_t *p, uint32_t v) { ka_put16(p, v & 0xffff); ka_put16(p + 2, v >> 16); }
++static inline unsigned ka_get16(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
++static inline uint32_t ka_get32(const uint8_t *p) { return (uint32_t)ka_get16(p) | (uint32_t)ka_get16(p + 2) << 16; }
++
++typedef struct {
++    unsigned seq, rate, n, flags;
++    uint64_t pts_us;
++    ka_ima_state st;          // the coder's state before the first sample
++} ka_audio_block;
++
++// The block (header and ADPCM bytes, unescaped) into out: its length.
++// out has room for KA_AUDIO_HDR + (n + 1) / 2.
++static inline size_t ka_audio_block_write(const ka_audio_block *b, const uint8_t *adpcm, uint8_t *out) {
++    const size_t nb = (b->n + 1) / 2;
++    memset(out, 0, KA_AUDIO_HDR);
++    out[0] = KA_AUDIO_VERSION;
++    out[1] = KA_AUDIO_CODEC_IMA4;
++    ka_put16(out + 2, b->seq & 0xffff);
++    ka_put32(out + 4, b->rate);
++    ka_put32(out + 8, (uint32_t)b->pts_us);
++    ka_put32(out + 12, (uint32_t)(b->pts_us >> 32));
++    ka_put16(out + 16, b->n);
++    ka_put16(out + 18, (unsigned)(uint16_t)(int16_t)b->st.pred);
++    out[20] = (uint8_t)b->st.index;
++    out[21] = (uint8_t)b->flags;
++    memcpy(out + KA_AUDIO_HDR, adpcm, nb);
++    uint32_t c = ka_crc32(0, out, 24);
++    c = ka_crc32(c, out + KA_AUDIO_HDR, nb);
++    ka_put32(out + 24, c);
++    return KA_AUDIO_HDR + nb;
++}
++
++// A block read back: 1 if it is one (version, codec, sizes, CRC), its ADPCM
++// bytes then at *adpcm (inside in).
++static inline int ka_audio_block_read(const uint8_t *in, size_t len, ka_audio_block *b, const uint8_t **adpcm) {
++    if (len < KA_AUDIO_HDR || in[0] != KA_AUDIO_VERSION || in[1] != KA_AUDIO_CODEC_IMA4) return 0;
++    b->seq = ka_get16(in + 2);
++    b->rate = ka_get32(in + 4);
++    b->pts_us = (uint64_t)ka_get32(in + 8) | (uint64_t)ka_get32(in + 12) << 32;
++    b->n = ka_get16(in + 16);
++    b->st.pred = (int16_t)ka_get16(in + 18);
++    b->st.index = in[20];
++    b->flags = in[21];
++    if (!b->n || b->n > KA_AUDIO_MAX_SAMPLES || b->st.index > 88 || b->rate < 4000 || b->rate > 96000) return 0;
++    const size_t nb = (b->n + 1) / 2;
++    if (len < KA_AUDIO_HDR + nb) return 0;
++    uint32_t c = ka_crc32(0, in, 24);
++    c = ka_crc32(c, in + KA_AUDIO_HDR, nb);
++    if (c != ka_get32(in + 24)) return 0;
++    *adpcm = in + KA_AUDIO_HDR;
++    return 1;
++}
++
++// ---- emulation prevention ----------------------------------------------------------
++// in[0..n) into out with 03 after each 00 00 that a byte 00-03 follows, and
++// after a block ending in 00 00 (the trailer or the next start code would
++// make 00 00 0x): out has room for n * 3 / 2 + 2. Its length.
++static inline size_t ka_escape(const uint8_t *in, size_t n, uint8_t *out) {
++    size_t o = 0;
++    int zeros = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (zeros >= 2 && in[i] <= 3) { out[o++] = 3; zeros = 0; }
++        out[o++] = in[i];
++        zeros = in[i] == 0 ? zeros + 1 : 0;
++    }
++    if (zeros >= 2) out[o++] = 3;
++    return o;
++}
++
++// Back: every 03 that follows 00 00 dropped. In place is fine (out <= in).
++static inline size_t ka_unescape(const uint8_t *in, size_t n, uint8_t *out) {
++    size_t o = 0;
++    int zeros = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (zeros >= 2 && in[i] == 3) { zeros = 0; continue; }
++        out[o++] = in[i];
++        zeros = in[i] == 0 ? zeros + 1 : 0;
++    }
++    return o;
++}
++
++#endif
+diff --git a/dvr/audio_track.cpp b/dvr/audio_track.cpp
+new file mode 100644
+index 0000000..dabf495
+--- /dev/null
++++ b/dvr/audio_track.cpp
+@@ -0,0 +1,333 @@
++#include "dvr/audio_track.hpp"
++#include "third_party/minimp4.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <cstdlib>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavutil/channel_layout.h>
++#include <libavutil/frame.h>
++}
++
++namespace {
++constexpr int kMaxQueued = 400;          // blocks waiting to be placed (~13 s at 32 ms)
++constexpr int kLatencyKeep = 64;         // pictures in the screen latency's median
++constexpr double kDriftHoldS = 0.002;    // in step while within 2 ms
++constexpr double kJumpS = 0.25;          // further than this: placed by time at once
++constexpr double kFarS = 0.020;          // further off than this: corrected faster
++constexpr size_t kMinLatency = 12;       // screen: pictures seen before the first block is placed
++}
++
++std::unique_ptr<DvrAudio> DvrAudio::start(MP4E_mux_t* mux, Mode mode) {
++    kg::AudioLink& al = kg::audio_link();
++    if (!mux) return nullptr;
++    if (!al.enabled.load()) {
++        printf("DVR: RECORD > Sound is OFF - no sound in this recording\n");
++        return nullptr;
++    }
++    // A recording started before the air unit is linked gets the track too:
++    // silence until its sound comes in (the track cannot be added later).
++    if (al.air_known.load() && !al.air.load()) {
++        printf("DVR: the air unit sends no sound (no PandoraOS Air with a microphone) - none in this recording\n");
++        return nullptr;
++    }
++    if (!al.air.load()) printf("DVR: no air unit linked yet - the sound track starts silent until its microphone comes in\n");
++    const int r = al.air_rate.load();
++    std::unique_ptr<DvrAudio> a(new DvrAudio());
++    if (!a->open(mux, mode, r >= 8000 && r <= 48000 ? r : 32000)) return nullptr;
++    std::shared_ptr<Inbox> in = a->in_;
++    a->sub_ = al.subscribe([in](const kg::AudioPcm& p) { in->push(p); });
++    al.recording++;
++    a->counted_ = true;
++    return a;
++}
++
++std::unique_ptr<DvrAudio> DvrAudio::start_for_test(MP4E_mux_t* mux, Mode mode, int rate) {
++    std::unique_ptr<DvrAudio> a(new DvrAudio());
++    if (!a->open(mux, mode, rate)) return nullptr;
++    return a;
++}
++
++DvrAudio::~DvrAudio() {
++    if (sub_ >= 0) kg::audio_link().unsubscribe(sub_);
++    if (counted_) kg::audio_link().recording--;
++    if (pkt_) av_packet_free(&pkt_);
++    if (frm_) av_frame_free(&frm_);
++    if (enc_) avcodec_free_context(&enc_);
++}
++
++bool DvrAudio::open(MP4E_mux_t* mux, Mode mode, int rate) {
++    mux_ = mux;
++    mode_ = mode;
++    rate_ = rate;
++    const AVCodec* c = avcodec_find_encoder(AV_CODEC_ID_AAC);
++    if (!c) { printf("DVR: no AAC encoder here - no sound in this recording\n"); return false; }
++    enc_ = avcodec_alloc_context3(c);
++    if (!enc_) return false;
++    enc_->sample_rate = rate;
++    av_channel_layout_default(&enc_->ch_layout, 1);
++    enc_->sample_fmt = AV_SAMPLE_FMT_FLTP;
++    enc_->bit_rate = std::max(32000, std::min(128000, rate * 3));   // 96 kbit/s at 32 kHz
++    enc_->time_base = AVRational{1, rate};
++    enc_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++    int r = avcodec_open2(enc_, c, nullptr);
++    if (r < 0 || enc_->frame_size <= 0 || !enc_->extradata || enc_->extradata_size <= 0) {
++        printf("DVR: the AAC encoder would not open (%d) - no sound in this recording\n", r);
++        return false;
++    }
++    frame_ = enc_->frame_size;
++    priming_ = enc_->initial_padding > 0 ? enc_->initial_padding : 0;
++    frm_ = av_frame_alloc();
++    pkt_ = av_packet_alloc();
++    if (!frm_ || !pkt_) return false;
++    frm_->nb_samples = frame_;
++    frm_->format = AV_SAMPLE_FMT_FLTP;
++    frm_->sample_rate = rate;
++    av_channel_layout_default(&frm_->ch_layout, 1);
++    if (av_frame_get_buffer(frm_, 0) < 0) return false;
++
++    MP4E_track_t tr;
++    memset(&tr, 0, sizeof(tr));
++    tr.object_type_indication = MP4_OBJECT_TYPE_AUDIO_ISO_IEC_14496_3;
++    memcpy(tr.language, "und", 4);
++    tr.track_media_kind = e_audio;
++    tr.time_scale = (unsigned)rate;
++    tr.default_duration = (unsigned)frame_;
++    tr.u.a.channelcount = 1;
++    track_ = MP4E_add_track(mux, &tr);
++    if (track_ < 0 || MP4E_set_dsi(mux, track_, enc_->extradata, enc_->extradata_size) != MP4E_STATUS_OK) {
++        printf("DVR: the sound track could not be added - no sound in this recording\n");
++        return false;
++    }
++    printf("DVR: sound in this recording: AAC %d Hz mono, %d kbit/s (track %d, encoder delay %d samples)\n",
++           rate, (int)(enc_->bit_rate / 1000), track_ + 1, priming_);
++    return true;
++}
++
++void DvrAudio::Inbox::push(const kg::AudioPcm& a) {
++    std::lock_guard<std::mutex> lk(m);
++    q.push_back(a);
++    while ((int)q.size() > kMaxQueued) { q.pop_front(); overflow++; }
++}
++
++void DvrAudio::push(const kg::AudioPcm& a) { in_->push(a); }
++
++void DvrAudio::note_shown(uint64_t shown_us, uint64_t pic) {
++    if (mode_ != Mode::Screen) return;
++    uint64_t cap = 0;
++    if (!kg::audio_link().cap_of(pic, &cap)) return;
++    const int64_t k = (int64_t)shown_us - (int64_t)cap;
++    std::lock_guard<std::mutex> lk(km_);
++    // A clock of the air unit's that started again (its pictures' capture
++    // times from somewhere else): the latency is learned anew.
++    if (k_.size() >= 8) {
++        std::vector<int64_t> v(k_.begin(), k_.end());
++        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
++        if (std::llabs(k - v[v.size() / 2]) > 500000) k_.clear();
++    }
++    k_.push_back(k);
++    while ((int)k_.size() > kLatencyKeep) k_.pop_front();
++}
++
++bool DvrAudio::latency(int64_t* k_us) {
++    std::lock_guard<std::mutex> lk(km_);
++    if (k_.size() < kMinLatency) return false;
++    std::vector<int64_t> v(k_.begin(), k_.end());
++    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
++    *k_us = v[v.size() / 2];
++    return true;
++}
++
++void DvrAudio::anchor(int64_t ft_ticks, uint64_t src_us) {
++    if (!src_us) return;
++    anchor_ft_us_ = ft_ticks * 1000000 / 90000 + (ft_ticks * 1000000 % 90000 >= 45000 ? 1 : 0);
++    anchor_src_ = src_us;
++    have_anchor_ = true;
++}
++
++void DvrAudio::write() {
++    if (finished_ || !enc_) return;
++    int64_t k = 0;
++    const bool have_k = mode_ == Mode::Stream || latency(&k);
++    if (!have_anchor_ || !have_k) return;   // nothing to place them by yet (they wait, kMaxQueued at most)
++    for (;;) {
++        kg::AudioPcm a;
++        {
++            std::lock_guard<std::mutex> lk(in_->m);
++            if (in_->q.empty()) break;
++            a = std::move(in_->q.front());
++            in_->q.pop_front();
++        }
++        st_.blocks++;
++        // Another rate than the track's (the air unit's capture fell back to
++        // another after the recording started): to the track's, linearly.
++        const std::vector<int16_t>* pcm = &a.pcm;
++        if ((int)a.rate != rate_ && a.rate && !a.pcm.empty()) {
++            const size_t n = (size_t)((uint64_t)a.pcm.size() * (uint64_t)rate_ / a.rate);
++            work_.resize(n);
++            for (size_t i = 0; i < n; i++) {
++                const double x = (double)i * a.rate / rate_;
++                const size_t i0 = (size_t)x;
++                const double f = x - (double)i0;
++                const int s0 = a.pcm[std::min(i0, a.pcm.size() - 1)], s1 = a.pcm[std::min(i0 + 1, a.pcm.size() - 1)];
++                work_[i] = (int16_t)std::lround(s0 + (s1 - s0) * f);
++            }
++            pcm = &work_;
++        }
++        const size_t n = pcm->size();
++        if (!n) continue;
++        // Where its first sample belongs, as the encoder's input: input sample
++        // m comes out of the decoder at m + priming.
++        const int64_t src = mode_ == Mode::Screen ? (int64_t)a.pts_us + k : (int64_t)a.pts_us;
++        const int64_t ft_us = anchor_ft_us_ + (src - (int64_t)anchor_src_);
++        const int64_t target = (int64_t)std::llround((double)ft_us * rate_ / 1e6) - priming_;
++        const bool continuous = have_prev_ && !a.resync && a.seq == (uint16_t)(prev_seq_ + 1);
++        const bool gap = have_prev_ && !a.resync && !continuous;
++        prev_seq_ = a.seq;
++        const bool first = !have_prev_;
++        have_prev_ = true;
++        const int64_t err = target - next_in_;
++        const int64_t jump = (int64_t)(kJumpS * rate_);
++        if (continuous && std::llabs(err) <= jump) {
++            // In sequence: on from the last, kept on course.
++            err_ema_ = err_ema_ * 0.9 + (double)err * 0.1;
++            const double hold = kDriftHoldS * rate_;
++            if (err_ema_ > hold || err_ema_ < -hold) {
++                // Off course (the two clocks drift, a stretch of late
++                // stamps): the block is stretched or shrunk a little, which
++                // nobody hears - 0.5 %, up to 2 % while far off.
++                const double far = kFarS * rate_;
++                const double lim = (err_ema_ > far || err_ema_ < -far ? 0.02 : 0.005) * (double)n;
++                double want = err_ema_ / 4;
++                if (want > lim) want = lim;
++                if (want < -lim) want = -lim;
++                const long delta = std::lround(want);
++                if (delta) {
++                    const size_t m = (size_t)((long)n + delta);
++                    adj_.resize(m);
++                    // Linear, ends kept: the first and last samples stay as
++                    // they are, so the block meets its neighbours.
++                    const double step = m > 1 ? (double)(n - 1) / (double)(m - 1) : 0;
++                    for (size_t i = 0; i < m; i++) {
++                        const double x = i * step;
++                        const size_t i0 = std::min((size_t)x, n - 1);
++                        const size_t i1 = std::min(i0 + 1, n - 1);
++                        const double fr = x - (double)i0;
++                        adj_[i] = (int16_t)std::lround((*pcm)[i0] + ((*pcm)[i1] - (*pcm)[i0]) * fr);
++                    }
++                    if (delta > 0) st_.stretched += (uint64_t)delta; else st_.trimmed += (uint64_t)(-delta);
++                    err_ema_ -= (double)delta;
++                    feed(adj_.data(), m);
++                } else {
++                    feed(pcm->data(), n);
++                }
++            } else {
++                feed(pcm->data(), n);
++            }
++            st_.placed++;
++            continue;
++        }
++        // By time: the first block, one after a gap (lost blocks), a capture
++        // that started again, or one that drifted too far.
++        err_ema_ = 0;
++        if (!first && !gap) st_.resyncs++;
++        if (err > 0) {
++            if (!first && err > (int64_t)600 * rate_) {
++                // Ten minutes ahead: no gap is that long - a clock that moved.
++                printf("DVR: sound %.1f s ahead of where it was - taken as a clock change, carried on\n", (double)err / rate_);
++                feed(pcm->data(), n);
++                st_.placed++;
++                continue;
++            }
++            silence(err);
++            feed(pcm->data(), n);
++            st_.placed++;
++        } else {
++            const int64_t skip = -err;
++            if (skip >= (int64_t)n) {
++                // Before the file, or where sound already is: nothing of it
++                // placed, so the next one goes by its time as well.
++                st_.dropped++;
++                have_prev_ = false;
++                continue;
++            }
++            feed(pcm->data() + skip, n - (size_t)skip);
++            st_.placed++;
++        }
++    }
++}
++
++void DvrAudio::silence(int64_t n) {
++    static const int16_t zeros[1024] = {0};
++    st_.silence += (uint64_t)n;
++    while (n > 0) {
++        const size_t c = (size_t)std::min<int64_t>(n, 1024);
++        feed(zeros, c);
++        n -= (int64_t)c;
++    }
++}
++
++void DvrAudio::feed(const int16_t* s, size_t n) {
++    if (next_in_ + (int64_t)n > limit_) n = next_in_ < limit_ ? (size_t)(limit_ - next_in_) : 0;
++    if (!n) return;
++    next_in_ += (int64_t)n;
++    pend_.insert(pend_.end(), s, s + n);
++    size_t used = 0;
++    while (pend_.size() - used >= (size_t)frame_) {
++        // The encoder may still hold the last frame's buffer: a fresh one then.
++        if (av_frame_make_writable(frm_) < 0) { used += frame_; st_.dropped++; continue; }
++        float* d = (float*)frm_->data[0];
++        for (int i = 0; i < frame_; i++) d[i] = pend_[used + i] * (1.0f / 32768.0f);
++        used += frame_;
++        encode_frame(false);
++    }
++    if (used) pend_.erase(pend_.begin(), pend_.begin() + used);
++}
++
++void DvrAudio::encode_frame(bool flush) {
++    const int r = avcodec_send_frame(enc_, flush ? nullptr : frm_);
++    if (r < 0 && !flush) { st_.dropped++; return; }
++    put_packets();
++}
++
++void DvrAudio::put_packets() {
++    while (avcodec_receive_packet(enc_, pkt_) == 0) {
++        const int res = MP4E_put_sample(mux_, track_, pkt_->data, pkt_->size, frame_, MP4E_SAMPLE_RANDOM_ACCESS);
++        if (res == MP4E_STATUS_OK) st_.frames++;
++        av_packet_unref(pkt_);
++    }
++}
++
++void DvrAudio::finish(int64_t end_ticks) {
++    if (finished_ || !enc_) return;
++    // Up to the video's end and no further: what came after it is left out,
++    // the gap to it (sound that stopped coming, or never came) is silence.
++    const int64_t end_us = end_ticks * 1000000 / 90000;
++    const int64_t want = (int64_t)std::llround((double)end_us * rate_ / 1e6) - priming_;
++    limit_ = want;
++    write();
++    if (want > next_in_) silence(want - next_in_);
++    if (!pend_.empty()) {   // the last part frame, padded
++        if (av_frame_make_writable(frm_) < 0) { pend_.clear(); encode_frame(true); finished_ = true; return; }
++        float* d = (float*)frm_->data[0];
++        for (int i = 0; i < frame_; i++) d[i] = i < (int)pend_.size() ? pend_[i] * (1.0f / 32768.0f) : 0.0f;
++        pend_.clear();
++        encode_frame(false);
++    }
++    encode_frame(true);
++    finished_ = true;
++    {
++        std::lock_guard<std::mutex> lk(in_->m);
++        st_.dropped += in_->overflow;
++        in_->overflow = 0;
++    }
++    printf("DVR: sound: %llu blocks, %llu placed, %llu dropped, %.2f s of silence filled in, %llu samples added "
++           "and %llu left out to keep it on the picture, %llu placed again by time, %llu AAC frames\n",
++           (unsigned long long)st_.blocks, (unsigned long long)st_.placed, (unsigned long long)st_.dropped,
++           (double)st_.silence / rate_, (unsigned long long)st_.stretched, (unsigned long long)st_.trimmed,
++           (unsigned long long)st_.resyncs, (unsigned long long)st_.frames);
++}
+diff --git a/dvr/audio_track.hpp b/dvr/audio_track.hpp
+new file mode 100644
+index 0000000..53af9f0
+--- /dev/null
++++ b/dvr/audio_track.hpp
+@@ -0,0 +1,118 @@
++#pragma once
++// PandoraOS: the air unit's microphone in a recording - an AAC track beside
++// the video (base/audio_link.hpp brings the sound, decoded).
++//
++// Where a block of sound goes in the file is worked out from its capture time
++// on the air unit's clock, the same clock as the pictures':
++//   - a SCREEN recording films the screen: a picture is in the file at the
++//     time it was on screen, so the sound captured with it goes there too -
++//     its capture time plus the screen's latency, measured on every picture
++//     the recording takes (note_shown: when it went up, against when it was
++//     captured; the median of the last ones), then the file's time of that
++//     moment from the slots the recording wrote (anchor);
++//   - a STREAM recording holds the camera's pictures at their capture times:
++//     the sound at its capture time.
++// Blocks in sequence follow on from each other sample for sample; the file's
++// time only keeps them on course (one sample in 256 added or left out while
++// they drift more than 2 ms, a jump past 250 ms set right at once). A lost
++// block is silence of its length; sound with no pictures to place it by waits.
++// The AAC encoder's start-up delay is allowed for, so the sound is where it
++// belongs in any player (no edit list needed).
++//
++// Thread use: push() from the radio (through AudioLink), note_shown() from
++// the screen sampler, everything else on the thread that writes the video
++// into the muxer - the muxer is only ever used there.
++#include <climits>
++#include <cstdint>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include "base/audio_link.hpp"
++// minimp4.h must be included once a file (its helpers are outside its guard).
++struct MP4E_mux_tag;
++typedef struct MP4E_mux_tag MP4E_mux_t;
++
++struct AVCodecContext;
++struct AVFrame;
++struct AVPacket;
++
++class DvrAudio {
++public:
++    enum class Mode { Screen, Stream };
++    // A recording's sound, its track added to mux (before its first sample):
++    // nullptr when there is none to record (RECORD > Sound OFF, an air unit
++    // without it) or the encoder would not open. Tells the air unit to send
++    // while it lives.
++    static std::unique_ptr<DvrAudio> start(MP4E_mux_t* mux, Mode mode);
++    ~DvrAudio();
++
++    // Screen: a picture (the decoder's number) went up on the screen at
++    // shown_us (CLOCK_MONOTONIC).
++    void note_shown(uint64_t shown_us, uint64_t pic);
++    // The video sample written at ft_ticks (90 kHz, from the file's start)
++    // is src_us: Screen, the vblank it was taken at (CLOCK_MONOTONIC); Stream,
++    // its picture's capture time (the air unit's clock).
++    void anchor(int64_t ft_ticks, uint64_t src_us);
++    // Everything that can be placed, into the file. On the muxer's thread.
++    void write();
++    // At the end: the rest, the gap to end_ticks as silence, the encoder flushed.
++    void finish(int64_t end_ticks);
++
++    // Testing: the same, with the sound pushed directly.
++    void push(const kg::AudioPcm& a);
++    static std::unique_ptr<DvrAudio> start_for_test(MP4E_mux_t* mux, Mode mode, int rate);
++
++    struct Stats { uint64_t blocks = 0, placed = 0, dropped = 0, silence = 0, stretched = 0, trimmed = 0, resyncs = 0, frames = 0; };
++    Stats stats() const { return st_; }
++    int rate() const { return rate_; }
++    int track() const { return track_; }
++    int priming() const { return priming_; }
++
++private:
++    DvrAudio() = default;
++    bool open(MP4E_mux_t* mux, Mode mode, int rate);
++    bool latency(int64_t* k_us);                  // Screen: the screen's latency now
++    void feed(const int16_t* s, size_t n);        // into the encoder, 1024 at a time
++    void silence(int64_t n);
++    void encode_frame(bool flush);
++    void put_packets();
++
++    MP4E_mux_t* mux_ = nullptr;
++    Mode mode_ = Mode::Screen;
++    int rate_ = 32000, track_ = -1, priming_ = 1024, frame_ = 1024;
++    int sub_ = -1;                                // AudioLink subscription
++    bool counted_ = false;                        // in AudioLink::recording
++
++    // Pushed, not yet placed. Shared with the subscription: the radio's thread
++    // may still be handing a block in while this is destroyed.
++    struct Inbox {
++        std::mutex m;
++        std::deque<kg::AudioPcm> q;
++        uint64_t overflow = 0;                    // dropped for room (under m)
++        void push(const kg::AudioPcm& a);
++    };
++    std::shared_ptr<Inbox> in_ = std::make_shared<Inbox>();
++
++    std::mutex km_;
++    std::deque<int64_t> k_;                       // Screen: shown - captured, the last ones
++
++    bool have_anchor_ = false;
++    int64_t anchor_ft_us_ = 0;
++    uint64_t anchor_src_ = 0;
++
++    int64_t next_in_ = 0;                         // samples given to the encoder so far
++    int64_t limit_ = INT64_MAX;                   // finish: none past the video's end
++    bool have_prev_ = false;
++    uint16_t prev_seq_ = 0;
++    double err_ema_ = 0;
++    std::vector<int16_t> pend_;                   // under a frame's worth, waiting
++    std::vector<int16_t> work_, adj_;
++
++    AVCodecContext* enc_ = nullptr;
++    AVFrame* frm_ = nullptr;
++    AVPacket* pkt_ = nullptr;
++    Stats st_;
++    bool finished_ = false;
++};
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 144685c..2c8f8e9 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -87,6 +87,7 @@ int DVR::init(int frm_width, int frm_height) {
+ 			if (dvr_file) { fclose(dvr_file); dvr_file = NULL; }
+ 			return -1;
+ 		}
++		audio_ = DvrAudio::start(mux, DvrAudio::Mode::Stream);   // PandoraOS: the microphone's track
+ 		return 0;
+ 	}
+ 
+@@ -208,6 +209,9 @@ int DVR::init(int frm_width, int frm_height) {
+ 			close_mux();   // the file is closed by discard() or the destructor
+ 			return -1;
+ 		}
++		// PandoraOS: the microphone's track, before the first sample (a
++		// follower - the web view's encoder - writes no file).
++		if (!leader) audio_ = DvrAudio::start(mux, DvrAudio::Mode::Screen);
+ 	}
+ 	// SPS/PPS first, exactly as the FPV path primes its parameter sets.
+ 	if (mux && !screen_enc->header().empty())
+@@ -354,6 +358,14 @@ void DVR::run_screen_rga() {
+ 			}
+ 			n_slots++;
+ 			const DecodedUnit* du = p.video.get();
++			// PandoraOS: the screen's latency for the sound - when this picture
++			// first went up (its row 0 lit, else this vblank) against when it
++			// was captured.
++			if (audio_ && du && (!have_last || du->pts != last_pts)) {
++				uint64_t shown = du->slices ? du->slices->lit_vblank(0) : 0;
++				if (!shown || shown > vb) shown = vb;
++				audio_->note_shown(shown, du->pts);
++			}
+ 			bool same = have_last && (du != nullptr) == last_video &&
+ 			                  (!du || (du->pts == last_pts && du->dec_end_ts == last_dec &&
+ 			                           du->buf_epoch == last_epoch)) &&
+@@ -366,7 +378,7 @@ void DVR::run_screen_rga() {
+ 				p.video.reset();
+ 				tap.sample_done();
+ 				n_same++;
+-				{ std::lock_guard<std::mutex> lk(qm); shots.push_back({-1, slot}); }
++				{ std::lock_guard<std::mutex> lk(qm); shots.push_back({-1, slot, vb}); }
+ 				qcv.notify_one();
+ 				last_slot = slot;
+ 				last_vb = vb;
+@@ -406,7 +418,7 @@ void DVR::run_screen_rga() {
+ 			last_gen = p.osd_gen;
+ 			lvx = p.vx; lvy = p.vy; lvw = p.vw; lvh = p.vh;
+ 			lsx = p.sx; lsy = p.sy; lsw = p.sw; lsh = p.sh;
+-			{ std::lock_guard<std::mutex> lk(qm); shots.push_back({idx, slot}); }
++			{ std::lock_guard<std::mutex> lk(qm); shots.push_back({idx, slot, vb}); }
+ 			qcv.notify_one();
+ 			last_slot = slot;
+ 			last_vb = vb;
+@@ -419,9 +431,11 @@ void DVR::run_screen_rga() {
+ 	const int64_t kMaxGap = (int64_t)screen_fps * 600;
+ 	int64_t last_written = -1;
+ 	uint64_t frames = 0, skips = 0;
++	int64_t vt = 0;   // PandoraOS: the video written so far, 90 kHz (where the sound goes by)
+ 	auto write = [&](const uint8_t* d, size_t len, int dur) {
+ 		to_sink(d, len, dur);
+ 		if (!mux || write_failed_) return;   // the card has stopped taking it (said once)
++		vt += dur;
+ 		auto r = mp4_h26x_write_nal(&mp4wr, d, (int)len, dur);
+ 		if (!(MP4E_STATUS_OK == r || MP4E_STATUS_BAD_ARGUMENTS == r))
+ 			printf("DVR: rga mp4_h26x_write_nal err %d\n", r);
+@@ -534,6 +548,12 @@ void DVR::run_screen_rga() {
+ 		}
+ 		last_written = s.slot;
+ 		if (!leader) hand_on(s.slot);   // after the encode: its picture is the latest
++		// PandoraOS: the sound up to here. This slot starts where the file's
++		// time is now (held slots counted), less its own length.
++		if (audio_ && s.vb && !write_failed_) {
++			audio_->anchor(vt + held - period, s.vb);
++			audio_->write();
++		}
+ 	};
+ 	auto pop = [&](Shot& s, int wait_ms) {
+ 		std::unique_lock<std::mutex> lk(qm);
+@@ -563,6 +583,11 @@ void DVR::run_screen_rga() {
+ 	// Frames already composited are still part of the recording.
+ 	Shot s;
+ 	while (pop(s, 0)) handle(s);
++	// PandoraOS: the sound to the video's end, before run_dvr closes the file.
++	if (audio_) {
++		if (!write_failed_) audio_->finish(vt + held);
++		audio_.reset();
++	}
+ 	if (leader) {
+ 		{ std::lock_guard<std::mutex> lk(leader->follow_m); leader->follower_draining = false; }
+ 		leader->follow_cv.notify_all();
+@@ -617,7 +642,7 @@ void DVR::follower_done(int idx) {
+ }
+ 
+ void DVR::push_shot(int idx, int64_t slot) {
+-	{ std::lock_guard<std::mutex> lk(qm); shots.push_back({idx, slot}); }
++	{ std::lock_guard<std::mutex> lk(qm); shots.push_back({idx, slot, 0}); }
+ 	qcv.notify_one();
+ }
+ 
+@@ -797,10 +822,15 @@ void DVR::run_dvr() {
+ 	};
+ 	Queued held{};            // the last picture, its duration not known yet
+ 	bool have_held = false;
+-	auto put = [&](const uint8_t* bytes, size_t size, int dur, bool picture) {
++	int64_t vt = 0;   // PandoraOS: the pictures written so far, 90 kHz (where the sound goes by)
++	auto put = [&](const uint8_t* bytes, size_t size, int dur, bool picture, uint64_t cap_us = 0) {
+ 		auto res = mp4_h26x_write_nal(&mp4wr, bytes, size, dur);
+ 		if (picture) {
+ 			if (res == MP4E_STATUS_OK) samples_written++; else samples_dropped++;
++			if (res == MP4E_STATUS_OK) {
++				if (audio_ && cap_us) { audio_->anchor(vt, cap_us); audio_->write(); }
++				vt += dur;
++			}
+ 		}
+ 		if (!(MP4E_STATUS_OK == res || MP4E_STATUS_BAD_ARGUMENTS == res) && !write_failed_) {
+ 			printf("mp4_h26x_write_nal failed with error %d\n", res);
+@@ -832,13 +862,13 @@ void DVR::run_dvr() {
+ 					if (is_param_set(bytes, size)) {
+ 						// After the picture held, in the stream's order.
+ 						if (have_held) {
+-							put(held.bytes(), held.size(), nominal, true);
++							put(held.bytes(), held.size(), nominal, true, held.us);
+ 							held = Queued{};
+ 							have_held = false;
+ 						}
+ 						put(bytes, size, nominal, false);
+ 					} else {
+-						if (have_held) put(held.bytes(), held.size(), duration(held.us, q.us), true);
++						if (have_held) put(held.bytes(), held.size(), duration(held.us, q.us), true, held.us);
+ 						held = std::move(q);
+ 						have_held = true;
+ 					}
+@@ -847,8 +877,12 @@ void DVR::run_dvr() {
+ 		}
+ 	}
+ 	// The last picture: as long as one at the nominal rate.
+-	if (have_held && mux && !write_failed_) put(held.bytes(), held.size(), nominal, true);
++	if (have_held && mux && !write_failed_) put(held.bytes(), held.size(), nominal, true, held.us);
+ 	held = Queued{};
++	if (audio_) {   // PandoraOS: the sound to the pictures' end
++		if (mux && !write_failed_) audio_->finish(vt);
++		audio_.reset();
++	}
+ 	if (!record_screen && format != DvrFormat::RAW)
+ 		printf("DVR: %llu pictures written, %llu dropped%s\n",
+ 		       (unsigned long long)samples_written, (unsigned long long)samples_dropped,
+diff --git a/dvr/dvr.hpp b/dvr/dvr.hpp
+index 6020dc6..0e45f8e 100644
+--- a/dvr/dvr.hpp
++++ b/dvr/dvr.hpp
+@@ -43,6 +43,7 @@ enum DvrFormat {
+ 
+ #include "dvr/writer.hpp"
+ #include "dvr/recording_target.hpp"
++#include "dvr/audio_track.hpp"
+ 
+ class DVR {
+     private:
+@@ -63,6 +64,7 @@ class DVR {
+         // never ran): closed, and its writer with it. run_dvr nulls mux after
+         // its own close, so this never closes one twice.
+         void close_mux() {
++            audio_.reset();
+             if (mux) {
+                 MP4E_close(mux);
+                 mp4_h26x_write_close(&mp4wr);
+@@ -71,6 +73,9 @@ class DVR {
+             writer.reset();
+         }
+         mp4_h26x_writer_t mp4wr;
++        // PandoraOS: the air unit's microphone, a track beside the video
++        // (dvr/audio_track.hpp); null without sound.
++        std::unique_ptr<DvrAudio> audio_;
+ 
+         std::mutex mtx;
+         std::condition_variable cv;
+@@ -132,7 +137,7 @@ class DVR {
+         // The RGA recorder's slots: composited pictures (idx into the
+         // encoder's inputs, -1 for the screen of the slot before), queued
+         // from the sampler to the encoding thread.
+-        struct Shot { int idx; int64_t slot; };
++        struct Shot { int idx; int64_t slot; uint64_t vb = 0; };   // vb: the vblank it was taken at (PandoraOS: the sound's anchor)
+         std::mutex qm;
+         std::condition_variable qcv;
+         std::deque<Shot> shots;
+diff --git a/dvr/dvr_library.cpp b/dvr/dvr_library.cpp
+index 3bf5a73..c47e1ff 100644
+--- a/dvr/dvr_library.cpp
++++ b/dvr/dvr_library.cpp
+@@ -103,7 +103,7 @@ double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t tr
+         const uint32_t size = be32(&t[o]);
+         if (size < 16 || size > tail - o) continue;
+         uint64_t start = 0, sum = 0;
+-        bool have_tfdt = false, have_trun = false;
++        bool have_tfdt = false, have_trun = false, other = false;
+         each_box(&t[o + 8], size - 8, [&](const uint8_t* type, const uint8_t* b, size_t n) {
+             if (memcmp(type, "traf", 4) != 0) return;
+             uint32_t def_duration = trex_duration;
+@@ -111,6 +111,9 @@ double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t tr
+                 if (n < 8) return;
+                 const uint32_t flags = be32(b) & 0xffffff;
+                 if (memcmp(type, "tfhd", 4) == 0) {
++                    // PandoraOS 1.6: the picture's track (1) only - a fragment
++                    // of the sound's track is in another timescale.
++                    if (be32(b + 4) != 1) other = true;
+                     size_t f = 8;                        // version/flags, track_ID
+                     if (flags & 0x01) f += 8;            // base-data-offset
+                     if (flags & 0x02) f += 4;            // sample-description-index
+@@ -135,7 +138,7 @@ double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t tr
+                 }
+             });
+         });
+-        if (have_tfdt && have_trun) return (double)(start + sum) / scale;
++        if (have_tfdt && have_trun && !other) return (double)(start + sum) / scale;
+     }
+     return -1;
+ }
+diff --git a/dvr/dvr_recover.cpp b/dvr/dvr_recover.cpp
+index c258574..84a0aa3 100644
+--- a/dvr/dvr_recover.cpp
++++ b/dvr/dvr_recover.cpp
+@@ -9,6 +9,8 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <functional>
++#include <map>
+ #include <vector>
+ 
+ #include "third_party/minimp4.h"
+@@ -45,7 +47,7 @@ template <typename F> bool each_box(const uint8_t* b, size_t n, F f) {
+     return o == n;
+ }
+ 
+-struct Sample { uint64_t off; uint32_t size, duration; bool sync; };
++struct Sample { uint64_t off; uint32_t size, duration; bool sync; uint32_t track = 1; };
+ 
+ // sample_is_non_sync_sample, in a sample's flags
+ constexpr uint32_t kNonSync = 0x00010000;
+@@ -57,17 +59,24 @@ constexpr uint32_t kMaxRunSamples = 1u << 20;
+ 
+ // The samples of one moof at file offset `at` in a file of file_size bytes,
+ // appended to `out`; false if it holds anything this cannot place.
+-bool read_moof(const uint8_t* b, size_t n, uint64_t at, uint64_t file_size, const Trex& trex,
++// PandoraOS: with sound the file has two tracks; each fragment's traf says
++// whose its samples are (tfhd's track_ID) and that track's trex its defaults.
++bool read_moof(const uint8_t* b, size_t n, uint64_t at, uint64_t file_size, const std::map<uint32_t, Trex>& trexes,
+                std::vector<Sample>& out) {
+     bool ok = true, any = false;
+     each_box(b, n, [&](const std::string& type, const uint8_t* b, size_t n) {
+         if (type != "traf") return;
+         uint64_t base = at;                    // default-base-is-moof, or the first traf's default
+-        Trex def = trex;
++        Trex def;
++        uint32_t track = 0;
+         each_box(b, n, [&](const std::string& type, const uint8_t* b, size_t n) {
+             if (n < 8) { ok = false; return; }
+             const uint32_t flags = be32(b) & 0xffffff;
+             if (type == "tfhd") {
++                track = be32(b + 4);
++                auto t = trexes.find(track);
++                if (t == trexes.end()) { ok = false; return; }
++                def = t->second;
+                 size_t f = 8;
+                 if (flags & 0x01) { if (f + 8 > n) { ok = false; return; } base = be64(b + f); f += 8; }
+                 if (flags & 0x02) f += 4;
+@@ -75,6 +84,7 @@ bool read_moof(const uint8_t* b, size_t n, uint64_t at, uint64_t file_size, cons
+                 if (flags & 0x10) { if (f + 4 > n) { ok = false; return; } def.size = be32(b + f); f += 4; }
+                 if (flags & 0x20) { if (f + 4 > n) { ok = false; return; } def.flags = be32(b + f); f += 4; }
+             } else if (type == "trun") {
++                if (!track) { ok = false; return; }   // a trun before its tfhd
+                 const uint32_t count = be32(b + 4);
+                 size_t f = 8;
+                 uint64_t off = base;
+@@ -92,7 +102,7 @@ bool read_moof(const uint8_t* b, size_t n, uint64_t at, uint64_t file_size, cons
+                     return;
+                 }
+                 for (uint32_t i = 0; i < count; i++) {
+-                    Sample s{off, def.size, def.duration, false};
++                    Sample s{off, def.size, def.duration, false, track};
+                     uint32_t sflags = (i == 0 && (flags & 0x004)) ? first_flags : def.flags;
+                     if (flags & 0x100) { if (f + 4 > n) { ok = false; return; } s.duration = be32(b + f); f += 4; }
+                     if (flags & 0x200) { if (f + 4 > n) { ok = false; return; } s.size = be32(b + f); f += 4; }
+@@ -178,40 +188,41 @@ void set_duration(Bytes& body, size_t v0, size_t v1, uint64_t d) {
+ }
+ 
+ // The plain moov: the fragmented one without mvex, with its durations and
+-// its sample table filled in. Empty if it does not have the one track the
+-// DVR writes.
+-Bytes plain_moov(const uint8_t* m, size_t n, const std::vector<Sample>& s) {
+-    uint32_t movie_scale = 0, media_scale = 0;
++// each track's sample table filled in. Empty if it is not what the DVR
++// writes: a video track, and (PandoraOS) a sound track with it. A track no
++// sample of which is in the file is left out, as minimp4 leaves it out.
++Bytes plain_moov(const uint8_t* m, size_t n, const std::vector<Sample>& all) {
++    uint32_t movie_scale = 0;
+     int traks = 0;
+     each_box(m, n, [&](const std::string& t, const uint8_t* b, size_t n) {
+         if (t == "mvhd" && n >= 24) movie_scale = b[0] == 1 ? be32(b + 20) : be32(b + 12);
+-        if (t != "trak") return;
+-        traks++;
++        if (t == "trak") traks++;
++    });
++    if (traks < 1 || traks > 2 || !movie_scale) return {};
++    // A trak's track_ID (tkhd) and media timescale (mdhd).
++    auto trak_info = [](const uint8_t* b, size_t n, uint32_t* id, uint32_t* scale) {
++        *id = 0; *scale = 0;
+         each_box(b, n, [&](const std::string& t, const uint8_t* b, size_t n) {
++            if (t == "tkhd" && n >= 24) *id = b[0] == 1 ? be32(b + 20) : be32(b + 12);
+             if (t != "mdia") return;
+             each_box(b, n, [&](const std::string& t, const uint8_t* b, size_t n) {
+-                if (t == "mdhd" && n >= 24) media_scale = b[0] == 1 ? be32(b + 20) : be32(b + 12);
++                if (t == "mdhd" && n >= 24) *scale = b[0] == 1 ? be32(b + 20) : be32(b + 12);
+             });
+         });
+-    });
+-    if (traks != 1 || !movie_scale || !media_scale) return {};
+-    uint64_t media = 0;
+-    for (const Sample& x : s) media += x.duration;
+-    const uint64_t movie = media * movie_scale / media_scale;
+-
++    };
++    uint64_t movie = 0;
+     bool ok = true;
+-    // A container's children, each kept, dropped or rebuilt.
+-    std::function<Bytes(const uint8_t*, size_t)> rebuild = [&](const uint8_t* b, size_t n) {
++    // A trak rebuilt with its own samples.
++    std::function<Bytes(const uint8_t*, size_t, const std::vector<Sample>&, uint64_t, uint64_t)> rebuild =
++        [&](const uint8_t* b, size_t n, const std::vector<Sample>& s, uint64_t media, uint64_t tmovie) {
+         Bytes out;
+-        bool have_stsd = false;
+-        Bytes stsd;
+         each_box(b, n, [&](const std::string& t, const uint8_t* cb, size_t cn) {
+             Bytes body(cb, cb + cn);
+-            if (t == "mvex") return;                                   // no fragments any more
+-            if (t == "trak" || t == "mdia" || t == "minf") {
+-                body = rebuild(cb, cn);
++            if (t == "mdia" || t == "minf") {
++                body = rebuild(cb, cn, s, media, tmovie);
+             } else if (t == "stbl") {
+-                body.clear();
++                Bytes stsd;
++                bool have_stsd = false;
+                 each_box(cb, cn, [&](const std::string& t, const uint8_t* sb, size_t sn) {
+                     if (t == "stsd") { stsd.assign(sb, sb + sn); have_stsd = true; }
+                 });
+@@ -224,10 +235,8 @@ Bytes plain_moov(const uint8_t* m, size_t n, const std::vector<Sample>& s) {
+                     break;
+                 }
+                 body = plain_stbl(stsd, s);
+-            } else if (t == "mvhd") {
+-                set_duration(body, 16, 24, movie);
+             } else if (t == "tkhd") {
+-                set_duration(body, 20, 28, movie);
++                set_duration(body, 20, 28, tmovie);
+             } else if (t == "mdhd") {
+                 set_duration(body, 16, 24, media);
+             }
+@@ -236,8 +245,47 @@ Bytes plain_moov(const uint8_t* m, size_t n, const std::vector<Sample>& s) {
+         });
+         return out;
+     };
+-    Bytes moov = box("moov", rebuild(m, n));
+-    return ok ? moov : Bytes{};
++    Bytes kids, mvhd;
++    bool video = false;
++    each_box(m, n, [&](const std::string& t, const uint8_t* b, size_t n) {
++        if (t == "mvex") return;                                   // no fragments any more
++        if (t == "mvhd") { mvhd.assign(b, b + n); kids.insert(kids.end(), {'M','V','H','D'}); return; }   // placed below
++        if (t != "trak") {
++            Bytes bx = box(t.c_str(), Bytes(b, b + n));
++            kids.insert(kids.end(), bx.begin(), bx.end());
++            return;
++        }
++        uint32_t id, scale;
++        trak_info(b, n, &id, &scale);
++        if (!id || !scale) { ok = false; return; }
++        std::vector<Sample> s;
++        for (const Sample& x : all) if (x.track == id) s.push_back(x);
++        if (s.empty()) return;
++        uint64_t media = 0;
++        for (const Sample& x : s) media += x.duration;
++        const uint64_t tmovie = media * movie_scale / scale;
++        if (id == 1) video = true;
++        movie = std::max(movie, tmovie);
++        Bytes bx = box("trak", rebuild(b, n, s, media, tmovie));
++        kids.insert(kids.end(), bx.begin(), bx.end());
++    });
++    if (!ok || !video || mvhd.empty()) return {};
++    set_duration(mvhd, 16, 24, movie);
++    // mvhd where it was (first, as written).
++    Bytes body;
++    for (size_t i = 0; i < kids.size();) {
++        if (i + 4 <= kids.size() && kids[i] == 'M' && kids[i + 1] == 'V' && kids[i + 2] == 'H' && kids[i + 3] == 'D') {
++            Bytes bx = box("mvhd", mvhd);
++            body.insert(body.end(), bx.begin(), bx.end());
++            i += 4;
++            continue;
++        }
++        const uint32_t size = be32(&kids[i]);
++        if (size < 8 || i + size > kids.size()) return {};
++        body.insert(body.end(), kids.begin() + i, kids.begin() + i + size);
++        i += size;
++    }
++    return box("moov", body);
+ }
+ 
+ bool pread_all(int fd, void* b, size_t n, uint64_t off) { return pread(fd, b, n, (off_t)off) == (ssize_t)n; }
+@@ -275,12 +323,16 @@ bool dvr_finalize_fragmented(const std::string& path) {
+         Bytes moov(moov_size - 8);
+         if (!pread_all(fd, moov.data(), moov.size(), moov_pos + 8)) break;
+         bool fragmented = false;
+-        Trex trex;
++        std::map<uint32_t, Trex> trexes;   // by track_ID
+         each_box(moov.data(), moov.size(), [&](const std::string& t, const uint8_t* b, size_t n) {
+             if (t != "mvex") return;
+             fragmented = true;
+             each_box(b, n, [&](const std::string& t, const uint8_t* b, size_t n) {
+-                if (t == "trex" && n >= 24) { trex.duration = be32(b + 12); trex.size = be32(b + 16); trex.flags = be32(b + 20); }
++                if (t == "trex" && n >= 24) {
++                    Trex x;
++                    x.duration = be32(b + 12); x.size = be32(b + 16); x.flags = be32(b + 20);
++                    trexes[be32(b + 4)] = x;
++                }
+             });
+         });
+         if (!fragmented) break;
+@@ -298,7 +350,7 @@ bool dvr_finalize_fragmented(const std::string& path) {
+                 moof.resize(size - 8);
+                 std::vector<Sample> frag;
+                 if (!pread_all(fd, moof.data(), moof.size(), off + 8) ||
+-                    !read_moof(moof.data(), moof.size(), off, file_size, trex, frag))
++                    !read_moof(moof.data(), moof.size(), off, file_size, trexes, frag))
+                     break;
+                 bool whole = true;
+                 for (const Sample& x : frag) whole = whole && x.off >= off + size && x.off + x.size <= file_size;
+@@ -347,8 +399,9 @@ bool dvr_finalize_fragmented(const std::string& path) {
+         if (!pwrite_all(fd, mdat, sizeof(mdat), first_moof) || !pwrite_all(fd, free_type, 4, moov_pos + 4)) break;
+         fsync(fd);
+ 
+-        printf("DVR: finalized %s, which was left fragmented - %zu pictures%s\n", path.c_str(), samples.size(),
+-               cut ? ", the last, cut off, dropped" : "");
++        const size_t pictures = (size_t)std::count_if(samples.begin(), samples.end(), [](const Sample& x) { return x.track == 1; });
++        printf("DVR: finalized %s, which was left fragmented - %zu pictures%s%s\n", path.c_str(), pictures,
++               pictures != samples.size() ? " and its sound" : "", cut ? ", the last, cut off, dropped" : "");
+         done = true;
+     } while (false);
+     close(fd);
+diff --git a/dvr/export_source.cpp b/dvr/export_source.cpp
+index 982dfd8..c992928 100644
+--- a/dvr/export_source.cpp
++++ b/dvr/export_source.cpp
+@@ -81,8 +81,11 @@ ExportSource::ExportSource(const std::string &path) {
+                     },
+                     &fd_, st.st_size),
+                 "Cannot read MP4 index");
+-        require(mp4_.track_count == 1 && mp4_.track[0].object_type_indication == MP4_OBJECT_TYPE_HEVC,
+-                "Export requires a native HEVC recording without audio");
++        // PandoraOS 1.6: a recording may carry the air unit's sound beside
++        // the picture - the HEVC track is the one exported.
++        while (track_ < mp4_.track_count && mp4_.track[track_].object_type_indication != MP4_OBJECT_TYPE_HEVC)
++            ++track_;
++        require(track_ < mp4_.track_count, "Export requires a native HEVC recording");
+         const auto &t = mp4_.track[track_];
+         width = t.SampleDescription.video.width;
+         height = t.SampleDescription.video.height;
+diff --git a/dvr/settings.hpp b/dvr/settings.hpp
+index 9e6cb98..02c1dac 100644
+--- a/dvr/settings.hpp
++++ b/dvr/settings.hpp
+@@ -28,6 +28,9 @@ inline constexpr Setting<int> dvr_framerate{"dvr_framerate", 0};
+ // PandoraOS 1.3: DVR > Auto Record - 0 OFF, 1 ON ARM: REC starts when the
+ // craft arms and stops 5 s after it disarms (only a recording it started).
+ inline constexpr Setting<int> dvr_auto{"dvr_auto", 0};
++// PandoraOS 1.6: DVR > Sound - the air unit's microphone in the recordings
++// (an AAC track; needs PandoraOS Air 1.6 or later on the air unit).
++inline constexpr Setting<bool> dvr_audio{"dvr_audio", true};
+ // The web view's screen encoder: frames a second, and its ceiling, kbps.
+ inline constexpr Setting<int> web_fps{"web_fps", 30};
+ inline constexpr Setting<int> web_kbps{"web_kbps", 5000};
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index bad364d..e7ef025 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -69,6 +69,8 @@
+     {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. Mit GRAU sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
+     // PandoraOS 1.3
+     {"Auto Record", "Auto-Aufnahme"},
++    {"Sound", "Ton"},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "AN: Das Mikrofon der Air Unit wird mit dem Bild aufgenommen, synchron dazu. Braucht PandoraOS Air 1.6 oder neuer auf der Air Unit. Gilt ab der nächsten Aufnahme."},
+     {"ON ARM", "BEI ARM"},
+     {"ON ARM: REC starts when the craft arms and stops 5 s after it disarms. A recording you started yourself is never stopped by it.", "BEI ARM: REC startet beim Scharfschalten und stoppt 5 s nach dem Entschärfen. Eine selbst gestartete Aufnahme stoppt sie nie."},
+     {"NOISE", "RAUSCHEN"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index b8a257f..ce8d78e 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -1,6 +1,7 @@
+ // The OSD: its construction, the HUD's thread (run) and how often it draws.
+ #include <algorithm>
+ #include "base/grey_slices.hpp"
++#include "base/audio_link.hpp"
+ #include "hud/osd_detail.hpp"
+ 
+ // ---------------------------------------------------------------------------
+@@ -88,6 +89,8 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     night_init();   // DISPLAY > Night Mode: the screen's curve now, the camera once linked
+     menu_dvr_source = dvr_source_now();
+     menu_dvr_auto = settings_.get(dvr::setting::dvr_auto) == 1 ? 1 : 0;
++    menu_dvr_audio = settings_.get(dvr::setting::dvr_audio) ? 1 : 0;
++    kg::audio_link().enabled = menu_dvr_audio != 0;
+     gps_load();
+     show_all_adapters = true;
+     bg_video_enabled = settings_.get(hud::setting::bg_video_enabled);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 663ea79..8ffbc4e 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -773,6 +773,7 @@ class OSD : public display::VideoListener {
+         // DVR Source row: 0 FPV, 1 SCREEN at 30 captures/s, 2 SCREEN at 60.
+         int  menu_dvr_source = 0;
+         int  menu_dvr_auto = 0;          // PandoraOS 1.3: DVR > Auto Record (dvr_auto)
++        int  menu_dvr_audio = 1;         // PandoraOS 1.6: DVR > Sound (dvr_audio)
+         bool auto_rec_started_ = false;  // the recording running is Auto Record's
+         uint64_t auto_rec_disarm_us_ = 0;   // disarmed since, while auto_rec_started_
+         int  dvr_source_now() const;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index f74eb5f..1673398 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -4,6 +4,7 @@
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
+ #include "base/base_layer.hpp"
++#include "base/audio_link.hpp"
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "kestrel_gnd_config.h"
+@@ -843,7 +844,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                "settings and pairing on the card are not touched. Enter, then Enter again "
+                                "within 5 s. The VRX restarts when it is done.", "ENTER: FORMAT"},
+             {"Auto Record", 1, "ON ARM: REC starts when the craft arms and stops 5 s after it disarms. "
+-                               "A recording you started yourself is never stopped by it."}
++                               "A recording you started yourself is never stopped by it."},
++            {"Sound", 1, "ON: the air unit's microphone is recorded with the picture, in step with it. "
++                         "Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording."}
+         };
+     } else if (tab == kTabAirInfo) { // AIR UNIT > INFO - what the linked air unit says it is
+         // The first rows are stock's Device Info for the air unit (TX HW / SN / SW
+@@ -1518,6 +1521,13 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 settings_.set(dvr::setting::dvr_auto, menu_dvr_auto);
+                 printf("menu: auto record %s\n", menu_dvr_auto ? "on arm" : "off");
+             }
++        } else if (menu_index == 5) {
++            menu_dvr_audio = menu_step(menu_dvr_audio, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(dvr::setting::dvr_audio, menu_dvr_audio != 0);
++                kg::audio_link().enabled = menu_dvr_audio != 0;
++                printf("menu: dvr sound %s\n", menu_dvr_audio ? "on" : "off");
++            }
+         }
+     } else if (menu_tab == kTabSystem) {
+         if (menu_index == kSysWifi && platform::caps().wifi_ap) {
+@@ -1843,6 +1853,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "%s", dvr_space_left(dvr_dir_.c_str()));
+             } else if (i == 4) {
+                 snprintf(val_buf, cap, "< %s >", menu_dvr_auto ? "ON ARM" : "OFF");
++            } else if (i == 5) {
++                snprintf(val_buf, cap, "%s", menu_dvr_audio ? "< ON >" : "< OFF >");
+             }
+         } else if (menu_tab == kTabAirInfo) {
+             // Stock's placeholders until the air unit has said ("-.-", "--------",
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 57059ba..b82e499 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -226,7 +226,7 @@ void Ar8030Link::request_setting(int field, int value) {
+     // the queue up on acks, and stale caps arriving seconds late made the
+     // bitrate jump about (2026-12-07).
+     if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP || field == CAM_RETX ||
+-        field == CAM_GREY || field == CAM_TLAYER || field == CAM_ENCPROF || field == CAM_BASELAYER)
++        field == CAM_GREY || field == CAM_TLAYER || field == CAM_ENCPROF || field == CAM_BASELAYER || field == CAM_AUDIO)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index acb8b3f..ed4aa47 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -576,10 +576,18 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::atomic<int> night_sent_{-1};          // the Night Mode it was told, -1: not this run
+         std::atomic<int> retx_sent_{-1};           // the Radio Retries level it was told, -1: not this run
+         std::atomic<int> encprof_sent_{-1};
+-        std::atomic<int> baselayer_sent_{-1};      // PandoraOS 1.4: the base layer on/off it was told
++        std::atomic<int> baselayer_sent_{-1};
++        std::atomic<int> audio_sent_{-1};
++    std::string air_astat_;          // PandoraOS: the air unit's pandora-audio state, as last logged          // PandoraOS: the microphone's word (CAM_AUDIO) it was told      // PandoraOS 1.4: the base layer on/off it was told
+         // PandoraOS 1.4: the air unit's base-layer packets (0xb5 in header byte 8): the NALs
+         // after such a header, up to the next, are one 160x90 access unit for hal/rockchip/base_dec.
+         bool base_mode_ = false;
++        // PandoraOS: a sound packet's header came: its payload is next (audio_packet).
++        bool audio_mode_ = false;
++        std::vector<uint8_t> audio_buf_;
++        bool audio_prev_ok_ = false;
++        uint16_t audio_prev_seq_ = 0;
++        void audio_packet(const uint8_t* nal, size_t len);
+         uint64_t base_pts_ = 0;
+         std::vector<uint8_t> base_au_;
+         void base_flush();        // PandoraOS 1.4: the Encoder Profile (packed) it was told, -1: not this run
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index aa774af..e76c5cb 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -5,6 +5,7 @@
+ #include "base/night_link.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
++#include "base/audio_link.hpp"
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
+@@ -69,6 +70,7 @@ void Ar8030Link::clear_air_info() {
+     tlayer_sent_ = -1;
+     encprof_sent_ = -1;
+     baselayer_sent_ = -1;
++    audio_sent_ = -1;
+     retx_sent_ = -1;
+     kg::retx_link().now = -1;   // said again in the next link's info
+     share_cap_ = 0; share_sent_ = -1; share_up_ms_ = 0;   // the next link's own share
+@@ -870,6 +872,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_TLAYER:    cmd = sky::CMD_KA_TLAYER;      name = "air temporal layers"; break;
+             case CAM_ENCPROF:   cmd = sky::CMD_KA_ENC_PROFILE; name = "air encoder profile+heal"; break;
+             case CAM_BASELAYER: cmd = sky::CMD_KA_BASELAYER;   name = "air base layer"; break;
++            case CAM_AUDIO:     cmd = sky::CMD_KA_AUDIO;       name = "air microphone"; break;
+             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
+             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
+             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
+@@ -901,6 +904,7 @@ void Ar8030Link::apply_pending_settings() {
+         if (item.first == CAM_TLAYER && !kg::tlayer_link().air.load()) { tlayer_sent_ = -1; continue; }
+         if (item.first == CAM_ENCPROF && !kg::encprof_link().air.load()) { encprof_sent_ = -1; continue; }
+         if (item.first == CAM_BASELAYER && !kg::base_layer().air.load()) { baselayer_sent_ = -1; continue; }
++        if (item.first == CAM_AUDIO && !kg::audio_link().air.load()) { audio_sent_ = -1; continue; }
+         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
+         // byte, unlike most camera settings, which are a u32.
+         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
+@@ -936,7 +940,8 @@ void Ar8030Link::apply_pending_settings() {
+         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
+                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
+                    item.first == CAM_NIGHT || item.first == CAM_BREAKUP || item.first == CAM_RETX ||
+-                   item.first == CAM_GREY || item.first == CAM_TLAYER || item.first == CAM_BASELAYER) {
++                   item.first == CAM_GREY || item.first == CAM_TLAYER || item.first == CAM_BASELAYER ||
++                   item.first == CAM_AUDIO) {
+             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+@@ -1110,6 +1115,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 }
+                 if (kg::encprof_link().air.exchange(pf) != pf) encprof_sent_ = -1;
+                 if (kg::base_layer().air.exchange(bl) != bl) baselayer_sent_ = -1;
++                // PandoraOS: the microphone (audio=1, arate= once its blocks come in).
++                bool au = false;
++                int arate = 0;
++                for (const auto &e : kv) {
++                    if (e.first == "audio" && e.second == "1") au = true;
++                    if (e.first == "arate") arate = (int)strtol(e.second.c_str(), nullptr, 10);
++                }
++                kg::audio_link().air_known = true;
++                if (kg::audio_link().air.exchange(au) != au) {
++                    audio_sent_ = -1;
++                    printf("ar8030: the air unit %s\n", au ? "can send its microphone (audio=1)" : "sends no sound");
++                }
++                if (arate >= 4000 && arate <= 96000 && kg::audio_link().air_rate.exchange(arate) != arate)
++                    printf("ar8030: the air unit's microphone runs at %d Hz\n", arate);
+                 kg::encprof_link().txdbm = dbm;
+                 if (kg::encprof_link().thermal.exchange(th) != th)
+                     printf("ar8030: the air unit %s (TX %d dBm)\n", th ? "is hot: its TX power is capped at 100 mW" : "is cool again: full TX power", dbm);
+@@ -1217,6 +1236,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 tlayer_sent_ = -1;
+                 encprof_sent_ = -1;
+                 baselayer_sent_ = -1;
++                audio_sent_ = -1;
+                 retx_sent_ = -1;
+             }
+             air_run_ = it->second;
+@@ -1236,6 +1256,16 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+         else { ++it; continue; }
+         it = kv.erase(it);
+     }
++    // PandoraOS: pandora-audio's state on the air unit (astat=): logged as it
++    // changes, not part of the info (its level changes as it runs).
++    for (auto it = kv.begin(); it != kv.end();) {
++        if (it->first != "astat") { ++it; continue; }
++        if (it->second != air_astat_) {
++            air_astat_ = it->second;
++            printf("ar8030: air microphone: %s\n", air_astat_.c_str());
++        }
++        it = kv.erase(it);
++    }
+     // As the INFO tab shows it: as many lines as fit, cut to their slots.
+     AirInfo got;
+     for (const auto &e : kv) {
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 637b5d1..3c93737 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -1,5 +1,6 @@
+ // The AR8030 link's figures: the link's stats (its own thread), the channel
+ // scan, and the air delay by the radio clock.
++#include "base/audio_link.hpp"
+ #include "base/flight_stats.hpp"
+ #include "base/latency_guard.hpp"
+ #include "base/night_link.hpp"
+@@ -463,6 +464,14 @@ void Ar8030Link::stats_run() {
+                 const int b = kg::base_layer().want.load() ? 1 : 0;
+                 if (b != baselayer_sent_.load()) { baselayer_sent_ = b; request_setting(CAM_BASELAYER, b); }
+             }
++            // PandoraOS: the microphone to an air unit that has one (audio=1): bit 1
++            // while RECORD > Sound is ON (it starts its capture), bit 0 while a
++            // recording takes sound.
++            if (kg::audio_link().air.load() && link_state_.load() == 2) {
++                const bool en = kg::audio_link().enabled.load();
++                const int a = (en ? 2 : 0) | (en && kg::audio_link().recording.load() > 0 ? 1 : 0);
++                if (a != audio_sent_.load()) { audio_sent_ = a; request_setting(CAM_AUDIO, a); }
++            }
+             // PandoraOS 1.4: Encoder Profile + Heal Speed to an air unit that takes it (prof=1).
+             if (kg::encprof_link().air.load() && link_state_.load() == 2) {
+                 const int e = kg::encprof_link().packed();
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index e2ef0e2..4e0c60e 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -3,6 +3,8 @@
+ #include "radio/ar8030_link_detail.hpp"
+ #include "base/breakup_link.hpp"
+ #include "base/base_layer.hpp"
++#include "base/audio_link.hpp"
++#include "base/ka_audio.h"
+ #ifdef USE_RKMPP
+ #include "hal/rockchip/base_dec.hpp"
+ #endif
+@@ -105,6 +107,45 @@ bool Ar8030Link::ask_keyframe(const char* why) {
+     return true;
+ }
+ 
++// PandoraOS: a sound packet's payload (base/ka_audio.h) - KA_AUDIO_NAL, the
++// escaped block, the packet's trailer: checked, decoded and handed to the
++// recordings that take sound (base/audio_link.hpp), its time on the capture
++// stamps' unwrapped clock (the pictures' capture times are on it too).
++void Ar8030Link::audio_packet(const uint8_t* nal, size_t len) {
++    kg::AudioLink& al = kg::audio_link();
++    if (len < 2 || nal[0] != KA_AUDIO_NAL) { al.bad++; return; }
++    audio_buf_.resize(len);
++    const size_t ul = ka_unescape(nal + 1, len - 1, audio_buf_.data());
++    ka_audio_block b;
++    const uint8_t* adpcm = nullptr;
++    if (!ka_audio_block_read(audio_buf_.data(), ul, &b, &adpcm)) {
++        const uint64_t n = ++al.bad;
++        if (n <= 3 || n % 100 == 0)
++            printf("ar8030: a sound block arrived damaged (%zu bytes; %llu so far)\n", len, (unsigned long long)n);
++        return;
++    }
++    if (!cap_valid) return;   // no picture yet: the air unit's clock not known here
++    kg::AudioPcm a;
++    a.rate = b.rate;
++    a.seq = (uint16_t)b.seq;
++    a.resync = (b.flags & KA_AUDIO_F_RESYNC) != 0;
++    // The air unit's 64-bit time against the pictures' stamps, which are its
++    // low 32 bits unwrapped here: the same clock for both.
++    a.pts_us = (uint64_t)((int64_t)cap_us64 + (int64_t)(int32_t)((uint32_t)b.pts_us - (uint32_t)cap_us64));
++    a.pcm.resize(b.n);
++    ka_ima_state st = b.st;
++    ka_ima_decode(&st, adpcm, b.n, a.pcm.data());
++    if (audio_prev_ok_ && !a.resync) {
++        const uint16_t gap = (uint16_t)(a.seq - audio_prev_seq_ - 1);
++        if (gap && gap < 1000) al.lost += gap;
++    }
++    audio_prev_seq_ = a.seq;
++    audio_prev_ok_ = true;
++    if (!al.blocks++)
++        printf("ar8030: sound from the air unit: %u samples a block at %u Hz\n", b.n, b.rate);
++    al.publish(a);
++}
++
+ // Emit one NAL (payload without the leading start code) to the decoder.
+ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+     if (len == 0) return;
+@@ -133,6 +174,14 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+         // Its NALs, up to the next header, are one base access unit for the
+         // base decoder; nothing of it touches the main picture or the stats.
+         base_flush();
++        // PandoraOS: a sound packet (base/ka_audio.h): 0xa5 in byte 8, tagged.
++        // Its one payload NAL is next (audio_packet); nothing of it is video.
++        audio_mode_ = false;
++        if (len >= 42 && nal[33] == 0x4B && nal[8] == KA_AUDIO_MARK) {
++            base_mode_ = false;
++            audio_mode_ = true;
++            return;
++        }
+         if (len >= 22 && nal[8] == 0xb5) kg::base_layer().marked++;
+         if (len >= 42 && nal[33] == 0x4B && nal[8] == 0xb5 &&
+             (nal[14] | (nal[15] << 8)) <= 256 && (nal[16] | (nal[17] << 8)) <= 144) {
+@@ -255,6 +304,16 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+         return;
+     }
+ 
++    // PandoraOS: a sound packet's payload.
++    if (audio_mode_) {
++        audio_mode_ = false;
++        audio_packet(nal, len);
++        return;
++    }
++    // One whose header was lost: never to the decoder (0x5A is a reserved NAL
++    // type in H.264 and H.265 alike - no encoder makes it).
++    if (nal[0] == KA_AUDIO_NAL) return;
++
+     // PandoraOS 1.4: the base layer's NALs, gathered as one access unit.
+     if (base_mode_) {
+         if (len >= 2 && !(nal[0] & 0x80) && base_au_.size() + len + 4 <= 65536) {
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index 2f453f2..722e36c 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -91,6 +91,7 @@ enum Cmd : uint8_t {
+                                    // strips=N/M in its info
+     CMD_KA_LAT_MS         = 0x45,  // u32 ms: VIDEO > Latency Limit, 0 = off - kestrel-air that says
+                                    // latq=1 in its info bounds its video queue to it (ours)
++    CMD_KA_AUDIO          = 0x4D,  // u8: bit 0 send the microphone, bit 1 we record sound - PandoraOS air (audio=1)
+     CMD_KA_BASELAYER      = 0x4B,  // u8 1/0: the 160x90 base layer - PandoraOS air 1.4 (base=1)
+     CMD_KA_ENC_PROFILE    = 0x4C,  // bytes cu,thr,roi,ir,scene: Encoder Profile - PandoraOS air 1.4 (prof=1)
+     CMD_KA_TLAYER         = 0x4A,  // u8: Temporal Layers 1 ON / 0 OFF - PandoraOS air 1.2 (tlayer=1)
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index f1a00f6..bd949ec 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -98,7 +98,10 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 // PandoraOS 1.4: LINK > Encoder Profile + Heal Speed, sky cmd 0x4C (prof=1).
+                 CAM_ENCPROF,
+                 // PandoraOS 1.4: the base layer on/off, sky cmd 0x4B (base=1).
+-                CAM_BASELAYER };
++                CAM_BASELAYER,
++                // PandoraOS: the microphone, sky cmd 0x4D (audio=1): bit 0 send
++                // now, bit 1 recordings take sound (base/audio_link.hpp).
++                CAM_AUDIO };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/radio/video_out.cpp b/radio/video_out.cpp
+index cc9adc2..b5f4dc6 100644
+--- a/radio/video_out.cpp
++++ b/radio/video_out.cpp
+@@ -1,3 +1,4 @@
++#include "base/audio_link.hpp"
+ #include "base/grey_slices.hpp"
+ #include "base/base_layer.hpp"
+ #include "radio/video_out.hpp"
+@@ -419,6 +420,7 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
+                 au_cap_us_ = pt.cap_us;
+                 au_pts_ = pic >= 0 ? pic : frame_pts_;
+                 kg::base_layer().note((uint64_t)au_pts_, au_cap_us_);   // PandoraOS 1.4: REPAIR finds the base picture by it
++                kg::audio_link().note_pic((uint64_t)au_pts_, au_cap_us_);   // PandoraOS: the recording's sound finds its picture's time
+                 au_nal_type_ = nal_type;   // picture key-ness (IDR vs trailing)
+                 au_pic_->keyframe = keyframe_nal(codec_, nal_type);
+                 au_first_recv_us_ = recv_us;  // zero point for this picture
+diff --git a/third_party/minimp4.h b/third_party/minimp4.h
+index 0f7d172..c979469 100644
+--- a/third_party/minimp4.h
++++ b/third_party/minimp4.h
+@@ -733,6 +733,8 @@ typedef struct
+     minimp4_vector_t vpps;  // not used for audio
+     minimp4_vector_t vvps;  // used for HEVC
+ 
++    uint64_t frag_time;     // PandoraOS: this track's decode time of its next fragment, in its timescale
++
+ } track_t;
+ 
+ typedef struct MP4E_mux_tag
+@@ -1009,12 +1011,13 @@ static unsigned get_duration(const track_t *tr)
+ 
+ /**
+ *   fpvOS: a track's length in its own timescale. A fragmented file's samples
+-*   are not kept in the index, so there it is the running decode time - the
+-*   file has one track, the DVR's video.
++*   are not kept in the index, so there it is the running decode time.
++*   PandoraOS: each track's own - a recording with sound has two, in their
++*   own timescales (90 kHz, the sound's rate).
+ */
+ static unsigned track_duration(const MP4E_mux_t *mux, const track_t *tr)
+ {
+-    return mux->enable_fragmentation ? (unsigned)mux->fragment_time : get_duration(tr);
++    return mux->enable_fragmentation ? (unsigned)tr->frag_time : get_duration(tr);
+ }
+ 
+ static int write_pending_data(MP4E_mux_t *mux, track_t *tr)
+@@ -1187,7 +1190,8 @@ static int mp4e_flush_fragment(MP4E_mux_t *mux)
+     // fragments * this duration - DVR samples carry their real arrival
+     // times, and the constant-rate assumption put every later fragment
+     // at the wrong time.
+-    uint64_t timestamp = mux->fragment_time;
++    uint64_t timestamp = tr->frag_time;   // PandoraOS: per track (was the file's, one track)
++    tr->frag_time += (uint64_t)duration;
+     mux->fragment_time += (uint64_t)duration;
+     #endif
+     if (!mux->fragments_count++)
+diff --git a/tools/test/dvr_audio_check.py b/tools/test/dvr_audio_check.py
+new file mode 100644
+index 0000000..931906c
+--- /dev/null
++++ b/tools/test/dvr_audio_check.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""PandoraOS: checks a dvr_audio_test recording with ffmpeg, as a player reads it.
++  dvr_audio_check.py OUT.mp4 TEST_STDOUT.txt [max_err_ms]
++The flashes' times are read from the file's own pictures (their brightness),
++the clicks' from its decoded sound; each click must be where its flash first
++shows, within max_err_ms (default 17: under a frame at 60 Hz)."""
++import json, subprocess, sys
++import numpy as np
++
++mp4, log = sys.argv[1], sys.argv[2]
++max_err = float(sys.argv[3]) if len(sys.argv) > 3 else 17.0
++txt = open(log).read()
++flash_expected = [float(l.split()[1]) for l in txt.splitlines() if l.startswith('FLASH ')]
++
++pr = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', mp4],
++                               capture_output=True, text=True, check=True).stdout)
++st = {s['codec_type']: s for s in pr['streams']}
++assert 'video' in st and 'audio' in st, [s['codec_type'] for s in pr['streams']]
++a = st['audio']
++print(f"audio: {a['codec_name']} {a['sample_rate']} Hz {a.get('channels')} ch, start {a.get('start_time')}, "
++      f"duration {a.get('duration')}; video duration {st['video'].get('duration')}")
++assert a['codec_name'] == 'aac' and int(a.get('channels', 0)) == 1
++SR = int(a['sample_rate'])
++
++# The pictures' brightness and times.
++out = subprocess.run(['ffmpeg', '-v', 'info', '-nostats', '-i', mp4, '-map', '0:v:0', '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG',
++                      '-f', 'null', '-'], capture_output=True, text=True).stderr
++frames, t = [], None
++for l in out.splitlines():
++    if 'pts_time:' in l:
++        t = float(l.split('pts_time:')[1].split()[0])
++    elif 'YAVG=' in l and t is not None:
++        frames.append((t, float(l.split('YAVG=')[1])))
++flash_seen = [t for i, (t, y) in enumerate(frames) if y > 128 and (i == 0 or frames[i - 1][1] <= 128)]
++print('flashes in the picture:', ' '.join(f'{x:.4f}' for x in flash_seen))
++assert len(flash_seen) == len(flash_expected), (flash_seen, flash_expected)
++for x, y in zip(flash_seen, flash_expected):
++    assert abs(x - y) < 0.002, (x, y)
++
++# The sound, decoded as a player does (its first sample at the stream's start).
++pcm = subprocess.run(['ffmpeg', '-v', 'error', '-i', mp4, '-map', '0:a:0', '-f', 's16le', '-ac', '1', '-ar', str(SR), '-'],
++                     capture_output=True, check=True).stdout
++x = np.frombuffer(pcm, dtype=np.int16).astype(np.int32)
++start = float(a.get('start_time') or 0)
++loud = np.nonzero(np.abs(x) > 10000)[0]
++onsets = []
++for i in loud:
++    if not onsets or i - onsets[-1][1] > SR * 0.3: onsets.append([i, i])
++    else: onsets[-1][1] = i
++clicks = [start + o[0] / SR for o in onsets]
++print('clicks in the sound:   ', ' '.join(f'{c:.4f}' for c in clicks))
++print(f'sound: {len(x) / SR:.3f} s decoded; rms between clicks {np.sqrt(np.mean(x[:SR].astype(float) ** 2)):.0f}')
++assert len(clicks) == len(flash_seen), (clicks, flash_seen)
++errs = [(c - f) * 1000 for c, f in zip(clicks, flash_seen)]
++print('click - flash, ms:     ', ' '.join(f'{e:+.1f}' for e in errs))
++bad = [e for e in errs if abs(e) > max_err]
++print('RESULT', 'OK' if not bad else 'FAIL', f'max |err| {max(abs(e) for e in errs):.1f} ms')
++sys.exit(1 if bad else 0)
+diff --git a/tools/test/dvr_audio_test.cpp b/tools/test/dvr_audio_test.cpp
+new file mode 100644
+index 0000000..c10dc32
+--- /dev/null
++++ b/tools/test/dvr_audio_test.cpp
+@@ -0,0 +1,238 @@
++// PandoraOS: the recording's sound against its picture (dvr/audio_track.cpp),
++// end to end into an MP4 that ffmpeg then reads (tools/test/dvr_audio_check.py).
++//
++// A simulated flight: the air unit's camera and microphone on its clock, the
++// VRX's screen on another that drifts from it, pictures that arrive late and
++// with jitter, sound blocks that arrive later still and in bursts, lost
++// blocks, a capture that starts again. At set moments the camera sees a flash
++// and the microphone hears a click at the same instant; the file must have
++// the click where the flash first shows.
++//
++//   dvr_audio_test OUT.mp4 MODE [key=value ...]
++//     MODE screen | stream
++//     drift=PPM     the VRX's clock against the air unit's (default 80)
++//     arate=PPM     the microphone's real rate against 32000 (default -150)
++//     lat=MS        screen: radio + decode until shown (default 38)
++//     jit=MS        pictures' arrival jitter (default 4)
++//     secs=S        length (default 24)
++//     lost=A-B      blocks not delivered (default 300-302)
++//     restart=N     the capture starts again at block N (default 520; 0 none)
++//     restartgap=MS the sound lost then (default 180)
++//     ablate=MS     the blocks' delivery delay (default 70)
++//     noclose=1     stop without closing the muxer (a recording cut short)
++//     fps=N         the camera's frame rate (default 60)
++//     nosound=A-B   seconds with no sound blocks at all (default none)
++// Prints the expected click times ("CLICK t_expected_s") for the checker.
++#define MINIMP4_IMPLEMENTATION
++#define MP4D_64BIT_SUPPORTED 1
++#include "third_party/minimp4.h"
++#include "dvr/audio_track.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <unistd.h>
++#include <map>
++#include <random>
++#include <string>
++#include <vector>
++
++static std::vector<uint8_t> load(const std::string& p) {
++    FILE* f = fopen(p.c_str(), "rb");
++    if (!f) { perror(p.c_str()); exit(2); }
++    std::vector<uint8_t> v;
++    uint8_t b[4096];
++    size_t n;
++    while ((n = fread(b, 1, sizeof b, f)) > 0) v.insert(v.end(), b, b + n);
++    fclose(f);
++    return v;
++}
++
++static int write_cb(int64_t off, const void* p, size_t n, void* tok) {
++    FILE* f = (FILE*)tok;
++    if (fseeko(f, off, SEEK_SET)) return 1;
++    return fwrite(p, 1, n, f) == n ? 0 : 1;
++}
++
++int main(int argc, char** argv) {
++    if (argc < 3) { fprintf(stderr, "usage\n"); return 2; }
++    const std::string out = argv[1], mode = argv[2];
++    std::map<std::string, std::string> kv;
++    for (int i = 3; i < argc; i++) {
++        const char* e = strchr(argv[i], '=');
++        if (e) kv[std::string(argv[i], e - argv[i])] = e + 1;
++    }
++    auto num = [&](const char* k, double d) { return kv.count(k) ? atof(kv[k].c_str()) : d; };
++    const double drift = num("drift", 80) * 1e-6, arate_err = num("arate", -150) * 1e-6;
++    const double lat = num("lat", 38) * 1000, jit = num("jit", 4) * 1000, secs = num("secs", 24);
++    const double ablate = num("ablate", 70) * 1000, fps = num("fps", 60);
++    int lost_a = 300, lost_b = 302;
++    if (kv.count("lost")) sscanf(kv["lost"].c_str(), "%d-%d", &lost_a, &lost_b);
++    double ns_a = -1, ns_b = -1;
++    if (kv.count("nosound")) sscanf(kv["nosound"].c_str(), "%lf-%lf", &ns_a, &ns_b);
++    const int restart = (int)num("restart", 520);
++    const double restart_gap = num("restartgap", 180) * 1000;
++    const bool screen = mode == "screen", noclose = num("noclose", 0) != 0;
++    const std::string ext = screen ? "h264" : "hevc";
++    const auto black = load("black." + ext), white = load("white." + ext);
++
++    FILE* f = fopen(out.c_str(), "w+b");
++    MP4E_mux_t* mux = MP4E_open(0, 1, f, write_cb);
++    MP4E_set_finalize(mux);
++    mp4_h26x_writer_t wr;
++    if (mp4_h26x_write_init(&wr, mux, 320, 240, !screen) != MP4E_STATUS_OK) { puts("init failed"); return 1; }
++    const int trate = (int)num("trate", 32000), brate = (int)num("brate", 32000);
++    auto audio = DvrAudio::start_for_test(mux, screen ? DvrAudio::Mode::Screen : DvrAudio::Mode::Stream, trate);
++    if (!audio) { puts("no audio"); return 1; }
++    printf("priming %d\n", audio->priming());
++
++    std::mt19937 rng(1234);
++    std::uniform_real_distribution<double> U(0, 1);
++
++    // The air unit's clock: a(t). The VRX's: g = a*(1+drift) + G0.
++    const double A0 = 5e9 + 123457, G0 = 7.3e9;   // big, odd starts (us)
++    auto ground = [&](double a) { return a * (1 + drift) + G0; };
++    const double cam_T = 1e6 / fps;
++    // Flashes: pictures from these air times on, 6 pictures long.
++    std::vector<double> flash_at = { 2.0, 6.3, 11.71, 16.05, 21.4 };
++    if (secs > 100) for (double t = 60.37; t < secs - 3; t += 97.13) flash_at.push_back(t);
++    auto is_flash = [&](int i) {
++        for (double s : flash_at) {
++            const int f0 = (int)std::ceil(s * fps);
++            if (i >= f0 && i < f0 + 6) return true;
++        }
++        return false;
++    };
++    // The microphone: sample k heard at air time A0 + k/rate_true (+ restart gap).
++    const double rate_true = brate * (1 + arate_err);
++    auto click_sample = [&](double a_time) { return (a_time - A0) * rate_true / 1e6; };
++    std::vector<double> clicks;
++    for (double s : flash_at) clicks.push_back(A0 + std::ceil(s * fps) * cam_T);   // the first flash picture's capture
++
++    // The sound blocks, as the air unit sends them.
++    struct Blk { double avail_g; kg::AudioPcm a; };
++    std::vector<Blk> blocks;
++    {
++        uint16_t seq = 0;
++        double gap = 0;   // air time lost at a restart (samples not heard)
++        const int nblk = (int)(secs * rate_true / 1024) + 4;
++        for (int b = 0; b < nblk; b++) {
++            bool rs = false;
++            if (restart && b == restart) { seq = 0; gap += restart_gap; rs = true; }
++            const double k0 = b * 1024.0;
++            const double t0 = A0 + gap + k0 / rate_true * 1e6;     // first sample's air time
++            kg::AudioPcm a;
++            a.rate = (uint32_t)brate;
++            a.seq = seq++;
++            a.resync = rs || b == 0;
++            a.pts_us = (uint64_t)std::llround(t0 + (U(rng) - 0.5) * 1000);   // stamp jitter ±0.5 ms
++            a.pcm.resize(1024);
++            for (int i = 0; i < 1024; i++) {
++                const double t = t0 + i / rate_true * 1e6;
++                double v = 300 * std::sin(t * 2 * M_PI * 440 / 1e6);   // a quiet tone throughout
++                for (double c : clicks)
++                    if (t >= c && t < c + 2000) v = (t < c + 1000) ? 20000 : -20000;
++                a.pcm[i] = (int16_t)v;
++            }
++            if (b >= lost_a && b <= lost_b) continue;
++            const double tsec = (t0 - A0) / 1e6;
++            if (tsec >= ns_a && tsec < ns_b) continue;
++            // Sent after its last sample, then late by ablate, in bursts.
++            const double avail = ground(t0 + 1024 / rate_true * 1e6) + ablate + U(rng) * 40000;
++            blocks.push_back({ avail, std::move(a) });
++        }
++    }
++    size_t next_blk = 0;
++
++    // The pictures: captured at air times, shown at the first vblank after
++    // they arrive.
++    const double vT = 1e6 / 60.0;                     // the screen, 60 Hz on the VRX's clock
++    const double V0 = ground(A0) + 100000 + 3333;     // the recording's first vblank
++    std::vector<double> cap, arrive;
++    for (int i = 0; i < (int)(secs * fps) + 200; i++) {
++        cap.push_back(A0 + i * cam_T);
++        arrive.push_back(ground(cap.back()) + lat + U(rng) * jit);
++    }
++
++    int64_t ft = 0;
++    int written = 0;
++    double first_white_ft[64] = {0};
++    int fw = 0;
++    bool prev_white = false;
++    const int nslots = (int)(secs * 60);
++    if (screen) {
++        int shown = -1;   // the newest picture up
++        for (int j = 0; j < nslots; j++) {
++            const double vb = V0 + j * vT;
++            // New pictures up by this vblank (the latest lit; each noted when first lit).
++            // As dvr.cpp's sampler: it sees the newest picture up at this
++            // vblank, and when that was first lit (the first vblank after it
++            // arrived - before the recording started, for the first).
++            const int before = shown;
++            while (shown + 1 < (int)arrive.size() && arrive[shown + 1] <= vb) {
++                shown++;
++                kg::audio_link().note_pic((uint64_t)shown, (uint64_t)cap[shown]);
++            }
++            if (shown >= 0 && shown != before) {
++                const double lit = V0 + std::ceil((arrive[shown] - V0) / vT) * vT;
++                audio->note_shown((uint64_t)std::llround(lit), (uint64_t)shown);
++            }
++            while (next_blk < blocks.size() && blocks[next_blk].avail_g <= vb) audio->push(blocks[next_blk++].a);
++            const bool w = shown >= 0 && is_flash(shown);
++            const auto& au = w ? white : black;
++            if (w && !prev_white && fw < 64) first_white_ft[fw++] = ft / 90000.0;
++            prev_white = w;
++            mp4_h26x_write_nal(&wr, au.data(), (int)au.size(), 1500);
++            ft += 1500;
++            written++;
++            // as dvr.cpp: anchor(vt + held - period, vb) after the slot's write
++            audio->anchor(ft - 1500, (uint64_t)vb);
++            audio->write();
++        }
++    } else {
++        // Stream: the pictures as they arrive, each with its capture time;
++        // a picture held until the next gives its duration (as dvr.cpp).
++        int held = -1;
++        for (int i = 0; i < (int)(secs * fps); i++) {
++            const double now = arrive[i];
++            while (next_blk < blocks.size() && blocks[next_blk].avail_g <= now) audio->push(blocks[next_blk++].a);
++            if (held >= 0) {
++                const int dur = (int)std::llround((cap[i] - cap[held]) * 0.09);
++                const bool w = is_flash(held);
++                if (w && !prev_white && fw < 64) first_white_ft[fw++] = ft / 90000.0;
++                prev_white = w;
++                const auto& au = w ? white : black;
++                mp4_h26x_write_nal(&wr, au.data(), (int)au.size(), dur);
++                audio->anchor(ft, (uint64_t)cap[held]);
++                audio->write();
++                ft += dur;
++                written++;
++            }
++            held = i;
++        }
++    }
++    while (next_blk < blocks.size()) audio->push(blocks[next_blk++].a);
++    if (noclose) {
++        audio->write();
++        // Cut short: what was written stays, the muxer never closes.
++        fflush(f);
++        printf("WRITTEN %d pictures, cut short\n", written);
++    } else {
++        audio->finish(ft);
++        MP4E_close(mux);
++        mp4_h26x_write_close(&wr);
++        fclose(f);
++        printf("WRITTEN %d pictures, video %.3f s\n", written, ft / 90000.0);
++    }
++    const auto st = audio->stats();
++    printf("STATS blocks %llu placed %llu dropped %llu silence %.3f s stretched %llu trimmed %llu resyncs %llu frames %llu\n",
++           (unsigned long long)st.blocks, (unsigned long long)st.placed, (unsigned long long)st.dropped,
++           (double)st.silence / 32000, (unsigned long long)st.stretched, (unsigned long long)st.trimmed,
++           (unsigned long long)st.resyncs, (unsigned long long)st.frames);
++    for (int i = 0; i < fw; i++) printf("FLASH %.6f\n", first_white_ft[i]);
++    (void)click_sample;
++    fflush(stdout);
++    if (noclose) _exit(0);   // no destructors: the file as a crash leaves it
++    return 0;
++}
+-- 
+2.43.0
+
