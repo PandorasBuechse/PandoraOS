@@ -142,6 +142,7 @@ function log(msg, level = 'info') {
 }
 
 let S = {};          // the backend's state
+let selfUpdating = false;
 let busy = false;
 
 async function refresh() {
@@ -152,6 +153,10 @@ async function refresh() {
   const none = S.releaseError ? 'nicht erreichbar' : r ? 'keine Datei für Patcher 1.1 im Release' : '…';
   $('sd-rel-name').textContent = T(r?.vrx ? `${r.vrx.name} · ${MB(r.vrx.size)}` : none);
   $('air-rel-name').textContent = T(r?.air ? `${r.air.name} (${r.tag})` : none);
+  // 1.7: a newer patcher in the release (the backend says so only on Windows)
+  const u = S.patcherUpdate;
+  $('upd').hidden = !u || selfUpdating;
+  if (u) $('upd').textContent = T(`Patcher ${u.tag.replace(/^v/, '')} verfügbar – aktualisieren`);
   return S;
 }
 
@@ -572,6 +577,35 @@ $('air-file').onchange = async (e) => {
   busy = false; render();
 };
 $('connect').onclick = connect;
+// 1.7: the patcher updates itself - on the user's word, and not while something runs.
+$('upd').onclick = async () => {
+  const u = S.patcherUpdate;
+  if (!u || busy) return;
+  const ok = await ask('Neuer Patcher',
+    `<p>Im neuesten Release gibt es den <b>Patcher ${u.tag.replace(/^v/, '')}</b> (diese Version: ${S.version}).</p>
+     <p>Der Patcher lädt ihn (${MB(u.size)}), prüft die Prüfsumme, ersetzt sich selbst und startet die neue Version in einem neuen Fenster. Dieses Fenster schließt sich dann.</p>`,
+    'Aktualisieren');
+  if (!ok) return;
+  busy = selfUpdating = true; render();
+  $('upd').hidden = true;
+  try {
+    await api('/api/selfupdate', { method: 'POST' });
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 400));
+      let st;
+      try { st = await api('/api/state'); } catch { $('rel').innerHTML = T('✔ Neuer Patcher gestartet – dieses Fenster schließt sich.'); busy = false; setTimeout(() => window.close(), 1500); return; }
+      const j = st.job;
+      if (!j || j.kind !== 'selfupdate') continue;
+      if (j.total && !j.finished) { $('rel').textContent = T(`Lade Patcher: ${MB(j.done)} von ${MB(j.total)}`); continue; }
+      $('rel').innerHTML = T(j.text || '');
+      if (j.finished) { if (j.error) throw new Error(j.error); busy = false; setTimeout(() => window.close(), 2500); return; }
+    }
+  } catch (e) {
+    $('rel').innerHTML = `<span class="bad">${T(e.message)}</span>`;
+    busy = selfUpdating = false; render();
+    await refresh().catch(() => {});
+  }
+};
 $('reselect').onclick = reselect;
 $('air-go').onclick = airGo;
 $('stock').onclick = toStock;

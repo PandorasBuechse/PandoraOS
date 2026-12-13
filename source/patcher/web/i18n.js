@@ -9,6 +9,24 @@ export const LANG = (() => {
 })();
 
 const P = [
+  // Patcher self-update (1.7)
+  ['✔ Neuer Patcher gestartet – dieses Fenster schließt sich.', '✔ New patcher started – this window closes.'],
+  ['Der Patcher lädt ihn', 'The patcher downloads it'],
+  [', prüft die Prüfsumme, ersetzt sich selbst und startet die neue Version in einem neuen Fenster. Dieses Fenster schließt sich dann.', ', checks its checksum, replaces itself and starts the new version in a new window. This window closes then.'],
+  ['Im neuesten Release gibt es den ', 'The newest release has '],
+  ['(diese Version: ', '(this version: '],
+  ['Neue Version wird eingesetzt …', 'Putting the new version in place …'],
+  [' gestartet – er öffnet sich in einem neuen Fenster.', ' started – it opens in a new window.'],
+  ['keine neuere Patcher-Version im Release', 'no newer patcher in the release'],
+  ['Der Patcher kann in seinem Ordner nicht schreiben (Schreibrechte?)', 'The patcher cannot write in its folder (write permission?)'],
+  ['Der Patcher kann sich nicht ersetzen', 'The patcher cannot replace itself'],
+  ['Der Patcher kann die neue Version nicht einsetzen', 'The patcher cannot put the new version in place'],
+  ['Neue Version eingesetzt, aber nicht gestartet – bitte den Patcher neu öffnen', 'New version in place but not started – please open the patcher again'],
+  ['Lade Patcher: ', 'Downloading patcher: '],
+  ['Lade Patcher ', 'Downloading patcher '],
+  [' verfügbar – aktualisieren', ' available – update'],
+  ['Neuer Patcher', 'New patcher'],
+  ['Aktualisieren', 'Update'],
   // Settings page (1.3)
   ['Einstellungen vorab', 'Settings up front'],
   ['Einstellungen vorab wählen (Betaflight-OSD, Sendeleistung, Link-Profil …; ab PandoraOS 1.4)', 'Choose settings up front (Betaflight OSD, TX power, link profile …; PandoraOS 1.4+)'],
