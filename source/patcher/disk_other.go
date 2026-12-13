@@ -37,6 +37,8 @@ func volumeRoot(letter string) string { return os.Getenv("PATCHER_FAKE_VOL") }
 
 func prepareDisk(n int) error { return nil }
 
+func formatDisk(n int) error { return nil } // the test card: only cleared
+
 type fileDisk struct {
 	*os.File
 	size int64

@@ -137,3 +137,21 @@ func verifyImage(dev Device, n int64, want [32]byte, prog Progress) error {
 	}
 	return nil
 }
+
+// wipeEnds clears the card's first 32 MiB and its last MiB.
+func wipeEnds(dev Device) error {
+	size := dev.Size()
+	if size < 64<<20 {
+		return fmt.Errorf("die Karte ist zu klein (%d MB)", size>>20)
+	}
+	z := make([]byte, blk)
+	for off := int64(0); off < 32<<20; off += blk {
+		if _, err := dev.WriteAt(z, off); err != nil {
+			return fmt.Errorf("Karte nicht beschreibbar: %w", err)
+		}
+	}
+	if _, err := dev.WriteAt(z[:1<<20], (size-1<<20)&^511); err != nil {
+		return fmt.Errorf("Karte nicht beschreibbar: %w", err)
+	}
+	return nil
+}

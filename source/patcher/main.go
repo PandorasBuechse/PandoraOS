@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.5"
+const version = "1.6"
 
 //go:embed web
 var webFS embed.FS
@@ -79,6 +79,7 @@ type sdTask struct {
 	Size   int64  `json:"size"`
 	Image  string `json:"image"`
 	Verify bool   `json:"verify"`
+	Format bool   `json:"format"` // 1.5.1: no image - the whole card one exFAT partition for recordings (the stock VRX)
 }
 
 var (
@@ -189,6 +190,7 @@ func routes(port int) http.Handler {
 	api("/api/preset", apiPreset)
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
+	api("/api/caddx/air", apiCaddxAir)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -518,6 +520,7 @@ type diskReq struct {
 	Serial string `json:"serial"`
 	Size   int64  `json:"size"`
 	Verify bool   `json:"verify"`
+	Format bool   `json:"format"`
 }
 
 // /api/backup: every file on the card's readable partitions (its recordings
@@ -683,7 +686,7 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	mu.Lock()
-	if sdSrc == nil {
+	if sdSrc == nil && !q.Format {
 		mu.Unlock()
 		return nil, errors.New("noch kein VRX-Image gewählt")
 	}
@@ -693,7 +696,11 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	j.Phase = "uac"
-	task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Image: sdSrc.Path, Verify: q.Verify}
+	if q.Format {
+		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Format: true}
+	} else {
+		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Image: sdSrc.Path, Verify: q.Verify}
+	}
 	port := strings.Split(r.Host, ":")[1]
 	mu.Unlock()
 	if err := runElevated(fmt.Sprintf("--sd-helper --port %s --token %s", port, token)); err != nil {
@@ -871,6 +878,25 @@ func runHelper(port int, tok string) {
 	defer dev.Close()
 	if dev.Size() != t.Size {
 		fail(errors.New("die Karte hat eine andere Größe als ausgewählt: abgebrochen"))
+		return
+	}
+	if t.Format {
+		// 1.5.1: a card for recordings. The start (partition tables and the
+		// Rockchip loader at sector 64, so the VRX does not boot PandoraOS
+		// from it) and the end (a backup GPT) are cleared, then the whole
+		// card becomes one exFAT partition "DVR".
+		report(Job{Phase: "write", Text: "Lösche die Karte", Done: 0, Total: 1}, true)
+		if err := wipeEnds(dev); err != nil {
+			fail(err)
+			return
+		}
+		dev.Close()
+		report(Job{Phase: "write", Text: "Formatiere die Karte (exFAT)", Done: 0, Total: 1}, true)
+		if err := formatDisk(t.Disk); err != nil {
+			fail(fmt.Errorf("Formatieren fehlgeschlagen: %v", err))
+			return
+		}
+		report(Job{Phase: "done", Text: "Fertig: die Karte ist leer und für Aufnahmen formatiert (exFAT, volle Größe)", Done: 1, Total: 1, Finished: true, Result: "ok"}, true)
 		return
 	}
 	n, sum, err := writeImage(t.Image, dev, func(ph string, d, tot int64) {

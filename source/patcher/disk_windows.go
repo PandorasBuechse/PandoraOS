@@ -86,6 +86,26 @@ func prepareDisk(n int) error {
 	return err
 }
 
+// formatDisk (1.5.1): the whole (cleared) card one exFAT partition "DVR",
+// with a drive letter - by diskpart, which also handles a card Windows still
+// thinks initialised after its first sectors were cleared.
+func formatDisk(n int) error {
+	f, err := os.CreateTemp("", "pandora-format-*.txt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	fmt.Fprintf(f, "rescan\r\nselect disk %d\r\nclean\r\nconvert mbr\r\ncreate partition primary\r\nformat fs=exfat quick label=DVR\r\nassign\r\nexit\r\n", n)
+	f.Close()
+	c := exec.Command("diskpart.exe", "/s", f.Name())
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	out, err := c.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 type winDisk struct {
 	h    windows.Handle
 	size int64
