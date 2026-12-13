@@ -1,0 +1,1472 @@
+From 849940e5fbab63cb2bec3839a11f95a156a1f07e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 14:24:41 +0100
+Subject: [PATCH] PandoraOS Air 1.6: sound for the DVR
+
+The air unit's microphone. pandora-audio.so is loaded into the stock air app
+(LD_PRELOAD, PANDORA_AUDIO=1) and runs its audio functions in place of its
+main: AI device 0, 8000 Hz mono, the codec set up as stock (mixer 2, boost
+off) with the input volume at 14 dB (stock 30 clipped on the propellers in
+flight). It hands kestrel-air 1024-sample blocks with their capture time over
+/tmp/ka-audio.sock. kestrel-air codes them as IMA ADPCM and sends them in the
+packet ring between two slices (KA_AUDIO_MARK), only while a ground asks for
+sound (sky command 0x4D: 0 off, 2 keep capturing, 3 send). start.sh starts
+pandora-audio once kestrel-air is up and restarts it after a failure, at most
+5 times. The diagnostic paths in pandora_audio.c (input search, volume sweep,
+stock comparison) are off and never reached; they stay for later tests.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile                          |   5 +
+ pandora-air/audio/pandora_audio.c | 600 ++++++++++++++++++++++++++++++
+ pandora-air/start.sh              |  37 ++
+ protocol/ka_audio.h               | 198 ++++++++++
+ src/app/app.c                     |   2 +
+ src/audio/audio.c                 | 199 ++++++++++
+ src/audio/audio.h                 |  45 +++
+ src/ground/commands.c             |   3 +
+ src/ground/reports.c              |  11 +-
+ src/video/video.c                 |  50 +++
+ tests/check.h                     |   1 +
+ tests/main.c                      |   1 +
+ tests/test_audio.c                | 108 ++++++
+ 13 files changed, 1257 insertions(+), 3 deletions(-)
+ create mode 100644 pandora-air/audio/pandora_audio.c
+ create mode 100644 protocol/ka_audio.h
+ create mode 100644 src/audio/audio.c
+ create mode 100644 src/audio/audio.h
+ create mode 100644 tests/test_audio.c
+
+diff --git a/Makefile b/Makefile
+index 39685e1..1e07bd0 100644
+--- a/Makefile
++++ b/Makefile
+@@ -57,6 +57,11 @@ endif
+ 
+ all: $(TARGET)
+ 
++# PandoraOS: the microphone's capture (pandora-air/audio/pandora_audio.c), a
++# library loaded into the stock air app: no vendor library linked.
++pandora-audio.so: pandora-air/audio/pandora_audio.c src/audio/audio.h protocol/ka_audio.h
++	$(CC) -O2 -Wall -Wextra -fPIC -shared -Iprotocol -o $@ $<
++
+ $(TARGET): $(OBJS) $(STUB_SOS) FORCE
+ 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+ 
+diff --git a/pandora-air/audio/pandora_audio.c b/pandora-air/audio/pandora_audio.c
+new file mode 100644
+index 0000000..37ea220
+--- /dev/null
++++ b/pandora-air/audio/pandora_audio.c
+@@ -0,0 +1,600 @@
++// pandora-audio: the microphone of the Ascent Lite+, for kestrel-air.
++//
++// The CV610's audio needs HiSilicon's audio library, which is not among the
++// media libraries on the air unit; the stock air app (/usrdata/fpv/ar_ldyhs_sky,
++// Caddx's, left on the unit) has it built in and exports its functions. This
++// library is loaded into that program (LD_PRELOAD) and, with PANDORA_AUDIO=1
++// set, runs in place of its main: nothing of the stock app runs but its
++// static set-up and the audio functions called here. Started by start.sh
++// after kestrel-air, as a process of its own - the audio is "one process"
++// in HiSilicon's terms, and it never touches the system or video set-up
++// kestrel-air owns (no ss_mpi_sys_init/exit here).
++//
++// The capture is the stock app's (uav_ar_audio_init/_enable): the inner codec,
++// mono, 16 bit, 1024 samples a frame, AI device 0 bound to AENC channel 0 -
++// here LPCM instead of stock's 8 kHz AAC, at PANDORA_AUDIO_RATE (32000, else
++// 16000, else 8000 if a rate does not set up). Each block goes to kestrel-air
++// over KA_AUDIO_SOCK with its capture time (audio/audio.h).
++//
++// Everything is logged to stdout (start.sh: /tmp/air.log).
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <stdarg.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "../../src/audio/audio.h"
++#include "ka_audio.h"
++
++// ---- the stock app's exported functions (HiSilicon CV610 SDK 1.0.2.0) ----------------
++// Layouts as the stock app builds them (uav_ar_audio_init, _enable, _read).
++typedef struct {
++    uint32_t sample_rate;          // Hz
++    uint32_t bit_width;            // 1: 16 bit
++    uint32_t work_mode;            // 0: I2S master (stock's)
++    uint32_t snd_mode;             // 0: mono
++    uint32_t expand_flag;
++    uint32_t frame_num;            // 5
++    uint32_t point_num_per_frame;  // 1024
++    uint32_t chn_cnt;              // 1
++    uint32_t clk_share;            // 1
++    uint32_t i2s_type;             // 0: the inner codec
++} aio_attr_t;                      // 40 bytes
++typedef struct { uint32_t type, point_num_per_frame, buf_size; void *value; } aenc_chn_attr_t;
++typedef struct { int32_t mod_id, dev_id, chn_id; } mpp_chn_t;
++typedef struct {
++    uint8_t *stream;               // +0
++    uint32_t phys_addr;            // +4
++    uint32_t len;                  // +8
++    uint32_t pad;                  // +12
++    uint64_t time_stamp;           // +16, us
++    uint32_t seq;                  // +24
++    uint32_t pad2;
++} audio_stream_t;                  // 32 bytes
++#define MOD_AI   21
++#define MOD_AENC 23
++#define PT_LPCM  23
++
++static int (*f_audio_init)(void), (*f_audio_exit)(void);
++static int (*f_ai_set_pub_attr)(int, const aio_attr_t *), (*f_ai_enable)(int), (*f_ai_disable)(int);
++static int (*f_ai_enable_chn)(int, int), (*f_ai_disable_chn)(int, int);
++static int (*f_codec_cfg)(int rate);   // sample_inner_codec_cfg_audio: /dev/acodec, fs, input, gain
++static int (*f_aenc_create)(int, const aenc_chn_attr_t *), (*f_aenc_destroy)(int);
++static int (*f_aenc_get)(int, audio_stream_t *, int), (*f_aenc_release)(int, const audio_stream_t *);
++static int (*f_bind)(const mpp_chn_t *, const mpp_chn_t *), (*f_unbind)(const mpp_chn_t *, const mpp_chn_t *);
++// The fallback when binding is refused: frames through this process.
++static int (*f_ai_set_chn_param)(int, int, const void *);
++static int (*f_ai_get_frame)(int, int, void *, void *, int), (*f_ai_release_frame)(int, int, const void *, const void *);
++static int (*f_aenc_send)(int, const void *, const void *);
++
++static int resolve(void) {
++    int bad = 0;
++#define R(v, name) do { *(void **)&v = dlsym(RTLD_DEFAULT, name); if (!v) { printf("pandora-audio: %s not found\n", name); bad++; } } while (0)
++    R(f_audio_init, "ss_mpi_audio_init");
++    R(f_audio_exit, "ss_mpi_audio_exit");
++    R(f_ai_set_pub_attr, "ss_mpi_ai_set_pub_attr");
++    R(f_ai_enable, "ss_mpi_ai_enable");
++    R(f_ai_disable, "ss_mpi_ai_disable");
++    R(f_ai_enable_chn, "ss_mpi_ai_enable_chn");
++    R(f_ai_disable_chn, "ss_mpi_ai_disable_chn");
++    R(f_codec_cfg, "sample_inner_codec_cfg_audio");
++    R(f_aenc_create, "ss_mpi_aenc_create_chn");
++    R(f_aenc_destroy, "ss_mpi_aenc_destroy_chn");
++    R(f_aenc_get, "ss_mpi_aenc_get_stream");
++    R(f_aenc_release, "ss_mpi_aenc_release_stream");
++    R(f_bind, "ss_mpi_sys_bind");
++    R(f_unbind, "ss_mpi_sys_unbind");
++    R(f_ai_set_chn_param, "ss_mpi_ai_set_chn_param");
++    R(f_ai_get_frame, "ss_mpi_ai_get_frame");
++    R(f_ai_release_frame, "ss_mpi_ai_release_frame");
++    R(f_aenc_send, "ss_mpi_aenc_send_frame");
++#undef R
++    return bad ? -1 : 0;
++}
++
++static uint64_t mono_us(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
++}
++
++// One line for kestrel-air's report to the ground (astat=, in the goggle's
++// log): what the capture is doing, its rate and its levels.
++static void status(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++static void status(const char *fmt, ...) {
++    char line[96];
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(line, sizeof(line), fmt, ap);
++    va_end(ap);
++    for (char *c = line; *c; c++) if (*c == '=' || *c == '\n' || *c == '\r') *c = ' ';
++    FILE *f = fopen(KA_AUDIO_STATUS ".tmp", "w");
++    if (!f) return;
++    fprintf(f, "%s\n", line);
++    fclose(f);
++    rename(KA_AUDIO_STATUS ".tmp", KA_AUDIO_STATUS);
++}
++
++#define KA_MIC_VOL 14       // the codec's input volume in dB (stock 30: in flight the propellers clipped, at 18 still a little)
++#define KA_MIC_BOOST 0      // the analog boost (stock off)
++static volatile sig_atomic_t stop;
++static void on_signal(int s) { (void)s; stop = 1; }
++
++static const mpp_chn_t ai_chn = { MOD_AI, 0, 0 }, aenc_chn = { MOD_AENC, 0, 0 };
++static int bound, pumped;   // AI bound to AENC; or frames passed by hand (bind refused)
++
++static void teardown(void) {
++    if (bound) f_unbind(&ai_chn, &aenc_chn);
++    f_aenc_destroy(0);
++    f_ai_disable_chn(0, 0);
++    f_ai_disable(0);
++    f_audio_exit();
++    bound = pumped = 0;
++}
++
++// The stock app's set-up, at rate: 0 ok.
++static int setup(unsigned rate) {
++    int r;
++    f_audio_exit();
++    if ((r = f_audio_init())) { printf("pandora-audio: audio init failed 0x%x\n", r); status("fail audio init 0x%x", r); return -1; }
++    // What a capture killed before its teardown may have left on.
++    f_unbind(&ai_chn, &aenc_chn);
++    f_aenc_destroy(0);
++    f_ai_disable_chn(0, 0);
++    f_ai_disable(0);
++    aio_attr_t a = { rate, 1, 0, 0, 0, 5, 1024, 1, 1, 0 };
++    if ((r = f_ai_set_pub_attr(0, &a))) { printf("pandora-audio: AI attributes at %u Hz refused 0x%x\n", rate, r); status("fail AI attr %u Hz 0x%x", rate, r); goto fail; }
++    if ((r = f_ai_enable(0))) { printf("pandora-audio: AI enable failed 0x%x\n", r); status("fail AI enable 0x%x", r); goto fail; }
++    if ((r = f_codec_cfg((int)rate))) { printf("pandora-audio: inner codec at %u Hz refused 0x%x\n", rate, r); status("fail codec %u Hz 0x%x", rate, r); goto fail; }
++    // The microphone: the stock set-up (mixer 2, the inner codec's differential
++    // input, boost off; input volume 14, 16 dB under stock 30, whose propeller noise clipped
++    // in flight (Ton-Test 8, 2026-12-13); PANDORA_AUDIO_VOL to change it). The
++    // ADC tracks stay as the codec sets them: forcing the right ADC onto the
++    // left input (as up to Ton-Test 7) was the one difference to the stock
++    // app's codec (register 0xD8 bit 0, Ton-Test 7) - and no sound.
++    {
++        const char *ev = getenv("PANDORA_AUDIO_VOL");
++        int vol = ev && *ev ? atoi(ev) : KA_MIC_VOL, mix = 2, boost = KA_MIC_BOOST;
++        const int fd = open("/dev/acodec", O_RDWR);
++        if (fd >= 0) {
++            const int r1 = ioctl(fd, 0xc0044102, &mix);
++            const int r4 = ioctl(fd, 0xc0044107, &boost), r5 = ioctl(fd, 0xc0044108, &boost), r6 = ioctl(fd, 0xc0044103, &vol);
++            printf("pandora-audio: microphone: mixer 2, boost %d, input volume %d (%d %d %d %d)\n", boost, vol, r1, r4, r5, r6);
++            close(fd);
++        } else printf("pandora-audio: /dev/acodec: errno %d - stock microphone set-up\n", errno);
++    }
++    uint32_t lpcm = 0;
++    aenc_chn_attr_t e = { PT_LPCM, 1024, 5, &lpcm };
++    if ((r = f_aenc_create(0, &e))) { printf("pandora-audio: AENC (LPCM) failed 0x%x\n", r); status("fail AENC 0x%x", r); goto fail; }
++    // As the stock app: AI off after the codec's set-up, then on with its channel.
++    f_ai_disable(0);
++    if ((r = f_ai_enable(0))) { printf("pandora-audio: AI enable (2) failed 0x%x\n", r); status("fail AI enable2 0x%x", r); goto fail; }
++    if ((r = f_ai_enable_chn(0, 0))) { printf("pandora-audio: AI channel enable failed 0x%x\n", r); status("fail AI chn 0x%x", r); goto fail; }
++    if ((r = f_bind(&ai_chn, &aenc_chn)) == 0) {
++        bound = 1;
++    } else {
++        // Binding is the system module's: should it want a set-up this process
++        // must not do (kestrel-air owns it), the frames go through here.
++        const uint32_t depth[4] = { 5, 0, 0, 0 };   // usr_frame_depth
++        int r2 = f_ai_set_chn_param(0, 0, depth);
++        printf("pandora-audio: AI -> AENC bind refused 0x%x: frames passed by hand (chn param 0x%x)\n", r, r2);
++        if (r2) { status("fail bind 0x%x param 0x%x", r, r2); goto fail; }
++        pumped = 1;
++    }
++    printf("pandora-audio: capturing %u Hz mono, 1024 samples a block (%s)\n", rate, bound ? "bound" : "by hand");
++    return 0;
++fail:
++    teardown();
++    return -1;
++}
++
++static int sock = -1;
++static struct sockaddr_un dest;
++
++static void send_block(unsigned rate, uint64_t pts, uint32_t seq, uint32_t flags, const int16_t *pcm, unsigned n) {
++    static uint8_t buf[sizeof(ka_audio_msg) + KA_AUDIO_MAX_SAMPLES * 2];
++    if (n > KA_AUDIO_MAX_SAMPLES) n = KA_AUDIO_MAX_SAMPLES;
++    ka_audio_msg m = { KA_AUDIO_MSG_MAGIC, rate, pts, n, seq, flags, 0 };
++    memcpy(buf, &m, sizeof(m));
++    memcpy(buf + sizeof(m), pcm, (size_t)n * 2);
++    sendto(sock, buf, sizeof(m) + (size_t)n * 2, MSG_DONTWAIT, (struct sockaddr *)&dest, sizeof(dest));
++}
++
++// ---- Ton-Test 2: finding where the microphone is -------------------------------
++// The first test heard almost nothing (rms -66 dBFS, a clap a few dB over
++// the noise) with the stock app's own codec set-up. So during the first
++// recording after a boot this tries the inner codec's other inputs, ADC
++// tracks, boost and power settings, 5 s each, measures each, reports each to
++// the ground (astat=, in the goggle's log), and keeps the loudest - the
++// pilot plays music next to the camera meanwhile. Off with PANDORA_AUDIO_DIAG=0.
++#define AC_SET_MIXER      0xc0044102
++#define AC_SET_INPUT_VOL  0xc0044103
++#define AC_GET_INPUT_VOL  0xc0044105
++#define AC_BOOST_L        0xc0044107
++#define AC_BOOST_R        0xc0044108
++#define AC_GAIN_MICL      0xc0044109
++#define AC_GAIN_MICR      0xc004410a
++#define AC_GET_GAIN_MICL  0xc004410b
++#define AC_GET_GAIN_MICR  0xc004410c
++#define AC_MICL_MUTE      0xc0044115
++#define AC_MICR_MUTE      0xc0044116
++#define AC_PD_ADCL        0xc004411b
++#define AC_PD_ADCR        0xc004411c
++#define AC_PD_LINEINL     0xc004411d
++#define AC_PD_LINEINR     0xc004411e
++#define AC_ADCL_TRACK     0xc0044124
++#define AC_ADCR_TRACK     0xc0044125
++#define KA_AUDIO_REC      "/tmp/ka-audio.rec"
++
++// Lines for the ground held 3 s each (it reads the state every 2 s), without
++// stopping the capture.
++#define SQ_N 48
++static char sq_line[SQ_N][96];
++static int sq_head, sq_tail;
++static uint64_t sq_last;
++static void qstatus(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++static void qstatus(const char *fmt, ...) {
++    if ((sq_tail + 1) % SQ_N == sq_head) return;   // full: dropped
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(sq_line[sq_tail], sizeof(sq_line[0]), fmt, ap);
++    va_end(ap);
++    sq_tail = (sq_tail + 1) % SQ_N;
++}
++static int qstatus_busy(void) { return sq_head != sq_tail; }
++static void qstatus_tick(uint64_t now) {
++    if (sq_head == sq_tail || now - sq_last < 3000000) return;
++    status("%s", sq_line[sq_head]);
++    sq_head = (sq_head + 1) % SQ_N;
++    sq_last = now;
++}
++
++// Ton-Test 5: 8000 Hz as stock; 20 s as stock (quiet first), then the boost
++// with three input volumes, 6 s each; then back to the stock set-up.
++static const int dsteps[][2] = { {1, 30}, {1, 42}, {1, 54} };   // boost, input volume
++#define NDSTEPS ((int)(sizeof(dsteps) / sizeof(dsteps[0])))
++#define DIAG_WAIT_US 20000000ull
++#define DIAG_STEP_US 6000000ull
++static int dstate = -1;            // -2 waiting for a recording, -3 the 20 s before, 0..N-1 the step, -1 done
++static uint64_t dt0;               // the step's start
++static double dsq[NDSTEPS];
++static int dpeak[NDSTEPS];
++static uint64_t dn[NDSTEPS];
++static int diag_8k;                // 1: nothing louder found - the stock app's 8 kHz next, as it sets up
++
++static int ac_io(int fd, unsigned long cmd, int v) {
++    int x = v;
++    const int r = ioctl(fd, cmd, &x);
++    if (r) printf("pandora-audio: acodec ioctl 0x%lx (%d) -> %d (errno %d)\n", cmd, v, r, errno);
++    return r;
++}
++
++static void diag_set(int boost, int vol) {
++    const int fd = open("/dev/acodec", O_RDWR);
++    if (fd < 0) { printf("pandora-audio: /dev/acodec: errno %d\n", errno); return; }
++    ac_io(fd, AC_BOOST_L, boost); ac_io(fd, AC_BOOST_R, boost);
++    ac_io(fd, AC_SET_INPUT_VOL, vol);
++    close(fd);
++}
++static int keep_vol(void) {
++    const char *ev = getenv("PANDORA_AUDIO_VOL");
++    return ev && *ev ? atoi(ev) : KA_MIC_VOL;
++}
++
++static void diag_dump_proc(void) {
++    FILE *f = fopen("/proc/umap/acodec", "r");
++    if (!f) { printf("pandora-audio: no /proc/umap/acodec\n"); return; }
++    char line[256], all[1024] = "";
++    size_t used = 0;
++    while (fgets(line, sizeof(line), f)) {
++        printf("pandora-audio: acodec| %s", line);
++        // squeezed: words and numbers only, for the ground's log
++        for (char *c = line; *c && used + 2 < sizeof(all); c++) {
++            const int sp = (*c == ' ' || *c == '\t' || *c == '\n' || *c == '|' || *c == '-' || *c == '=');
++            if (sp) { if (used && all[used - 1] != ' ') all[used++] = ' '; }
++            else all[used++] = *c;
++        }
++    }
++    all[used] = 0;
++    fclose(f);
++    // up to four lines of it to the ground (it logs each as it changes)
++    for (size_t off = 0, k = 0; off < used && k < 4; off += 80, k++) {
++        qstatus("acodec %zu: %.80s", k + 1, all + off);
++    }
++}
++
++// Ton-Test 6: the microphone's path as the stock air app set it up (recorded
++// by acdump.sh in the one boot that ran it, start.sh) against ours now; the
++// differences go to the ground, three to a line.
++#define KA_STOCKDUMP "/usrdata/fpv/air/stockdump.txt"
++#define KA_ACDUMP    "/usrdata/fpv/air/acdump.sh"
++typedef struct { char k[16]; char v[72]; } kv_t;
++static int kv_load(const char *path, kv_t *kv, int max) {
++    FILE *f = fopen(path, "r");
++    if (!f) return -1;
++    char line[256];
++    int n = 0;
++    while (n < max && fgets(line, sizeof(line), f)) {
++        char *eq = strchr(line, '=');
++        if (!eq) continue;
++        *eq = 0;
++        char *v = eq + 1, *nl = strpbrk(v, "\r\n");
++        if (nl) *nl = 0;
++        snprintf(kv[n].k, sizeof(kv[n].k), "%s", line);
++        snprintf(kv[n].v, sizeof(kv[n].v), "%s", v);
++        n++;
++    }
++    fclose(f);
++    return n;
++}
++static kv_t ks[1200], ko[1200];
++static void cmp_stock(void) {
++    const int ns = kv_load(KA_STOCKDUMP, ks, 1200);
++    if (ns < 0) { qstatus("cmp: no stock set-up recorded"); return; }
++    if (system("sh " KA_ACDUMP " > /tmp/ka-ourdump.txt 2>&1")) printf("pandora-audio: acdump failed\n");
++    const int no = kv_load("/tmp/ka-ourdump.txt", ko, 1200);
++    if (no < 0) { qstatus("cmp: our dump failed"); return; }
++    int diff = 0, only = 0;
++    char line[96] = "";
++    size_t used = 0;
++    // Registers first (three a line), then /proc/umap/acodec lines (one a line).
++    for (int pass = 0; pass < 2; pass++) {
++        for (int i = 0; i < ns; i++) {
++            const int isu = ks[i].k[0] == 'u';
++            if (isu != pass) continue;
++            int j = 0;
++            while (j < no && strcmp(ks[i].k, ko[j].k)) j++;
++            if (j == no) { only++; continue; }
++            if (!strcmp(ks[i].v, ko[j].v)) continue;
++            diff++;
++            printf("pandora-audio: cmp %s stock %s ours %s\n", ks[i].k, ks[i].v, ko[j].v);
++            if (!isu) {
++                char one[48];
++                const char *sv = ks[i].v, *ov = ko[j].v;
++                if (!strncmp(sv, "0x", 2)) sv += 2;
++                if (!strncmp(ov, "0x", 2)) ov += 2;
++                snprintf(one, sizeof(one), "%s %s>%s ", ks[i].k + (ks[i].k[0] == 'r' ? 1 : 0), sv, ov);
++                if (used + strlen(one) > 88) { qstatus("cmp %s", line); used = 0; line[0] = 0; }
++                memcpy(line + used, one, strlen(one) + 1);
++                used += strlen(one);
++            } else {
++                size_t d = 0;   // from a little before where they first differ
++                while (ks[i].v[d] && ks[i].v[d] == ko[j].v[d]) d++;
++                d = d > 12 ? d - 12 : 0;
++                qstatus("cmp %s S:%.70s", ks[i].k, ks[i].v + (d < strlen(ks[i].v) ? d : strlen(ks[i].v)));
++                qstatus("cmp %s O:%.70s", ko[j].k, ko[j].v + (d < strlen(ko[j].v) ? d : strlen(ko[j].v)));
++            }
++        }
++        if (used) { qstatus("cmp %s", line); used = 0; line[0] = 0; }
++    }
++    qstatus("cmp done: %d of %d differ (stock = s>o)", diff, ns);
++    printf("pandora-audio: cmp: %d of %d differ, %d not in ours\n", diff, ns, only);
++}
++
++static void diag_start(void) {
++    printf("pandora-audio: diag: comparing with the stock set-up\n");
++    qstatus("cmp start (stock>ours)");
++    cmp_stock();
++    diag_dump_proc();
++    dstate = -1;   // no sweep this time
++}
++
++static int to_db(double x) { return x > 0 ? (int)(20.0 * __builtin_log10(x / 32767.0) - 0.5) : -99; }
++
++// Every block: measures the step and moves on.
++static void diag_block(const int16_t *pcm, unsigned n) {
++    if (dstate == -1) return;
++    if (dstate == -2) {
++        static int checked;
++        if (++checked % 16) return;   // twice a second
++        const char *e = getenv("PANDORA_AUDIO_DIAG");
++        if (e && e[0] == '0') { dstate = -1; return; }
++        if (!access(KA_AUDIO_REC, F_OK)) diag_start();
++        return;
++    }
++    const uint64_t now = mono_us();
++    if (dstate == -3) {
++        if (now - dt0 < DIAG_WAIT_US) return;
++        dstate = 0;
++        diag_set(dsteps[0][0], dsteps[0][1]);
++        dt0 = now;
++        return;
++    }
++    const int k = dstate;
++    if (now - dt0 > 700000) {   // after the change has settled
++        for (unsigned i = 0; i < n; i++) {
++            const int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
++            if (v > dpeak[k]) dpeak[k] = v;
++            dsq[k] += (double)pcm[i] * pcm[i];
++        }
++        dn[k] += n;
++    }
++    if (now - dt0 < DIAG_STEP_US) return;
++    const double rms = dn[k] ? __builtin_sqrt(dsq[k] / (double)dn[k]) : 0;
++    printf("pandora-audio: diag %d/%d boost %d input volume %d: peak %d rms %.1f\n", k + 1, NDSTEPS, dsteps[k][0], dsteps[k][1], dpeak[k], rms);
++    qstatus("diag %d/%d boost%d vol %d: peak %ddB rms %ddB", k + 1, NDSTEPS, dsteps[k][0], dsteps[k][1], to_db(dpeak[k]), to_db(rms));
++    if (k + 1 < NDSTEPS) {
++        dstate = k + 1;
++        diag_set(dsteps[dstate][0], dsteps[dstate][1]);
++        dt0 = mono_us();
++        return;
++    }
++    diag_set(KA_MIC_BOOST, keep_vol());
++    dstate = -1;
++    printf("pandora-audio: diag done: input volume %d again\n", keep_vol());
++    qstatus("diag done: vol %d again", keep_vol());
++}
++
++static int run(unsigned rate) {
++    // The capture time: the stream's stamp is the MPP's clock (CLOCK_MONOTONIC,
++    // as the video's) - checked against the clock here, and whether it is the
++    // block's first sample or its last is learned from how old the blocks are
++    // when they come out (a block is 1024 samples: one that is always older
++    // than that when it is handed out is stamped at its start).
++    const double block_us = 1024.0 * 1e6 / rate;
++    int64_t age[24];
++    int nage = 0, stamp_end = -1, clock_ok = 1;
++    int64_t stamp_age = 0;   // the youngest block's age at hand-out (the log's check)
++    uint32_t seq = 0, flags = KA_AUDIO_MSGF_RESTART;
++    unsigned fails = 0;
++    uint64_t t_stat = mono_us(), blocks = 0, peak_n = 0;
++    int peak = 0;
++    double sq = 0;
++    uint8_t frame[512], aec[512];   // the fallback's frames: passed through as they are
++    int bad_len_said = 0;
++    while (!stop) {
++        if (pumped) {
++            memset(frame, 0, sizeof(frame));
++            memset(aec, 0, sizeof(aec));
++            int r = f_ai_get_frame(0, 0, frame, NULL, 500);
++            if (r) { if (++fails > 20) { printf("pandora-audio: no frames (0x%x)\n", r); status("fail no frames 0x%x", r); return -1; } continue; }
++            r = f_aenc_send(0, frame, NULL);
++            f_ai_release_frame(0, 0, frame, NULL);
++            if (r) { if (++fails > 20) { printf("pandora-audio: AENC send failed 0x%x\n", r); status("fail AENC send 0x%x", r); return -1; } continue; }
++        }
++        audio_stream_t s;
++        memset(&s, 0, sizeof(s));
++        int r = f_aenc_get(0, &s, 500);
++        const uint64_t now = mono_us();
++        if (r) {
++            if (++fails > 20) { printf("pandora-audio: no stream for 10 s (0x%x)\n", r); status("fail no stream 0x%x", r); return -1; }
++            continue;
++        }
++        fails = 0;
++        // LPCM: the samples, or HiSilicon's 4-byte frame header before them.
++        const uint8_t *d = s.stream;
++        uint32_t len = s.len;
++        // Any 4 bytes past whole samples of 1024 are that header, whatever it holds.
++        if (d && len > 4 && (len - 4) % 2048 == 0) { d += 4; len -= 4; }
++        if (!d || len < 2 || (len & 1) || len > KA_AUDIO_MAX_SAMPLES * 2) {
++            if (!bad_len_said++) printf("pandora-audio: a block of %u bytes (%02x %02x %02x %02x) - skipped\n", s.len,
++                                        d ? d[0] : 0, d ? d[1] : 0, d ? d[2] : 0, d ? d[3] : 0);
++            f_aenc_release(0, &s);
++            continue;
++        }
++        const unsigned n = len / 2;
++        if (!blocks) {
++            static const uint8_t z[6];
++            const uint8_t *h = s.stream && s.len >= 6 ? s.stream : z;
++            printf("pandora-audio: first block %u bytes (%u samples; it starts %02x %02x %02x %02x %02x %02x), "
++                   "stamp %llu, now %llu\n", s.len, n, h[0], h[1], h[2], h[3], h[4], h[5],
++                   (unsigned long long)s.time_stamp, (unsigned long long)now);
++            status("running %u Hz %s, first block %u bytes", rate, bound ? "bound" : "by hand", s.len);
++        }
++        // Learning the stamp: its first 24 blocks' ages.
++        if (stamp_end < 0) {
++            const int64_t a = (int64_t)now - (int64_t)s.time_stamp;
++            if (a < -500000 || a > 2000000) clock_ok = 0;
++            if (nage < 24) age[nage++] = a;
++            if (nage == 24 || !clock_ok) {
++                int64_t m = age[0];
++                for (int i = 1; i < nage; i++) if (age[i] < m) m = age[i];
++                stamp_age = m;
++                stamp_end = clock_ok ? (m < (int64_t)(block_us * 0.75)) : 1;
++                printf("pandora-audio: stamps %s; the youngest block came out %lld us after its stamp -> "
++                       "the stamp is the block's %s (a block is %.0f us)\n",
++                       clock_ok ? "on CLOCK_MONOTONIC" : "NOT on CLOCK_MONOTONIC - the arrival time instead",
++                       (long long)m, stamp_end ? "end" : "start", block_us);
++            }
++        }
++        uint64_t pts;
++        if (!clock_ok) pts = now - (uint64_t)block_us;
++        else pts = stamp_end > 0 ? s.time_stamp - (uint64_t)(n * 1e6 / rate) : s.time_stamp;
++        const int16_t *pcm = (const int16_t *)d;
++        for (unsigned i = 0; i < n; i++) {
++            const int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
++            if (v > peak) peak = v;
++            sq += (double)pcm[i] * pcm[i];
++        }
++        peak_n += n;
++        diag_block(pcm, n);
++        qstatus_tick(now);
++        if (diag_8k == 1 && rate != 8000 && !qstatus_busy()) {
++            diag_8k = 2;
++            printf("pandora-audio: diag: nothing louder - trying the stock app's 8000 Hz\n");
++            status("diag: nothing louder - now 8000 Hz as stock");
++            f_aenc_release(0, &s);
++            return 4;
++        }
++        // Until the stamp is learned the blocks wait (half a second at most).
++        if (stamp_end >= 0) send_block(rate, pts, seq++, flags, pcm, n), flags = 0;
++        f_aenc_release(0, &s);
++        blocks++;
++        if (now - t_stat >= 10000000) {
++            const double rms = peak_n ? __builtin_sqrt(sq / (double)peak_n) : 0;
++            printf("pandora-audio: %llu blocks, level peak %d rms %.0f (of 32767)%s\n", (unsigned long long)blocks,
++                   peak, rms, peak >= 32700 ? " - CLIPPING" : "");
++            // Levels in 6 dB steps (dBFS): the line changes only when they do.
++            const int pk_db = peak > 0 ? -6 * (int)(-20.0 * __builtin_log10((double)peak / 32767.0) / 6.0) : -99;
++            const int rms_db = rms > 0 ? -6 * (int)(-20.0 * __builtin_log10(rms / 32767.0) / 6.0) : -99;
++            if (!qstatus_busy() && dstate < 0) status("on %u Hz %s, stamp %s %lldms, peak %ddB rms %ddB%s", rate, bound ? "bound" : "hand",
++                   !clock_ok ? "arrival" : stamp_end ? "end" : "start", (long long)(stamp_age / 1000),
++                   pk_db, rms_db, peak >= 32700 ? " CLIPPING" : "");
++            // No longer wanted (the ground's RECORD > Sound went OFF): stop.
++            if (access(KA_AUDIO_WANT, F_OK)) { printf("pandora-audio: no longer wanted\n"); status("off (not wanted)"); return 1; }
++            t_stat = now; peak = 0; sq = 0; peak_n = 0;
++        }
++    }
++    return 0;
++}
++
++static int audio_main(int argc, char **argv, char **envp) {
++    (void)argc; (void)argv; (void)envp;
++    setvbuf(stdout, NULL, _IOLBF, 0);
++    signal(SIGTERM, on_signal);
++    signal(SIGINT, on_signal);
++    signal(SIGPIPE, SIG_IGN);
++    printf("pandora-audio: starting (pid %d)\n", getpid());
++    // Not for what it starts (acdump.sh's shell and devmem): they would run
++    // this in place of their own main.
++    unsetenv("LD_PRELOAD");
++    unsetenv("PANDORA_AUDIO");
++    status("starting");
++    if (resolve()) { printf("pandora-audio: the stock app here lacks the audio functions - no sound\n"); status("fail stock app lacks functions"); return 3; }
++    sock = socket(AF_UNIX, SOCK_DGRAM, 0);
++    memset(&dest, 0, sizeof(dest));
++    dest.sun_family = AF_UNIX;
++    snprintf(dest.sun_path, sizeof(dest.sun_path), "%s", KA_AUDIO_SOCK);
++    const char *e = getenv("PANDORA_AUDIO_RATE");
++    unsigned want = e ? (unsigned)atoi(e) : 8000;   // the stock app's rate (Ton-Test 5)
++    unsigned rates[] = { want, 16000, 8000 };
++    for (int attempt = 0; attempt < 3 && !stop; attempt++) {
++        unsigned rate = 0;
++        for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
++            if (i && rates[i] >= want) continue;
++            if (!setup(rates[i])) { rate = rates[i]; break; }
++        }
++        if (!rate) { printf("pandora-audio: no rate sets up - no sound\n"); return 2; }   // status: the last refusal
++        const int r = run(rate);
++        teardown();
++        if (r == 1) return 0;   // not wanted any more: start.sh waits for the next ask
++        if (r == 4) { want = rates[0] = rates[1] = 8000; attempt--; sleep(1); continue; }   // diag: the stock rate
++        if (!r || stop) break;
++        printf("pandora-audio: capture stopped - setting up again (%d)\n", attempt + 1);
++        sleep(2);
++    }
++    printf("pandora-audio: done\n");
++    return 0;
++}
++
++// The stock app's start, with our main in place of its own when asked for.
++typedef int (*main_fn)(int, char **, char **);
++#ifndef PANDORA_AUDIO_TEST
++int __libc_start_main(main_fn main, int argc, char **argv, void (*init)(void), void (*fini)(void), void (*ldso)(void)) {
++    int (*real)(main_fn, int, char **, void (*)(void), void (*)(void), void (*)(void)) =
++        (int (*)(main_fn, int, char **, void (*)(void), void (*)(void), void (*)(void)))dlsym(RTLD_NEXT, "__libc_start_main");
++    if (!real) _exit(97);
++    const char *on = getenv("PANDORA_AUDIO");
++    return real(on && on[0] == '1' ? audio_main : main, argc, argv, init, fini, ldso);
++}
++#endif
+diff --git a/pandora-air/start.sh b/pandora-air/start.sh
+index 8c5e50c..a486507 100755
+--- a/pandora-air/start.sh
++++ b/pandora-air/start.sh
+@@ -196,6 +196,43 @@ if [ $ours = 1 ] && [ -x $air/kestrel-air ] && insmod $air/arlink.ko fw_name=$bb
+ 	fi
+ 	echo "air: kestrel-air $(cat $air/kestrel-air.version 2>/dev/null)"
+ 	$air/run-kestrel-air.sh &
++	# PandoraOS: the microphone (pandora-audio, src/audio/audio.h). The CV610's
++	# audio functions are in the stock air app only: pandora-audio.so runs them
++	# in it, in place of its main (PANDORA_AUDIO=1), a process of its own that
++	# hands kestrel-air the samples. Started once a ground has said it records
++	# sound (kestrel-air makes /tmp/ka-audio.want; at power-up from
++	# $air/audio_keep), again after a failure, at most 5 times; status 2 or 3
++	# (no rate sets up, the stock app lacks the functions) ends it for this boot
++	# and kestrel-air then says audio=0.
++	if [ -e $air/pandora-audio.so ] && [ -x /usrdata/fpv/ar_ldyhs_sky ]; then
++		[ -e $air/audio_keep ] && : > /tmp/ka-audio.want
++		(
++			# After kestrel-air's camera and radio are up (it opens the socket
++			# after starting its video): the capture's set-up then never runs
++			# alongside theirs.
++			while [ ! -S /tmp/ka-audio.sock ]; do sleep 1; done
++			sleep 2
++			n=0
++			while [ $n -lt 5 ]; do
++				# Only while a ground records sound: pandora-audio stops (status
++				# 0) when it no longer does, and waits here for the next ask.
++				while [ ! -e /tmp/ka-audio.want ]; do sleep 1; done
++				echo "air: pandora-audio start ($n)"
++				PANDORA_AUDIO=1 LD_PRELOAD=$air/pandora-audio.so /usrdata/fpv/ar_ldyhs_sky
++				rc=$?
++				echo "air: pandora-audio exited, status $rc"
++				case $rc in
++				0) [ -e /tmp/ka-audio.want ] || continue ;;   # not wanted: not a failure
++				2|3) break ;;
++				esac
++				n=$((n + 1))
++				sleep 3
++			done
++			: > /tmp/ka-audio.failed
++			echo "gave up after $n tries, status $rc - no sound this boot" > /tmp/ka-audio.status
++			echo "air: pandora-audio given up: no sound this boot"
++		) < /dev/null >> /tmp/air.log 2>&1 &
++	fi
+ else
+ 	# Not a Lite or Lite+, arlink.ko did not load (before it touches the chip),
+ 	# or there is no kestrel-air: the stock radio driver, daemon and air app.
+diff --git a/protocol/ka_audio.h b/protocol/ka_audio.h
+new file mode 100644
+index 0000000..3470da1
+--- /dev/null
++++ b/protocol/ka_audio.h
+@@ -0,0 +1,198 @@
++// ka_audio.h - PandoraOS: the air unit's microphone on the radio, for the
++// VRX's recordings. Plain C, header only, no dependencies: kestrel-air and
++// kestrel-gnd each keep a copy of this file, byte for byte.
++//
++// The sound goes in the video stream as packets of their own, framed like a
++// slice (kestrel_air.h): 00 00 00 01 | header (42) | extras (12) | payload |
++// ee 29 55 9f. The header has KA_AUDIO_MARK in byte 8 (KA_H_STRIP_OV), the
++// tag, KA_SLICE_LAST, the first sample's capture time in KA_H_PTS. The
++// payload is 00 00 00 01, then KA_AUDIO_NAL, then the block below with
++// emulation prevention (as H.26x: 03 after 00 00 when the next byte is 00-03),
++// so nothing in it can be read as a start code. A ground that never asked for
++// sound (KA_CMD_AUDIO) never gets one.
++//
++// The block, little-endian: KA_AUDIO_HDR bytes, then the samples as 4-bit
++// IMA ADPCM (two a byte, the first in the low nibble), coded from the state
++// in the header - every block decodes on its own, a lost one is a gap.
++//   0  u8  version (KA_AUDIO_VERSION)
++//   1  u8  codec (KA_AUDIO_CODEC_IMA4)
++//   2  u16 sequence: +1 a block, a gap in it is a lost block
++//   4  u32 sample rate (Hz)
++//   8  u64 the first sample's capture time, us, the air unit's CLOCK_MONOTONIC
++//          (the clock of KA_H_PTS)
++//  16  u16 samples in the block
++//  18  s16 the coder's predictor before the first sample
++//  20  u8  the coder's step index before the first sample
++//  21  u8  flags (KA_AUDIO_F_*)
++//  22  u16 reserved (0)
++//  24  u32 CRC-32 (IEEE) of bytes 0..23 and the ADPCM bytes
++#ifndef KESTREL_AIR_AUDIO_H
++#define KESTREL_AIR_AUDIO_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define KA_CMD_AUDIO          0x4D   // ground -> air, u8: bit 0 send the microphone now (a
++                                     // recording runs), bit 1 the ground records sound at all
++                                     // (the air unit starts its capture, now and at power-up)
++#define KA_AUDIO_MARK         0xa5   // header byte 8 of a sound packet
++#define KA_AUDIO_NAL          0x5A   // the payload's first byte after its start code
++#define KA_AUDIO_VERSION      1
++#define KA_AUDIO_CODEC_IMA4   1
++#define KA_AUDIO_HDR          28
++#define KA_AUDIO_MAX_SAMPLES  2048
++#define KA_AUDIO_F_RESYNC     0x01   // the air unit's capture restarted: the time decides, not the sequence
++// The most a payload takes: start code, NAL byte, the block with every
++// third byte an escape.
++#define KA_AUDIO_MAX_PAYLOAD  (5 + (KA_AUDIO_HDR + KA_AUDIO_MAX_SAMPLES / 2) * 3 / 2 + 2)
++
++// ---- IMA ADPCM ------------------------------------------------------------------
++static const int16_t ka_ima_step[89] = {
++    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
++    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
++    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
++    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
++    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
++    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
++    32767 };
++static const int8_t ka_ima_index[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
++
++typedef struct { int32_t pred; int32_t index; } ka_ima_state;
++
++// One nibble's decode, from and into st (the encoder runs the same step, so
++// both ends hold the same state).
++static inline int16_t ka_ima_step_one(ka_ima_state *st, unsigned nib) {
++    const int step = ka_ima_step[st->index];
++    int diff = step >> 3;
++    if (nib & 4) diff += step;
++    if (nib & 2) diff += step >> 1;
++    if (nib & 1) diff += step >> 2;
++    int p = st->pred + ((nib & 8) ? -diff : diff);
++    if (p > 32767) p = 32767;
++    if (p < -32768) p = -32768;
++    st->pred = p;
++    int ix = st->index + ka_ima_index[nib & 15];
++    st->index = ix < 0 ? 0 : ix > 88 ? 88 : ix;
++    return (int16_t)p;
++}
++
++static inline unsigned ka_ima_encode_one(ka_ima_state *st, int16_t s) {
++    const int step = ka_ima_step[st->index];
++    int diff = (int)s - st->pred;
++    unsigned nib = 0;
++    if (diff < 0) { nib = 8; diff = -diff; }
++    if (diff >= step) { nib |= 4; diff -= step; }
++    if (diff >= step >> 1) { nib |= 2; diff -= step >> 1; }
++    if (diff >= step >> 2) nib |= 1;
++    ka_ima_step_one(st, nib);   // the decoder's state, so the two never part
++    return nib;
++}
++
++// n samples into (n + 1) / 2 bytes.
++static inline void ka_ima_encode(ka_ima_state *st, const int16_t *pcm, unsigned n, uint8_t *out) {
++    for (unsigned i = 0; i < n; i++) {
++        const unsigned nib = ka_ima_encode_one(st, pcm[i]);
++        if (i & 1) out[i >> 1] |= (uint8_t)(nib << 4);
++        else out[i >> 1] = (uint8_t)nib;
++    }
++}
++
++static inline void ka_ima_decode(ka_ima_state *st, const uint8_t *in, unsigned n, int16_t *pcm) {
++    for (unsigned i = 0; i < n; i++)
++        pcm[i] = ka_ima_step_one(st, (in[i >> 1] >> ((i & 1) * 4)) & 15);
++}
++
++// ---- CRC-32 (IEEE 802.3, reflected, as zlib's) ------------------------------------
++static inline uint32_t ka_crc32(uint32_t crc, const uint8_t *b, size_t n) {
++    crc = ~crc;
++    for (size_t i = 0; i < n; i++) {
++        crc ^= b[i];
++        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++    }
++    return ~crc;
++}
++
++static inline void ka_put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
++static inline void ka_put32(uint8_t *p, uint32_t v) { ka_put16(p, v & 0xffff); ka_put16(p + 2, v >> 16); }
++static inline unsigned ka_get16(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
++static inline uint32_t ka_get32(const uint8_t *p) { return (uint32_t)ka_get16(p) | (uint32_t)ka_get16(p + 2) << 16; }
++
++typedef struct {
++    unsigned seq, rate, n, flags;
++    uint64_t pts_us;
++    ka_ima_state st;          // the coder's state before the first sample
++} ka_audio_block;
++
++// The block (header and ADPCM bytes, unescaped) into out: its length.
++// out has room for KA_AUDIO_HDR + (n + 1) / 2.
++static inline size_t ka_audio_block_write(const ka_audio_block *b, const uint8_t *adpcm, uint8_t *out) {
++    const size_t nb = (b->n + 1) / 2;
++    memset(out, 0, KA_AUDIO_HDR);
++    out[0] = KA_AUDIO_VERSION;
++    out[1] = KA_AUDIO_CODEC_IMA4;
++    ka_put16(out + 2, b->seq & 0xffff);
++    ka_put32(out + 4, b->rate);
++    ka_put32(out + 8, (uint32_t)b->pts_us);
++    ka_put32(out + 12, (uint32_t)(b->pts_us >> 32));
++    ka_put16(out + 16, b->n);
++    ka_put16(out + 18, (unsigned)(uint16_t)(int16_t)b->st.pred);
++    out[20] = (uint8_t)b->st.index;
++    out[21] = (uint8_t)b->flags;
++    memcpy(out + KA_AUDIO_HDR, adpcm, nb);
++    uint32_t c = ka_crc32(0, out, 24);
++    c = ka_crc32(c, out + KA_AUDIO_HDR, nb);
++    ka_put32(out + 24, c);
++    return KA_AUDIO_HDR + nb;
++}
++
++// A block read back: 1 if it is one (version, codec, sizes, CRC), its ADPCM
++// bytes then at *adpcm (inside in).
++static inline int ka_audio_block_read(const uint8_t *in, size_t len, ka_audio_block *b, const uint8_t **adpcm) {
++    if (len < KA_AUDIO_HDR || in[0] != KA_AUDIO_VERSION || in[1] != KA_AUDIO_CODEC_IMA4) return 0;
++    b->seq = ka_get16(in + 2);
++    b->rate = ka_get32(in + 4);
++    b->pts_us = (uint64_t)ka_get32(in + 8) | (uint64_t)ka_get32(in + 12) << 32;
++    b->n = ka_get16(in + 16);
++    b->st.pred = (int16_t)ka_get16(in + 18);
++    b->st.index = in[20];
++    b->flags = in[21];
++    if (!b->n || b->n > KA_AUDIO_MAX_SAMPLES || b->st.index > 88 || b->rate < 4000 || b->rate > 96000) return 0;
++    const size_t nb = (b->n + 1) / 2;
++    if (len < KA_AUDIO_HDR + nb) return 0;
++    uint32_t c = ka_crc32(0, in, 24);
++    c = ka_crc32(c, in + KA_AUDIO_HDR, nb);
++    if (c != ka_get32(in + 24)) return 0;
++    *adpcm = in + KA_AUDIO_HDR;
++    return 1;
++}
++
++// ---- emulation prevention ----------------------------------------------------------
++// in[0..n) into out with 03 after each 00 00 that a byte 00-03 follows, and
++// after a block ending in 00 00 (the trailer or the next start code would
++// make 00 00 0x): out has room for n * 3 / 2 + 2. Its length.
++static inline size_t ka_escape(const uint8_t *in, size_t n, uint8_t *out) {
++    size_t o = 0;
++    int zeros = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (zeros >= 2 && in[i] <= 3) { out[o++] = 3; zeros = 0; }
++        out[o++] = in[i];
++        zeros = in[i] == 0 ? zeros + 1 : 0;
++    }
++    if (zeros >= 2) out[o++] = 3;
++    return o;
++}
++
++// Back: every 03 that follows 00 00 dropped. In place is fine (out <= in).
++static inline size_t ka_unescape(const uint8_t *in, size_t n, uint8_t *out) {
++    size_t o = 0;
++    int zeros = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (zeros >= 2 && in[i] == 3) { zeros = 0; continue; }
++        out[o++] = in[i];
++        zeros = in[i] == 0 ? zeros + 1 : 0;
++    }
++    return o;
++}
++
++#endif
+diff --git a/src/app/app.c b/src/app/app.c
+index ee74913..30236d6 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -2,6 +2,7 @@
+ // radio, video, ground messages and flight controller link, in the order
+ // the stock air app does, and runs until asked to stop.
+ 
++#include "audio/audio.h"
+ #include "radio/retx.h"
+ #include "app/app.h"
+ #include "video/video.h"
+@@ -146,6 +147,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
+         radio_init_failed = 1;
+     } else {
+         video_start();
++        audio_start();   // PandoraOS: the microphone (audio/audio.c), sent only when asked
+         ground_start();
+     }
+     if (platform_fc_device()) fc_start(platform_fc_device());
+diff --git a/src/audio/audio.c b/src/audio/audio.c
+new file mode 100644
+index 0000000..d5c21d5
+--- /dev/null
++++ b/src/audio/audio.c
+@@ -0,0 +1,199 @@
++// PandoraOS: the microphone's blocks from pandora-audio, coded and queued for
++// the video stream (audio.h).
++#include "audio/audio.h"
++#include "common/clock.h"
++#include "radio/radio.h"
++#include "ka_audio.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++// Coded blocks waiting for the read thread: 16 is half a second at 32 ms a
++// block. Full, the oldest goes (the ground has the sequence for the gap).
++#define QN 16
++static struct { uint8_t p[KA_AUDIO_MAX_PAYLOAD]; size_t len; uint64_t pts; unsigned seq; } q[QN];
++static unsigned q_head, q_count;
++static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
++
++static volatile int want;                  // KA_CMD_AUDIO
++static volatile uint32_t rx_rate;          // the last block's rate
++static volatile uint64_t rx_last_us;       // the last block's arrival
++static volatile unsigned long rx_blocks, rx_bad, q_dropped, sent_blocks;
++static unsigned out_seq;                   // the radio's block sequence
++static ka_ima_state coder;                 // carried from block to block
++static unsigned prev_seq;
++static int have_prev;
++
++// The microphone's capture (pandora-audio) is started by start.sh once
++// KA_AUDIO_WANT exists - when a ground first says it records sound (bit 1),
++// or at power-up if one said so before (KA_AUDIO_KEEP, on the flash): the
++// capture is then running by the time a recording starts.
++#define KA_AUDIO_KEEP "/usrdata/fpv/air/audio_keep"
++#define KA_AUDIO_FAILED "/tmp/ka-audio.failed"   // start.sh: pandora-audio gave up
++#define KA_AUDIO_HELPER "/usrdata/fpv/air/pandora-audio.so"
++#define KA_AUDIO_STOCK  "/usrdata/fpv/ar_ldyhs_sky"
++
++static void touch(const char *path) {
++    int fd = open(path, O_WRONLY | O_CREAT, 0644);
++    if (fd >= 0) close(fd);
++}
++
++void audio_set(int v) {
++    const int on = v & 1, keep = (v & 2) != 0;
++    if (want != on) printf("audio: the ground %s the microphone\n", on ? "asks for" : "no longer wants");
++    want = on;
++    // Ton-Test 2: pandora-audio tries the codec's inputs during the first
++    // recording after a boot (pandora_audio.c, diag).
++    if (on && access("/tmp/ka-audio.rec", F_OK)) touch("/tmp/ka-audio.rec");
++    if (keep && access(KA_AUDIO_WANT, F_OK)) {
++        touch(KA_AUDIO_WANT);
++        puts("audio: the ground records sound - the capture starts (pandora-audio)");
++    } else if (!keep && !access(KA_AUDIO_WANT, F_OK)) {
++        unlink(KA_AUDIO_WANT);   // pandora-audio sees it within 10 s and stops
++        puts("audio: the ground no longer records sound - the capture stops (pandora-audio)");
++    }
++    const int kept = access(KA_AUDIO_KEEP, F_OK) == 0;
++    if (keep != kept) {
++        if (keep) touch(KA_AUDIO_KEEP); else unlink(KA_AUDIO_KEEP);
++        sync();
++    }
++    if (!on) {
++        pthread_mutex_lock(&q_mtx);
++        q_count = 0;
++        pthread_mutex_unlock(&q_mtx);
++    }
++}
++
++int audio_on(void) { return want; }
++
++int audio_info(char *out, int room) {
++    const uint64_t now = mono_us();
++    // audio=1: this unit can send sound (the capture's parts are here and it
++    // has not given up); arate= once its blocks come in.
++    const int live = rx_last_us && now - rx_last_us < 3000000;
++    const int able = access(KA_AUDIO_HELPER, R_OK) == 0 && access(KA_AUDIO_STOCK, X_OK) == 0 &&
++                     access(KA_AUDIO_FAILED, F_OK) != 0;
++    int n = live ? snprintf(out, (size_t)room, "audio=1\narate=%u\n", (unsigned)rx_rate)
++                 : snprintf(out, (size_t)room, "audio=%d\n", able);
++    if (n < 0 || n >= room) return 0;
++    int m;
++    // pandora-audio's own line (KA_AUDIO_STATUS): the goggle logs it as it changes.
++    char st[100] = "";
++    FILE *f = fopen(KA_AUDIO_STATUS, "r");
++    if (f) {
++        if (!fgets(st, sizeof(st), f)) st[0] = 0;
++        fclose(f);
++    }
++    st[strcspn(st, "\r\n")] = 0;
++    for (char *c = st; *c; c++) if (*c == '=') *c = ' ';
++    if (st[0]) {
++        m = snprintf(out + n, (size_t)(room - n), "astat=%s\n", st);
++        if (m > 0 && m < room - n) n += m;
++    }
++    return n;
++}
++
++static void put_block(const ka_audio_msg *m, const int16_t *pcm) {
++    // The coder's state goes with each block; a restart of the capture says so.
++    ka_audio_block b;
++    b.seq = out_seq++ & 0xffff;
++    b.rate = m->rate;
++    b.n = m->n;
++    b.flags = (m->flags & KA_AUDIO_MSGF_RESTART) || !have_prev || m->seq != prev_seq + 1 ? KA_AUDIO_F_RESYNC : 0;
++    b.pts_us = m->pts_us;
++    b.st = coder;
++    prev_seq = m->seq;
++    have_prev = 1;
++    static uint8_t adpcm[KA_AUDIO_MAX_SAMPLES / 2 + 1];
++    static uint8_t raw[KA_AUDIO_HDR + KA_AUDIO_MAX_SAMPLES / 2 + 1];
++    ka_ima_encode(&coder, pcm, m->n, adpcm);
++    const size_t rl = ka_audio_block_write(&b, adpcm, raw);
++    if (!want || !radio_connected()) return;   // coded all the same: the state stays the decoder's
++    pthread_mutex_lock(&q_mtx);
++    if (q_count == QN) { q_head = (q_head + 1) % QN; q_count--; q_dropped++; }
++    const unsigned i = (q_head + q_count) % QN;
++    uint8_t *p = q[i].p;
++    p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 1; p[4] = KA_AUDIO_NAL;
++    q[i].len = 5 + ka_escape(raw, rl, p + 5);
++    q[i].pts = m->pts_us;
++    q[i].seq = b.seq;
++    q_count++;
++    pthread_mutex_unlock(&q_mtx);
++}
++
++size_t audio_take(uint8_t *out, size_t room, uint64_t *pts_us, unsigned *seq) {
++    if (!q_count) return 0;
++    size_t n = 0;
++    pthread_mutex_lock(&q_mtx);
++    if (q_count) {
++        if (q[q_head].len <= room) {
++            n = q[q_head].len;
++            memcpy(out, q[q_head].p, n);
++            *pts_us = q[q_head].pts;
++            *seq = q[q_head].seq;
++        }
++        q_head = (q_head + 1) % QN;
++        q_count--;
++    }
++    pthread_mutex_unlock(&q_mtx);
++    return n;
++}
++
++void audio_sent(void) { sent_blocks++; }
++
++static void *audio_thread(void *arg) {
++    (void)arg;
++    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
++    if (fd < 0) { perror("audio: socket"); return NULL; }
++    struct sockaddr_un a;
++    memset(&a, 0, sizeof(a));
++    a.sun_family = AF_UNIX;
++    snprintf(a.sun_path, sizeof(a.sun_path), "%s", KA_AUDIO_SOCK);
++    unlink(KA_AUDIO_SOCK);
++    if (bind(fd, (struct sockaddr *)&a, sizeof(a))) { perror("audio: bind " KA_AUDIO_SOCK); close(fd); return NULL; }
++    printf("audio: waiting for pandora-audio on %s\n", KA_AUDIO_SOCK);
++    static uint8_t buf[sizeof(ka_audio_msg) + KA_AUDIO_MAX_SAMPLES * 2 + 16];
++    unsigned long said = 0;
++    for (;;) {
++        ssize_t r = recv(fd, buf, sizeof(buf), 0);
++        if (r < 0) {
++            if (errno == EINTR) continue;
++            perror("audio: recv");
++            usleep(100000);
++            continue;
++        }
++        ka_audio_msg m;
++        if ((size_t)r < sizeof(m)) { rx_bad++; continue; }
++        memcpy(&m, buf, sizeof(m));
++        if (m.magic != KA_AUDIO_MSG_MAGIC || !m.n || m.n > KA_AUDIO_MAX_SAMPLES ||
++            m.rate < 4000 || m.rate > 96000 || (size_t)r != sizeof(m) + (size_t)m.n * 2) {
++            if (rx_bad++ < 5) printf("audio: a block that does not add up (%zd bytes, %u samples)\n", r, m.n);
++            continue;
++        }
++        if (!rx_blocks) printf("audio: first block from pandora-audio: %u samples at %u Hz\n", m.n, m.rate);
++        rx_blocks++;
++        rx_rate = m.rate;
++        rx_last_us = mono_us();
++        int16_t pcm[KA_AUDIO_MAX_SAMPLES];
++        memcpy(pcm, buf + sizeof(m), (size_t)m.n * 2);
++        put_block(&m, pcm);
++        if (rx_blocks - said >= 30 * 32) {   // about every 30 s at 32 ms a block
++            said = rx_blocks;
++            printf("audio: %lu blocks in, %lu sent, %lu dropped (queue full), %lu bad\n",
++                   rx_blocks, sent_blocks, q_dropped, rx_bad);
++        }
++    }
++    return NULL;
++}
++
++void audio_start(void) {
++    pthread_t t;
++    if (pthread_create(&t, NULL, audio_thread, NULL) == 0) pthread_detach(t);
++    else perror("audio: thread");
++}
+diff --git a/src/audio/audio.h b/src/audio/audio.h
+new file mode 100644
+index 0000000..00e4a70
+--- /dev/null
++++ b/src/audio/audio.h
+@@ -0,0 +1,45 @@
++// PandoraOS: the microphone, for the VRX's recordings (protocol/ka_audio.h).
++//
++// The CV610's audio is not in the media libraries kestrel-air links: the
++// stock air app has it built in. pandora-audio (pandora-air/audio/) runs the
++// stock app's audio functions in a process of their own and hands each block
++// of samples to this one over a local socket (KA_AUDIO_SOCK). Here the blocks
++// are coded (4-bit IMA ADPCM) and, while the ground asks for them
++// (KA_CMD_AUDIO), put in the video stream between slices (video.c). Nothing
++// of it can hold up the video: no block, no packet.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++#define KA_AUDIO_SOCK "/tmp/ka-audio.sock"
++// Made when a ground records sound (start.sh starts pandora-audio then;
++// gone again when it no longer does, and pandora-audio stops).
++#define KA_AUDIO_WANT "/tmp/ka-audio.want"
++// pandora-audio's state, one line (kestrel-air's report: astat=).
++#define KA_AUDIO_STATUS "/tmp/ka-audio.status"
++
++// What pandora-audio sends, one datagram a block (host order: same machine).
++#define KA_AUDIO_MSG_MAGIC 0x4350414Bu   // "KAPC"
++typedef struct {
++    uint32_t magic;
++    uint32_t rate;       // Hz
++    uint64_t pts_us;     // the first sample's capture, CLOCK_MONOTONIC us
++    uint32_t n;          // samples (16-bit mono) after this header
++    uint32_t seq;        // +1 a block; a restart of the capture starts again
++    uint32_t flags;      // KA_AUDIO_MSGF_*
++    uint32_t reserved;
++} ka_audio_msg;
++#define KA_AUDIO_MSGF_RESTART 0x01   // the first block after the capture (re)started
++
++void audio_start(void);             // the socket's thread
++void audio_set(int v);              // KA_CMD_AUDIO: bit 0 send now, bit 1 the ground records sound
++int  audio_on(void);
++// Info (KA_MSG_INFO): "audio=1\narate=N\n" while blocks come in, else
++// "audio=0\n"; and the counts. Writes at most room bytes.
++int  audio_info(char *out, int room);
++
++// For video.c's read thread: the oldest coded block waiting, its payload
++// (start code, KA_AUDIO_NAL, the escaped block) copied to out (room at least
++// KA_AUDIO_MAX_PAYLOAD): its length, 0 if none. pts and seq for the header.
++size_t audio_take(uint8_t *out, size_t room, uint64_t *pts_us, unsigned *seq);
++void   audio_sent(void);            // one went into the ring
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 3a96055..485c529 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -1,6 +1,8 @@
+ // The ground's commands: settings, the video's size and rate, keyframes,
+ // pairing, the radio's channels, bandwidth and caps.
+ #include "radio/retx.h"
++#include "audio/audio.h"
++#include "ka_audio.h"
+ #include "ground/internal.h"
+ 
+ #include <fcntl.h>
+@@ -332,6 +334,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
+     case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
++    case KA_CMD_AUDIO:    if (len >= 2) audio_set(p[1]); break;   // PandoraOS: the microphone
+     case KA_CMD_GREY:     if (len >= 2) video_set_grey(p[1]); break;
+     case KA_CMD_ENC_PROFILE: tuneprofile_apply(p, len); break;   // PandoraOS 1.4
+     // No flight logs on the air unit's flash any more, whatever the goggle's
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 5cffc44..38d8214 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -1,6 +1,7 @@
+ // The air's reports to the ground: version, settings, the periodic telemetry,
+ // the channel information, and the tick loop that sends them.
+ #include "radio/retx.h"
++#include "audio/audio.h"
+ #include "ground/internal.h"
+ 
+ #include <fcntl.h>
+@@ -134,7 +135,7 @@ int baselayer_state(void);
+ static void send_info(void) {
+     static char m[512];
+     static int len;
+-    char out[800];   // PandoraOS: room for retx= (ground_send takes up to 4 KiB)
++    char out[1400];  // PandoraOS: room for retx=, astat= (ground_send takes up to 4 KiB)
+     if (!len) {
+         char dir[256] = "", path[300], os[64], radio[64], stock[128] = "", line[128];
+         ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+@@ -208,14 +209,18 @@ static void send_info(void) {
+     tuneprofile_info(prof + 7, (int)sizeof(prof) - 7);
+     // PandoraOS 1.4 test 2: base pictures sent so far (0 until the ground asks).
+     snprintf(prof + strlen(prof), sizeof(prof) - strlen(prof), "basepk=%u\n", baselayer_sent());
++    // PandoraOS: the microphone (audio/audio.c): audio=1 and its rate while
++    // pandora-audio's blocks come in.
++    char aud[224];
++    if (!audio_info(aud, (int)sizeof(aud))) aud[0] = '\0';
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+-                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
++                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+                                  camera_readout_us(), (unsigned)isp.exp_time_us,
+                                  camera_has_720p90() ? "720p90=1\n" : "",
+                                  camera_has_864p144() ? "864p144=1\n" : "",
+                                  image_max_exposure_live() ? "maxexp=1\nlatq=1\n" : "latq=1\n",
+                                  image_night_supported() ? "night=1\n" : "",
+-                                 "breakup=1\n", retx, prof, last_crash(),
++                                 "breakup=1\n", retx, prof, aud, last_crash(),
+                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
+                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
+                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");
+diff --git a/src/video/video.c b/src/video/video.c
+index 6a46977..9885796 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -24,6 +24,8 @@
+ #include "video/aptrack.h"
+ #include "radio/radio.h"
+ #include "kestrel_air.h"
++#include "ka_audio.h"
++#include "audio/audio.h"
+ 
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -61,6 +63,7 @@ volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
+ volatile int busy;               // bit1 local backlog, bit2 link down, bit3 latency (ours)
+ static volatile int send_enabled = 1;
+ static void base_drain(void);
++static void audio_drain(void);
+ volatile int cmd_req, cmd_enable;   // send start / stop, taken by the read thread
+ uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
+ static int fps_coef = 10;
+@@ -486,6 +489,7 @@ static void *read_thread(void *arg) {
+         ring_put(pkt, HDR + EXT + plen + 4, t_got);
+         pkt = NULL;
+         base_drain();   // PandoraOS 1.4: a waiting base picture, after this slice
++        audio_drain();  // PandoraOS: the microphone's blocks waiting (audio/audio.c)
+ 
+         // fps_coef: at 50/60 fps, long exposures lower the target.
+         int cf = cfg_get("ch0_fps", 120);
+@@ -663,6 +667,52 @@ static void base_drain(void) {
+     ring_put(pkt, HDR + EXT + len + 4, t_got);
+ }
+ 
++// PandoraOS: the microphone's coded blocks (audio/audio.c), each a packet framed
++// like the base picture's (protocol/ka_audio.h): KA_AUDIO_MARK in byte 8, the
++// first sample's capture time in the pts, the block's sequence as the picture
++// number, no size. Only what the ground asked for is ever queued.
++static void audio_drain(void) {
++    static uint8_t body[KA_AUDIO_MAX_PAYLOAD];
++    for (int k = 0; k < 4; k++) {
++        uint64_t pts;
++        unsigned seq;
++        const size_t blen = audio_take(body, sizeof(body), &pts, &seq);
++        if (!blen) return;
++        const uint32_t len = (uint32_t)blen;
++        uint8_t *pkt = ring_reserve(len + HDR + EXT + 4);
++        if (!pkt) return;   // no room: this block is lost (the ground sees the gap)
++        uint8_t *h = pkt + 4;
++        memset(pkt, 0, HDR + EXT);
++        memcpy(pkt + HDR + EXT, body, len);
++        pkt[0] = 0; pkt[1] = 0; pkt[2] = 0; pkt[3] = 1;
++        h[KA_H_MAGIC] = 0x80;
++        h[KA_H_TYPE] = 0;
++        memcpy(h + KA_H_LEN, &len, 4);
++        h[KA_H_FPS] = (uint8_t)fps;
++        const uint16_t seq16 = (uint16_t)seq;
++        memcpy(h + KA_H_PIC, &seq16, 2);
++        memcpy(h + KA_H_PTS, &pts, 8);
++        uint32_t now = raw_ms(), rt = now - radio_offset(now);
++        memcpy(h + KA_H_RADIO_MS, &rt, 4);
++        h[KA_H_EXT_LEN] = EXT;
++        h[KA_H_STRIP_OV] = KA_AUDIO_MARK;
++        h[KA_H_SLICE] = KA_SLICE_LAST;
++        h[KA_H_SET_FPS] = (uint8_t)cfg_get("ch0_fps", 120);
++        h[KA_H_TAG] = KA_TAG;
++        h[KA_H_PROTO] = KA_PROTOCOL;
++        h[KA_H_FEAT] = video_features();
++        h[KA_H_SUM] = ka_hdr_sum(h);
++        uint32_t x = ka_xor32(pkt + HDR + EXT, len);
++        uint8_t *e = pkt + HDR;
++        e[0] = 6; e[1] = KA_EXT_XOR;
++        memcpy(e + 2, &x, 4);
++        uint8_t *tr = pkt + HDR + EXT + len;
++        tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
++        ring_put(pkt, HDR + EXT + len + 4, mono_us());
++        audio_sent();
++    }
++}
++
+ static void *send_thread(void *arg) {
+     (void)arg;
+     uint32_t last_check = 0;
+diff --git a/tests/check.h b/tests/check.h
+index b140034..a20d15a 100644
+--- a/tests/check.h
++++ b/tests/check.h
+@@ -19,3 +19,4 @@ void test_frame_edge(void);
+ void test_latq(void);
+ void test_aptrack(void);
+ void test_power(void);
++void test_audio(void);
+diff --git a/tests/main.c b/tests/main.c
+index 8e48f45..54c43e6 100644
+--- a/tests/main.c
++++ b/tests/main.c
+@@ -17,6 +17,7 @@ int main(void) {
+     test_latq();
+     test_aptrack();
+     test_power();
++    test_audio();
+     printf("%d checks, %d failed\n", checks, failures);
+     return failures != 0;
+ }
+diff --git a/tests/test_audio.c b/tests/test_audio.c
+new file mode 100644
+index 0000000..9d9be39
+--- /dev/null
++++ b/tests/test_audio.c
+@@ -0,0 +1,108 @@
++// protocol/ka_audio.h: the ADPCM coder, the block's layout and checks, and the
++// escaping that keeps start codes out of a sound packet.
++#include "check.h"
++#include "ka_audio.h"
++
++#include <math.h>
++#include <stdlib.h>
++
++static uint32_t rnd = 12345;
++static uint32_t next(void) { rnd = rnd * 1103515245u + 12345u; return rnd >> 8; }
++
++// No 00 00 0x (x <= 3) anywhere: no start code, and no escape that the
++// unescaping would read as one.
++static int clean(const uint8_t *b, size_t n) {
++    for (size_t i = 0; i + 2 < n; i++)
++        if (b[i] == 0 && b[i + 1] == 0 && b[i + 2] <= 3 && b[i + 2] != 3) return 0;
++    for (size_t i = 0; i + 2 < n; i++)
++        if (b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1) return 0;
++    return 1;
++}
++
++void test_audio(void) {
++    // CRC-32 check value (IEEE).
++    CHECK(ka_crc32(0, (const uint8_t *)"123456789", 9) == 0xCBF43926u);
++
++    // The coder: a 1 kHz sine at 32 kHz comes back close (4-bit ADPCM: within
++    // a few percent of full scale once the step has adapted), and decoding a
++    // block from the state in its header gives what the encoder had.
++    enum { N = 1024 };
++    int16_t pcm[N], back[N];
++    uint8_t ad[N / 2];
++    ka_ima_state enc = { 0, 0 };
++    double err = 0, sig = 0;
++    for (int blk = 0; blk < 8; blk++) {
++        for (int i = 0; i < N; i++)
++            pcm[i] = (int16_t)(12000 * sin(2 * M_PI * 1000 * (blk * N + i) / 32000.0));
++        ka_ima_state start = enc;
++        ka_ima_encode(&enc, pcm, N, ad);
++        ka_ima_state dec = start;
++        ka_ima_decode(&dec, ad, N, back);
++        CHECK(dec.pred == enc.pred && dec.index == enc.index);
++        if (blk >= 2)
++            for (int i = 0; i < N; i++) { err += (double)(pcm[i] - back[i]) * (pcm[i] - back[i]); sig += (double)pcm[i] * pcm[i]; }
++    }
++    CHECK(sig > 0 && 10 * log10(sig / err) > 25);   // SNR over 25 dB
++
++    // Full-scale square: no overflow, clipped to range.
++    for (int i = 0; i < N; i++) pcm[i] = (i / 16) & 1 ? 32767 : -32768;
++    ka_ima_state s1 = { 0, 0 }, s2 = { 0, 0 };
++    ka_ima_encode(&s1, pcm, N, ad);
++    ka_ima_decode(&s2, ad, N, back);
++    CHECK(s1.pred == s2.pred);
++
++    // An odd count: the last nibble alone in its byte.
++    ka_ima_state o1 = { 100, 10 }, o2 = { 100, 10 };
++    uint8_t ad3[2];
++    int16_t p3[3] = { 500, -500, 1000 }, b3[3];
++    ka_ima_encode(&o1, p3, 3, ad3);
++    ka_ima_decode(&o2, ad3, 3, b3);
++    CHECK(o1.pred == o2.pred && o1.pred == b3[2]);
++
++    // A block written, escaped, unescaped and read back; the escaped bytes
++    // hold no start code, with or without zeros in the data.
++    for (int round = 0; round < 400; round++) {
++        ka_audio_block b = { 0 };
++        b.seq = next() & 0xffff;
++        b.rate = 32000;
++        b.n = 1 + next() % KA_AUDIO_MAX_SAMPLES;
++        b.flags = round & 1;
++        b.pts_us = ((uint64_t)next() << 24) ^ next();
++        b.st.pred = (int16_t)next();
++        b.st.index = next() % 89;
++        static uint8_t adp[KA_AUDIO_MAX_SAMPLES / 2 + 1], raw[KA_AUDIO_HDR + KA_AUDIO_MAX_SAMPLES / 2 + 1];
++        static uint8_t esc[(KA_AUDIO_HDR + KA_AUDIO_MAX_SAMPLES / 2 + 1) * 3 / 2 + 2 + 8];
++        const size_t nb = (b.n + 1) / 2;
++        for (size_t i = 0; i < nb; i++)   // mostly zeros in some rounds, to stress the escaping
++            adp[i] = round % 3 == 0 ? 0 : round % 3 == 1 ? (next() & 3) : (uint8_t)next();
++        const size_t rl = ka_audio_block_write(&b, adp, raw);
++        CHECK(rl == KA_AUDIO_HDR + nb);
++        const size_t el = ka_escape(raw, rl, esc);
++        CHECK(el <= rl * 3 / 2 + 2);
++        CHECK(5 + el <= KA_AUDIO_MAX_PAYLOAD);
++        CHECK(clean(esc, el));
++        // The packet's trailer follows: still no start code across the join.
++        CHECK(!(el >= 2 && esc[el - 2] == 0 && esc[el - 1] == 0));
++        // ...and the ground reads it with the trailer still on.
++        esc[el] = 0xee; esc[el + 1] = 0x29; esc[el + 2] = 0x55; esc[el + 3] = 0x9f;
++        static uint8_t un[sizeof(esc)];
++        const size_t ul = ka_unescape(esc, el + 4, un);
++        CHECK(ul == rl + 4);
++        ka_audio_block r;
++        const uint8_t *ra = NULL;
++        CHECK(ka_audio_block_read(un, ul, &r, &ra));
++        CHECK(r.seq == b.seq && r.rate == b.rate && r.n == b.n && r.flags == b.flags && r.pts_us == b.pts_us);
++        CHECK(r.st.pred == b.st.pred && r.st.index == b.st.index);
++        CHECK(ra && memcmp(ra, adp, nb) == 0);
++        // One bit flipped anywhere in the block: refused.
++        const size_t at = next() % rl;
++        un[at] ^= (uint8_t)(1u << (next() % 8));
++        CHECK(!ka_audio_block_read(un, ul, &r, &ra));
++    }
++    // Short or wrong blocks are refused.
++    uint8_t z[KA_AUDIO_HDR] = { 0 };
++    ka_audio_block r;
++    const uint8_t *ra;
++    CHECK(!ka_audio_block_read(z, sizeof(z), &r, &ra));
++    CHECK(!ka_audio_block_read(z, 3, &r, &ra));
++}
+-- 
+2.43.0
+
