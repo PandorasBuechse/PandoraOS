@@ -45,7 +45,7 @@ Im Menü steht neben dem gewählten AUX-Kanal sein aktueller Wert. Schalter umle
 
 Mit PandoraOS Air 1.7 filtert die Kamera das Rauschen selbst, bevor das Bild komprimiert wird. Ruhige Flächen wie Himmel, Wiese oder Wände werden über mehrere Bilder geglättet. Kanten, die sich bewegen, nicht, damit nichts verschmiert. Dazu hellt die Kamera die Schatten auf und nimmt Schärfe und Farbe zurück. S/W lässt die Farbe ganz weg.
 
-Im Test mit S/W und gleicher Szene war das Bild gegenüber 1.6 etwa 60 % weniger körnig und flackerte etwa halb so stark. Bildrate und Bitrate bleiben gleich. Im Dunkeln darf die Belichtung länger werden: bis 6 ms bei NORMAL, bis 8 ms bei STARK und S/W. Menü: **DISPLAY › Nachtmodus** (AUS / NORMAL / STARK / S/W), oder mit dem Nachtmodus-Schalter an der Funke.
+Im Test mit S/W und gleicher Szene war das Bild gegenüber 1.6 etwa 60 % weniger körnig und flackerte etwa 45 % weniger. Bildrate und Bitrate bleiben gleich. Im Dunkeln darf die Belichtung länger werden: bis 6 ms bei NORMAL, bis 8 ms bei STARK und S/W. Menü: **DISPLAY › Nachtmodus** (AUS / NORMAL / STARK / S/W), oder mit dem Nachtmodus-Schalter an der Funke.
 
 [↑ Zurück zur Übersicht](#uebersicht)
 

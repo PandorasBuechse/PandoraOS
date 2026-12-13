@@ -45,7 +45,7 @@ Next to the AUX channel you pick, the menu shows its current value. Flip the swi
 
 With PandoraOS Air 1.7 the camera filters the noise itself, before the picture is compressed. Calm areas like sky, grass or walls are smoothed over several pictures. Edges that move are not, so nothing smears. The camera also lifts the shadows and turns down sharpening and colour. S/W drops the colour completely.
 
-In a test with S/W and the same scene, the picture had about 60 % less grain than with 1.6 and flickered about half as much. Frame rate and bitrate stay the same. In the dark the exposure may get longer: up to 6 ms at NORMAL, up to 8 ms at STRONG and S/W. Menu: **DISPLAY › Night Mode** (OFF / NORMAL / STRONG / S/W), or the night switch on your radio.
+In a test with S/W and the same scene, the picture had about 60 % less grain than with 1.6 and about 45 % less flicker. Frame rate and bitrate stay the same. In the dark the exposure may get longer: up to 6 ms at NORMAL, up to 8 ms at STRONG and S/W. Menu: **DISPLAY › Night Mode** (OFF / NORMAL / STRONG / S/W), or the night switch on your radio.
 
 [↑ Back to overview](#overview)
 
