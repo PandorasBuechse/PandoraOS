@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · ☕ **[Buy me a coffee (1 €)](https://www.paypal.com/donate/?business=daniel.obermaier%40hotmail.de&amount=1&currency_code=EUR&item_name=Kaffeekasse%20PandoraOS&no_recurring=1)**
 
-Current: **PandoraOS 1.5.3** (VRX Pro) and **PandoraOS Air 1.4.1** (Ascent Lite+).
+Current: **PandoraOS 1.6** (VRX Pro), **PandoraOS Air 1.6** (Ascent Lite+) and **Patcher 1.6**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -19,9 +19,9 @@ Current: **PandoraOS 1.5.3** (VRX Pro) and **PandoraOS Air 1.4.1** (Ascent Lite+
 4. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
 5. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
 6. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-7. [**Recording**](#recording) – adds a GPS track (.gpx) and the HUD in the video.
+7. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
 8. [**6 languages instead of 2**](#interface) – arrange the HUD freely.
-9. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program.
+9. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
 
@@ -109,6 +109,8 @@ PandoraOS decodes every strip as soon as it is there instead of waiting for the 
 
 If you want, it starts on arm. It records what you see, with the HUD, up to 1080p. Next to it: subtitles (.srt) with flight data and a GPS track (.gpx). Since 1.5 the recording stays in real time even when the screen changes its refresh rate on the way.
 
+**Sound** *(new in 1.6)*: The Lite+ has a microphone. With PandoraOS Air 1.6 the air unit sends the sound along with the picture, and the VRX puts it into the video as a sound track. Picture and sound line up to about 20 ms. For comparison: with the Caddx firmware the sound came about 0.4 s late in our test. If the link drops for a moment, the VRX fills the gap with silence so the sound doesn't slip afterwards. The sound is kept simple (8 kHz, mono), enough for motors, wind and voices. The microphone is set quieter than stock, otherwise the propellers clip. Menu: **DVR › Sound** (ON / OFF, default ON).
+
 [↑ Back to overview](#overview)
 
 <a id="interface"></a>
@@ -125,9 +127,9 @@ New menu with animations (in flight only warnings move), HUD editor to show, hid
 <a id="patcher"></a>
 ### Patcher
 
-One Windows program writes the SD card and flashes the Ascent Lite+. Before that you pick the profile and settings. There are no Caddx files in the download: the patcher fetches the original Caddx firmware and Rockchip's AI runtime and builds the image on your PC, checked bit for bit. If you want, it backs up the old card, verifies the new one and has brick protection for the air unit.
+One Windows program writes the SD card and flashes the Ascent Lite+. Before that you pick the profile and settings. There are no Caddx files in the download: the patcher fetches the original Caddx firmware and Rockchip's AI runtime and builds the image on your PC, checked bit for bit. If you want, it backs up the old card, verifies the new one and has brick protection for the air unit. Since 1.6 it can format a card for the original firmware, and for "Back to Caddx firmware" it fetches the air unit's original firmware from Caddx itself.
 
-![PandoraOS Patcher 1.5](docs/media/patcher-en.jpg)
+![PandoraOS Patcher](docs/media/patcher-en.jpg)
 
 [↑ Back to overview](#overview)
 
@@ -135,7 +137,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 ## Install
 
-Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (only needed if it does not run PandoraOS Air 1.4 yet). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
+Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound it needs PandoraOS Air 1.6). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technical details
 

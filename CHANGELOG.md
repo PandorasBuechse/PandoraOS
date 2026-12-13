@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6 (VRX Pro) + Air 1.6 (Ascent Lite+) + Patcher 1.6
+Ton in der Aufnahme. Für den Ton müssen VRX und Air Unit neu gepatcht werden.
+- **Aufnahme mit Ton** (mit Air 1.6): Das Mikrofon der Lite+ wird mit dem Bild aufgenommen, als AAC-Spur im Video (8 kHz, mono, 32 kbit/s). Menü **AUFNAHME › Ton** (AN / AUS, Standard AN), gilt ab der nächsten Aufnahme.
+- **Synchron zum Bild**: Jeder Tonblock trägt seine Aufnahmezeit und wird danach neben das Bild gelegt. Im Test mit Klatschen vor der Kamera lagen Bild und Ton höchstens 20 ms auseinander, im Flug kamen alle Tonblöcke in der Aufnahme an. Die Caddx-Firmware lag im selben Test etwa 0,4 s hinterher.
+- Fällt der Funk kurz aus oder startet die Aufnahme vor der Verbindung, füllt der VRX die Lücke mit Stille. Der Ton verrutscht dadurch nicht. Abgebrochene Aufnahmen repariert der VRX samt Ton.
+- **Air 1.6**: startet den Audio-Teil der Caddx-App (`pandora-audio.so`) und schickt den Ton als IMA-ADPCM zwischen den Bildstreifen mit, nur solange der VRX Ton haben will. Das Mikrofon ist leiser eingestellt als ab Werk (14 statt 30 dB), sonst übersteuern die Propeller. Sonst wie Air 1.4.1.
+- Mit Air 1.4.1 läuft 1.6 wie 1.5.3, nur ohne Ton. Air 1.6 läuft auch mit einem VRX auf 1.5.3, schickt dann aber keinen Ton.
+- **Patcher 1.6**: neue Taste **Karte für Original-VRX formatieren** unter Werkzeuge. Sie löscht die ganze Karte samt PandoraOS und macht eine leere exFAT-Karte in voller Größe daraus. Danach startet der VRX die Caddx-Firmware und nimmt auf die Karte auf. Normales Formatieren in Windows reicht dafür nicht.
+- **Patcher 1.6: Zurück auf Caddx** geht jetzt auch, wenn auf der Air Unit keine Caddx-Firmware mehr liegt. Der Patcher nimmt sie dann aus der Caddx-ZIP (lädt sie wenn nötig von Caddx), prüft sie und flasht sie.
+- Patcher: Das Fenster „Einstellungen vorab“ wurde auch im geschlossenen Zustand angezeigt. Behoben. Neue Texte des Patchers gibt es auch auf Englisch.
+
 ## 1.5.3 (VRX Pro) + Air 1.4.1 (Ascent Lite+) · Patcher 1.5 unverändert
 Kleines Update. Für die neuen Wiederholungswerte müssen VRX und Air Unit neu gepatcht werden.
 - **RADIO › Profil lässt sich wieder umstellen**: Seit 1.5 hat OK in der Zeile „Profil“ sofort BALANCED übernommen, ein anderes Profil war nicht wählbar. Jetzt: OK, mit Hoch/Runter wählen, OK.
