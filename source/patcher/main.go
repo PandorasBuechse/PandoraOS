@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.6"
+const version = "1.7"
 
 //go:embed web
 var webFS embed.FS
@@ -134,6 +134,7 @@ func main() {
 	rand.Read(b)
 	token = hex.EncodeToString(b)
 	os.MkdirAll(cacheDir(), 0o755)
+	cleanupOldExe() // 1.7: what an update left behind
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -191,6 +192,7 @@ func routes(port int) http.Handler {
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
 	api("/api/caddx/air", apiCaddxAir)
+	api("/api/selfupdate", apiSelfUpdate) // 1.7
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -242,6 +244,9 @@ func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 			ri["air"] = a
 		}
 		st["release"] = ri
+		if a := patcherUpdate(); a != nil { // 1.7: a newer patcher in the release
+			st["patcherUpdate"] = map[string]any{"tag": rel.Tag, "size": a.Size}
+		}
 	}
 	return st, nil
 }
