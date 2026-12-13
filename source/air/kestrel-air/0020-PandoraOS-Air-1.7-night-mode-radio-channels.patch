@@ -1,0 +1,806 @@
+From beb405d268f521baf71d32967f1bdd67c43ecacd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 23:08:29 +0100
+Subject: [PATCH] PandoraOS Air 1.7: night mode in the air unit, the radio's
+ channels for the VRX
+
+Night Mode's noise reduction the way HiSilicon tunes a drone camera on the
+CV610 at night (src/camera/image.c): the Bayer NR spatial filter stronger
+(coarse, fine, tss, detail protection) and the 3DNR temporal filter allowed
+on still, flat areas (N0 strength curve, premath, N1/N2 background
+thresholds, N1 tfs), stronger with each night level. The 3DNR and Bayer NR
+structures field by field from the SDK headers (src/sdk/cv610.h, with
+static asserts on their sizes and offsets).
+
+The pilot's radio channels (MSP_RC) polled from the flight controller and
+relayed to the VRX like every other MSP answer, for its Night Switch, Record
+Switch and Stick Menu: about 20 a second on the ground (18 with the FC's IMU,
+whose HUD motion goes to 12 meanwhile), 8-10 in flight (src/unit/fcpoll.c,
+tests/test_fcpoll.c).
+---
+ src/camera/image.c       |  97 ++++++++++-
+ src/sdk/cv610.h          | 361 +++++++++++++++++++++++++++++++++++++++
+ src/unit/fc.c            |   1 +
+ src/unit/fcpoll.c        |  65 +++++--
+ src/unit/fcpoll.h        |   9 +-
+ stubs/vendor-symbols.txt |   2 +
+ tests/test_fcpoll.c      |  62 ++++++-
+ 7 files changed, 570 insertions(+), 27 deletions(-)
+
+diff --git a/src/camera/image.c b/src/camera/image.c
+index 666452f..1fb13db 100644
+--- a/src/camera/image.c
++++ b/src/camera/image.c
+@@ -44,6 +44,19 @@ static int have_stock, have_wb;
+ unsigned image_max_exposure_us;   // 0: the tuning bin's own limit
+ static uint8_t nr_tab[3][NR_BODY];
+ static uint8_t sharpen_man[0x1a4];
++
++// PandoraOS Air 1.7: Night Mode's noise reduction, the way HiSilicon tunes a
++// drone camera on this chip for the night ("Hi3516CV610 dashcam and drone
++// image tuning FAQ", "3DNR parameter guide"): the Bayer NR's spatial filter
++// stronger on the raw picture, and the 3DNR's temporal filter allowed on the
++// still, flat parts - stock's presets and bins judge every pixel as moving
++// (math 0, premath 15, N0's strength curve all 0 in the presets), so the grain
++// goes to the encoder as it is and comes out as crawling blotches. Moving
++// edges stay on the spatial filters (no trails); nothing adds latency.
++static union { ot_isp_nr_attr a; uint8_t pad[4096]; } bnr_bin, bnr_cur;   // the bin's Bayer NR, as loaded
++static int have_bnr_bin, bnr_changed;
++static int imax(int a, int b) { return a > b ? a : b; }
++static int imin(int a, int b) { return a < b ? a : b; }
+ static uint8_t wb_tab[31 * 12];
+ 
+ static int fps, angle, scene, level;
+@@ -257,6 +270,10 @@ static int pq_bin_load(int xg) {
+                 have_nr_bin = 1;
+             }
+             if (ss_mpi_isp_get_sharpen_attr(PIPE, &shp_bin) == 0) have_shp_bin = 1;
++            pthread_mutex_lock(&mtx);
++            have_bnr_bin = ss_mpi_isp_get_nr_attr(PIPE, &bnr_bin.a) == 0;
++            bnr_changed = 0;   // the load put the bin's back
++            pthread_mutex_unlock(&mtx);
+ 
+             ot_isp_csc_attr csc;
+             if (ss_mpi_isp_get_csc_attr(PIPE, &csc) == 0) {
+@@ -417,6 +434,67 @@ static void awb_set(int cct, int lock_now) {
+ // The goggle's: Lock current takes the gains now.
+ void image_set_awb(int cct) { awb_set(cct, 1); }
+ 
++// 3DNR for Night Mode level 1..3 on top of the preset: never weaker than it.
++static void night_3dnr(ot_nr_v2 *n, int lvl) {
++    static const uint8_t pretfs[4] = { 0, 13, 14, 15 };
++    static const uint8_t premath[4] = { 0, 40, 64, 96 };     // N0's still/moving threshold
++    static const uint16_t math1_n1[4] = { 0, 60, 100, 150 };  // N1's background (still) threshold
++    static const uint16_t math1_n2[4] = { 0, 40, 60, 100 };   // N2's, below N1's against trails
++    static const uint8_t tfs_n1[4] = { 0, 10, 11, 12 };
++    static const uint8_t mot[4][17] = {
++        { 0 },
++        { 16, 16, 16, 16, 16, 16, 12, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0 },          // the bins' own curve
++        { 16, 16, 16, 16, 16, 16, 16, 14, 12, 10, 8, 6, 4, 2, 0, 0, 0 },
++        { 16, 16, 16, 16, 16, 16, 16, 16, 14, 12, 10, 8, 6, 4, 2, 0, 0 },
++    };
++    n->mdy0.tfs = (td_u16)imax(n->mdy0.tfs, pretfs[lvl]);
++    n->mdy0.math = (td_u16)imax(n->mdy0.math, premath[lvl]);
++    for (int i = 0; i < 17; i++) n->mdy0.tfs_mot[i] = (td_u8)imax(n->mdy0.tfs_mot[i], mot[lvl][i]);
++    n->mdy[0].math1 = (td_u16)imax(n->mdy[0].math1, math1_n1[lvl]);
++    n->mdy[1].math1 = (td_u16)imax(n->mdy[1].math1, math1_n2[lvl]);
++    if (lvl == 3) n->mdy[0].mate1 = (td_u16)imax(n->mdy[0].mate1, 3);   // flat areas, very low light
++    n->tfy[0].tfs1 = imax(n->tfy[0].tfs1, tfs_n1[lvl]) & 15;
++    n->tfy[0].tfs2 = imax(n->tfy[0].tfs2, tfs_n1[lvl]) & 15;
++    n->tfy[1].ref_en = 1;
++}
++
++// The Bayer NR's spatial filter for Night Mode level 1..3, at every ISO of the
++// bin's table and in its manual set: never weaker than the bin.
++static void night_snr(td_u16 *coarse, int stride, td_u8 *prot, td_u8 *tss, td_u8 *fine, int n, int lvl) {
++    static const int c_t[4] = { 0, 80, 100, 120 }, prot_t[4] = { 31, 20, 18, 16 };
++    static const int tss_t[4] = { 0, 40, 50, 60 }, fine_t[4] = { 0, 96, 112, 128 };
++    for (int i = 0; i < n; i++) {
++        for (int c = 0; c < OT_ISP_BAYER_CHN_NUM; c++)
++            coarse[c * stride + i] = (td_u16)imin(864, imax(coarse[c * stride + i], c_t[lvl]));
++        prot[i] = (td_u8)imin(prot[i], prot_t[lvl]);
++        tss[i] = (td_u8)imin(128, imax(tss[i], tss_t[lvl]));
++        fine[i] = (td_u8)imin(128, imax(fine[i], fine_t[lvl]));
++    }
++}
++
++// The Bayer NR for the night level now: the bin's, or the bin's made stronger.
++static void bnr_apply(void) {
++    if (!have_bnr_bin) return;
++    const int lvl = night_level;
++    if (!lvl && !bnr_changed) return;
++    memcpy(&bnr_cur, &bnr_bin, sizeof(bnr_cur));
++    if (lvl) {
++        ot_isp_nr_snr_attr_v0 *s = &bnr_cur.a.snr_cfg.snr_attr;
++        night_snr(&s->snr_auto.sfm0_coarse_strength[0][0], OT_ISP_AUTO_ISO_NUM, s->snr_auto.sfm0_detail_prot,
++                  s->snr_auto.tss, s->snr_auto.fine_strength, OT_ISP_AUTO_ISO_NUM, lvl);
++        night_snr(&s->snr_manual.sfm0_coarse_strength[0], 1, &s->snr_manual.sfm0_detail_prot,
++                  &s->snr_manual.tss, &s->snr_manual.fine_strength, 1, lvl);
++    }
++    int r = ss_mpi_isp_set_nr_attr(PIPE, &bnr_cur.a);
++    const ot_isp_nr_snr_auto_attr *a = &bnr_cur.a.snr_cfg.snr_attr.snr_auto;
++    printf("image: Bayer NR %s (0x%x): enable %d, mode %d, coarse %d..%d, fine %d..%d, tss %d..%d\n",
++           lvl ? "night" : "the bin's", (unsigned)r, bnr_cur.a.enable, bnr_cur.a.op_type,
++           a->sfm0_coarse_strength[0][0], a->sfm0_coarse_strength[0][15], a->fine_strength[0], a->fine_strength[15],
++           a->tss[0], a->tss[15]);
++    bnr_changed = lvl && r == 0;
++    if (!lvl && r != 0) bnr_changed = 1;   // try again at the next call
++}
++
+ // 3D noise reduction: 0 off, -1 the bin's, 1..3 stock's presets.
+ static void set_de3d(int s) {
+     ot_3dnr_attr attr;
+@@ -437,18 +515,23 @@ static void set_de3d(int s) {
+         return;
+     }
+     memcpy((uint8_t *)&p + 8, src, NR_BODY);
++    ot_nr_v2 *n = (ot_nr_v2 *)((uint8_t *)&p + 8);
++    if (night_level > 0) night_3dnr(n, night_level);
++    ((uint32_t *)&p)[1] = OT_OP_MODE_MANUAL;   // the parameters just written are the manual set
+     if (!attr.enable) {
+         attr.enable = TD_TRUE;
+         ss_mpi_vi_set_pipe_3dnr_attr(PIPE, &attr);
+     }
+-    if (ss_mpi_vi_set_pipe_3dnr_param(PIPE, &p) == 0)
+-        printf("image: 3DNR enable %d, version %d, mode %d, sfs1 %d\n", attr.enable, ((uint32_t *)&p)[0],
+-               ((uint32_t *)&p)[1], ((uint8_t *)&p)[0x9a]);
++    int r = ss_mpi_vi_set_pipe_3dnr_param(PIPE, &p);
++    printf("image: 3DNR (0x%x) enable %d, version %d, night %d: pretfs %d premath %d math1 %d/%d tfs %d/%d\n",
++           (unsigned)r, attr.enable, ((uint32_t *)&p)[0], night_level, n->mdy0.tfs, n->mdy0.math, n->mdy[0].math1,
++           n->mdy[1].math1, n->tfy[0].tfs1, n->tfy[1].tfs1);
+ }
+ 
+ void image_set_3dnr(int menu) {
+     static const int map[5] = { 0, -1, 1, 2, 3 };
+     set_de3d(menu >= 0 && menu <= 4 ? map[menu] : -1);
++    bnr_apply();
+ }
+ 
+ void image_set_2dnr(int menu) { (void)menu; }   // print-only in stock
+@@ -495,6 +578,14 @@ int image_set_night(int level) {
+                 }
+             }
+         } else printf("image: night %d (at the next start)\n", level);
++        if (isp_running) {
++            // The noise reduction for the new level (3DNR and Bayer NR).
++            pthread_mutex_unlock(&route_mtx);
++            pthread_mutex_lock(&mtx);
++            if (isp_running) image_set_3dnr(cfg_get("cam_3dnr_strength", 4));
++            pthread_mutex_unlock(&mtx);
++            return 0;
++        }
+     }
+     pthread_mutex_unlock(&route_mtx);
+     return 0;
+diff --git a/src/sdk/cv610.h b/src/sdk/cv610.h
+index 8ae7972..b145a4e 100644
+--- a/src/sdk/cv610.h
++++ b/src/sdk/cv610.h
+@@ -328,6 +328,365 @@ typedef struct {
+ } ot_3dnr_param;
+ _Static_assert(sizeof(ot_3dnr_param) == 1320, "ot_3dnr_param");
+ 
++// --- 3DNR parameters (ot_nr_v2) and the ISP's Bayer noise reduction ----------
++// PandoraOS Air 1.7: field by field, from the Hi3516CV610 SDK headers
++// (ot_common_video.h, ot_common_isp.h as published in OpenIPC/openhisilicon,
++// the same SDK generation as stock's) and HiSilicon's "Hi3516CV610/Hi3516CV608
++// 3DNR parameter guide". The sizes and offsets are the ones the libraries use
++// (checked against libot_mpi_isp.so's nr read-out: snr at 0x9c, wdr at 0x55c,
++// dering at 0x57c) and the 1298 bytes stock copies for a 3DNR preset.
++typedef int16_t td_s16;
++#define OT_ISP_AUTO_ISO_NUM              16
++#define OT_ISP_WDR_MAX_FRAME_NUM         4
++#define OT_ISP_BAYERNR_LUT_LENGTH        33
++#define OT_ISP_BAYERNR_LUT_LENGTH1       32
++#define OT_ISP_BAYER_CHN_NUM             4
++#define OT_ISP_BAYERNR_DENOISE_Y_LUT_NUM 16
++typedef struct {
++    td_u16 coarse_g1;
++    td_u16 fine_g1;
++    td_u16 coarse_g2;
++    td_u16 fine_g2;
++    td_u16 coarse_g3;
++    td_u16 fine_g3;
++    td_u16 coarse_g4;
++    td_u16 fine_g4;
++    td_u16 o_sht_b : 8;
++    td_u16 u_sht_b : 8;
++    td_u16 o_sht_f : 8;
++    td_u16 u_sht_f : 8;
++    td_u16 sf_bld[17];
++    td_u16 shp_ctl_mean[17];
++    td_u16 shp_ctl_dir[17];
++    td_u16 sfn7_0;
++    td_u16 sfn7_1;
++    td_u16 sfn8_0;
++    td_u16 sfn8_1;
++    td_u16 sth1_0;
++    td_u16 sth2_0;
++    td_u16 sth3_0;
++    td_u16 sth1_1;
++    td_u16 sth2_1;
++    td_u16 sth3_1;
++    td_u16 sfn0_0 : 4;
++    td_u16 sfn1_0 : 4;
++    td_u16 sfn2_0 : 4;
++    td_u16 sfn3_0 : 4;
++    td_u16 sfn0_1 : 4;
++    td_u16 sfn1_1 : 4;
++    td_u16 sfn2_1 : 4;
++    td_u16 sfn3_1 : 4;
++} ot_nr_v2_pshrp;
++typedef struct {
++    td_u8 sfs1;
++    td_u8 sbr1;
++    td_u8 sfs2;
++    td_u8 sft2;
++    td_u8 sbr2;
++    td_u8 strf3;
++    td_u8 strb3;
++    td_u8 sfs4;
++    td_u8 sft4;
++    td_u8 sbr4;
++    td_u8 strf4;
++    td_u8 strb4;
++    td_u8 sfs5;
++    td_u16 bld6;
++    td_u16 sth1_0;
++    td_u16 sth2_0;
++    td_u16 sth3_0;
++    td_u16 sth1_1;
++    td_u16 sth2_1;
++    td_u16 sth3_1;
++    td_u16 sfn0_0;
++    td_u16 sfn1_0;
++    td_u16 sfn2_0;
++    td_u16 sfn3_0;
++    td_u16 sfn0_1;
++    td_u16 sfn1_1;
++    td_u16 sfn2_1;
++    td_u16 sfn3_1;
++    td_u8 sfn6_0;
++    td_u8 sfn6_1;
++    td_u8 sfn7_0;
++    td_u8 sfn7_1;
++    td_u8 sfn8_0;
++    td_u8 sfn8_1;
++} ot_nr_v2_sfy;
++typedef struct {
++    td_u8 tfs0 : 4;
++    td_u8 tfs1 : 4;
++    td_u8 tfs2 : 4;
++    td_u8 ref_en : 1;
++    td_u8 _rb_ : 3;
++    td_u8 tss0;
++    td_u8 tss1;
++    td_u8 tss2;
++    td_u8 tfr0[6];
++    td_u8 tfr1[6];
++    td_u8 tfs0_mot[17];
++    td_u8 tfs1_mot[17];
++    td_u8 tfs_mode;
++} ot_nr_v2_tfy;
++typedef struct {
++    td_u16 math0;
++    td_u16 mate0;
++    td_u16 math1;
++    td_u16 mate1;
++    td_u8 mabw0 : 4;
++    td_u8 mabw1 : 4;
++} ot_nr_v2_mdy;
++typedef struct {
++    td_u16 tfs;
++    td_u16 math : 8;
++    td_u16 mathd : 8;
++    td_u8 mabw;
++    td_u8 tdz;
++    td_u8 tfs_mot[17];
++} ot_nr_v2_mdy0;
++typedef struct {
++    td_u8 sf_var_f[17];
++    td_u8 sf_var_b[17];
++    td_u8 sf_dir_f[17];
++    td_u8 sf_dir_b[17];
++    td_u8 sf_bri_f[17];
++    td_u8 sf_bri_b[17];
++    td_u8 sf5_var_f[17];
++    td_u8 sf5_var_b[17];
++    td_u8 sf5_bri_f[17];
++    td_u8 sf5_bri_b[17];
++    td_u8 sf5_dir_f[17];
++    td_u8 sf5_dir_b[17];
++    td_u8 sf5_sad_f[17];
++    td_u8 sf_cor[17];
++    td_u8 sf5_cor[17];
++    td_u8 sf_mot[17];
++    td_u8 sf5_mot[17];
++    td_u8 var_by_bri[17];
++    td_u8 sf_bld[17];
++} ot_nr_v2_sfy_lut;
++typedef struct {
++    td_u16 gamma_lut[33];
++    td_u8 gamma_en;
++    td_u8 ca_lut[33];
++    td_u8 ca_en;
++} ot_nr_v2_pp;
++typedef struct {
++    td_u8 trc;
++    td_u8 sfc;
++    td_u8 tfc;
++    td_u8 tfs;
++    td_u8 tfs_mot[17];
++} ot_nr_v2_nrc0;
++typedef struct {
++    td_u8 pre_sfs;
++    td_u8 sfs1;
++    td_u8 sfs1_mot[17];
++    td_u8 sfs2_coarse;
++    td_u8 sfs2_coarse_f;
++    td_u8 sfs2_fine_f;
++    td_u8 sfs2_fine_b;
++    td_u8 sfs2_mot[16];
++    td_u16 sfs2_sat[20];
++    td_u8 sfs2_mode;
++} ot_nr_v2_nrc1;
++typedef struct {
++    ot_nr_v2_pshrp iey;
++    ot_nr_v2_sfy sfy[3];
++    ot_nr_v2_mdy mdy[2];
++    ot_nr_v2_tfy tfy[2];
++    ot_nr_v2_nrc0 nrc0;
++    ot_nr_v2_nrc1 nrc1;
++    ot_nr_v2_sfy_lut luty[2];
++    ot_nr_v2_pp pp;
++    ot_nr_v2_mdy0 mdy0;
++    struct {
++        td_u8 nry1_en : 1;
++        td_u8 nry2_en : 1;
++        td_u8 nry3_en : 1;
++        td_u8 nry4_en : 1;
++        td_u8 nrc0_mode : 1;
++        td_u8 nrc_en : 1;
++    };
++} ot_nr_v2;
++_Static_assert(sizeof(ot_nr_v2) == 1298, "ot_nr_v2");
++_Static_assert(offsetof(ot_nr_v2, mdy) == 0x128 && offsetof(ot_nr_v2, tfy) == 0x13c &&
++               offsetof(ot_nr_v2, mdy0) == 0x4f8, "ot_nr_v2 layout");
++typedef enum {
++    OT_ISP_MD_MODE              = 0,
++    OT_ISP_PURE_TNR_MODE        = 1,
++    OT_ISP_3DNR_MODE            = 2,
++    OT_ISP_BNR_BUTT
++} ot_isp_bnr_ref_mode;
++typedef struct {
++    td_u16  dering_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   dering_thresh[OT_ISP_AUTO_ISO_NUM];
++    td_u8   dering_static_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   dering_motion_strength[OT_ISP_AUTO_ISO_NUM];
++} ot_isp_nr_dering_auto_attr;
++typedef struct {
++    td_u16  dering_strength;
++    td_u8   dering_thresh;
++    td_u8   dering_static_strength;
++    td_u8   dering_motion_strength;
++} ot_isp_nr_dering_manual_attr;
++typedef struct {
++    ot_isp_nr_dering_auto_attr   dering_auto;
++    ot_isp_nr_dering_manual_attr dering_manual;
++} ot_isp_nr_dering_attr;
++typedef struct {
++    td_u16 sfm0_coarse_strength[OT_ISP_BAYER_CHN_NUM][OT_ISP_AUTO_ISO_NUM];
++    td_u8  sfm0_detail_prot[OT_ISP_AUTO_ISO_NUM];
++    td_u16 sfm1_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8  sfm1_adp_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8  sfm6_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8  sfm7_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8  sth[OT_ISP_AUTO_ISO_NUM];
++    td_u8  tss[OT_ISP_AUTO_ISO_NUM];
++    td_u8  fine_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u16 coring_wgt[OT_ISP_AUTO_ISO_NUM];
++    td_u8  coring_mot_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8  noisesd_lut[OT_ISP_BAYERNR_LUT_LENGTH1][OT_ISP_AUTO_ISO_NUM];
++} ot_isp_nr_snr_auto_attr;
++typedef struct {
++    td_u16    sfm0_coarse_strength[OT_ISP_BAYER_CHN_NUM];
++    td_u8     sfm0_detail_prot;
++    td_u16    sfm1_strength;
++    td_u8     sfm1_adp_strength;
++    td_u8     sfm6_strength;
++    td_u8     sfm7_strength;
++    td_u8     sth;
++    td_u8     tss;
++    td_u8     fine_strength;
++    td_u16    coring_wgt;
++    td_u8     coring_mot_ratio;
++    td_u8     noisesd_lut[OT_ISP_BAYERNR_LUT_LENGTH1];
++} ot_isp_nr_snr_manual_attr;
++typedef struct {
++    ot_isp_nr_snr_auto_attr   snr_auto;
++    ot_isp_nr_snr_manual_attr snr_manual;
++} ot_isp_nr_snr_attr_v0;
++typedef enum {
++    OT_NR_SNR_V0,
++} ot_nr_snr_mode;
++typedef struct {
++    ot_nr_snr_mode snr_version;
++    union {
++        ot_isp_nr_snr_attr_v0 snr_attr;
++    };
++} ot_isp_nr_snr_attr;
++typedef struct {
++    td_u8   md_mode[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_size_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_anti_flicker_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_static_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_motion_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_static_fine_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   tfs[OT_ISP_AUTO_ISO_NUM];
++    td_bool user_define_md[OT_ISP_AUTO_ISO_NUM];
++    td_s16  user_define_slope[OT_ISP_AUTO_ISO_NUM];
++    td_u16  user_define_dark_thresh[OT_ISP_AUTO_ISO_NUM];
++    td_u8   user_define_color_thresh[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_r[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_g[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_b[OT_ISP_AUTO_ISO_NUM];
++} ot_isp_nr_tnr_auto_attr;
++typedef struct {
++    td_u8   md_mode;
++    td_u8   md_size_ratio;
++    td_u8   md_anti_flicker_strength;
++    td_u8   md_static_ratio;
++    td_u8   md_motion_ratio;
++    td_u8   md_static_fine_strength;
++    td_u8   tfs;
++    td_bool user_define_md;
++    td_s16  user_define_slope;
++    td_u16  user_define_dark_thresh;
++    td_u8   user_define_color_thresh;
++    td_u8   sfr_r;
++    td_u8   sfr_g;
++    td_u8   sfr_b;
++} ot_isp_nr_tnr_manual_attr;
++typedef struct {
++    ot_isp_nr_tnr_auto_attr   tnr_auto;
++    ot_isp_nr_tnr_manual_attr tnr_manual;
++} ot_isp_nr_tnr_attr;
++typedef struct {
++    td_u8   md_mode[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_size_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_anti_flicker_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_static_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_motion_ratio[OT_ISP_AUTO_ISO_NUM];
++    td_u8   md_static_fine_strength[OT_ISP_AUTO_ISO_NUM];
++    td_u8   tfs[OT_ISP_AUTO_ISO_NUM];
++    td_u8   user_define_md[OT_ISP_AUTO_ISO_NUM];
++    td_s16  user_define_slope[OT_ISP_AUTO_ISO_NUM];
++    td_u16  user_define_dark_thresh[OT_ISP_AUTO_ISO_NUM];
++    td_u8   user_define_color_thresh[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_r[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_g[OT_ISP_AUTO_ISO_NUM];
++    td_u8   sfr_b[OT_ISP_AUTO_ISO_NUM];
++} ot_isp_nr_md_auto_attr;
++typedef struct {
++    td_u8   md_mode;
++    td_u8   md_size_ratio;
++    td_u8   md_anti_flicker_strength;
++    td_u8   md_static_ratio;
++    td_u8   md_motion_ratio;
++    td_u8   md_static_fine_strength;
++    td_u8   tfs;
++    td_u8   user_define_md;
++    td_s16  user_define_slope;
++    td_u16  user_define_dark_thresh;
++    td_u8   user_define_color_thresh;
++    td_u8   sfr_r;
++    td_u8   sfr_g;
++    td_u8   sfr_b;
++} ot_isp_nr_md_manual_attr;
++typedef struct {
++    ot_isp_nr_md_auto_attr   md_auto;
++    ot_isp_nr_md_manual_attr md_manual;
++} ot_isp_nr_md_attr;
++typedef struct {
++    td_u8 snr_sfm0_wdr_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 snr_sfm0_fusion_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 snr_wdr_sfm6_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 snr_wdr_sfm7_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 snr_fusion_sfm6_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 snr_fusion_sfm7_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 md_wdr_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++    td_u8 md_fusion_strength[OT_ISP_WDR_MAX_FRAME_NUM];
++} ot_isp_nr_wdr_attr;
++typedef struct {
++    td_u8 denoise_y_alpha;
++    td_u8 denoise_y_fg_str_lut[OT_ISP_BAYERNR_DENOISE_Y_LUT_NUM];
++    td_u8 denoise_y_bg_str_lut[OT_ISP_BAYERNR_DENOISE_Y_LUT_NUM];
++} ot_isp_nr_ynet_attr;
++typedef struct {
++    td_bool    enable;
++    ot_op_mode op_type;
++    union {
++        td_bool tnr_en;
++        td_bool md_en;
++    };
++    td_bool    lsc_nr_en;
++    td_u8      lsc_ratio1;
++    td_u16     coring_ratio[OT_ISP_BAYERNR_LUT_LENGTH];
++    td_u16     mix_gain[OT_ISP_BAYERNR_LUT_LENGTH1];
++    ot_isp_bnr_ref_mode   ref_mode;
++    td_bool              load_ref_en;
++    ot_isp_nr_snr_attr   snr_cfg;
++    union {
++        ot_isp_nr_tnr_attr   tnr_cfg;
++        ot_isp_nr_md_attr    md_cfg;
++    };
++    ot_isp_nr_wdr_attr      wdr_cfg;
++    ot_isp_nr_dering_attr   dering_cfg;
++} ot_isp_nr_attr;
++_Static_assert(sizeof(ot_isp_nr_attr) == 0x5d4, "ot_isp_nr_attr");
++_Static_assert(offsetof(ot_isp_nr_attr, snr_cfg) == 0x9c && offsetof(ot_isp_nr_attr, wdr_cfg) == 0x55c &&
++               offsetof(ot_isp_nr_attr, dering_cfg) == 0x57c, "ot_isp_nr_attr layout");
++
+ // --- Image signal processor (ISP), with its AE and AWB libraries -------------
+ 
+ typedef int32_t ot_sensor_id;
+@@ -867,6 +1226,8 @@ int32_t ss_mpi_isp_set_ctrl_param(ot_vi_pipe pipe, const ot_isp_ctrl_param *para
+ int32_t ss_mpi_isp_get_csc_attr(ot_vi_pipe pipe, ot_isp_csc_attr *attr);
+ int32_t ss_mpi_isp_set_csc_attr(ot_vi_pipe pipe, const ot_isp_csc_attr *attr);
+ int32_t ss_mpi_isp_get_sharpen_attr(ot_vi_pipe pipe, ot_isp_sharpen_attr *attr);
++int32_t ss_mpi_isp_get_nr_attr(ot_vi_pipe pipe, ot_isp_nr_attr *attr);
++int32_t ss_mpi_isp_set_nr_attr(ot_vi_pipe pipe, const ot_isp_nr_attr *attr);
+ // Ours: the gamma table (ot_common_isp.h; checked against libot_mpi_isp.so's
+ // mpi_isp_set_gamma_attr: enable at 0, the table at 4, curve_type at 0x808,
+ // entries under 4096, curve types 0..3 with 2 (HDR) refused).
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index 396411f..c804e3e 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -234,6 +234,7 @@ static void *poll_thread(void *arg) {
+     fcpoll_init(&poll, fc_imu);
+     if (fc_imu) puts("fc: polling the flight controller's IMU (MSP_RAW_IMU, 20 a second)");
+     for (;;) {
++        fcpoll_set_armed(&poll, flying);   // 1.7: the channels more often on the ground
+         uint8_t cmd = fcpoll_next(&poll);
+         uint8_t req[6] = { '$', 'M', '<', 0, cmd, cmd };
+         pthread_mutex_lock(&uart_mtx);
+diff --git a/src/unit/fcpoll.c b/src/unit/fcpoll.c
+index a3daf48..35c32ac 100644
+--- a/src/unit/fcpoll.c
++++ b/src/unit/fcpoll.c
+@@ -7,30 +7,59 @@
+ // everything here changes slowly.
+ typedef struct { uint8_t cmd, per_sec; } row_t;
+ static const row_t rows_cam_imu[] = {
+-    { FCP_MSP_STATUS,        14 },
+-    { FCP_MSP_BATTERY_STATE,  6 },
+-    { FCP_MSP_ALTITUDE,       6 },
+-    { FCP_MSP_RAW_GPS,        5 },
+-    { FCP_MSP_COMP_GPS,       5 },
+-    { FCP_MSP_ANALOG,         4 },
+-    { FCP_MSP_BOXIDS,         4 },
+-    { FCP_MSP_FC_VERSION,     3 },
+-    { FCP_MSP_FC_VARIANT,     3 },
++    { FCP_MSP_STATUS,        12 },
++    { FCP_MSP_RC,            10 },   // 1.7: the radio as the VRX's remote (a switch acts in 2 reports)
++    { FCP_MSP_BATTERY_STATE,  5 },
++    { FCP_MSP_ALTITUDE,       5 },
++    { FCP_MSP_RAW_GPS,        4 },
++    { FCP_MSP_COMP_GPS,       4 },
++    { FCP_MSP_ANALOG,         3 },
++    { FCP_MSP_BOXIDS,         3 },
++    { FCP_MSP_FC_VERSION,     2 },
++    { FCP_MSP_FC_VARIANT,     2 },
+ };
+ // Without one, the flight controller's gyro moves the HUD: asked often, the rest at the
+ // rates they had when attitude was polled.
+ static const row_t rows_fc_imu[] = {
+     { FCP_MSP_RAW_IMU,       20 },
++    { FCP_MSP_STATUS,         8 },
++    { FCP_MSP_RC,             8 },   // 1.7: the radio as the VRX's remote
++    { FCP_MSP_BATTERY_STATE,  3 },
++    { FCP_MSP_ALTITUDE,       3 },
++    { FCP_MSP_RAW_GPS,        2 },
++    { FCP_MSP_COMP_GPS,       2 },
++    { FCP_MSP_ANALOG,         1 },
++    { FCP_MSP_BOXIDS,         1 },
++    { FCP_MSP_FC_VERSION,     1 },
++    { FCP_MSP_FC_VARIANT,     1 },
++};
++// 1.7: on the ground (disarmed) the channels often, for the Stick Menu; the
++// HUD's motion and the rest a little less often, nothing left out.
++static const row_t rows_cam_imu_ground[] = {
++    { FCP_MSP_RC,            20 },
+     { FCP_MSP_STATUS,        10 },
+-    { FCP_MSP_BATTERY_STATE,  4 },
++    { FCP_MSP_BATTERY_STATE,  5 },
+     { FCP_MSP_ALTITUDE,       4 },
+     { FCP_MSP_RAW_GPS,        3 },
+-    { FCP_MSP_COMP_GPS,       3 },
++    { FCP_MSP_COMP_GPS,       2 },
+     { FCP_MSP_ANALOG,         2 },
+     { FCP_MSP_BOXIDS,         2 },
+     { FCP_MSP_FC_VERSION,     1 },
+     { FCP_MSP_FC_VARIANT,     1 },
+ };
++static const row_t rows_fc_imu_ground[] = {
++    { FCP_MSP_RC,            18 },
++    { FCP_MSP_RAW_IMU,       12 },
++    { FCP_MSP_STATUS,         8 },
++    { FCP_MSP_BATTERY_STATE,  3 },
++    { FCP_MSP_ALTITUDE,       2 },
++    { FCP_MSP_RAW_GPS,        2 },
++    { FCP_MSP_COMP_GPS,       1 },
++    { FCP_MSP_ANALOG,         1 },
++    { FCP_MSP_BOXIDS,         1 },
++    { FCP_MSP_FC_VERSION,     1 },
++    { FCP_MSP_FC_VARIANT,     1 },
++};
+ #define N(t) ((int)(sizeof(t) / sizeof(t[0])))
+ 
+ void fcpoll_init(fcpoll_t *p, int fc_imu) {
+@@ -38,12 +67,22 @@ void fcpoll_init(fcpoll_t *p, int fc_imu) {
+     p->fc_imu = fc_imu;
+ }
+ 
++// Another table: its credits start again (row i is another command in it).
++void fcpoll_set_armed(fcpoll_t *p, int armed) {
++    armed = armed ? 1 : 0;
++    if (armed == p->armed) return;
++    p->armed = armed;
++    memset(p->credit, 0, sizeof(p->credit));
++}
++
+ // Each slot every row earns its rate in credit; the one with the most is asked and
+ // pays a whole second's worth of slots. Rates that sum to the slots in a second keep
+ // every credit bounded, and a row asked n times a second is asked every 1/n.
+ uint8_t fcpoll_next(fcpoll_t *p) {
+-    const row_t *rows = p->fc_imu ? rows_fc_imu : rows_cam_imu;
+-    const int n = p->fc_imu ? N(rows_fc_imu) : N(rows_cam_imu);
++    const row_t *rows;
++    int n;
++    if (p->armed) { rows = p->fc_imu ? rows_fc_imu : rows_cam_imu; n = p->fc_imu ? N(rows_fc_imu) : N(rows_cam_imu); }
++    else { rows = p->fc_imu ? rows_fc_imu_ground : rows_cam_imu_ground; n = p->fc_imu ? N(rows_fc_imu_ground) : N(rows_cam_imu_ground); }
+     int best = 0;
+     for (int i = 0; i < n; i++) {
+         p->credit[i] += rows[i].per_sec;
+diff --git a/src/unit/fcpoll.h b/src/unit/fcpoll.h
+index 56d5b4e..feeea5a 100644
+--- a/src/unit/fcpoll.h
++++ b/src/unit/fcpoll.h
+@@ -7,6 +7,7 @@ enum {
+     FCP_MSP_FC_VARIANT = 2, FCP_MSP_FC_VERSION = 3,
+     FCP_MSP_STATUS = 101,           // armed, flight mode flags
+     FCP_MSP_RAW_IMU = 102,          // the FC's accelerometer and gyro: the HUD's motion without a camera IMU
++    FCP_MSP_RC = 105,               // the pilot's radio channels: the VRX's switches and Stick Menu (1.7)
+     FCP_MSP_RAW_GPS = 106, FCP_MSP_COMP_GPS = 107,
+     FCP_MSP_ALTITUDE = 109,
+     FCP_MSP_ANALOG = 110,           // RSSI
+@@ -18,9 +19,13 @@ enum {
+ // of the others. Each is asked for as often as its row in fcpoll.c says.
+ #define FCPOLL_SLOTS_PER_SEC 50
+ 
+-typedef struct { int credit[16]; int fc_imu; } fcpoll_t;
++typedef struct { int credit[16]; int fc_imu; int armed; } fcpoll_t;
+ 
+ // fc_imu: the IMU data comes from the flight controller (a unit with no IMU on its
+-// camera, the Lite+ and the P1): its IMU is asked for, 20 times a second.
++// camera, the Lite+ and the P1): its IMU is asked for, 20 times a second in flight.
++// 1.7: on the ground (disarmed, as it starts) the radio's channels are asked for
++// about 20 times a second instead of 8-10: the VRX's Stick Menu works only then, and
++// a short push on a stick has to land between two reports.
+ void    fcpoll_init(fcpoll_t *p, int fc_imu);
++void    fcpoll_set_armed(fcpoll_t *p, int armed);   // MSP_STATUS's armed bit
+ uint8_t fcpoll_next(fcpoll_t *p);   // the MSP command for this slot
+diff --git a/stubs/vendor-symbols.txt b/stubs/vendor-symbols.txt
+index 8dccc70..257f6f1 100644
+--- a/stubs/vendor-symbols.txt
++++ b/stubs/vendor-symbols.txt
+@@ -101,3 +101,5 @@ libss_mpi_sysbind.so ss_mpi_sys_unbind
+ libbin.so OT_PQ_BIN_ImportBinData
+ libss_mpi_isp.so ss_mpi_isp_get_gamma_attr
+ libss_mpi_isp.so ss_mpi_isp_set_gamma_attr
++libss_mpi_isp.so ss_mpi_isp_get_nr_attr
++libss_mpi_isp.so ss_mpi_isp_set_nr_attr
+diff --git a/tests/test_fcpoll.c b/tests/test_fcpoll.c
+index e69f8d0..7257dc3 100644
+--- a/tests/test_fcpoll.c
++++ b/tests/test_fcpoll.c
+@@ -6,6 +6,7 @@
+ static void fc_imu_table(void) {
+     fcpoll_t p;
+     fcpoll_init(&p, 1);
++    fcpoll_set_armed(&p, 1);                        // in flight
+     int count[256] = { 0 }, last[256], gap_max[256] = { 0 };
+     memset(last, -1, sizeof(last));
+     for (int slot = 0; slot < 10 * FCPOLL_SLOTS_PER_SEC; slot++) {
+@@ -17,18 +18,58 @@ static void fc_imu_table(void) {
+     // Without a camera IMU: the FC's, 20 a second and evenly (never more than 3 slots, 60 ms, apart).
+     CHECK(count[FCP_MSP_RAW_IMU] == 200);
+     CHECK(gap_max[FCP_MSP_RAW_IMU] <= 3);
+-    CHECK(count[FCP_MSP_STATUS] == 100 && count[FCP_MSP_BATTERY_STATE] == 40);
++    CHECK(count[FCP_MSP_STATUS] == 80 && count[FCP_MSP_BATTERY_STATE] == 30);
+     CHECK(count[FCP_MSP_FC_VERSION] == 10 && count[FCP_MSP_FC_VARIANT] == 10);
++    // 1.7: the radio's channels, 8 a second, never more than 9 slots (180 ms) apart.
++    CHECK(count[FCP_MSP_RC] == 80);
++    CHECK(gap_max[FCP_MSP_RC] <= 9);
++    CHECK(gap_max[FCP_MSP_STATUS] <= 9);
+     CHECK(count[108] == 0);
+     int total = 0;
+     for (int i = 0; i < 256; i++) total += count[i];
+     CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
+ }
+ 
++// 1.7: on the ground the channels about 20 times a second, evenly, and nothing left out.
++static void ground_tables(void) {
++    for (int fc_imu = 0; fc_imu <= 1; fc_imu++) {
++        fcpoll_t p;
++        fcpoll_init(&p, fc_imu);                    // starts disarmed: the ground table
++        int count[256] = { 0 }, last[256], gap_max[256] = { 0 };
++        memset(last, -1, sizeof(last));
++        for (int slot = 0; slot < 10 * FCPOLL_SLOTS_PER_SEC; slot++) {
++            uint8_t c = fcpoll_next(&p);
++            count[c]++;
++            if (last[c] >= 0 && slot - last[c] > gap_max[c]) gap_max[c] = slot - last[c];
++            last[c] = slot;
++        }
++        CHECK(count[FCP_MSP_RC] == (fc_imu ? 180 : 200));
++        CHECK(gap_max[FCP_MSP_RC] <= 4);            // never more than 80 ms apart
++        CHECK(gap_max[FCP_MSP_STATUS] <= 9);        // arming seen within 180 ms
++        CHECK(count[FCP_MSP_RAW_IMU] == (fc_imu ? 120 : 0));
++        CHECK(count[FCP_MSP_FC_VERSION] == 10 && count[FCP_MSP_FC_VARIANT] == 10 && count[FCP_MSP_BOXIDS] >= 10);
++        CHECK(count[FCP_MSP_BATTERY_STATE] >= 30 && count[FCP_MSP_RAW_GPS] >= 20 && count[FCP_MSP_COMP_GPS] >= 10);
++        int total = 0;
++        for (int i = 0; i < 256; i++) total += count[i];
++        CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
++        // armed: the flight table at once, and back
++        fcpoll_set_armed(&p, 1);
++        memset(count, 0, sizeof(count));
++        for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
++        CHECK(count[FCP_MSP_RC] == (fc_imu ? 8 : 10));
++        fcpoll_set_armed(&p, 0);
++        memset(count, 0, sizeof(count));
++        for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
++        CHECK(count[FCP_MSP_RC] == (fc_imu ? 18 : 20));
++    }
++}
++
+ void test_fcpoll(void) {
+     fc_imu_table();
++    ground_tables();
+     fcpoll_t p;
+     fcpoll_init(&p, 0);
++    fcpoll_set_armed(&p, 1);                        // in flight
+     int count[256] = { 0 }, last[256], gap_max[256] = { 0 };
+     memset(last, -1, sizeof(last));
+     // Ten seconds of slots.
+@@ -39,16 +80,19 @@ void test_fcpoll(void) {
+         last[c] = slot;
+     }
+     // Each as often as its row says, over ten seconds.
+-    CHECK(count[FCP_MSP_STATUS] == 140);
+-    CHECK(count[FCP_MSP_BATTERY_STATE] == 60 && count[FCP_MSP_ALTITUDE] == 60);
+-    CHECK(count[FCP_MSP_RAW_GPS] == 50 && count[FCP_MSP_COMP_GPS] == 50);
+-    CHECK(count[FCP_MSP_ANALOG] == 40 && count[FCP_MSP_BOXIDS] == 40);
+-    CHECK(count[FCP_MSP_FC_VERSION] == 30 && count[FCP_MSP_FC_VARIANT] == 30);
++    CHECK(count[FCP_MSP_STATUS] == 120);
++    CHECK(count[FCP_MSP_RC] == 100);                // 1.7: the radio's channels
++    CHECK(count[FCP_MSP_BATTERY_STATE] == 50 && count[FCP_MSP_ALTITUDE] == 50);
++    CHECK(count[FCP_MSP_RAW_GPS] == 40 && count[FCP_MSP_COMP_GPS] == 40);
++    CHECK(count[FCP_MSP_ANALOG] == 30 && count[FCP_MSP_BOXIDS] == 30);
++    CHECK(count[FCP_MSP_FC_VERSION] == 20 && count[FCP_MSP_FC_VARIANT] == 20);
+     CHECK(count[108] == 0);                         // attitude is not asked for
+     CHECK(count[FCP_MSP_RAW_IMU] == 0);             // nor the FC's IMU: the camera has one
+-    // Spread: status (14 a second) is never more than 5 slots apart, battery (6, every 8.3 slots on average) not more than 12.
+-    CHECK(gap_max[FCP_MSP_STATUS] <= 5);
+-    CHECK(gap_max[FCP_MSP_BATTERY_STATE] <= 12);
++    // Spread: status (12 a second) is never more than 6 slots apart, the channels (10) not more than 7,
++    // battery (5, every 10 slots on average) not more than 14.
++    CHECK(gap_max[FCP_MSP_STATUS] <= 6);
++    CHECK(gap_max[FCP_MSP_RC] <= 7);
++    CHECK(gap_max[FCP_MSP_BATTERY_STATE] <= 14);
+     // Nothing else is ever asked.
+     int total = 0;
+     for (int i = 0; i < 256; i++) total += count[i];
+-- 
+2.43.0
+
