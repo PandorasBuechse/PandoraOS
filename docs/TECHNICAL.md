@@ -1,6 +1,6 @@
 # PandoraOS – technical documentation
 
-Covers PandoraOS 1.5.3 (VRX Pro), PandoraOS Air 1.4.1 (Ascent Lite+), Patcher 1.5.
+Covers PandoraOS 1.6 (VRX Pro), PandoraOS Air 1.6 (Ascent Lite+), Patcher 1.6.
 For anyone who wants to know exactly what runs on which chip. The source for everything here is in [`source/`](../source/).
 
 🇩🇪 [Deutsche Version](TECHNIK.md) · [↩ back to the README](../README.en.md)
@@ -44,7 +44,7 @@ PandoraOS is a patch series on kestrel-gnd and kestrel-air, plus changes to the 
 
 **VRX Pro:** The VRX boots PandoraOS from the SD card. Nothing is written to its internal storage. Without the card it boots the Caddx firmware as before.
 
-**Ascent Lite+:** The air unit has two firmware banks. PandoraOS Air goes into one, the Caddx firmware stays in the other. "Back to Caddx firmware" in the patcher switches the boot bank.
+**Ascent Lite+:** The air unit has two firmware banks. PandoraOS Air goes into one, the Caddx firmware stays in the other. "Back to Caddx firmware" in the patcher switches the boot bank. If the other bank no longer holds the Caddx firmware (a PandoraOS update overwrote it), the patcher since 1.6 takes `Ascent_H_Sky_18_21_10.img` from the Caddx zip, checks it like any air image and flashes it.
 
 The air unit's original configuration files are never changed. What PandoraOS changes on the radio lives in a copy in RAM (see [Radio](#3-radio-ar8030-open8030)).
 
@@ -53,7 +53,7 @@ The air unit's original configuration files are never changed. What PandoraOS ch
 ## 3. Radio (AR8030, Open8030)
 
 **Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS sets this to 3 (up to 1.5.2: 2). At the edge that gives about 25 ms, but now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
-- Setting: RADIO › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1.
+- Setting: RADIO › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1 or later.
 - The value is written to a copy of the radio configuration in the air unit's RAM and applies after the air unit's next power cycle.
 - Safety net: if the air unit finds no VRX for 2 minutes with OFF, it goes back to 3. If the radio chip doesn't come up with the new value, the air unit starts with the original configuration.
 
@@ -161,6 +161,13 @@ The recording is the picture as it reaches the screen, with the HUD, up to 1080p
 - **Companion files:** `.srt` with battery, altitude, speed, GPS, SNR, MCS and bitrate (5 Hz) and `.gpx` as a GPS track. Both are written to the card every 2 s.
 - **Auto record:** starts on arm, stops 5 s after disarm. The VRX gets the arm state from the flight controller over MSP.
 
+**Sound (since 1.6, needs PandoraOS Air 1.6):**
+- **Air unit:** The microphone sits on the Hi3516CV610's audio codec. The audio functions for it exist only in the air unit's Caddx app. PandoraOS Air starts that app with a small library (`pandora-audio.so`, via `LD_PRELOAD`) that runs only its audio part instead of the app: 8 kHz, mono, codec set up as stock, only the input volume at 14 dB instead of 30 (at 30 the propellers clipped in flight). It hands kestrel-air blocks of 1024 samples (128 ms) with their capture time.
+- **Radio:** kestrel-air codes each block as IMA ADPCM (4 bits per sample, a little over 32 kbit/s) and sends it between two picture strips. It only sends while the VRX asks for sound (command `0x4D`).
+- **VRX:** The VRX takes the sound packets out of the video stream and places each block next to the picture by its capture time. For screen recordings, what counts is when the picture was on the screen. The clocks of air unit and VRX are matched all the time. Gaps (no link, recording started before the link) are filled with silence. The MP4 gets an AAC track (8 kHz, mono, 32 kbit/s). Cut-short recordings (battery pulled, say) are repaired by the VRX, sound included.
+- **Measured:** clapping in front of the camera, picture and sound at most 20 ms apart, in flight every block in the recording. The Caddx firmware was about 0.4 s behind in the same test.
+- **Menu:** DVR › Sound (ON / OFF, default ON). Takes effect with the next recording.
+
 [↑ Back to contents](#contents)
 
 ## 10. Settings and profiles
@@ -211,6 +218,8 @@ A source can be `optional`. If it is missing (no internet), its bytes stay zero 
 
 **Without the UI:** `PandoraOS-Patcher.exe -assemble RECIPE.pandora Ascent_V18.21.10.zip OUTPUT.img`
 
+**Format card for original VRX (1.6):** erases the whole card with `diskpart` (the area the VRX boot loader reads included) and creates a single exFAT partition over the full size. With no PandoraOS on the card the VRX boots the Caddx firmware and records onto the card.
+
 [↑ Back to contents](#contents)
 
 ## 12. Air unit brick protection
@@ -234,6 +243,7 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 - healing: `(syncs a+b us, rows|whole)`, i.e. whether the partial cache sync is used
 - recording: a summary of how often the screen changed its refresh rate
 - object warning: every 30 s, in how many frames people and vehicles were found, with the best score, plus times for preparation and NPU
+- sound: the air unit's sample rate, how many blocks arrived and went into the recording, how much silence was filled in
 
 [↑ Back to contents](#contents)
 
@@ -241,8 +251,8 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 
 | Folder | Content |
 |---|---|
-| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3 |
-| `source/air/kestrel-air/` | patch series on kestrel-air |
+| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (sound) |
+| `source/air/kestrel-air/` | patch series on kestrel-air, 0018 = Air 1.4.1, 0019 = Air 1.6 (sound, `pandora-air/audio/pandora_audio.c`) |
 | `source/vrx/rootfs/` | changes to the VRX root file system |
 | `source/vrx/npu/` | building the detection model |
 | `source/vrx/translations/` | texts in all languages |
