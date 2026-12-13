@@ -1,0 +1,1472 @@
+From 5e0c074075c10f089c53f485d16d64c568389a30 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 23:08:20 +0100
+Subject: [PATCH] PandoraOS 1.7: radio remote, night mode in the air unit, HUD
+ temperatures
+
+The pilot's radio as the VRX's remote, read through the flight controller
+(MSP_RC, relayed by PandoraOS Air 1.7; nothing to set in Betaflight, no
+backpack): SYSTEM > RADIO CONTROL with Night Switch (an AUX channel: up S/W,
+down OFF), Record Switch (up starts, down stops) and Stick Menu (on by
+default: disarmed, throttle in the middle, yaw right + pitch up for a second
+opens the menu; then the sticks are the VRX's buttons, the right stick and
+the yaw read apart, the throttle anywhere but at the top). base/rc_control.hpp
+holds the logic, tools/test/rc_control_test.cpp tests it; app/input.cpp runs
+it on the button thread.
+
+Night Mode with a PandoraOS air unit: the air unit lifts the shadows and
+filters the noise before the encoder (PandoraOS Air 1.7); the menu's help
+says so. A noise filter on the VRX was tried in the tests and taken out
+again (latency, no visible gain).
+
+HUD: the temperatures of VRX, air unit and flight controller (Betaflight's
+MCU temperature from MSP_STATUS, the OSD's Core Temperature element as a
+fallback), the VRX's own supply per cell with 3.6 / 3.5 V warnings.
+---
+ CMakeLists.txt                   |   4 +
+ app/input.cpp                    |  55 ++++++++
+ base/rc_control.hpp              | 229 +++++++++++++++++++++++++++++++
+ hud/hud_betaflight.cpp           |   3 +
+ hud/hud_layout.hpp               |   7 +-
+ hud/hud_pandora.cpp              | 133 ++++++++++++++----
+ hud/lang_de.inc                  |  13 +-
+ hud/lang_es.inc                  |  10 +-
+ hud/lang_it.inc                  |  10 +-
+ hud/lang_ja.inc                  |  10 +-
+ hud/lang_zh.inc                  |  10 +-
+ hud/menu_de_table.inc            |   3 +-
+ hud/osd.hpp                      |  24 ++++
+ hud/osd_menu_rows.cpp            |  64 ++++++++-
+ hud/osd_night.cpp                |  41 +++++-
+ hud/settings.hpp                 |   6 +
+ msp/msp_osd.cpp                  |  73 +++++++++-
+ msp/msp_osd.hpp                  |   4 +-
+ system/flight_telemetry.hpp      |   6 +-
+ tools/test/msp_osd_hide_test.cpp |  34 +++++
+ tools/test/rc_control_test.cpp   | 162 ++++++++++++++++++++++
+ 21 files changed, 853 insertions(+), 48 deletions(-)
+ create mode 100644 base/rc_control.hpp
+ create mode 100644 tools/test/rc_control_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6c428e7..7ae13db 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -329,6 +329,10 @@ if(KESTREL_TESTS)
+     kestrel_test(msp_telem_test msp)
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
++    # PandoraOS 1.7: the pilot's radio as a remote - switches and sticks.
++    add_executable(rc_control_test tools/test/rc_control_test.cpp)
++    target_include_directories(rc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME rc_control_test COMMAND rc_control_test)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/app/input.cpp b/app/input.cpp
+index ef44cd2..6e1f62e 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -10,6 +10,7 @@
+ #include "app/signals.hpp"
+ #include "app/term.h"
+ #include "base/prof.hpp"
++#include "base/rc_control.hpp"
+ #include "base/scheduling_helper.hpp"
+ #include "base/time_util.h"
+ #include "bsp/bsp.hpp"
+@@ -27,6 +28,58 @@ static gnd::Radio* g_radio = nullptr;
+ 
+ void input_set_radio(gnd::Radio* r) { g_radio = r; }
+ 
++// PandoraOS 1.7: the pilot's radio as a remote (base/rc_control.hpp): its
++// channels as the flight controller reports them through the air unit, every
++// pass of the button thread (25 ms). The switches set Night Mode and start and
++// stop the recording; the sticks send the buttons' keys while the menu is up.
++static_assert(kg::RcControl::kKeyBack == OSD::kKeyBack, "the Stick Menu's BACK is the Back button's key");
++static void rc_service(OSD* osd) {
++	if (!osd) return;
++	static kg::RcControl rc;
++	static uint32_t shown_frames = 0;
++	kg::RcInput& in = kg::rc_input();
++	const uint64_t now = get_time_ms();
++	const uint64_t t = in.t_ms.load();
++	const uint32_t frames = in.frames.load();
++	const bool fresh = t && now >= t && now - t < kg::RcControl::kStaleMs;
++	int n = in.n.load();
++	if (n > kg::RcInput::kMax) n = kg::RcInput::kMax;
++	uint16_t ch[kg::RcInput::kMax] = {};
++	for (int i = 0; i < n; i++) ch[i] = in.ch[i].load();
++	kg::RcConfig cfg = osd->rc_config();
++	const int screen = fresh ? osd->rc_menu_state() : 0;
++	if (screen == 2) cfg.sticks = false;    // the gallery or the language picker: the sticks leave it alone
++	const bool menu = screen == 1;
++	const kg::RcActions a = rc.step(cfg, ch, n, fresh, frames, in.armed.load(), menu, now);
++	if (a.night >= 0) osd->rc_night(a.night);
++	if (a.rec == 1) {
++		if (DvrRecorder::instance().start_if_idle()) {
++			printf("radio control: rec -> RECORDING (switch)\n");
++			osd->signal_render(prof::kWakeInput);
++		}
++	} else if (a.rec == 0 && DvrRecorder::instance().is_recording()) {
++		DvrRecorder::instance().stop_if_recording();
++		printf("radio control: rec -> stopped (switch)\n");
++		osd->signal_render(prof::kWakeInput);
++	}
++	for (int i = 0; i < a.nkeys; i++) {
++		const int k = a.keys[i];
++		printf("radio control: sticks -> %s\n", k == 'w' ? "UP" : k == 's' ? "DOWN" : k == 'a' ? "LEFT" :
++		       k == 'd' ? "RIGHT" : k == 13 ? "OK" : k == OSD::kKeyBack ? "BACK" : "?");
++		osd->handle_key(k);
++	}
++	// The menu shows the switches' channels as they are now: drawn again as they come.
++	if (menu && frames != shown_frames) osd->signal_render(prof::kWakeInput);
++	// While the sticks drive the menu: what they read, every 2 s, for the log.
++	static uint64_t logged_ms = 0;
++	if (menu && cfg.sticks && n >= 4 && now - logged_ms >= 2000) {
++		logged_ms = now;
++		printf("radio control: sticks roll %d pitch %d yaw %d throttle %d (%u reports)\n",
++		       ch[0], ch[1], ch[2], ch[3], frames);
++	}
++	shown_frames = frames;
++}
++
+ // The VRX Pro's own front buttons are a SARADC resistor ladder, not an input
+ // device (see bsp/vrx_buttons.hpp), so they need their own poller. Mapped onto
+ // the same keys the keyboard path already uses, so menu behaviour is identical:
+@@ -55,6 +108,7 @@ void* vrx_button_thread_func(void* arg) {
+ 		// kill -USR1 still records: it is how the DVR is driven over ssh.
+ 		while (!signal_stop) {
+ 			service_rec_signal();
++			rc_service(osd);
+ 			usleep(25000);
+ 		}
+ 		return nullptr;
+@@ -70,6 +124,7 @@ void* vrx_button_thread_func(void* arg) {
+ 	       have_bind ? "active (ADC)" : "NOT readable - bind via the menu");
+ 	while (!signal_stop) {
+ 		service_rec_signal();
++		rc_service(osd);
+ 		if (have_bind && bind_button.pressed()) {
+ 			// Binding is not a menu action - it has to work with the menu
+ 			// shut, which is the state anyone reaching for this button is in.
+diff --git a/base/rc_control.hpp b/base/rc_control.hpp
+new file mode 100644
+index 0000000..1030a36
+--- /dev/null
++++ b/base/rc_control.hpp
+@@ -0,0 +1,229 @@
++#pragma once
++// PandoraOS 1.7: the pilot's radio (ELRS, CRSF, SBUS - whatever Betaflight
++// takes) as a remote for the VRX. The air unit asks the flight controller for
++// its channels (MSP_RC, 105, a few times a second) and relays the answer like
++// every other MSP response; msp_osd hands the values here. Nothing extra on
++// the radio: no backpack, no Betaflight setting.
++//
++//   SYSTEM > Night Switch   OFF, AUX1..AUX12: up S/W, down OFF
++//   SYSTEM > Record Switch  OFF, AUX1..AUX12: up starts the recording, down stops it
++//   SYSTEM > Stick Menu     OFF, ON: the menu with the sticks while disarmed
++//
++// A switch acts when it is moved. When the channels first come in (power-up,
++// after a gap, a channel newly chosen) only its up position counts: a switch
++// that is down then leaves the night level or a running recording as they are.
++//
++// Stick Menu, disarmed only:
++//   open      throttle in the middle, yaw right + pitch up, held a second
++//             (Betaflight's own stick commands all want the throttle low or
++//             high; its OSD menu is yaw LEFT + pitch up)
++//   in the menu the throttle may be anywhere but at the top (there Betaflight
++//   trims its accelerometer with pitch / roll pushes)
++//   then the sticks are the VRX's buttons: pitch up / down, roll left /
++//   right, yaw right OK, yaw left BACK (BACK steps out of the menu a column
++//   at a time, as the button does). Each push gives its key at once;
++//   up / down / left / right held repeat.
++// After opening, a stick does nothing until it was let go. The right stick
++// (pitch, roll) and the yaw count apart: a thumb resting on one never blocks
++// the other.
++// The channels come about 20 times a second while disarmed (PandoraOS Air
++// 1.7; 8-10 in flight), so a push has to last about that long.
++//
++// RcControl is the logic alone - no threads, no OSD - so it can be tested.
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++
++namespace kg {
++
++// The channels as the flight controller last reported them, in Betaflight's
++// order: roll, pitch, yaw, throttle, AUX1, AUX2, ...
++struct RcInput {
++    static constexpr int kMax = 18;
++    std::atomic<uint16_t> ch[kMax];
++    std::atomic<int> n{0};
++    std::atomic<uint64_t> t_ms{0};      // when they came (0: never)
++    std::atomic<uint32_t> frames{0};
++    std::atomic<int> armed{-1};          // MSP_STATUS: -1 unknown, 0, 1
++    RcInput() { for (auto& c : ch) c = 0; }
++    // An MSP_RC payload: u16 little-endian per channel.
++    void set(const uint8_t* p, size_t len, uint64_t now_ms) {
++        int k = (int)(len / 2);
++        if (k > kMax) k = kMax;
++        for (int i = 0; i < k; i++) ch[i] = (uint16_t)(p[2 * i] | (p[2 * i + 1] << 8));
++        n = k;
++        t_ms = now_ms;
++        frames++;
++    }
++};
++
++inline RcInput& rc_input() {
++    static RcInput r;
++    return r;
++}
++
++struct RcConfig {
++    int night_aux = 0;    // 0 off, 1..12
++    int rec_aux = 0;      // 0 off, 1..12
++    bool sticks = false;
++};
++
++// What one step asks for.
++struct RcActions {
++    int night = -1;       // -1 nothing, else the level to set (0 or 3)
++    int rec = -1;         // -1 nothing, 0 stop, 1 start
++    int keys[4] = {0, 0, 0, 0};
++    int nkeys = 0;
++    void key(int k) { if (nkeys < 4) keys[nkeys++] = k; }
++};
++
++class RcControl {
++public:
++    static constexpr int kKeyUp = 'w', kKeyDown = 's', kKeyLeft = 'a', kKeyRight = 'd', kKeyOk = 13;
++    static constexpr int kKeyBack = 0x105;        // OSD::kKeyBack
++    static constexpr uint64_t kStaleMs = 1000;    // channels older than this: gone
++    static constexpr uint64_t kOpenHoldMs = 1000;
++    static constexpr uint64_t kRepeatFirstMs = 450, kRepeatMs = 180;
++
++    // ch: n channels (microseconds, 1000..2000); fresh: they came within kStaleMs;
++    // frame: RcInput::frames, so a switch looks at each report once.
++    RcActions step(const RcConfig& cfg, const uint16_t* ch, int n, bool fresh, uint32_t frame, int armed,
++                   bool menu_open, uint64_t now_ms) {
++        RcActions a;
++        if (!fresh || n < 4) {   // gone: the switches start again from what they show next
++            night_.reset(); rec_.reset(); sticks_reset();
++            return a;
++        }
++        if (cfg.night_aux != night_.aux) { night_.reset(); night_.aux = cfg.night_aux; }
++        if (cfg.rec_aux != rec_.aux) { rec_.reset(); rec_.aux = cfg.rec_aux; }
++        if (frame != last_frame_) {
++            last_frame_ = frame;
++            int e = night_.edge(ch, n);
++            if (e > 0) a.night = 3;
++            else if (e < 0) a.night = 0;
++            e = rec_.edge(ch, n);
++            if (e > 0) a.rec = 1;
++            else if (e < 0) a.rec = 0;
++        }
++        if (cfg.sticks && armed == 0) sticks(ch, menu_open, now_ms, a);
++        else sticks_reset();
++        return a;
++    }
++
++private:
++    // A two-position switch on AUX k with a dead band: up above 1600, down
++    // below 1400, between it stays as it was (a three-position switch's middle).
++    // An edge needs the new position twice in a row.
++    struct Switch {
++        int aux = 0;
++        int pos = -1;        // -1 not seen yet, 0 down, 1 up
++        int cand = -1, cand_n = 0;
++        void reset() { pos = -1; cand = -1; cand_n = 0; }
++        // +1 moved up (or seen up first), -1 moved down, 0 nothing.
++        int edge(const uint16_t* ch, int n) {
++            if (aux <= 0) return 0;
++            const int i = 3 + aux;
++            if (i >= n) return 0;
++            const int v = ch[i];
++            if (v < 800 || v > 2200) return 0;     // not a channel value
++            const int now = v > 1600 ? 1 : v < 1400 ? 0 : (pos >= 0 ? pos : (cand >= 0 ? cand : -1));
++            if (now < 0) return 0;
++            if (now == pos) { cand = -1; cand_n = 0; return 0; }
++            if (now != cand) { cand = now; cand_n = 1; return 0; }
++            if (++cand_n < 2) return 0;
++            const int was = pos;
++            pos = now; cand = -1; cand_n = 0;
++            if (was < 0) return now == 1 ? 1 : 0;  // first sight: only up counts
++            return now == 1 ? 1 : -1;
++        }
++    };
++
++    static bool mid(int v, int d) { return v > 1500 - d && v < 1500 + d; }
++
++    void sticks_reset() {
++        open_since_ = 0; right_ = Held{}; yaw_ = Held{};
++    }
++
++    // One stick's key as it is held: the key, since when, its last repeat.
++    // quiet: taken over from the open gesture, it never repeats.
++    struct Held { int key = 0; uint64_t since = 0, last = 0; bool quiet = false; };
++
++    void sticks(const uint16_t* ch, bool menu_open, uint64_t now, RcActions& a) {
++        const int roll = ch[0], pitch = ch[1], yaw = ch[2], thr = ch[3];
++        if (!menu_open) {
++            right_ = Held{}; yaw_ = Held{};
++            // Opening only with the throttle in the middle: Betaflight's own
++            // stick commands all want it low or high.
++            if (!mid(thr, 250)) { open_since_ = 0; return; }
++            // yaw right + pitch up, roll in the middle, held a second
++            if (yaw > 1800 && pitch > 1800 && mid(roll, 200)) {
++                if (!open_since_) open_since_ = now;
++                else if (now - open_since_ >= kOpenHoldMs) {
++                    a.key(kKeyOk);              // on the live picture, OK opens the menu
++                    open_since_ = 0;
++                    // the gesture's sticks count as held: nothing more until each is let go
++                    right_ = Held{kKeyUp, now, now, true};
++                    yaw_ = Held{kKeyOk, now, now, true};
++                }
++            } else {
++                open_since_ = 0;
++            }
++            return;
++        }
++        open_since_ = 0;
++        // In the menu the throttle does not matter - but at the top Betaflight
++        // trims its accelerometer with these very pushes (throttle high, one of
++        // pitch / roll), so there nothing is read.
++        if (thr > kThrTop) { right_ = Held{}; yaw_ = Held{}; return; }
++        // The two sticks apart (mode 2: pitch and roll on the right, yaw on the
++        // left), so a thumb resting on one never blocks the other.
++        step_key(right_, right_key(roll, pitch, right_.key), true, now, a);
++        step_key(yaw_, yaw_key(yaw, yaw_.key), false, now, a);
++    }
++
++    // A new key at once; held, up / down / left / right repeat; OK and BACK once.
++    void step_key(Held& h, int want, bool repeat, uint64_t now, RcActions& a) {
++        if (want != h.key) {
++            h = Held{want, now, now};
++            if (want) a.key(want);
++            return;
++        }
++        if (!want || !repeat || h.quiet) return;
++        const uint64_t gap = (h.last == h.since) ? kRepeatFirstMs : kRepeatMs;
++        if (now - h.last >= gap) { a.key(want); h.last = now; }
++    }
++
++    // The right stick: the axis pushed past kOut, unless the other is out
++    // about as far (a diagonal). The key held stays until its axis is back
++    // within kIn, so a stick resting near kOut gives one key.
++    static int right_key(int roll, int pitch, int held) {
++        const int dp = pitch - 1500, dr = roll - 1500;
++        const int ap = dp < 0 ? -dp : dp, ar = dr < 0 ? -dr : dr;
++        const int kp = dp > 0 ? kKeyUp : kKeyDown, kr = dr > 0 ? kKeyRight : kKeyLeft;
++        if (held && held == kp && ap > kIn && ap >= ar) return held;
++        if (held && held == kr && ar > kIn && ar >= ap) return held;
++        const int mag = ap > ar ? ap : ar, other = ap > ar ? ar : ap;
++        if (mag <= kOut) return 0;
++        if (other > kOut && mag - other < kLead) return 0;   // a diagonal: which was meant?
++        return ap >= ar ? kp : kr;
++    }
++
++    // The left stick's yaw: OK right, BACK left, past kYawOut (a little
++    // further than the right stick: the thumb holding the throttle in the
++    // middle rests on it), held until back within kIn.
++    static int yaw_key(int yaw, int held) {
++        const int d = yaw - 1500, m = d < 0 ? -d : d;
++        const int k = d > 0 ? kKeyOk : kKeyBack;
++        if (held && held == k && m > kIn) return held;
++        return m > kYawOut ? k : 0;
++    }
++
++    static constexpr int kOut = 250, kYawOut = 300, kIn = 150, kLead = 200, kThrTop = 1850;
++
++    Switch night_, rec_;
++    uint32_t last_frame_ = 0;
++    uint64_t open_since_ = 0;
++    Held right_, yaw_;
++};
++
++}  // namespace kg
+diff --git a/hud/hud_betaflight.cpp b/hud/hud_betaflight.cpp
+index a75c600..9bff02b 100644
+--- a/hud/hud_betaflight.cpp
++++ b/hud/hud_betaflight.cpp
+@@ -172,6 +172,9 @@ void OSD::draw_betaflight(Frame& f) {
+             // flight controller's.
+             hide = BfTelem::kElPackV | BfTelem::kElCellV | BfTelem::kElAmps |
+                    BfTelem::kElMode | BfTelem::kElArm | BfTelem::kElTimer;
++            // PandoraOS 1.7: the flight controller's temperature sits in the
++            // glass HUD's temperature block, when that block is on.
++            if (hud_layout_.shown(hudlayout::kVrx)) hide |= BfTelem::kElCoreT;
+             // Only where the canopy's value is that element's: one the flight
+             // controller sends over MSP leaves its element on the canvas.
+             hide &= msp_osd.get_telem().osd_src;
+diff --git a/hud/hud_layout.hpp b/hud/hud_layout.hpp
+index a23e435..fcc3489 100644
+--- a/hud/hud_layout.hpp
++++ b/hud/hud_layout.hpp
+@@ -19,10 +19,11 @@ namespace hudlayout {
+ enum Element {
+     kMode = 0,      // top left: picture mode, flight mode
+     kName,          // top centre: PandoraOS, flight time, REC
+-    kVrx,           // top right: the VRX's supply and temperature
++    kVrx,           // top right: the temperatures - VRX, air unit, flight controller (1.7; before: VRX supply and temperature)
+     kBattery,       // bottom left: the battery
+     kLink,          // bottom right: the link
+     kBanner,        // the warning banner (battery, retries, keyframes)
++    kVrxBatt,       // PandoraOS 1.7: above the battery, small: the VRX's own supply, per cell
+     kCount
+ };
+ 
+@@ -32,12 +33,12 @@ struct Entry {
+ };
+ 
+ inline const char* name(int e) {
+-    static const char* const n[kCount] = {"mode", "name", "vrx", "battery", "link", "banner"};
++    static const char* const n[kCount] = {"mode", "name", "vrx", "battery", "link", "banner", "vrxbatt"};
+     return e >= 0 && e < kCount ? n[e] : "?";
+ }
+ // The menu's label (English, the key the language tables translate).
+ inline const char* label(int e) {
+-    static const char* const n[kCount] = {"Block: Mode", "Block: Pilot / Time", "Block: VRX", "Block: Battery", "Block: Link", "Block: Warning"};
++    static const char* const n[kCount] = {"Block: Mode", "Block: Pilot / Time", "Block: Temperatures", "Block: Battery", "Block: Link", "Block: Warning", "Block: VRX Battery"};
+     return e >= 0 && e < kCount ? n[e] : "?";
+ }
+ inline MadeSetting<std::string> setting(int e) { return {std::string("hud_el_") + name(e), ""}; }
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index e3ef96a..67a7c20 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -311,6 +311,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         demo_in.bf.have_mode = true; snprintf(demo_in.bf.mode, sizeof(demo_in.bf.mode), "ACRO");
+         demo_in.bf.have_lq = true; demo_in.bf.lq_pct = 97;
+         demo_in.bf.arm = 1;
++        demo_in.bf.have_fc_temp = true; demo_in.bf.fc_temp_c = 46.0f;   // 1.7
+     }
+     const CanopyIn& in = demo ? demo_in : in0;
+     const HudTheme& TH = hud_theme_current();
+@@ -449,8 +450,49 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         if (stage > beep_stage_) hal::beep(stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
+         beep_stage_ = stage;
+     }
++    // PandoraOS 1.7: the VRX's own supply, per cell, with the battery's two
++    // stages (3.6 V amber, 3.5 V red). Its cells are counted once, from the
++    // first readings of this run (the box is switched on with a pack plugged
++    // in), the way Betaflight counts: the pack at 4.35 V a cell at most. A
++    // supply under 3.0 V a cell by that count is no lithium pack (USB, a
++    // mains adapter): its volts are shown as they are, and nothing warns.
++    int vrx_stage = 0;
++    float vrx_cell = 0.0f;
++    {
++        const float vv = in0.vrx_volts;     // the real one, also while the editor shows samples
++        if (vv > 2.0f) {
++            if (!vrx_seen_us_) vrx_seen_us_ = now;
++            // Counted after 2 s of readings (the ADC's average settles), and
++            // again upwards if the pack reads more than its count allows.
++            if (now - vrx_seen_us_ >= 2000000ULL) {
++                const int est = (int)std::ceil(vv / 4.35f);
++                if (vrx_cells_ == 0 || (vrx_cells_ > 0 && est > vrx_cells_ && vv > vrx_cells_ * 4.35f + 0.25f)) {
++                    vrx_cells_ = (est >= 1 && est <= 8 && vv / (float)est >= 3.0f) ? est : -1;
++                    printf("hud: VRX supply %.2f V - %s\n", vv, vrx_cells_ > 0 ? "lithium pack" : "no lithium pack, no warning");
++                    if (vrx_cells_ > 0) printf("hud: VRX supply counted as %dS\n", vrx_cells_);
++                }
++            }
++        }
++        if (vrx_cells_ > 0 && vv > 2.0f) vrx_cell = vv / (float)vrx_cells_;
++        auto vtrack = [&](int n, float line) {
++            uint64_t& under = vrx_under_us_[n];
++            uint64_t& over  = vrx_over_us_[n];
++            bool& on = vrx_stage_on_[n];
++            if (vrx_cell <= 0.0f) { under = over = 0; on = false; return; }
++            if (vrx_cell <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
++            else if (vrx_cell >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
++            else { under = 0; over = 0; }
++            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
++        };
++        vtrack(0, kWarn1);
++        vtrack(1, kWarn2);
++        vrx_stage = vrx_stage_on_[1] ? 2 : vrx_stage_on_[0] ? 1 : 0;
++        if (vrx_stage > vrx_beep_stage_) hal::beep(vrx_stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
++        vrx_beep_stage_ = vrx_stage;
++    }
++
+     const bool blink_on = ((now / 350000ULL) & 1ULL) == 0;
+-    if (stage == 2) signal_render(prof::kWakeAnim);
++    if (stage == 2 || vrx_stage == 2) signal_render(prof::kWakeAnim);
+     const Rgb batt_c = stage == 2 ? kRed : stage == 1 ? kAmber : acc;
+ 
+     const float M = P(54.0f);                // inset from the picture's edge
+@@ -541,28 +583,36 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             text(rec, x, chip_base, chip_cap, 0, kRed);
+         }
+     }
+-    // Right: the goggle itself - its supply and temperature.
++    // Right: PandoraOS 1.7 - every temperature at a glance: the VRX (its
++    // RK3568), the air unit (its SoC, sky cmd 0x05) and the flight controller
++    // (its MCU: MSP_STATUS from Betaflight 4.5 on; on 4.4 and older only its
++    // Core Temperature OSD element, which the HUD then draws here instead).
+     if (L.shown(hudlayout::kVrx)) {
+         const float chip_y = chip_y0 + oy(hudlayout::kVrx), chip_base = chip_base0 + oy(hudlayout::kVrx);
+-        char gv[16] = {0}, gt[16] = {0};
+-        if (in.vrx_volts > 0.5f) snprintf(gv, sizeof(gv), "%.1f V", in.vrx_volts);
+-        if (in.vrx_temp_c > 1.0f) snprintf(gt, sizeof(gt), "%.0f\xC2\xB0" "C", in.vrx_temp_c);
+-        if (gv[0] || gt[0]) {
+-            const char* lbl = "VRX";
+-            float w = pad * 2 + width(lbl, chip_cap) + P(12.0f);
+-            if (gv[0]) w += width(gv, chip_cap);
+-            if (gv[0] && gt[0]) w += P(26.0f);
+-            if (gt[0]) w += width(gt, chip_cap);
++        struct T { const char* lbl; char v[16]; Rgb c; };
++        T t[3];
++        int n = 0;
++        auto add = [&](const char* lbl, float c, float warn, float hot) {
++            T& e = t[n++];
++            e.lbl = lbl;
++            snprintf(e.v, sizeof(e.v), "%.0f\xC2\xB0", c);
++            e.c = c >= hot ? kRed : c >= warn ? kAmber : kWhite;
++        };
++        if (in.vrx_temp_c > 1.0f) add("VRX", in.vrx_temp_c, canopy::kTempWarnC, canopy::kTempHotC);
++        if (in.vtx_temp_valid && in.vtx_temp_c > 1.0f) add("AIR", in.vtx_temp_c, 85.0f, 95.0f);
++        if (bf.have_fc_temp) add("FC", bf.fc_temp_c, 70.0f, 85.0f);   // Betaflight's own alarm: 70
++        if (n) {
++            const float lg = P(8.0f), sep = P(26.0f);
++            float w = pad * 2;
++            for (int k = 0; k < n; ++k) w += width(t[k].lbl, chip_cap) + lg + width(t[k].v, chip_cap) + (k ? sep : 0.0f);
+             const float x0 = fw - M - w + ox(hudlayout::kVrx);
+             glass(x0, chip_y, w, chip_h, chip_r);
+             edit_mark(hudlayout::kVrx, x0, chip_y, w, chip_h, chip_r);
+             float x = x0 + pad;
+-            x += text(lbl, x, chip_base, chip_cap, 0, quiet) + P(12.0f);
+-            if (gv[0]) x += text(gv, x, chip_base, chip_cap, 0, kWhite);
+-            if (gv[0] && gt[0]) { dot(x + P(13.0f), chip_base + P(chip_cap) * 0.5f, P(5.0f), quiet); x += P(26.0f); }
+-            if (gt[0]) {
+-                const int alert = canopy::temperature_alert(in.vrx_temp_c);
+-                text(gt, x, chip_base, chip_cap, 0, alert == 2 ? kRed : alert == 1 ? kAmber : kWhite);
++            for (int k = 0; k < n; ++k) {
++                if (k) { dot(x + sep * 0.5f, chip_base + P(chip_cap) * 0.5f, P(5.0f), quiet); x += sep; }
++                x += text(t[k].lbl, x, chip_base, chip_cap, 0, quiet) + lg;
++                x += text(t[k].v, x, chip_base, chip_cap, 0, t[k].c);
+             }
+         }
+     }
+@@ -611,6 +661,36 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         if (bf.have_batt_pct) { snprintf(buf, sizeof(buf), "%d %%", bf.batt_pct); text(buf, rx, row_base, 18.0f, 2, quiet); }
+     }
+ 
++    // ---- PandoraOS 1.7: the VRX's own supply, small, above the battery ----
++    if (L.shown(hudlayout::kVrxBatt) && (in0.vrx_volts > 2.0f || demo)) {
++        const float cap = 13.0f, h = P(34.0f), r = P(11.0f), pd = P(14.0f);
++        char v[16], cells[8] = {0};
++        if (vrx_cell > 0.0f) {
++            snprintf(v, sizeof(v), "%.2f V", vrx_cell);
++            snprintf(cells, sizeof(cells), "%dS", vrx_cells_);
++        } else if (in0.vrx_volts > 2.0f) {
++            snprintf(v, sizeof(v), "%.1f V", in0.vrx_volts);
++        } else {
++            snprintf(v, sizeof(v), "4.05 V");   // the editor's sample
++            snprintf(cells, sizeof(cells), "4S");
++        }
++        const char* lbl = "VRX";
++        float w = pd * 2 + width(lbl, cap) + P(8.0f) + width(v, cap);
++        if (cells[0]) w += P(8.0f) + width(cells, cap);
++        const float x0 = -fw + M + ox(hudlayout::kVrxBatt);
++        const float y0 = -fh + M + blk_h + P(12.0f) + oy(hudlayout::kVrxBatt);
++        const Rgb vc = vrx_stage == 2 ? kRed : vrx_stage == 1 ? kAmber : kWhite;
++        const float a = vrx_stage == 2 ? (blink_on ? 1.0f : 0.4f) : 1.0f;
++        glass(x0, y0, w, h, r);
++        edit_mark(hudlayout::kVrxBatt, x0, y0, w, h, r);
++        if (vrx_stage) rrect(x0, y0, w, h, r, 0.22f * a, vc);
++        const float base = y0 + (h - P(cap)) * 0.5f;
++        float x = x0 + pd;
++        x += text(lbl, x, base, cap, 0, quiet) + P(8.0f);
++        x += text(v, x, base, cap, 0, vc, a);
++        if (cells[0]) text(cells, x + P(8.0f), base, cap, 0, quiet);
++    }
++
+     // ---- bottom right: the link --------------------------------------------
+     if (L.shown(hudlayout::kLink)) {
+         const float x0 = fw - M - blk_w + ox(hudlayout::kLink), y0 = -fh + M + oy(hudlayout::kLink);
+@@ -672,10 +752,15 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         text(hint, x0 + P(24.0f), y0 + (h - P(cap)) * 0.5f, cap, 0, kWhite);
+     }
+     const bool banner_demo = hud_edit_el_ == hudlayout::kBanner;
+-    if ((stage || banner_demo) && !report_up && L.shown(hudlayout::kBanner)) {
+-        const char* msg = stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
++    // PandoraOS 1.7: the VRX's supply warns here too, when the aircraft's does not.
++    const bool vrx_banner = !stage && vrx_stage;
++    const int bstage = stage ? stage : vrx_stage;
++    if ((bstage || banner_demo) && !report_up && L.shown(hudlayout::kBanner)) {
++        const char* msg = vrx_banner ? (vrx_stage == 2 ? "VRX-AKKU NIEDRIG \xE2\x80\x93 BALD LANDEN"
++                                                       : "VRX-AKKU 3,6 V \xE2\x80\x93 BALD WECHSELN")
++                        : stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
+                                      : "AKKU 3,6 V \xE2\x80\x93 BALD HEIMFLIEGEN";
+-        const Rgb bc = stage ? batt_c : kAmber;   // the demo banner (move mode) in amber
++        const Rgb bc = stage ? batt_c : vrx_stage == 2 ? kRed : kAmber;   // the demo banner (move mode) in amber
+         const float cap = 30.0f;
+         const float w = width(msg, cap) + P(64.0f) + P(34.0f), h = P(74.0f);
+         // Clear of a settings sheet that is open on either side.
+@@ -684,7 +769,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         // Over the open menu it moves up into the chips' row, clear of the panel.
+         const float y0 = (fh * 0.42f - h * 0.5f) * (1.0f - menu_t) + (fh - M * 0.4f - h) * menu_t + oy(hudlayout::kBanner);
+         edit_mark(hudlayout::kBanner, x0, y0, w, h, P(20.0f));
+-        const float a = stage == 2 ? (blink_on ? 1.0f : 0.35f) : 1.0f;
++        const float a = bstage == 2 ? (blink_on ? 1.0f : 0.35f) : 1.0f;
+         rrect(x0, y0, w, h, P(20.0f), 0.30f * a, bc);
+         rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.72f, ground);
+         rrect(x0 + P(2.0f), y0 + P(2.0f), w - P(4.0f), h - P(4.0f), P(18.0f), 0.20f * a, bc);
+@@ -693,7 +778,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const float tx = x0 + P(34.0f), ty = base - P(2.0f), ts = P(cap + 4.0f);
+         canvas_->poly({{tx, ty}, {tx + ts, ty}, {tx + ts * 0.5f, ty + ts * 0.9f}}, a * dim, bc.r, bc.g, bc.b);
+         text("!", tx + ts * 0.5f, ty + P(3.0f), cap * 0.62f, 1, ground);
+-        text(msg, tx + ts + P(18.0f), base, cap, 0, bc, stage == 2 ? (0.55f + 0.45f * a) : 1.0f);
++        text(msg, tx + ts + P(18.0f), base, cap, 0, bc, bstage == 2 ? (0.55f + 0.45f * a) : 1.0f);
+     }
+     // ---- PandoraOS: Radio Retries --------------------------------------------
+     // Chosen but not running (the air unit's radio loads them only when it
+@@ -720,7 +805,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             const float w = std::max(width(msg, cap), width(sub, cap2)) + P(64.0f) + P(80.0f), h = P(104.0f);
+             const float x0 = -w * 0.5f;
+             float y0 = fh * 0.42f - h * 0.5f;
+-            if (stage && !report_up) y0 -= P(74.0f) + h * 0.5f + P(24.0f);   // under the battery's
++            if (bstage && !report_up) y0 -= P(74.0f) + h * 0.5f + P(24.0f);   // under the battery's
+             const float a = restart ? (blink_on ? 1.0f : 0.45f) : 1.0f;
+             dim = base_dim * (1.0f - menu_t);
+             rrect(x0, y0, w, h, P(20.0f), 0.35f * a, col);
+@@ -790,7 +875,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             const float x0 = -w * 0.5f;
+             // Under the middle banners (battery, radio retries), clear of them.
+             float y0 = fh * 0.42f - h * 0.5f - P(128.0f);
+-            if (stage && !report_up) y0 -= P(74.0f);
++            if (bstage && !report_up) y0 -= P(74.0f);
+             const bool urgent = quiet || in_flight;
+             const float a = urgent ? (blink_on ? 1.0f : 0.45f) : 1.0f;
+             dim = base_dim * (1.0f - menu_t);
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index e7ef025..e45a0a8 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -54,7 +54,7 @@
+     {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Hoch/Runter: Buchstabe · Links/Rechts: Stelle · OK: speichern · BACK: abbrechen"},
+     {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "Bequemer am Handy: mit dem WLAN des VRX verbinden, VRX-Seite öffnen, EINSTELLUNGEN."},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "EIN: Solange sie unbewaffnet herumliegt, geht die Air Unit in den Stromsparmodus und beim Scharfschalten wieder auf volle Leistung. AUS: immer die eingestellte Leistung. Wird in der Air Unit gespeichert."},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Zum Fliegen im Dunkeln. Hellt die Schatten auf und gibt der Kamera ihre Nachtabstimmung: starke Rauschunterdrückung, weniger Schärfe und Farbe. S/W: wie STARK, ganz ohne Farbe – kein Farbrauschen, die Bitrate geht in die Details. Bildrate, Bitrate und Belichtung bleiben: keine zusätzliche Latenz. AUS stellt die Kamera zurück. OK übernimmt."},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "Zum Fliegen im Dunkeln. Mit einer PandoraOS Air Unit macht das die Kamera vor dem Encoder: hellere Schatten, weniger Rauschen (über mehrere Bilder gefiltert, wo das Bild stillsteht), weniger Schärfe und weniger Farbe. Die Belichtung darf länger werden: bis 6 ms bei NORMAL, 8 ms bei STARK und S/W. Bildrate und Bitrate bleiben, wie sie sind. S/W: wie STARK, ganz ohne Farbe. Mit einer anderen Air Unit hellt der Bildschirm die Schatten auf. AUS stellt die Kamera zurück. OK übernimmt."},
+     {"Air unit not linked: switch it on and link it first.", "Air Unit nicht verbunden: erst einschalten und verbinden."},
+     {"Radio Retries", "Funk-Wiederholungen"},
+     {"LOW", "WENIG"},
+@@ -104,7 +104,8 @@
+     {"HUD EDITOR", "HUD-EDITOR"},
+     {"Block: Mode", "Block: Modus"},
+     {"Block: Pilot / Time", "Block: Pilot / Zeit"},
+-    {"Block: VRX", "Block: VRX"},
++    {"Block: Temperatures", "Block: Temperaturen"},
++    {"Block: VRX Battery", "Block: VRX-Akku"},
+     {"Block: Battery", "Block: Akku"},
+     {"Block: Link", "Block: Link"},
+     {"Block: Warning", "Block: Warnung"},
+@@ -123,3 +124,11 @@
+     {"NO BASE LAYER", "KEINE BASIS-SCHICHT"},
+     {"BASE ERROR", "BASIS-FEHLER"},
+     {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. NOISE: wie GRAU, aber der Streifen zeigt analoges Rauschen. REPARIEREN (1.4): Der Streifen wird aus dem vorigen Bild und der 160x90-Basis-Schicht der Air Unit gefüllt (PandoraOS Air 1.4: dasselbe Bild, winzig, neben dem Video gesendet) - der richtige grobe Inhalt mit dem alten Detail, nichts wird überdeckt. Mit GRAU, NOISE oder REPARIEREN sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "FUNKE"},
++    {"Night Switch", "Nachtmodus-Schalter"},
++    {"Record Switch", "Aufnahme-Schalter"},
++    {"Stick Menu", "Menü mit Sticks"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Ein Schalter an deiner Funke für den Nachtmodus: oben S/W, unten AUS. Wähle seinen AUX-Kanal; die Zahl daneben ist der Kanal gerade. Wird über den Flugcontroller gelesen: braucht PandoraOS Air 1.7 oder neuer, in Betaflight ist nichts einzustellen."},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Ein Schalter an deiner Funke für die Aufnahme: oben startet sie, unten stoppt sie. Wähle seinen AUX-Kanal; die Zahl daneben ist der Kanal gerade. Braucht PandoraOS Air 1.7 oder neuer."},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "Das Menü mit den Sticks bedienen, solange die Drohne nicht scharf ist. Öffnen: Gas in der Mitte, Yaw rechts und Pitch hoch, eine Sekunde halten. Dann sind die Sticks die Tasten des VRX: Pitch hoch und runter, Roll links und rechts, Yaw rechts OK, Yaw links ZURÜCK. Das Gas darf dann überall stehen, nur nicht ganz oben. Braucht PandoraOS Air 1.7 oder neuer."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index eb7e0c4..6a25d73 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -284,7 +284,7 @@
+     {"Geändert: %s -> %s. OK übernimmt.", "Cambiado: %s -> %s. OK lo aplica."},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · mejor valor %.1f dB"},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "ACTIVADO: mientras está desarmada, la unidad aérea pasa a bajo consumo y vuelve a plena potencia al armar. APAGADO: siempre la potencia ajustada. Se guarda en la unidad aérea."},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Para volar de noche. Aclara las sombras en la pantalla y da a la cámara su ajuste nocturno: fuerte reducción de ruido, menos nitidez y menos color. Frecuencia de imagen, bitrate y exposición no cambian: sin latencia extra. B/N: como FUERTE, sin nada de color. APAGADO restaura los ajustes de la cámara. OK aplica."},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "Para volar de noche. Con una unidad aérea PandoraOS lo hace la cámara antes del codificador: sombras más claras, menos ruido (filtrado sobre varias imágenes donde la imagen está quieta), menos nitidez y menos color. La exposición puede alargarse: hasta 6 ms en NORMAL, 8 ms en FUERTE y B/N. Frecuencia de imagen y bitrate no cambian. B/N: como FUERTE, sin nada de color. Con otra unidad aérea la pantalla aclara las sombras. APAGADO restaura los ajustes de la cámara. OK aplica."},
+     {"Air unit not linked: switch it on and link it first.", "Unidad aérea no conectada: enciéndela y conéctala primero."},
+     {"Abbr.", "cortes"},
+     {"Radio Retries", "Reintentos de radio"},
+@@ -327,3 +327,11 @@
+     {"LETZTE GPS-POSITION", "ÚLTIMA POSICIÓN GPS"},
+     {"Warn Tones", "Tonos de aviso"},
+     {"Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. A test tone plays when switched on.", "Tonos cortos por el audio HDMI para los auriculares de las gafas: batería 3,6 V y 3,5 V por celda, REC encendido y apagado. Solo si las gafas reproducen audio HDMI. Al activarlo suena un tono de prueba."},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "EMISORA"},
++    {"Night Switch", "Interruptor noche"},
++    {"Record Switch", "Interruptor grabación"},
++    {"Stick Menu", "Menú con sticks"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Un interruptor de tu emisora para el modo nocturno: arriba B/N, abajo APAGADO. Elige su canal AUX; el número al lado es el canal ahora. Se lee a través de la controladora: requiere PandoraOS Air 1.7 o posterior, nada que ajustar en Betaflight."},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Un interruptor de tu emisora para la grabación: arriba la inicia, abajo la detiene. Elige su canal AUX; el número al lado es el canal ahora. Requiere PandoraOS Air 1.7 o posterior."},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "El menú con los sticks, mientras está desarmado. Abrir: gas en el centro, yaw a la derecha y pitch arriba durante un segundo. Luego los sticks son los botones del VRX: pitch arriba y abajo, roll izquierda y derecha, yaw derecha OK, yaw izquierda ATRÁS. Después el gas puede estar en cualquier sitio menos arriba del todo. Requiere PandoraOS Air 1.7 o posterior."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index cedcd4c..8c485f8 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -284,7 +284,7 @@
+     {"Geändert: %s -> %s. OK übernimmt.", "Modificato: %s -> %s. OK applica."},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · valore migliore %.1f dB"},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "ATTIVO: finché è disarmata, l'unità aerea passa a basso consumo e torna a piena potenza quando viene armata. SPENTO: sempre la potenza impostata. Salvato nell'unità aerea."},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "Per volare al buio. Schiarisce le ombre sullo schermo e dà alla camera la sua taratura notturna: forte riduzione del rumore, meno nitidezza e meno colore. Frame rate, bitrate ed esposizione restano invariati: nessuna latenza in più. B/N: come FORTE, senza alcun colore. SPENTO ripristina le impostazioni della camera. OK applica."},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "Per volare al buio. Con un'unità aerea PandoraOS lo fa la camera prima dell'encoder: ombre più chiare, meno rumore (filtrato su più immagini dove l'immagine è ferma), meno nitidezza e meno colore. L'esposizione può allungarsi: fino a 6 ms in NORMALE, 8 ms in FORTE e B/N. Frame rate e bitrate restano invariati. B/N: come FORTE, senza alcun colore. Con un'altra unità aerea lo schermo schiarisce le ombre. SPENTO ripristina le impostazioni della camera. OK applica."},
+     {"Air unit not linked: switch it on and link it first.", "Unità aerea non collegata: prima accendila e collegala."},
+     {"Abbr.", "cadute"},
+     {"Radio Retries", "Ritrasmissioni radio"},
+@@ -327,3 +327,11 @@
+     {"LETZTE GPS-POSITION", "ULTIMA POSIZIONE GPS"},
+     {"Warn Tones", "Toni di avviso"},
+     {"Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. A test tone plays when switched on.", "Toni brevi sull'audio HDMI per le cuffie del visore: batteria 3,6 V e 3,5 V per cella, REC acceso e spento. Solo se il visore riproduce l'audio HDMI. All'accensione suona un tono di prova."},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "RADIOCOMANDO"},
++    {"Night Switch", "Interruttore notte"},
++    {"Record Switch", "Interruttore registrazione"},
++    {"Stick Menu", "Menu con gli stick"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Un interruttore della tua radio per la modalità notte: su B/N, giù OFF. Scegli il suo canale AUX; il numero accanto è il canale ora. Letto tramite il flight controller: richiede PandoraOS Air 1.7 o successivo, niente da impostare in Betaflight."},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Un interruttore della tua radio per la registrazione: su la avvia, giù la ferma. Scegli il suo canale AUX; il numero accanto è il canale ora. Richiede PandoraOS Air 1.7 o successivo."},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "Il menu con gli stick, mentre è disarmato. Apri: gas al centro, yaw a destra e pitch su per un secondo. Poi gli stick sono i tasti del VRX: pitch su e giù, roll sinistra e destra, yaw destra OK, yaw sinistra INDIETRO. Il gas può poi stare ovunque tranne che al massimo. Richiede PandoraOS Air 1.7 o successivo."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index c6831bc..b39ee9e 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -284,7 +284,7 @@
+     {"Geändert: %s -> %s. OK übernimmt.", "変更：%s -> %s。OK で適用。"},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · 最良値 %.1f dB"},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "オン：ディスアーム中はエアユニットが低消費電力になり、アームでフルパワーに戻ります。オフ：常に設定した出力。エアユニットに保存されます。"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "暗い場所での飛行用。画面の暗部を持ち上げ、カメラを夜間チューニング（強いノイズ低減、シャープネスと色を抑える）にします。フレームレート、ビットレート、露出は変わらず：遅延は増えません。白黒：「強」と同じで色なし。オフでカメラの設定に戻します。OK で適用。"},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "暗い場所での飛行用。PandoraOS のエアユニットではカメラがエンコーダーの前で処理します：暗部を明るく、ノイズを減らし（静止している部分は複数フレームで平滑化）、シャープネスと色を抑えます。露光は長くなる場合があります：標準で最大 6 ms、「強」と白黒で 8 ms。フレームレートとビットレートは変わりません。白黒：「強」と同じで色なし。他のエアユニットでは画面側で暗部を持ち上げます。オフでカメラの設定に戻します。OK で適用。"},
+     {"Air unit not linked: switch it on and link it first.", "エアユニット未接続：先に電源を入れて接続してください。"},
+     {"Abbr.", "回切断"},
+     {"Radio Retries", "無線再送"},
+@@ -327,3 +327,11 @@
+     {"LETZTE GPS-POSITION", "最後の GPS 位置"},
+     {"Warn Tones", "警告音"},
+     {"Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. A test tone plays when switched on.", "HDMI 音声でゴーグルのヘッドホンに短い音：バッテリー 1セル 3.6 V と 3.5 V、録画の開始と停止。ゴーグルが HDMI 音声を再生する場合のみ。オンにするとテスト音が鳴ります。"},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "プロポ"},
++    {"Night Switch", "ナイトスイッチ"},
++    {"Record Switch", "録画スイッチ"},
++    {"Stick Menu", "スティックメニュー"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "プロポのスイッチでナイトモード：上で白黒、下でオフ。AUX チャンネルを選びます。横の数字はそのチャンネルの現在値です。フライトコントローラー経由で読み取り：PandoraOS Air 1.7 以降が必要、Betaflight での設定は不要です。"},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "プロポのスイッチで録画：上で開始、下で停止。AUX チャンネルを選びます。横の数字はそのチャンネルの現在値です。PandoraOS Air 1.7 以降が必要です。"},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "ディスアーム中にスティックでメニューを操作。開く：スロットル中央でヨー右とピッチ上を1秒。その後スティックが VRX のボタンになります：ピッチ上下、ロール左右、ヨー右 OK、ヨー左 戻る。その後スロットルは最上部以外ならどこでも構いません。PandoraOS Air 1.7 以降が必要です。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 3b989fd..b6ae56c 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -284,7 +284,7 @@
+     {"Geändert: %s -> %s. OK übernimmt.", "已更改：%s -> %s。按 OK 应用。"},
+     {"%.1f dB · bester Wert %.1f dB", "%.1f dB · 最佳值 %.1f dB"},
+     {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "开启：天空端未解锁时进入低功耗，解锁后恢复全功率。关闭：始终使用设定功率。设置保存在天空端。"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies.", "用于夜间飞行。提亮屏幕暗部，并为摄像头启用夜间调校：强降噪、降低锐化和色彩。帧率、码率和曝光保持不变：不增加延迟。黑白：同“强”，完全无色彩。关闭则恢复摄像头原设置。按 OK 应用。"},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "用于夜间飞行。使用 PandoraOS 图传天空端时由摄像头在编码前处理：提亮暗部、降低噪点（画面静止处跨多帧滤波）、降低锐化和色彩。曝光可能变长：普通最长 6 ms，强和黑白最长 8 ms。帧率和码率保持不变。黑白：同“强”，完全无色彩。使用其他天空端时由屏幕提亮暗部。关闭则恢复摄像头原设置。按 OK 应用。"},
+     {"Air unit not linked: switch it on and link it first.", "天空端未连接：请先开机并连接。"},
+     {"Abbr.", "次中断"},
+     {"Radio Retries", "无线重传"},
+@@ -327,3 +327,11 @@
+     {"LETZTE GPS-POSITION", "最后 GPS 位置"},
+     {"Warn Tones", "提示音"},
+     {"Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. A test tone plays when switched on.", "通过 HDMI 音频向眼镜耳机发出短提示音：电池每节 3.6 V 和 3.5 V，录像开始和停止。仅当眼镜播放 HDMI 音频时有效。开启时播放测试音。"},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "遥控器"},
++    {"Night Switch", "夜间模式开关"},
++    {"Record Switch", "录像开关"},
++    {"Stick Menu", "摇杆菜单"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "遥控器上的一个开关用于夜间模式：上为黑白，下为关闭。选择它的 AUX 通道；旁边的数字是该通道当前的值。通过飞控读取：需要 PandoraOS Air 1.7 或更新版本，Betaflight 中无需设置。"},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "遥控器上的一个开关用于录像：上为开始，下为停止。选择它的 AUX 通道；旁边的数字是该通道当前的值。需要 PandoraOS Air 1.7 或更新版本。"},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "未解锁时用摇杆操作菜单。打开：油门在中间，偏航向右并俯仰向上保持一秒。之后摇杆就是 VRX 的按键：俯仰上下、横滚左右、偏航向右为确定、偏航向左为返回。之后油门可在任意位置，但不能推到最高。需要 PandoraOS Air 1.7 或更新版本。"},
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+index 488a5c4..413abbe 100644
+--- a/hud/menu_de_table.inc
++++ b/hud/menu_de_table.inc
+@@ -113,8 +113,7 @@ constexpr DePair kDe[] = {
+     {"Brightness", "Helligkeit"},
+     {"Panel backlight. Lifts video and HUD together.", "Hintergrundbeleuchtung. Hebt Bild und HUD zusammen an."},
+     {"Night Mode", "Nachtmodus"},
+-    {"For flying in the dark. Lifts the shadows on the screen, and gives the camera its night tuning, strong noise reduction, less sharpening and less colour. Frame rate, bitrate, Latency Limit and exposure stay as they are: no extra latency. OFF puts the camera's own settings back. ENTER applies.",
+-     "Zum Fliegen im Dunkeln. Hellt die Schatten auf und gibt der Kamera ihre Nachtabstimmung: starke Rauschunterdrückung, weniger Schärfe und Farbe. S/W: wie STARK, ganz ohne Farbe – kein Farbrauschen, die Bitrate geht in die Details. Bildrate, Bitrate und Belichtung bleiben: keine zusätzliche Latenz. OK übernimmt."},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "Zum Fliegen im Dunkeln. Mit einer PandoraOS Air Unit macht das die Kamera vor dem Encoder: hellere Schatten, weniger Rauschen (über mehrere Bilder gefiltert, wo das Bild stillsteht), weniger Schärfe und weniger Farbe. Die Belichtung darf länger werden: bis 6 ms bei NORMAL, 8 ms bei STARK und S/W. Bildrate und Bitrate bleiben, wie sie sind. S/W: wie STARK, ganz ohne Farbe. Mit einer anderen Air Unit hellt der Bildschirm die Schatten auf. AUS stellt die Kamera zurück. OK übernimmt."},
+     {"ADVANCED", "ERWEITERT"},
+     {"Screen Mode", "Bildschirmmodus"},
+     {"Refresh Sync", "Bildsynchronisation"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 8ffbc4e..1d8fa4f 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <map>
+ 
++#include "base/rc_control.hpp"
+ #include "base/settings.hpp"
+ #include "display/display.hpp"
+ #include "display/hud_layer.hpp"
+@@ -466,6 +467,13 @@ class OSD : public display::VideoListener {
+         uint64_t pandora_over_us_[2]  = {0, 0};
+         bool     pandora_stage_on_[2] = {false, false};
+         int      pandora_cells_ = 0;
++        // PandoraOS 1.7: the VRX's own supply - its cells (counted once, off
++        // the pack at its fullest) and its two warning stages, as the battery's.
++        int      vrx_cells_ = 0;          // 0 not counted yet, -1 not a lithium pack (USB, a mains supply)
++        uint64_t vrx_seen_us_ = 0;        // first reading of this run
++        uint64_t vrx_under_us_[2] = {0, 0}, vrx_over_us_[2] = {0, 0};
++        bool     vrx_stage_on_[2] = {false, false};
++        int      vrx_beep_stage_ = 0;
+         // PandoraOS 1.1.3: the flight report shown at disarm (hud_pandora.cpp).
+         struct FlightReport {
+             bool     armed = false;
+@@ -723,11 +731,16 @@ class OSD : public display::VideoListener {
+             kSysLang, kSysPilot, kSysAnim,          // PandoraOS 1.2
+             kSysTones,                              // PandoraOS 1.3: Warn Tones
+             kSysBackup,                             // PandoraOS 1.4: Settings Backup
++            kSysHdrRc, kSysRcNight, kSysRcRec, kSysRcSticks,   // PandoraOS 1.7: RADIO CONTROL
+             kSysHdrZone, kSysLicence, kSysArea, kSysCountry, kSysTimezone
+         };
+         int  menu_licence_ = 0;   // SYSTEM > Amateur Licence's mirror (zones::licensed())
+         int  menu_backup_ = 1;    // PandoraOS 1.4: SYSTEM > Settings Backup
+         int  menu_tones_ = 0;     // PandoraOS 1.3: SYSTEM > Warn Tones (hal/hdmi_beep)
++        // PandoraOS 1.7: SYSTEM > RADIO CONTROL - the rows' values, and what the
++        // button thread reads (rc_config) once a value is set.
++        int  menu_rc_night_ = 0, menu_rc_rec_ = 0, menu_rc_sticks_ = 0;
++        std::atomic<int> rc_night_aux_{0}, rc_rec_aux_{0}, rc_sticks_{0};
+         int  beep_stage_ = 0;     // the battery stage last beeped for
+         bool beep_rec_ = false;   // REC as last seen, for its tones
+         int  arm_seen_ = -1;      // the arm state last frame (frame_timers closes the menu on arming)
+@@ -1188,6 +1201,17 @@ class OSD : public display::VideoListener {
+         // the gallery; with the menu open it closes it, as M does.
+         static constexpr int kKeyBack = 0x105;
+         void handle_key(int key);
++        // PandoraOS 1.7: the pilot's radio as a remote (base/rc_control.hpp),
++        // driven from the button thread: what SYSTEM > RADIO CONTROL is set to,
++        // whether the menu is up (the sticks drive it then: 1, 0 the live
++        // picture, 2 another screen), the night level the switch sets.
++        kg::RcConfig rc_config() const {
++            kg::RcConfig c;
++            c.night_aux = rc_night_aux_.load(); c.rec_aux = rc_rec_aux_.load(); c.sticks = rc_sticks_.load() != 0;
++            return c;
++        }
++        int  rc_menu_state();
++        void rc_night(int mode);
+         void set_ui_scale(float v);
+         void set_decoder_name(std::string name) { decoder_name = name; }
+         // The screen in use (display/screen_id.h, "" if none) and the settings
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 1673398..df08713 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -6,6 +6,7 @@
+ #include "base/base_layer.hpp"
+ #include "base/audio_link.hpp"
+ #include "hal/hdmi_beep.hpp"
++#include "base/time_util.h"
+ #include "hud/osd_detail.hpp"
+ #include "kestrel_gnd_config.h"
+ 
+@@ -803,10 +804,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
+             {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
+             {"Brightness", 1, "Panel backlight. Lifts video and HUD together."},
+-            {"Night Mode", 1, "For flying in the dark. Lifts the shadows on the screen, and gives the camera "
+-                              "its night tuning, strong noise reduction, less sharpening and less colour. "
+-                              "Frame rate, bitrate and exposure stay as they are: no extra latency. S/W: like "
+-                              "STRONG with no colour at all. OFF puts the camera's own settings back. ENTER applies."},
++            {"Night Mode", 1, "For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, "
++                              "less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. "
++                              "The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as "
++                              "they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts "
++                              "the camera's own settings back. ENTER applies."},
+             // PandoraOS 1.5: base/detect.hpp, app/npu_detect.cpp.
+             {"Object Warning", 1, "A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in "
+                                   "the picture, and a line at the top saying what is there. PERSONS: only people. "
+@@ -913,6 +915,20 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                "(PandoraOS/settings-backup.yaml). After a fresh flash the VRX "
+                                                "takes its settings back from that copy at the first start. "
+                                                "OFF: no copy, and none taken back."});
++        // PandoraOS 1.7: the pilot's radio as a remote (base/rc_control.hpp). Order matches SysRow.
++        items.push_back({"RADIO CONTROL", 2});
++        items.push_back({"Night Switch", 1, "A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX "
++                                            "channel; the number beside it is the channel now. Read through the "
++                                            "flight controller: needs PandoraOS Air 1.7 or newer, nothing to set "
++                                            "in Betaflight."});
++        items.push_back({"Record Switch", 1, "A switch on your radio for the recording: up starts it, down stops it. "
++                                             "Pick its AUX channel; the number beside it is the channel now. Needs "
++                                             "PandoraOS Air 1.7 or newer."});
++        items.push_back({"Stick Menu", 1, "The menu with the sticks, while disarmed. Open: throttle in the middle, "
++                                          "yaw right and pitch up for a second. Then the sticks are the VRX's "
++                                          "buttons: pitch up and down, roll left and right, yaw right OK, yaw left "
++                                          "BACK. The throttle may then be anywhere but at the top. Needs PandoraOS "
++                                          "Air 1.7 or newer."});
+         // Where you fly: the clock's time zone and the country whose rules the
+         // channel page shows. Order matches SysRow in osd.hpp.
+         items.push_back({"WHERE YOU FLY", 2});
+@@ -1213,7 +1229,8 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
+     if (tab == kTabSystem) return (index >= kSysLicence && index <= kSysTimezone) || index == kSysLang || index == kSysAnim ||
+-                                  index == kSysTones || index == kSysBackup;
++                                  index == kSysTones || index == kSysBackup ||
++                                  (index >= kSysRcNight && index <= kSysRcSticks);
+     return false;
+ }
+ 
+@@ -1560,6 +1577,24 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 settings_.mirror_to(menu_backup_ ? "/media/dvr/PandoraOS/settings-backup.yaml" : "");
+                 printf("menu: settings backup %s\n", menu_backup_ ? "on" : "off");
+             }
++        } else if (menu_index == kSysRcNight || menu_index == kSysRcRec) {
++            // OFF, AUX1..AUX12; set as it is stepped, not while its values are walked.
++            const bool night = menu_index == kSysRcNight;
++            int& v = night ? menu_rc_night_ : menu_rc_rec_;
++            v = menu_step(v, dir, 13);
++            if (!menu_stepping_) {
++                settings_.set(night ? hud::setting::rc_night_aux : hud::setting::rc_rec_aux, v);
++                (night ? rc_night_aux_ : rc_rec_aux_) = v;
++                if (v) printf("menu: %s switch on AUX%d\n", night ? "night" : "record", v);
++                else printf("menu: %s switch off\n", night ? "night" : "record");
++            }
++        } else if (menu_index == kSysRcSticks) {
++            menu_rc_sticks_ = menu_step(menu_rc_sticks_, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(hud::setting::rc_sticks, menu_rc_sticks_);
++                rc_sticks_ = menu_rc_sticks_;
++                printf("menu: stick menu %s\n", menu_rc_sticks_ ? "on" : "off");
++            }
+         } else if (menu_index == kSysLicence) {
+             menu_licence_ = menu_step(menu_licence_, dir, 2);
+             if (!menu_stepping_) { zones::set_licensed(menu_licence_ != 0); parts_.radio.region_changed(); }
+@@ -1945,6 +1980,25 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", menu_tones_ ? "ON" : "OFF");
+             } else if (i == kSysBackup) {
+                 snprintf(val_buf, cap, "< %s >", menu_backup_ ? "ON" : "OFF");
++            } else if (i == kSysRcNight || i == kSysRcRec) {
++                // The channel chosen and its value now (from the flight controller), to see the switch move.
++                // Not while the row's values are walked (menu_options): the walk finds
++                // its ends by the text standing still, and a live number would not.
++                const int a = i == kSysRcNight ? menu_rc_night_ : menu_rc_rec_;
++                if (a <= 0) {
++                    snprintf(val_buf, cap, "< OFF >");
++                } else if (menu_stepping_) {
++                    snprintf(val_buf, cap, "< AUX%d >", a);
++                } else {
++                    const kg::RcInput& rc = kg::rc_input();
++                    const uint64_t t = rc.t_ms.load(), now = get_time_ms();
++                    const bool fresh = t && now >= t && now - t < kg::RcControl::kStaleMs;
++                    const int k = 3 + a;
++                    if (fresh && k < rc.n.load()) snprintf(val_buf, cap, "< AUX%d  %d >", a, (int)rc.ch[k].load());
++                    else snprintf(val_buf, cap, "< AUX%d  -- >", a);
++                }
++            } else if (i == kSysRcSticks) {
++                snprintf(val_buf, cap, "< %s >", menu_rc_sticks_ ? "ON" : "OFF");
+             } else if (i == kSysLicence) {
+                 snprintf(val_buf, cap, "< %s >", menu_licence_ ? "YES" : "NO");
+             } else if (i >= kSysArea && i <= kSysTimezone) {
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+index d8d92dc..c8e0eca 100644
+--- a/hud/osd_night.cpp
++++ b/hud/osd_night.cpp
+@@ -13,10 +13,11 @@
+ //     linked and has said what it runs; its day settings are kept and put
+ //     back when Night Mode goes off.
+ //
+-// Deliberately NOT touched: the video mode (100 fps stays 100 fps), Max
+-// Bitrate, Latency Limit, Max Exposure (a longer exposure would make the
+-// light older), Strips, the radio. Everything that sets the latency stays
+-// where the pilot put it.
++// With a PandoraOS air unit (night=1) the air unit does both before the
++// encoder (PandoraOS Air 1.7: its ISP's noise filters, src/camera/image.c),
++// and the exposure cap is lifted to 6 / 8 ms (radio/ar8030_link.cpp).
++// Not touched: the video mode (100 fps stays 100 fps), Max Bitrate, Latency
++// Limit, Strips, the radio.
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "base/night_link.hpp"
+@@ -65,6 +66,13 @@ void OSD::night_init() {
+     pilot_name_ = settings_.get(hud::setting::pilot_name);
+     { const int a = settings_.get(hud::setting::anim_level); anim_level_ = a < 0 ? 0 : a > 2 ? 2 : a; }
+     menu_tones_ = settings_.get(hud::setting::warn_tones) == 1 ? 1 : 0;   // PandoraOS 1.3
++    {   // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++        const int na = settings_.get(hud::setting::rc_night_aux), ra = settings_.get(hud::setting::rc_rec_aux);
++        menu_rc_night_ = na < 0 || na > 12 ? 0 : na;
++        menu_rc_rec_ = ra < 0 || ra > 12 ? 0 : ra;
++        menu_rc_sticks_ = settings_.get(hud::setting::rc_sticks) == 1 ? 1 : 0;
++        rc_night_aux_ = menu_rc_night_; rc_rec_aux_ = menu_rc_rec_; rc_sticks_ = menu_rc_sticks_;
++    }
+     menu_backup_ = settings_.get(hud::setting::settings_backup) ? 1 : 0;   // PandoraOS 1.4
+     hal::beep_enable(menu_tones_ != 0);
+     // 1.2: the language; never picked yet - the very first start - and the picker comes first.
+@@ -89,6 +97,31 @@ void OSD::night_set(int mode) {
+            mode == night_cam_applied_ ? "as it is" : "at the next link-up or now if linked");
+ }
+ 
++// PandoraOS 1.7: the radio's Night Switch (base/rc_control.hpp), from the
++// button thread - as the menu's Night Mode row sets it, under the OSD's lock.
++void OSD::rc_night(int mode) {
++    mode = night_clamp(mode);
++    pthread_mutex_lock(&osd_mutex);
++    const bool change = mode != night_mode_.load();
++    if (change) {
++        night_set(mode);
++        printf("radio control: Night Mode %s (switch)\n", kNightLabels[mode]);
++        render_requested = true;
++    }
++    pthread_mutex_unlock(&osd_mutex);
++    if (change) signal_render(prof::kWakeInput);
++}
++
++// For the Stick Menu: 1 the menu is up (the sticks drive it), 0 the live
++// picture (the sticks may open it), 2 anything else - the gallery, the
++// first start's language picker - where OK would mean something else.
++int OSD::rc_menu_state() {
++    pthread_mutex_lock(&osd_mutex);
++    const int st = gallery_.active() || lang_pick_open_ ? 2 : menu_open ? 1 : 0;
++    pthread_mutex_unlock(&osd_mutex);
++    return st;
++}
++
+ void OSD::night_sync_camera() {
+     const int want = night_mode_.load();
+     // The air unit took Night Mode over (or gave it back): the screen curve
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 97c5c49..0d6c858 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -66,6 +66,12 @@ inline constexpr Setting<int> detect_warn{"detect_warn", 2};
+ inline constexpr Setting<int> bf_warn{"bf_warn", 1};
+ // PandoraOS 1.3: SYSTEM > Warn Tones on the HDMI audio, 0 OFF (default), 1 ON.
+ inline constexpr Setting<int> warn_tones{"warn_tones", 0};
++// PandoraOS 1.7: SYSTEM > RADIO CONTROL (base/rc_control.hpp) - the pilot's radio
++// as a remote, read through the flight controller: Night Switch and Record
++// Switch 0 OFF or the AUX channel 1..12, Stick Menu 0 OFF, 1 ON.
++inline constexpr Setting<int> rc_night_aux{"rc_night_aux", 0};
++inline constexpr Setting<int> rc_rec_aux{"rc_rec_aux", 0};
++inline constexpr Setting<int> rc_sticks{"rc_sticks", 1};   // 1.7: on unless set off
+ // PandoraOS 1.4: SYSTEM > Settings Backup - a copy of the settings on the recordings card,
+ // taken back after a fresh flash (app/main.cpp); settings_restored marks that it was.
+ inline constexpr Setting<int> settings_backup{"settings_backup", 1};
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 3125972..849eb44 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1,3 +1,4 @@
++#include "base/rc_control.hpp"
+ #include "msp/msp_osd.hpp"
+ #include "motion/imu_stream.hpp"
+ #include "base/time_util.h"
+@@ -362,6 +363,12 @@ bool MspOsd::handle_batched_displayport(const uint8_t* payload, size_t size) {
+ // 0x15 is Pitch.
+ #define BF_SYM_ROLL      0x14
+ #define BF_SYM_PITCH     0x15
++// PandoraOS 1.7: Core Temperature, osdElementCoreTemperature: "C%c%3d%c" -
++// 'C', SYM_TEMPERATURE, the figure, SYM_C (or SYM_F). ESC Temperature is the
++// same with 'E' and is left alone.
++#define BF_SYM_TEMP      0x7A
++#define BF_SYM_DEG_C     0x0E
++#define BF_SYM_DEG_F     0x0D
+ 
+ // Betaflight's own flight-mode strings (osdElementFlymode). Matching against
+ // the fixed list rather than "any four capitals" keeps craft names, warnings
+@@ -477,6 +484,27 @@ void MspOsd::scan_osd_values(const uint8_t* payload, size_t size) {
+         else if (v >= 5.0f)        { pack_v = v; have_pack_v = true; }
+     }
+ 
++    // PandoraOS 1.7: Core Temperature, "C<T> 45<C>" (see scrape_locked).
++    bool have_fc_temp = false;
++    float fc_temp = 0.0f;
++    for (size_t k = 1; k + 2 < size; k++) {
++        if (payload[k] != BF_SYM_TEMP || payload[k - 1] != 'C') continue;
++        size_t b = k + 1;
++        while (b < size && payload[b] == ' ') b++;
++        size_t e = b;
++        if (e < size && payload[e] == '-') e++;
++        while (e < size && isdigit(payload[e])) e++;
++        if (e == b || e >= size || (payload[e] != BF_SYM_DEG_C && payload[e] != BF_SYM_DEG_F)) continue;
++        char num[8];
++        const size_t n = e - b;
++        if (n >= sizeof(num)) continue;
++        memcpy(num, payload + b, n);
++        num[n] = 0;
++        float v = (float)atoi(num);
++        if (payload[e] == BF_SYM_DEG_F) v = (v - 32.0f) * 5.0f / 9.0f;
++        if (v > -40.0f && v < 150.0f) { fc_temp = v; have_fc_temp = true; }
++    }
++
+     for (size_t m = 0; m < sizeof(kBfModes) / sizeof(kBfModes[0]); m++) {
+         size_t mlen = strlen(kBfModes[m]);
+         if (mlen > size) continue;
+@@ -490,8 +518,9 @@ void MspOsd::scan_osd_values(const uint8_t* payload, size_t size) {
+         if (have_mode) break;
+     }
+ 
+-    if (have_cell_v || have_pack_v || have_mode) {
++    if (have_cell_v || have_pack_v || have_mode || have_fc_temp) {
+         std::lock_guard<std::mutex> lock(mtx);
++        if (have_fc_temp) { raw_have_fc_temp_ = true; raw_fc_temp_c_ = fc_temp; }
+         if (have_cell_v) { raw_have_cell_v_ = true; raw_cell_v_ = cell_v; }
+         if (have_pack_v) { raw_have_pack_v_ = true; raw_pack_v_ = pack_v; }
+         if (have_mode)   { raw_have_mode_ = true; snprintf(raw_mode_, sizeof(raw_mode_), "%s", mode); }
+@@ -512,7 +541,7 @@ void MspOsd::scrape_locked() {
+         for (int c = 0; c < GRID_W; c++) row[c] = (uint8_t)grid[r][c].char_idx;
+         if (is_stats_page(row, GRID_W)) return;
+     }
+-    auto mark = [&](int r, int b, int e, uint8_t k) {
++    auto mark = [&](int r, int b, int e, uint16_t k) {
+         if (b < 0) b = 0;
+         if (e >= GRID_W) e = GRID_W - 1;
+         for (int c = b; c <= e; c++) elem_[r][c] = k;
+@@ -581,6 +610,25 @@ void MspOsd::scrape_locked() {
+                 }
+             }
+ 
++            // Core Temperature: "C<T> 45<C>", the figure padded to three.
++            if (g == BF_SYM_TEMP && c >= 1 && raw[c - 1] == 'C') {
++                int b = c + 1;
++                while (b < GRID_W && line[b] == ' ') b++;
++                int e = b;
++                if (e < GRID_W && line[e] == '-') e++;
++                while (e < GRID_W && isdigit((unsigned char)line[e])) e++;
++                if (e > b && e < GRID_W && (raw[e] == BF_SYM_DEG_C || raw[e] == BF_SYM_DEG_F)) {
++                    float v = (float)atoi(line + b);
++                    if (raw[e] == BF_SYM_DEG_F) v = (v - 32.0f) * 5.0f / 9.0f;
++                    if (v > -40.0f && v < 150.0f) {
++                        t.have_fc_temp = true;
++                        t.fc_temp_c = v;
++                        t.osd_src |= BfTelem::kElCoreT;
++                        mark(r, c - 1, e, BfTelem::kElCoreT);
++                    }
++                }
++            }
++
+             // Pitch/Roll Angle: signed one-decimal number right after the
+             // marker glyph, e.g. "<0x15>-01.4". strtof skips the format's own
+             // leading space/sign for us.
+@@ -766,6 +814,12 @@ BfTelem MspOsd::get_telem() {
+             t.osd_src &= ~BfTelem::kElTimer;
+         }
+     }
++    // PandoraOS 1.7: the MCU's temperature from MSP_STATUS wins over the OSD
++    // element (whole degrees either way, but there without the element).
++    if (msp_fc_temp_us_ && now - msp_fc_temp_us_ < 5000000ULL) {
++        t.have_fc_temp = true;
++        t.fc_temp_c = (float)msp_fc_temp_c_;
++    }
+     if (msp_analog_us_ && now - msp_analog_us_ < 2000000ULL) {
+         if (msp_have_rssi_)   { t.have_rssi = true;   t.rssi_pct = msp_rssi_pct_; }
+         if (msp_have_pack_v_) { t.have_pack_v = true; t.pack_v = msp_pack_v_; t.osd_src &= ~BfTelem::kElPackV; }
+@@ -798,6 +852,7 @@ BfTelem MspOsd::get_telem() {
+         // Off the OSD too (its raw bytes).
+         if (raw_have_cell_v_ && (raw_is_newer || !t.have_cell_v)) { t.have_cell_v = true; t.cell_v = raw_cell_v_; t.osd_src |= BfTelem::kElCellV; }
+         if (raw_have_pack_v_ && (raw_is_newer || !t.have_pack_v)) { t.have_pack_v = true; t.pack_v = raw_pack_v_; t.osd_src |= BfTelem::kElPackV; }
++        if (raw_have_fc_temp_ && (raw_is_newer || !t.have_fc_temp)) { t.have_fc_temp = true; t.fc_temp_c = raw_fc_temp_c_; t.osd_src |= BfTelem::kElCoreT; }
+         if (raw_have_mode_   && (raw_is_newer || !t.have_mode))   { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", raw_mode_); t.osd_src |= BfTelem::kElMode; }
+     }
+     // The polled values win over the OSD text: exact, and there whether or not the
+@@ -874,6 +929,7 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+     } else if (msp_arm_ == 0) {
+         if (tilt_.armed(now)) tilt_save_ = true;
+     }
++    kg::rc_input().armed = armed;   // the Stick Menu only works disarmed
+     if (armed != msp_arm_) {
+         content_ver_++;
+         trace_note(armed ? "MSP_STATUS: ARMED" : "MSP_STATUS: disarmed");
+@@ -889,6 +945,14 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+             msp_arm_dis_n_ = p[x];
+             msp_arm_dis_ = (uint32_t)p[x + 1] | ((uint32_t)p[x + 2] << 8) | ((uint32_t)p[x + 3] << 16) | ((uint32_t)p[x + 4] << 24);
+             msp_have_arm_dis_ = msp_arm_dis_n_ > 0 && msp_arm_dis_n_ <= 32;
++            // PandoraOS 1.7: then the config state (u8) and, from Betaflight
++            // 4.5 on, the MCU's temperature in degrees C (u16; 0 where the
++            // board has no internal ADC). 4.4 and older end before it - their
++            // Core Temperature OSD element is the fallback (scrape_locked).
++            if (n >= x + 8) {
++                const int c = (int)(p[x + 6] | (p[x + 7] << 8));
++                if (c > 0 && c < 150) { msp_fc_temp_c_ = c; msp_fc_temp_us_ = now; }
++            }
+         }
+     }
+ }
+@@ -992,6 +1056,10 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+         handle_status(payload, size);
+         return;
+     }
++    if (function == 105) {                      // MSP_RC: the pilot's radio (base/rc_control.hpp)
++        kg::rc_input().set(payload, size, get_time_ms());
++        return;
++    }
+     if (function == 110) {                      // MSP_ANALOG
+         std::lock_guard<std::mutex> lock(mtx);
+         handle_analog(payload, size);
+@@ -1364,6 +1432,7 @@ void MspOsd::reset_screen() {
+     for (auto& u : mt_us_) u = 0;
+ 
+     msp_arm_ = -1;
++    kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
+     msp_status_us_   = 0;
+     msp_have_arm_dis_ = false;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index 962071a..2ad55ca 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -69,7 +69,7 @@ class MspOsd {
+         Cell pending_grid[GRID_H][GRID_W]; // Back buffer for Double Buffering
+         // Which element each cell of grid belongs to (BfTelem::Elem, 0 = none), as the
+         // last scrape found them: what draw_region can leave out.
+-        uint8_t elem_[GRID_H][GRID_W];
++        uint16_t elem_[GRID_H][GRID_W];
+         
+         // Double buffer?
+         // MSP_DP_DRAW_SCREEN commits changes.
+@@ -113,6 +113,8 @@ class MspOsd {
+         bool raw_have_cell_v_ = false;  float raw_cell_v_ = 0.0f;
+         bool raw_have_pack_v_ = false;  float raw_pack_v_ = 0.0f;
+         bool raw_have_mode_   = false;  char  raw_mode_[8] = {0};
++        int msp_fc_temp_c_ = 0; uint64_t msp_fc_temp_us_ = 0;   // PandoraOS 1.7: MSP_STATUS (Betaflight 4.5+)
++        bool raw_have_fc_temp_ = false; float raw_fc_temp_c_ = 0.0f;   // PandoraOS 1.7: Core Temperature
+         uint64_t raw_values_us_ = 0;
+ 
+         // Spring-damper HUD bounce state variables. bank is a rotation in the
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index 9cda6dc..3eb0737 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -5,7 +5,7 @@
+ struct BfTelem {
+     // The OSD elements the canopy can show a value of: the glyphs and figures
+     // of each, as the scrape read them (MspOsd::draw_region's hide).
+-    enum Elem : uint8_t {
++    enum Elem : uint16_t {
+         kElCellV  = 1 << 0,   // average cell voltage, with its battery icon
+         kElPackV  = 1 << 1,   // pack voltage, idem
+         kElAmps   = 1 << 2,
+@@ -14,6 +14,7 @@ struct BfTelem {
+         kElMode   = 1 << 5,   // the flight mode
+         kElSpeed  = 1 << 6,
+         kElLq     = 1 << 7,   // Link Quality
++        kElCoreT  = 1 << 8,   // PandoraOS 1.7: Betaflight's Core Temperature ("C<T> 45<C>")
+     };
+     // Elem bits of the values below read off the OSD canvas here, not
+     // asked of the flight controller over MSP by the air unit (MSP_STATUS,
+@@ -36,6 +37,9 @@ struct BfTelem {
+     // matching Betaflight's own sign convention for these elements.
+     bool  have_pitch  = false;  float pitch_deg = 0.0f;
+     bool  have_roll   = false;  float roll_deg  = 0.0f;
++    // PandoraOS 1.7: the flight controller's MCU, from its Core Temperature
++    // element (Betaflight sends it over no MSP message).
++    bool  have_fc_temp = false; float fc_temp_c = 0.0f;
+     // From the values the air unit polls (msp_telem.hpp); the OSD text has none of them.
+     // Nothing draws these yet.
+     bool  have_batt_pct = false; int batt_pct = 0;             // from mAh drawn and the pack's capacity
+diff --git a/tools/test/msp_osd_hide_test.cpp b/tools/test/msp_osd_hide_test.cpp
+index 7f8a353..ba1b0fa 100644
+--- a/tools/test/msp_osd_hide_test.cpp
++++ b/tools/test/msp_osd_hide_test.cpp
+@@ -96,6 +96,40 @@ int main() {
+     std::vector<std::string> two = drawn({{3, 2, "ANGL  " "\x01" "87"}}, canopy);
+     CHECK(two[3].find("ANGL") == std::string::npos && two[3].find("87") != std::string::npos);
+ 
++    // PandoraOS 1.7: Core Temperature, "C<T> 45<C>" (Betaflight 4.3 to 2025.12,
++    // osdElementCoreTemperature "C%c%3d%c"); ESC Temperature ("E<T>") is not it;
++    // Fahrenheit read as Celsius.
++    {
++        BfTelem tt;
++        std::vector<std::string> d = drawn({{3, 40, "C\x7a" " 45\x0e"}, {4, 40, "E\x7a" " 60\x0e"}}, BfTelem::kElCoreT, &tt);
++        CHECK(tt.have_fc_temp && tt.fc_temp_c > 44.9f && tt.fc_temp_c < 45.1f);
++        CHECK(tt.osd_src & BfTelem::kElCoreT);
++        CHECK(d[3].empty());                 // hidden: the HUD shows it
++        CHECK(!d[4].empty());                // ESC temperature stays
++        drawn({{3, 40, "C\x7a" "113\x0d"}}, 0, &tt);
++        CHECK(tt.have_fc_temp && tt.fc_temp_c > 44.9f && tt.fc_temp_c < 45.1f);
++        drawn({{4, 40, "E\x7a" " 60\x0e"}}, 0, &tt);
++        CHECK(!tt.have_fc_temp);
++    }
++    // PandoraOS 1.7: MSP_STATUS with the MCU temperature (Betaflight 4.5 on):
++    // 16 bytes to the extra flag count (0), arming flag count + flags, config
++    // state, then u16 degrees. 4.4's reply ends after the config state.
++    {
++        MspOsd o;
++        std::vector<uint8_t> st(16, 0);
++        st.push_back(26); st.insert(st.end(), {0, 0, 0, 0}); st.push_back(0);
++        std::vector<uint8_t> st44 = st;
++        o.handle_msp_frame(101, st44.data(), st44.size());
++        CHECK(!o.get_telem().have_fc_temp);
++        st.push_back(52); st.push_back(0);
++        o.handle_msp_frame(101, st.data(), st.size());
++        BfTelem tt = o.get_telem();
++        CHECK(tt.have_fc_temp && tt.fc_temp_c > 51.9f && tt.fc_temp_c < 52.1f);
++        st[st.size() - 2] = 0;   // no internal ADC: 0, not a reading
++        MspOsd o2;
++        o2.handle_msp_frame(101, st.data(), st.size());
++        CHECK(!o2.get_telem().have_fc_temp);
++    }
+     std::printf(fails ? "%d failures\n" : "all passed\n", fails);
+     return fails != 0;
+ }
+diff --git a/tools/test/rc_control_test.cpp b/tools/test/rc_control_test.cpp
+new file mode 100644
+index 0000000..077024d
+--- /dev/null
++++ b/tools/test/rc_control_test.cpp
+@@ -0,0 +1,162 @@
++// Unit test of base/rc_control.hpp: the radio's switches and sticks as a remote.
++#include "base/rc_control.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++static int fails = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++struct Rig {
++    kg::RcControl rc;
++    kg::RcConfig cfg;
++    uint16_t ch[12] = {1500, 1500, 1500, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000};
++    uint32_t frame = 1;
++    uint64_t t = 1000;
++    int armed = 0;
++    bool menu = false;
++    uint16_t seen[12] = {};                 // what the VRX has: the last report
++    std::vector<int> keys;
++    int night = -1, rec = -1;
++    // a new report and a step
++    kg::RcActions report(bool fresh = true) { frame++; for (int i = 0; i < 12; i++) seen[i] = ch[i]; return step(fresh); }
++    kg::RcActions step(bool fresh = true) {
++        kg::RcActions a = rc.step(cfg, seen, 12, fresh, frame, armed, menu, t);
++        for (int i = 0; i < a.nkeys; i++) {
++            keys.push_back(a.keys[i]);
++            if (a.keys[i] == kg::RcControl::kKeyOk && !menu) menu = true;      // OK opens the menu
++            else if (a.keys[i] == kg::RcControl::kKeyBack && menu) menu = false;
++        }
++        if (a.night >= 0) night = a.night;
++        if (a.rec >= 0) rec = a.rec;
++        return a;
++    }
++    // run for ms, a step every 25 ms, a report every 125 ms
++    void run(int ms) {
++        for (int k = 0; k < ms / 25; k++) {
++            t += 25;
++            if (k % 5 == 0) report(); else step();
++        }
++    }
++};
++
++int main() {
++    // --- Night switch on AUX2 (channel index 5)
++    {
++        Rig r; r.cfg.night_aux = 2;
++        r.ch[5] = 2000;
++        kg::RcActions a = r.report(); CHECK(a.night == -1);       // needs two reports
++        a = r.step(); CHECK(a.night == -1);                      // the same report again: no count
++        a = r.report(); CHECK(a.night == 3);                     // up at first sight: S/W
++        a = r.report(); CHECK(a.night == -1);
++        r.ch[5] = 1500; r.report(); r.report(); CHECK(r.night == 3);   // the middle: as it was
++        r.ch[5] = 1000; a = r.report(); CHECK(a.night == -1); a = r.report(); CHECK(a.night == 0);
++        r.ch[5] = 2000; r.report(); a = r.report(); CHECK(a.night == 3);
++        // a single glitching report does not switch
++        r.ch[5] = 1000; a = r.report(); CHECK(a.night == -1);
++        r.ch[5] = 2000; a = r.report(); CHECK(a.night == -1); a = r.report(); CHECK(a.night == -1);
++        // gone and back: up at first sight counts again
++        r.report(false); r.report(); a = r.report(); CHECK(a.night == 3);
++    }
++    {
++        Rig r; r.cfg.night_aux = 2;
++        r.ch[5] = 1000; r.report(); kg::RcActions a = r.report(); CHECK(a.night == -1);   // down at first sight: nothing
++        r.ch[5] = 2000; r.report(); a = r.report(); CHECK(a.night == 3);
++        r.cfg.night_aux = 0; r.ch[5] = 1000; r.report(); a = r.report(); CHECK(a.night == -1);   // OFF
++        r.cfg.night_aux = 12; r.report(); a = r.report(); CHECK(a.night == -1);   // AUX12 not reported (12 channels)
++    }
++    // --- Record switch on AUX1, works armed too
++    {
++        Rig r; r.cfg.rec_aux = 1; r.armed = 1;
++        r.ch[4] = 1900; r.report(); kg::RcActions a = r.report(); CHECK(a.rec == 1);
++        r.ch[4] = 1100; r.report(); a = r.report(); CHECK(a.rec == 0);
++    }
++    // --- Stick menu
++    {
++        Rig r; r.cfg.sticks = true;
++        r.ch[3] = 1500;                             // throttle in the middle
++        r.ch[2] = 2000; r.ch[1] = 2000;             // yaw right + pitch up
++        r.run(900); CHECK(r.keys.empty());
++        r.run(200); CHECK(r.keys.size() == 1 && r.keys[0] == 13); CHECK(r.menu);
++        r.run(500); CHECK(r.keys.size() == 1);      // still held: nothing until the sticks are back
++        r.ch[2] = 1500; r.ch[1] = 1500; r.run(100);
++        r.ch[1] = 2000; r.run(25);                  // pitch up: a row up at once
++        CHECK(r.keys.size() == 2 && r.keys[1] == 'w');
++        r.run(400); CHECK(r.keys.size() == 2);     // first repeat after 450 ms
++        r.run(100); CHECK(r.keys.size() == 3);
++        r.run(400); CHECK(r.keys.size() == 5);     // then every 180 ms
++        r.ch[1] = 1500; r.run(100);
++        r.ch[0] = 1000; r.run(25); CHECK(r.keys.back() == 'a');
++        r.ch[0] = 1500; r.run(100);
++        size_t k = r.keys.size();
++        r.ch[2] = 2000; r.run(150); CHECK(r.keys.size() == k + 1 && r.keys.back() == 13);   // OK at the next report
++        r.run(1000); CHECK(r.keys.size() == k + 1);               // once a deflection
++        r.ch[2] = 1500; r.run(150);
++        r.ch[2] = 1000; r.run(150); CHECK(r.keys.back() == 0x105); CHECK(!r.menu);
++        r.ch[2] = 1500; r.run(150);
++        // a short push (200 ms, two reports apart) still counts: BACK, then OK
++        r.menu = true; k = r.keys.size();
++        r.ch[2] = 1100; r.run(200); r.ch[2] = 1500; r.run(300);
++        CHECK(r.keys.size() == k + 1 && r.keys.back() == 0x105);
++        r.menu = true; k = r.keys.size();
++        // a push that drifts sideways still counts (pitch full, roll 1680)
++        r.ch[1] = 2000; r.ch[0] = 1680; r.run(150); CHECK(r.keys.size() == k + 1 && r.keys.back() == 'w');
++        r.ch[1] = 1500; r.ch[0] = 1500; r.run(150);
++        // a half push with the other thumb resting off the middle counts too (pitch 1800, yaw 1700)
++        k = r.keys.size();
++        r.ch[1] = 1800; r.ch[2] = 1700; r.run(150); CHECK(r.keys.size() == k + 1 && r.keys.back() == 'w');
++        r.ch[1] = 1500; r.ch[2] = 1500; r.run(150);
++        // the left thumb resting on yaw far enough for one OK does not block the right stick (8c did)
++        k = r.keys.size();
++        r.ch[2] = 1830; r.run(150); CHECK(r.keys.size() == k + 1 && r.keys.back() == 13);
++        r.ch[1] = 2000; r.run(150); CHECK(r.keys.size() == k + 2 && r.keys.back() == 'w');
++        r.ch[1] = 1500; r.run(150);
++        r.ch[0] = 1000; r.run(150); CHECK(r.keys.size() == k + 3 && r.keys.back() == 'a');
++        r.ch[0] = 1500; r.run(150);
++        r.ch[2] = 1500; r.run(150); CHECK(r.keys.size() == k + 3);
++        // and the stick resting near the edge gives one key, not a stutter
++        k = r.keys.size();
++        r.ch[0] = 1760; r.run(150); r.ch[0] = 1700; r.run(150); r.ch[0] = 1760; r.run(150);
++        CHECK(r.keys.size() == k + 1 && r.keys.back() == 'd');
++        r.ch[0] = 1500; r.run(150);
++        // a true diagonal: nothing
++        k = r.keys.size();
++        r.ch[0] = 2000; r.ch[1] = 2000; r.run(1000); CHECK(r.keys.size() == k);
++        r.ch[0] = 1500; r.ch[1] = 1500; r.run(150);
++        // 8e: throttle low in the menu: the sticks still work (8d wanted it in the middle)
++        r.ch[3] = 990; r.ch[1] = 2000; r.run(150); CHECK(r.keys.size() == k + 1 && r.keys.back() == 'w');
++        r.ch[1] = 1500; r.run(150);
++        r.ch[2] = 1000; r.run(150); CHECK(r.keys.size() == k + 2 && r.keys.back() == 0x105);
++        r.ch[2] = 1500; r.run(150);
++        r.menu = true; k = r.keys.size();
++        // throttle at the top: nothing (Betaflight trims its accelerometer with these)
++        r.ch[3] = 2000; r.ch[1] = 2000; r.run(1000); CHECK(r.keys.size() == k);
++        r.ch[3] = 1500; r.ch[1] = 1500; r.run(100);
++        // armed: nothing
++        r.armed = 1; r.ch[1] = 2000; r.run(1000); CHECK(r.keys.size() == k);
++        r.armed = 0; r.ch[1] = 1500; r.run(100);
++        // off: nothing
++        r.cfg.sticks = false; r.ch[1] = 2000; r.run(1000); CHECK(r.keys.size() == k);
++    }
++    {
++        // opened with the sticks, yaw left resting at 1700 afterwards: the right stick works at once
++        Rig r; r.cfg.sticks = true; r.ch[3] = 1500;
++        r.ch[2] = 2000; r.ch[1] = 2000; r.run(1200); CHECK(r.keys.size() == 1 && r.menu);
++        r.ch[2] = 1700; r.ch[1] = 1500; r.run(150); CHECK(r.keys.size() == 1);
++        r.ch[1] = 1000; r.run(150); CHECK(r.keys.size() == 2 && r.keys.back() == 's');
++        r.ch[1] = 1500; r.run(150);
++        r.ch[2] = 1000; r.run(150); CHECK(r.keys.size() == 3 && r.keys.back() == 0x105);   // BACK still works
++    }
++    {
++        // the open gesture with throttle low does nothing; with Betaflight's yaw LEFT neither
++        Rig r; r.cfg.sticks = true;
++        r.ch[3] = 1000; r.ch[2] = 2000; r.ch[1] = 2000; r.run(2000); CHECK(r.keys.empty());
++        r.ch[3] = 1500; r.ch[2] = 1000; r.run(2000); CHECK(r.keys.empty());
++        // stale channels: nothing
++        r.ch[2] = 2000;
++        for (int i = 0; i < 80; i++) { r.t += 25; r.step(false); }
++        CHECK(r.keys.empty());
++    }
++    printf("%s (%d failures)\n", fails ? "FAILED" : "rc_control_test OK", fails);
++    return fails ? 1 : 0;
++}
+-- 
+2.43.0
+
