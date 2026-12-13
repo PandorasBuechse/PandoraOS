@@ -18,8 +18,8 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS ve
    - Klappt der automatische Download von Caddx nicht, zeigt er den Link zum [Caddx-Wiki](https://wiki.caddxfpv.com/en/Download/Ascent-HD-Firmware): dort bei **V18.21.10** (nicht der neuesten Version) auf „Click to Download“ klicken und die ZIP im Patcher auswählen, ohne sie zu entpacken.
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
-3. **Air Unit (PandoraOS Air 1.6, für den Ton in der Aufnahme nötig):** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `PandoraOS-1.6` stehen, unter **INFO › Air-App** `pandora-1.6`, unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
+3. **Air Unit (PandoraOS Air 1.7, nötig für Ton, Funke und den Rauschfilter im Nachtmodus):** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `PandoraOS-1.7` stehen, unter **INFO › Air-App** `pandora-1.7`, unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 
@@ -30,7 +30,8 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 - **SYSTEM › Pilotenname**: dein Name im Startbildschirm.
 - **SYSTEM › Region und Land**: Damit die Kanalseite die Regeln deines Landes kennt.
 - **RADIO › Profil**: BALANCED (Standard), LATENZ, QUALITÄT, REICHWEITE oder CADDX ORIGINAL stellt Funk, Encoder, Heilung und Wiederholungen zusammen ein. Unter EIGENE gibt es alle Einzelwerte. Nach einer Änderung der Funk-Wiederholungen die Air Unit aus- und einschalten (der VRX erinnert dich mit einem roten Banner).
-- **AUFNAHME › Ton**: AN (Standard) nimmt das Mikrofon der Air Unit mit auf (braucht PandoraOS Air 1.6).
+- **AUFNAHME › Ton**: AN (Standard) nimmt das Mikrofon der Air Unit mit auf (braucht PandoraOS Air 1.6 oder neuer).
+- **SYSTEM › FUNKE**: Nachtmodus und Aufnahme auf einen Schalter der Funke legen. Das Menü mit den Sticks ist schon an: Drohne nicht scharf, Gas in die Mitte, Yaw rechts und Pitch hoch eine Sekunde halten (braucht PandoraOS Air 1.7).
 - **VIDEO › Fehlende Streifen**: REPARIEREN (Standard), RAUSCHEN, GRAU oder BILD.
 - **HUD › HUD-Editor**: Blöcke ein-/ausblenden oder verschieben.
 - **LINK › Antennen-Check**: Antennen prüfen.

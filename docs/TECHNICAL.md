@@ -1,6 +1,6 @@
 # PandoraOS – technical documentation
 
-Covers PandoraOS 1.6 (VRX Pro), PandoraOS Air 1.6 (Ascent Lite+), Patcher 1.6.
+Covers PandoraOS 1.7 (VRX Pro), PandoraOS Air 1.7 (Ascent Lite+), Patcher 1.7.
 For anyone who wants to know exactly what runs on which chip. The source for everything here is in [`source/`](../source/).
 
 🇩🇪 [Deutsche Version](TECHNIK.md) · [↩ back to the README](../README.en.md)
@@ -16,11 +16,14 @@ For anyone who wants to know exactly what runs on which chip. The source for eve
 7. [Smoothing and display output](#7-smoothing-and-display-output)
 8. [Object warning on the NPU](#8-object-warning-on-the-npu)
 9. [Recording (DVR)](#9-recording-dvr)
-10. [Settings and profiles](#10-settings-and-profiles)
-11. [Patcher and recipe format](#11-patcher-and-recipe-format)
-12. [Air unit brick protection](#12-air-unit-brick-protection)
-13. [Logs and measurements](#13-logs-and-measurements)
-14. [Source code](#14-source-code)
+10. [Night mode](#10-night-mode)
+11. [Your radio as a remote](#11-your-radio-as-a-remote)
+12. [HUD: temperatures and VRX battery](#12-hud-temperatures-and-vrx-battery)
+13. [Settings and profiles](#13-settings-and-profiles)
+14. [Patcher and recipe format](#14-patcher-and-recipe-format)
+15. [Air unit brick protection](#15-air-unit-brick-protection)
+16. [Logs and measurements](#16-logs-and-measurements)
+17. [Source code](#17-source-code)
 
 ---
 
@@ -170,7 +173,45 @@ The recording is the picture as it reaches the screen, with the HUD, up to 1080p
 
 [↑ Back to contents](#contents)
 
-## 10. Settings and profiles
+## 10. Night mode
+
+DISPLAY › Night Mode: OFF, NORMAL, STRONG, S/W.
+
+- **Exposure:** With a PandoraOS air unit the VRX raises the exposure cap it sends to the air unit: to 6 ms at NORMAL, to 8 ms at STRONG and S/W. The exposure never gets longer than a frame. The price is a little more motion blur and about 2 ms latency, at night only.
+- **Curve:** With PandoraOS Air the air unit lifts the shadows in the image processor (ISP), before the encoder. With another air unit the VRX does it on the screen.
+- **Noise filter (from Air 1.7):** the way HiSilicon tunes a drone camera on this chip for the night:
+  - The spatial filter in the Bayer NR (on the raw picture) gets stronger: coarse and fine strength, detail protection and threshold are raised per level, at every ISO step of the tuning file and never weaker than it.
+  - The temporal filter in the 3DNR may smooth calm, flat areas over several pictures. In the stock presets every pixel counts as moving (the strength curve for motion is all 0), so the grain goes to the encoder unfiltered and comes out as crawling blotches. Now the motion detection gets a threshold per level below which a pixel counts as still, and a curve that falls back to 0 with motion. Moving edges stay with the spatial filter, so there are no trails.
+  - No extra latency: both run in the ISP, which works on the picture anyway.
+- **Measured (S/W, same scene, Air 1.6 against Air 1.7):** grain per picture about 60 % less, flicker from picture to picture about 45 % less. Frame rate and bitrate unchanged.
+- **Air unit log:** `image: Bayer NR night …` and `image: 3DNR … night N: …` with the values set.
+
+[↑ Back to contents](#contents)
+
+## 11. Your radio as a remote
+
+SYSTEM › RADIO CONTROL: Night Switch, Record Switch (each OFF or AUX1–AUX12) and Stick Menu (ON / OFF, default ON). Needs PandoraOS Air 1.7.
+
+- **Air unit:** it has always asked the flight controller over MSP for battery, GPS, status and so on. From Air 1.7 on, `MSP_RC` (105) is in the tables too, and the answer goes to the VRX as it is. There are two tables: on the ground (disarmed) the channels come about 20 times a second (18 with the flight controller's IMU), in flight 10 times (8 without a camera IMU). When the table changes, the schedule starts over. Nothing to set in Betaflight.
+- **VRX:** reads the channels from the MSP answer and the arm state from `MSP_STATUS`. It only evaluates on a new report, every 25 ms.
+- **Switches:** AUX k is channel 4+k (AUX1 = channel 5). Up means above 1600, down below 1400. A change counts only when two reports show it. On the first report after start only "up" counts, so a switch that sits down doesn't turn off what you turned on in the menu. Night: up S/W, down OFF. Recording: up starts (if none is running), down stops (if one is running).
+- **Opening the menu:** disarmed, throttle between 1250 and 1750, yaw above 1800, pitch above 1800, roll in the middle (±200), for one second. Throttle in the middle keeps Betaflight's stick commands away (those need throttle low or high).
+- **In the menu:** the right stick and the yaw are evaluated apart. Right stick: from 250 out of the middle a direction counts, below 150 it is back in the middle. If pitch and roll are both far out and almost equally far, no direction counts. Yaw: from 300, right OK, left BACK, once per deflection. Directions repeat while held (after 450 ms, then every 180 ms). The sticks of the open gesture only fire again after they were let go. The throttle doesn't matter, only above 1850 nothing is evaluated (throttle high plus pitch/roll is Betaflight's accelerometer trim).
+- **Keys:** the sticks press the same keys as the VRX's buttons, the menu can't tell the difference. BACK at the far left of the menu closes it. In the gallery and the language picker the sticks do nothing.
+- **VRX log:** `radio control: sticks -> KEY` for every key, and while the menu is open, the roll, pitch, yaw and throttle values every 2 s.
+- **Tests:** `rc_control_test` plays through switches, gestures, drift, diagonal sticks and throttle positions at 8 and 20 reports a second.
+
+[↑ Back to contents](#contents)
+
+## 12. HUD: temperatures and VRX battery
+
+- **Temperatures** top right: VRX (RK3568), air unit (its SoC, as it reports anyway) and flight controller. The VRX reads the flight controller's from `MSP_STATUS` (Betaflight 4.5 and newer). With older versions it takes the OSD element "Core Temperature" if it is turned on in Betaflight's OSD.
+- **VRX battery per cell**, small, above the flight battery: the cell count is worked out once from the voltage, warnings at 3.6 V and 3.5 V per cell.
+- Both can be shown, hidden and moved in the HUD editor.
+
+[↑ Back to contents](#contents)
+
+## 13. Settings and profiles
 
 All settings live in `/etc/kestrel/kestrel-gnd.yaml`. After every change the VRX writes a copy to `PandoraOS/settings-backup.yaml` on the card. After a fresh flash it restores it on first boot.
 
@@ -189,7 +230,7 @@ The exact values per profile are in patch `0043-PandoraOS-1.5-test-1-RADIO-Profi
 
 [↑ Back to contents](#contents)
 
-## 11. Patcher and recipe format
+## 14. Patcher and recipe format
 
 The patcher is a Go program. It starts a small web server on `127.0.0.1` and opens its page in Edge or Chrome.
 
@@ -220,9 +261,11 @@ A source can be `optional`. If it is missing (no internet), its bytes stay zero 
 
 **Format card for original VRX (1.6):** erases the whole card with `diskpart` (the area the VRX boot loader reads included) and creates a single exFAT partition over the full size. With no PandoraOS on the card the VRX boots the Caddx firmware and records onto the card.
 
+**Self-update (1.7):** at start the patcher fetches the newest release anyway. If it is newer than the patcher itself and carries a `PandoraOS-Patcher.exe`, the page offers the update. Only on a click: the new exe is downloaded, checked against the release's `SHA256SUMS.txt` and put in place of the old one (Windows only lets a running exe be renamed: the old one becomes `.old` and is removed at the next start). Then the new one starts in a window of its own, and the old one ends.
+
 [↑ Back to contents](#contents)
 
-## 12. Air unit brick protection
+## 15. Air unit brick protection
 
 Before flashing the air unit, the patcher checks the image:
 - file name and size against the table in the image header
@@ -236,7 +279,7 @@ If an air unit doesn't start at all anymore, the patcher can create emergency re
 
 [↑ Back to contents](#contents)
 
-## 13. Logs and measurements
+## 16. Logs and measurements
 
 The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 - statistics with bitrate, lost strips, repairs with duration and motion, `base=` and `baselate=`
@@ -244,15 +287,16 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 - recording: a summary of how often the screen changed its refresh rate
 - object warning: every 30 s, in how many frames people and vehicles were found, with the best score, plus times for preparation and NPU
 - sound: the air unit's sample rate, how many blocks arrived and went into the recording, how much silence was filled in
+- radio control: every key from the sticks (`radio control: sticks -> …`), and while the menu is open the stick values every 2 s
 
 [↑ Back to contents](#contents)
 
-## 14. Source code
+## 17. Source code
 
 | Folder | Content |
 |---|---|
-| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (sound) |
-| `source/air/kestrel-air/` | patch series on kestrel-air, 0018 = Air 1.4.1, 0019 = Air 1.6 (sound, `pandora-air/audio/pandora_audio.c`) |
+| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (sound), 0054 = 1.7 (radio control, night mode, HUD temperatures) |
+| `source/air/kestrel-air/` | patch series on kestrel-air, 0018 = Air 1.4.1, 0019 = Air 1.6 (sound, `pandora-air/audio/pandora_audio.c`), 0020 = Air 1.7 (night mode in the ISP, the radio's channels) |
 | `source/vrx/rootfs/` | changes to the VRX root file system |
 | `source/vrx/npu/` | building the detection model |
 | `source/vrx/translations/` | texts in all languages |
