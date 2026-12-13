@@ -480,7 +480,20 @@ async function toStock() {
     return;
   }
   if (kind !== 'bank' && kind !== 'bank-if-kept') {
-    await ask('Zurück auf Caddx', '<p>Auf dieser Air Unit liegt keine Caddx-Firmware mehr bereit (ein PandoraOS-Update hat sie überschrieben).</p><p>Dann die Caddx-Firmware <b>Ascent_H_Sky_18_21_10.img</b> aus der Caddx-ZIP (Caddx-Wiki › Ascent HD Firmware) hier unter „Eigene Datei“ flashen.</p>', 'OK', '');
+    // 1.5.1: no Caddx firmware left on the unit - the patcher takes it from the Caddx zip and flashes it
+    if (!await ask('Zurück auf Caddx-Firmware?', '<p>Auf dieser Air Unit liegt keine Caddx-Firmware mehr bereit (ein PandoraOS-Update hat sie überschrieben).</p><p>Der Patcher nimmt die Original-Firmware <b>Ascent_H_Sky_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx), prüft sie und flasht sie.</p>', 'Laden und flashen')) return;
+    try {
+      busy = true; render();
+      await buildWith('air', () => api('/api/caddx/air', { method: 'POST' }), 'Lade die Caddx-Firmware');
+      busy = false;
+      A.from = 'file';
+      $('air-rel').classList.remove('on'); $('air-own').classList.add('on');
+      $('air-own-name').textContent = 'Ascent_H_Sky_18_21_10.img (Caddx-Original)';
+      await refresh();
+      await loadAirFirmware();
+      if (A.image && A.verdict?.ok) await airGo();
+    } catch (e) { status('air', `✖ ${e.message}`, 'err'); }
+    finally { busy = false; render(); }
     return;
   }
   if (!await ask('Zurück auf Caddx-Firmware?', '<p>Die Air Unit startet die Caddx-Originalfirmware, die auf ihrem zweiten Speicher liegt.</p><p>PandoraOS bleibt installiert, startet aber erst wieder, wenn du es hier erneut patchst.</p>', 'Umschalten')) return;
@@ -532,7 +545,7 @@ function render() {
   $('air-go').disabled = busy || !can;
   $('stock').disabled = busy || !connected || A.profile.meta.id !== 'ascent-air';
   $('sd-go').disabled = busy;
-  for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'preset-ask', 'rescue', 'logs-go', 'backup-go', 'set-save', 'set-restore']) $(id).disabled = busy;
+  for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'preset-ask', 'rescue', 'logs-go', 'backup-go', 'set-save', 'set-restore', 'sd-format']) $(id).disabled = busy;
 }
 
 $('sd-rel').onclick = () => { pickSd('release'); if (S.releaseError) retryRelease(); };
@@ -629,4 +642,22 @@ $('logs-go').onclick = () => toolsCopy('/api/logs', 'Hole Logs und Flugberichte'
 $('backup-go').onclick = () => toolsCopy('/api/backup', 'Sichere Dateien');
 $('set-save').onclick = settingsSave;
 $('set-restore').onclick = settingsRestore;
+// 1.5.1: the whole card one exFAT partition for recordings - the VRX then boots the Caddx firmware and records onto it
+async function sdFormat() {
+  if (busy) return;
+  const d = selDisk(); if (!d) return;
+  if (!await ask('Karte für den Original-VRX formatieren?',
+    `<p><b>${d.name || 'Wechseldatenträger'} · ${GB(d.size)}</b>${d.letters?.length ? ` (Laufwerk ${d.letters.join(', ')}:)` : ''}</p>
+     <p>Alles auf dieser Karte wird <b>gelöscht</b>, auch PandoraOS. Danach ist sie eine leere Aufnahme-Karte (exFAT, volle Größe), und der VRX startet mit ihr die Caddx-Firmware.</p>
+     <p>Logs und Aufnahmen vorher mit „Logs &amp; Flugberichte holen“ oder „Karte komplett sichern“ sichern. Zurück zu PandoraOS: die Karte oben wieder patchen.</p>`, 'Formatieren')) return;
+  busy = true; render();
+  try {
+    status('tools', 'Windows fragt gleich nach Admin-Rechten: mit <b>Ja</b> bestätigen.');
+    await api('/api/sd/write', { body: { disk: d.number, serial: d.serial, size: d.size, format: true } });
+    const j = await waitJob('tools', 'Formatiere');
+    status('tools', `✔ ${j.text}. Karte auswerfen und in den VRX stecken.`, 'done');
+  } catch (e) { status('tools', `✖ ${e.message}`, 'err'); }
+  finally { busy = false; render(); loadDisks(); }
+}
+$('sd-format').onclick = sdFormat;
 settingsList();
