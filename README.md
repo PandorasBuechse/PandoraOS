@@ -4,7 +4,7 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.6** (VRX Pro), **PandoraOS Air 1.6** (Ascent Lite+) und **Patcher 1.6**.
+Aktuell: **PandoraOS 1.7** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) und **Patcher 1.7**.
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
@@ -13,17 +13,41 @@ Aktuell: **PandoraOS 1.6** (VRX Pro), **PandoraOS Air 1.6** (Ascent Lite+) und *
 <a id="uebersicht"></a>
 ## Was ändert sich gegenüber der Caddx-Firmware?
 
-1. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
-2. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
-3. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
-4. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
-5. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
-6. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
-7. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
-8. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen.
-9. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
+1. [**Funke als Fernbedienung**](#funke) – Nachtmodus und Aufnahme per Schalter, das VRX-Menü mit den Sticks. Ohne Backpack. *(neu in 1.7)*
+2. [**Nachtmodus mit Rauschfilter**](#nacht) – die Kamera filtert das Rauschen, bevor das Bild komprimiert wird. S/W ist deutlich ruhiger. *(neu in 1.7)*
+3. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
+4. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
+5. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
+6. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
+7. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
+8. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
+9. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
+10. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen, jetzt mit Temperaturen von VRX, Air Unit und Flugcontroller. *(Temperaturen neu in 1.7)*
+11. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
 
 ---
+
+<a id="funke"></a>
+### Funke als Fernbedienung
+
+Die Funke steuert jetzt auch den VRX. Die Air Unit liest die Kanäle der Funke beim Flugcontroller mit und schickt sie zum VRX. Du brauchst kein Backpack und musst in Betaflight nichts einstellen. Auf der Air Unit muss nur PandoraOS Air 1.7 laufen.
+
+- **Nachtmodus-Schalter:** Ein Schalter auf einem AUX-Kanal schaltet den Nachtmodus. Oben S/W, unten AUS.
+- **Aufnahme-Schalter:** Ein Schalter startet und stoppt die Aufnahme, auch im Flug.
+- **Menü mit Sticks** (Standard AN): Drohne nicht scharf, Gas in der Mitte, Yaw rechts und Pitch hoch eine Sekunde halten. Das Menü geht auf, und die Sticks sind die Tasten des VRX: rechter Stick hoch, runter, links, rechts, Yaw rechts OK, Yaw links ZURÜCK.
+
+Im Menü steht neben dem gewählten AUX-Kanal sein aktueller Wert. Schalter umlegen, und du siehst sofort, ob es der richtige ist. Zum Öffnen muss das Gas in der Mitte stehen, damit keine Stick-Befehle von Betaflight auslösen. Menü: **SYSTEM › FUNKE**.
+
+[↑ Zurück zur Übersicht](#uebersicht)
+
+<a id="nacht"></a>
+### Nachtmodus mit Rauschfilter
+
+Mit PandoraOS Air 1.7 filtert die Kamera das Rauschen selbst, bevor das Bild komprimiert wird. Ruhige Flächen wie Himmel, Wiese oder Wände werden über mehrere Bilder geglättet. Kanten, die sich bewegen, nicht, damit nichts verschmiert. Dazu hellt die Kamera die Schatten auf und nimmt Schärfe und Farbe zurück. S/W lässt die Farbe ganz weg.
+
+Im Test mit S/W und gleicher Szene war das Bild gegenüber 1.6 etwa 60 % weniger körnig und flackerte etwa halb so stark. Bildrate und Bitrate bleiben gleich. Im Dunkeln darf die Belichtung länger werden: bis 6 ms bei NORMAL, bis 8 ms bei STARK und S/W. Menü: **DISPLAY › Nachtmodus** (AUS / NORMAL / STARK / S/W), oder mit dem Nachtmodus-Schalter an der Funke.
+
+[↑ Zurück zur Übersicht](#uebersicht)
 
 <a id="objektwarnung"></a>
 ### Objektwarnung
@@ -109,14 +133,16 @@ PandoraOS dekodiert jeden Streifen, sobald er da ist, statt auf das ganze Bild z
 
 Startet auf Wunsch beim Armen. Aufgenommen wird, was du siehst, mit HUD, bis 1080p. Daneben liegen Untertitel (.srt) mit Flugdaten und eine GPS-Spur (.gpx). Seit 1.5 bleibt die Aufnahme in Echtzeit, auch wenn der Bildschirm unterwegs die Bildrate wechselt.
 
-**Ton** *(neu in 1.6)*: Die Lite+ hat ein Mikrofon. Mit PandoraOS Air 1.6 schickt die Air Unit den Ton zusammen mit dem Bild zum VRX, und der VRX legt ihn als Tonspur ins Video. Bild und Ton liegen auf etwa 20 ms genau übereinander. Zum Vergleich: Mit der Caddx-Firmware kam der Ton im Test rund 0,4 s zu spät. Fällt der Funk kurz aus, füllt der VRX die Lücke mit Stille, damit der Ton danach nicht verrutscht. Der Ton ist einfach gehalten (8 kHz, mono), das reicht für Motoren, Wind und Stimmen. Das Mikrofon ist leiser eingestellt als ab Werk, sonst übersteuern die Propeller. Menü: **AUFNAHME › Ton** (AN / AUS, Standard AN).
+**Ton** *(neu in 1.6)*: Die Lite+ hat ein Mikrofon. Ab PandoraOS Air 1.6 schickt die Air Unit den Ton zusammen mit dem Bild zum VRX, und der VRX legt ihn als Tonspur ins Video. Bild und Ton liegen auf etwa 20 ms genau übereinander. Zum Vergleich: Mit der Caddx-Firmware kam der Ton im Test rund 0,4 s zu spät. Fällt der Funk kurz aus, füllt der VRX die Lücke mit Stille, damit der Ton danach nicht verrutscht. Der Ton ist einfach gehalten (8 kHz, mono), das reicht für Motoren, Wind und Stimmen. Das Mikrofon ist leiser eingestellt als ab Werk, sonst übersteuern die Propeller. Menü: **AUFNAHME › Ton** (AN / AUS, Standard AN).
 
 [↑ Zurück zur Übersicht](#uebersicht)
 
 <a id="bedienung"></a>
 ### Menü und HUD
 
-Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum Ein-/Ausblenden und Verschieben, Nachtmodus ohne zusätzliche Latenz, dein Pilotenname im Startbildschirm, 6 Sprachen (Deutsch, English, Español, Italiano, 中文, 日本語).
+Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum Ein-/Ausblenden und Verschieben, dein Pilotenname im Startbildschirm, 6 Sprachen (Deutsch, English, Español, Italiano, 中文, 日本語).
+
+**Temperaturen und VRX-Akku** *(neu in 1.7)*: Oben rechts zeigt das HUD die Temperaturen von VRX, Air Unit und Flugcontroller. Die Temperatur des Flugcontrollers kommt ab Betaflight 4.5 von selbst, bei älteren Versionen aus dem OSD-Element „Core Temperature“. Über dem Akku steht klein die Spannung des VRX-Akkus pro Zelle, mit Warnung bei 3,6 und 3,5 V. Beides lässt sich im HUD-Editor ausblenden und verschieben.
 
 | Pilotenname | Sprachauswahl |
 |---|---|
@@ -127,7 +153,7 @@ Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum
 <a id="patcher"></a>
 ### Patcher
 
-Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher wählst du Profil und Einstellungen. Im Download sind keine Caddx-Dateien: Der Patcher lädt die Original-Firmware von Caddx und die KI-Laufzeit von Rockchip und baut das Image auf deinem PC, Bit für Bit geprüft. Er sichert auf Wunsch die alte Karte, prüft die neue und hat einen Brick-Schutz für die Air Unit. Seit 1.6 kann er eine Karte für die Original-Firmware formatieren und holt sich für „Zurück auf Caddx-Firmware“ die Original-Firmware der Air Unit selbst von Caddx.
+Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher wählst du Profil und Einstellungen. Im Download sind keine Caddx-Dateien: Der Patcher lädt die Original-Firmware von Caddx und die KI-Laufzeit von Rockchip und baut das Image auf deinem PC, Bit für Bit geprüft. Er sichert auf Wunsch die alte Karte, prüft die neue und hat einen Brick-Schutz für die Air Unit. Seit 1.6 kann er eine Karte für die Original-Firmware formatieren und holt sich für „Zurück auf Caddx-Firmware“ die Original-Firmware der Air Unit selbst von Caddx. Seit 1.7 schaut er beim Start, ob es eine neue Version gibt, und aktualisiert sich auf Klick selbst.
 
 ![PandoraOS Patcher](docs/media/patcher.jpg)
 
@@ -137,11 +163,11 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 
 ## Installation
 
-[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für den Ton braucht sie PandoraOS Air 1.6). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
+[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke und den Rauschfilter im Nachtmodus braucht sie PandoraOS Air 1.7). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technische Details
 
-Was genau auf welchem Chip geändert wurde (Funk, Encoder, Decoder, Heilung, NPU, Patcher-Rezept): **[docs/TECHNIK.md](docs/TECHNIK.md)**
+Was genau auf welchem Chip geändert wurde (Funk, Encoder, Decoder, Heilung, NPU, Funke, Nachtmodus, Patcher-Rezept): **[docs/TECHNIK.md](docs/TECHNIK.md)**
 
 ## Lizenz und Quellcode
 

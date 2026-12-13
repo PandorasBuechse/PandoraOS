@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7 (VRX Pro) + Air 1.7 (Ascent Lite+) + Patcher 1.7
+Die Funke als Fernbedienung und ein ruhigerer Nachtmodus. Für beides müssen VRX und Air Unit neu gepatcht werden.
+- **SYSTEM › FUNKE** (mit Air 1.7): Die Air Unit fragt beim Flugcontroller auch die Kanäle der Funke ab (MSP_RC) und schickt sie zum VRX. Kein Backpack nötig, in Betaflight ist nichts einzustellen.
+  - **Nachtmodus-Schalter** (AUS / AUX1–AUX12, Standard AUS): Schalter oben S/W, unten AUS.
+  - **Aufnahme-Schalter** (AUS / AUX1–AUX12, Standard AUS): Schalter oben startet die Aufnahme, unten stoppt sie.
+  - Neben dem gewählten Kanal zeigt das Menü seinen aktuellen Wert, so findet man den richtigen Schalter sofort.
+  - **Menü mit Sticks** (AN / AUS, Standard AN): Drohne nicht scharf, Gas in der Mitte, Yaw rechts und Pitch hoch eine Sekunde halten öffnet das Menü. Dann sind die Sticks die Tasten des VRX: rechter Stick hoch, runter, links, rechts, Yaw rechts OK, Yaw links ZURÜCK. Im offenen Menü ist das Gas egal, nur ganz oben nicht (dort liegen Stick-Befehle von Betaflight). Hält man einen Stick in einer Richtung, wiederholt sich die Taste. Galerie und Sprachauswahl reagieren nicht auf die Sticks.
+  - Am Boden fragt die Air Unit die Kanäle etwa 20-mal pro Sekunde ab, im Flug 8–10-mal.
+- **Nachtmodus in der Kamera** (mit Air 1.7): Die Air Unit filtert das Rauschen, bevor das Bild komprimiert wird. Der Rauschfilter des Bildsensors arbeitet stärker, und der zeitliche Filter glättet ruhige Flächen über mehrere Bilder. Kanten, die sich bewegen, bleiben ungefiltert. Im Test mit S/W und gleicher Szene war das Bild etwa 60 % weniger körnig und flackerte etwa 45 % weniger als mit 1.6. Bildrate und Bitrate bleiben gleich.
+- **HUD: Temperaturen** von VRX, Air Unit und Flugcontroller oben rechts. Die Temperatur des Flugcontrollers kommt ab Betaflight 4.5 aus dem Status, bei älteren Versionen aus dem OSD-Element „Core Temperature“.
+- **HUD: VRX-Akku pro Zelle** klein über dem Akku, mit Warnung bei 3,6 V und 3,5 V. Beide neuen Blöcke lassen sich im HUD-Editor ausblenden und verschieben.
+- **Patcher 1.7**: schaut beim Start, ob es eine neue Version gibt, und aktualisiert sich auf Klick selbst (die alte Version schließt sich danach von allein). Neue Gruppe **Funke** in den Einstellungen vorab (Menü mit Sticks, Standard AN).
+- Mit Air 1.6 läuft VRX 1.7 wie 1.6, nur ohne Funke-Steuerung und ohne den neuen Rauschfilter. Air 1.7 läuft auch mit einem VRX auf 1.6.
+
 ## 1.6 (VRX Pro) + Air 1.6 (Ascent Lite+) + Patcher 1.6
 Ton in der Aufnahme. Für den Ton müssen VRX und Air Unit neu gepatcht werden.
 - **Aufnahme mit Ton** (mit Air 1.6): Das Mikrofon der Lite+ wird mit dem Bild aufgenommen, als AAC-Spur im Video (8 kHz, mono, 32 kbit/s). Menü **AUFNAHME › Ton** (AN / AUS, Standard AN), gilt ab der nächsten Aufnahme.
