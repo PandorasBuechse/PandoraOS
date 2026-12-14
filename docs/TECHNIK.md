@@ -1,6 +1,6 @@
 # PandoraOS – technische Dokumentation
 
-Stand: PandoraOS 1.7 (VRX Pro), PandoraOS Air 1.7 (Ascent Lite+), Patcher 1.7.
+Stand: PandoraOS 1.7.1 (VRX Pro), PandoraOS Air 1.7 (Ascent Lite+), Patcher 1.7.1.
 Für alle, die wissen wollen, was genau auf welchem Chip passiert. Den Quellcode zu allem hier findest du in [`source/`](../source/).
 
 🇬🇧 [English version](TECHNICAL.md) · [↩ zurück zur README](../README.md)
@@ -295,7 +295,7 @@ Der VRX schreibt ein Log auf die SD-Karte (`PandoraOS_…`). Nützliche Zeilen:
 
 | Ordner | Inhalt |
 |---|---|
-| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (Ton), 0054 = 1.7 (Funke, Nachtmodus, HUD-Temperaturen) |
+| `source/vrx/kestrel-gnd/` | Patch-Serie auf kestrel-gnd (fpvOS), nummeriert, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (Ton), 0054 = 1.7 (Funke, Nachtmodus, HUD-Temperaturen), 0055 = 1.7.1 (Handyseite, Livebild-Fix) |
 | `source/air/kestrel-air/` | Patch-Serie auf kestrel-air, 0018 = Air 1.4.1, 0019 = Air 1.6 (Ton, `pandora-air/audio/pandora_audio.c`), 0020 = Air 1.7 (Nachtmodus im ISP, Kanäle der Funke) |
 | `source/vrx/rootfs/` | Änderungen am Root-Dateisystem des VRX |
 | `source/vrx/npu/` | Bau des Erkennungsmodells |
