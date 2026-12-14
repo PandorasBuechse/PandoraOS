@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.1 (VRX Pro) + Patcher 1.7.1 · Air 1.7 unverändert
+Kleines Update für die Handyseite des VRX. Die Air Unit muss nicht neu gepatcht werden.
+- **Livebild am Handy hängt nicht mehr**: Sobald die Drohne verbunden war, blieb das Livebild auf dem letzten Bild ohne Video stehen (meist das Menü), bis der Akku ab war. Der VRX hat das Bild für die Handyseite bei laufendem Video jedes Mal als „zu spät“ verworfen. Behoben.
+- **Handyseite im PandoraOS-Look**: PANDORA//OS-Logo, abgeschrägte Ecken, Zahlen in der Schrift der Webseite, Farben aus dem Farbschema des VRX. Die Seite öffnet gleich in den richtigen Farben (vorher kurz im alten fpvOS-Look).
+- **Sprache der Handyseite** folgt der Menüsprache des VRX (alle 6 Sprachen), auch die Flugberichte.
+- **Statuszeile**: Akku pro Zelle und gesamt, Temperaturen von VRX, Air Unit und Flugcontroller, freier Platz auf der SD-Karte, Versionen, laufende Aufnahme. Gelb oder rot bei schwachem Akku und hohen Temperaturen.
+- **Schnelleinstellungen am Handy**: Aufnahme starten und stoppen, Nachtmodus (AUS / NORMAL / STARK / S/W) und Profil (nur wenn die Drohne nicht scharf ist).
+- **Flugbericht → Video**: Gibt es zu einem Flug eine Aufnahme, spielt der Knopf VIDEO sie direkt ab.
+- **SRT, GPX und Gyroflow** lassen sich jetzt auch direkt unter dem Video im Player laden.
+- **Patcher 1.7.1**: nur die neue Versionsnummer, damit das Selbst-Update zum Release passt.
+
 ## 1.7 (VRX Pro) + Air 1.7 (Ascent Lite+) + Patcher 1.7
 Die Funke als Fernbedienung und ein ruhigerer Nachtmodus. Für beides müssen VRX und Air Unit neu gepatcht werden.
 - **SYSTEM › FUNKE** (mit Air 1.7): Die Air Unit fragt beim Flugcontroller auch die Kanäle der Funke ab (MSP_RC) und schickt sie zum VRX. Kein Backpack nötig, in Betaflight ist nichts einzustellen.

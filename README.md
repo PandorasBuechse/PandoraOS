@@ -4,7 +4,7 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.7** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) und **Patcher 1.7**.
+Aktuell: **PandoraOS 1.7.1** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) und **Patcher 1.7.1**.
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
@@ -118,6 +118,7 @@ PandoraOS dekodiert jeden Streifen, sobald er da ist, statt auf das ganze Bild z
 ### Flugbericht, Drohnenfinder, Antennen-Check
 
 - **Flugbericht** nach jedem Flug: verlorene Pakete und Bilder, Signal, Distanz, Akku, Signalnote. Auf der Karte gespeichert und am Handy ansehbar.
+- **Handyseite über das WLAN des VRX** *(neu in 1.7.1)*: Livebild, Aufnahmen, Flugberichte mit Link zum passenden Video. Dazu Akku, Temperaturen und freier Platz auf der Karte, und Aufnahme, Nachtmodus und Profil zum Umschalten. In der Menüsprache und im Farbschema des VRX.
 - **Drohnenfinder:** Entfernung, wärmer/kälter, mit GPS die letzte Position als QR-Code.
 - **Antennen-Check:** beide Empfangsantennen live.
 - **15 s volle Sendeleistung nach dem Disarmen** *(neu in 1.5.1)*: Die Air Unit geht erst danach auf Standby, auch wenn der Flugcontroller nach einem Crash nichts mehr sendet. So siehst du noch, wo die Drohne liegt.

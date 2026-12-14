@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.7** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) and **Patcher 1.7**.
+Current: **PandoraOS 1.7.1** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) and **Patcher 1.7.1**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -118,6 +118,7 @@ PandoraOS decodes every strip as soon as it is there instead of waiting for the 
 ### Flight report, drone finder, antenna check
 
 - **Flight report** after every flight: lost packets and pictures, signal, distance, battery, signal grade. Saved on the card and viewable on your phone.
+- **Phone page over the VRX's WiFi** *(new in 1.7.1)*: live picture, recordings, flight reports with a link to the matching video. Plus battery, temperatures and free space on the card, and recording, night mode and profile to switch. In the VRX's menu language and colour theme.
 - **Drone finder:** distance, warmer/colder, and with GPS the last position as a QR code.
 - **Antenna check:** both receive antennas live.
 - **15 s full power after disarming** *(new in 1.5.1)*: the air unit only goes to standby after that, also when the flight controller goes silent after a crash. So you can still see where the quad is.
