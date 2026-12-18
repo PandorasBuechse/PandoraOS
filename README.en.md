@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.7.1** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) and **Patcher 1.7.1**.
+Current: **PandoraOS 1.7.2** (VRX Pro), **PandoraOS Air 1.7.2** (Ascent Lite+) and **Patcher 1.7.2**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -13,17 +13,18 @@ Current: **PandoraOS 1.7.1** (VRX Pro), **PandoraOS Air 1.7** (Ascent Lite+) and
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
 
-1. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
-2. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
-3. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-4. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
-5. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
-6. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
-7. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-8. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-9. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
-10. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
-11. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
+1. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
+2. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
+3. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
+4. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
+5. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+6. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
+7. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
+8. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
+9. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
+10. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
+11. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
+12. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
 
@@ -101,7 +102,7 @@ Instead of lots of single switches you pick a profile under **RADIO › Profile*
 <a id="smoothing"></a>
 ### Smoothing
 
-Radio never arrives perfectly even. When two pictures land on the same screen refresh, the VRX without smoothing shows only the newer one. The older one is lost and you see a small stutter, even with a good signal. With smoothing the VRX shows both, one after the other. That costs about 3 ms on average. In the LATENCY profile it is off.
+Radio never arrives perfectly even. When two pictures land on the same screen refresh, the VRX without smoothing shows only the newer one. The older one is lost and you see a small stutter, even with a good signal. With smoothing the VRX shows both, one after the other. That costs about 3 ms on average. In the LATENCY profile it is off. With camera sync (since 1.7.2) the pictures arrive evenly, and smoothing catches up after 30 ms instead of 250 ms.
 
 ![Smoothing](docs/media/chart-smoothing-en.svg)
 
@@ -110,7 +111,18 @@ Radio never arrives perfectly even. When two pictures land on the same screen re
 <a id="latency"></a>
 ### Lower latency
 
-PandoraOS decodes every strip as soon as it is there instead of waiting for the whole picture. After the last strip the picture is done in under 1 ms. Camera to screen: 27–31 ms median at 720p100.
+PandoraOS decodes every strip as soon as it is there instead of waiting for the whole picture. After the last strip the picture is done in under 1 ms. Camera to screen: about 26 ms median at 720p100 with camera sync (without: 29–31 ms).
+
+[↑ Back to overview](#overview)
+
+<a id="camera-sync"></a>
+### Camera sync
+
+Camera and screen both run at 100 Hz, but never at exactly the same speed: the Lite+'s camera makes 100.13 pictures a second, the screen 100.00. So each picture arrived somewhere between two refreshes and waited half a refresh on average before you could see it.
+
+Since 1.7.2 the VRX measures when the pictures arrive and has the air unit make its frames a few sensor lines longer, a few microseconds each. That way every picture arrives just before the refresh. The HDMI signal to your goggles stays as it is.
+
+In our test (VRX Pro on a BoxPro+, drone swung by hand): about 26 ms instead of 30 ms from camera to goggles, with no visible stutter. Menu **DISPLAY › Refresh Sync**: CAMERA (default) or OFF. Needs PandoraOS Air 1.7.2.
 
 [↑ Back to overview](#overview)
 
@@ -164,7 +176,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 ## Install
 
-Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control and the night mode noise filter it needs PandoraOS Air 1.7). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
+Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technical details
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.2 (VRX Pro) + Air 1.7.2 (Ascent Lite+) + Patcher 1.7.2
+Kleines Update: weniger Latenz durch Kamera-Sync. Für den Kamera-Sync müssen VRX und Air Unit neu gepatcht werden.
+- **Kamera-Sync** (mit Air 1.7.2): Die Kamera der Lite+ macht 100,13 Bilder pro Sekunde, der Bildschirm 100,00. Jedes Bild kam deshalb irgendwann zwischen zwei Bildwechseln an und wartete im Schnitt eine halbe Bildwiederholung. Jetzt misst der VRX, wann die Bilder ankommen, und sagt der Air Unit, um wie viele Sensorzeilen sie ihre Bilder länger machen soll (eine Zeile sind je nach Sensor etwa 4 bis 8 µs). So kommt jedes Bild kurz vor dem Bildwechsel an. Der VRX passt das höchstens alle 0,3 bis 0,5 s um eine Zeile an. Das HDMI-Signal zu den Goggles bleibt unverändert.
+- **DISPLAY › Bildsynchronisation**: neue Stufe **KAMERA**, jetzt Standard. Wer bisher AUS hatte, wird einmal auf KAMERA umgestellt. AUS geht weiterhin. NUDGE und FOLLOW bleiben wie bisher (sie verändern das HDMI-Timing). Ohne Air 1.7.2 oder wenn Bildschirm und Kamera nicht beide 100 Hz haben, bleibt KAMERA von selbst aus.
+- **Glättung**: Solange der Kamera-Sync hält, holt sie nach einem verspäteten Bild nach 30 ms auf statt nach 250 ms.
+- **Gemessen** mit VRX Pro an der BoxPro+, 720p100, Drohne in der Hand geschwenkt: bisher 29–31 ms von der Kamera bis zum Bild in den Goggles, mit Kamera-Sync ca. 26 ms, ohne sichtbares Ruckeln. Mit Kamera-Sync und Glättung AUS ca. 25 ms, dafür gehen etwa 3 statt 1 Bild pro Sekunde verloren. Ohne Kamera-Sync und ohne Glättung ruckelt es sichtbar.
+- **Startbild**: zeigt unten links die richtige Version (stand seit 1.2.3 fest auf v1.2.3).
+- **Patcher 1.7.2**: Der Ascent VRX (ohne Pro) ist schon zu sehen, aber noch ausgegraut („MOMENTAN IM TEST“), solange ihn Tester ausprobieren. Patcher 1.7.1 bietet das Update beim Start selbst an.
+- Mit Air 1.7 läuft VRX 1.7.2 wie 1.7.1, nur ohne Kamera-Sync. Air 1.7.2 läuft auch mit einem VRX auf 1.7.1.
+
 ## 1.7.1 (VRX Pro) + Patcher 1.7.1 · Air 1.7 unverändert
 Kleines Update für die Handyseite des VRX. Die Air Unit muss nicht neu gepatcht werden.
 - **Livebild am Handy hängt nicht mehr**: Sobald die Drohne verbunden war, blieb das Livebild auf dem letzten Bild ohne Video stehen (meist das Menü), bis der Akku ab war. Der VRX hat das Bild für die Handyseite bei laufendem Video jedes Mal als „zu spät“ verworfen. Behoben.
