@@ -30,7 +30,16 @@ import (
 	"time"
 )
 
-const version = "1.7.1"
+const version = "1.7.2"
+
+// 1.8-avrx4: the standard Ascent VRX (ohne Pro) is still in test. The patcher
+// for everyone shows its card greyed out ("MOMENTAN IM TEST"); the testers'
+// build opens it: go build -ldflags "-X main.testerBuild=1".
+var testerBuild = ""
+
+func avrxOpen() bool { return testerBuild == "1" }
+
+var errAvrxLocked = errors.New("Der Ascent VRX (ohne Pro) ist momentan noch im Test – nur für Tester")
 
 //go:embed web
 var webFS embed.FS
@@ -89,6 +98,7 @@ var (
 	relErr  string
 	sdSrc   *Source
 	airSrc  *Source
+	avrxSrc *Source // 1.8-avrx1: the standard Ascent VRX's .fwu, built from its recipe
 	job     *Job
 	task    *sdTask
 	lastAct = time.Now()
@@ -192,7 +202,10 @@ func routes(port int) http.Handler {
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
 	api("/api/caddx/air", apiCaddxAir)
-	api("/api/selfupdate", apiSelfUpdate) // 1.7
+	api("/api/caddx/vrx", avrxOnly(apiCaddxVrx))          // 1.8-avrx1
+	api("/api/vrx/caddx-file", avrxOnly(apiVrxCaddxFile)) // 1.8-avrx1
+	api("/api/vrx/file", avrxOnly(apiVrxFile))            // 1.8-avrx1
+	api("/api/selfupdate", apiSelfUpdate)       // 1.7
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -234,7 +247,8 @@ func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	_, caddxReady := caddxOK[caddxSHA]
-	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "job": job, "releaseError": relErr, "caddxReady": caddxReady}
+	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "avrx": avrxSrc, "job": job, "releaseError": relErr, "caddxReady": caddxReady,
+		"avrxOpen": avrxOpen(), "tester": testerBuild == "1"}
 	if rel != nil {
 		ri := map[string]any{"tag": rel.Tag, "name": rel.Name}
 		if a := rel.find(vrxRe); a != nil {
@@ -319,8 +333,8 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 		finishJob(j, err)
 		return
 	}
-	if (what == "air") != (rc.Kind == "air") {
-		finishJob(j, errors.New("diese Rezeptdatei ist für das andere Gerät"))
+	if (what == "air") != (rc.Kind == "air") || (what == "avrx") != (rc.Kind == "avrx") {
+		finishJob(j, errors.New("diese Rezeptdatei ist für ein anderes Gerät"))
 		return
 	}
 	zipPath := ""
@@ -363,23 +377,42 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 		s.Preset = rc.Preset
 		s.Catalog = &rc.Preset.Catalog
 	}
-	if what == "air" {
+	switch what {
+	case "air":
 		airSrc = s
-	} else {
+	case "avrx":
+		avrxSrc = s
+	default:
 		sdSrc = s
 	}
 	j.Result = rc.Name
 }
 
 // /api/upload?what=sd|air&name=…: a file of your own.
+// avrxOnly: the Ascent VRX's calls, refused while it is in test (not the testers' build).
+func avrxOnly(h func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error) {
+	return func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if !avrxOpen() {
+			return nil, errAvrxLocked
+		}
+		return h(w, r)
+	}
+}
+
 func apiUpload(w http.ResponseWriter, r *http.Request) (any, error) {
 	what, name := r.URL.Query().Get("what"), filepath.Base(r.URL.Query().Get("name"))
 	low := strings.ToLower(name)
+	if what == "avrx" && !avrxOpen() {
+		return nil, errAvrxLocked
+	}
 	if what == "caddx" {
 		return uploadCaddx(w, r)
 	}
 	if strings.HasSuffix(low, ".pandora") {
 		return uploadRecipe(w, r, what, name)
+	}
+	if what == "avrx" {
+		return nil, errors.New("für den Ascent VRX die PandoraOS-Datei (.pandora) wählen")
 	}
 	if what == "air" && !strings.HasSuffix(low, ".img") {
 		return nil, errors.New("für die Air Unit eine .img-Datei wählen (Ascent_H_Sky_18_21_10.img)")

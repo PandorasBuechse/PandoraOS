@@ -40,7 +40,7 @@ import (
 )
 
 type RecipeSource struct {
-	Kind   string              `json:"kind"` // zip, rkaf, ubifs, url, tar, edit
+	Kind   string              `json:"kind"` // zip, rkaf, ubifs, url, tar, edit, otra, ubivol
 	Member string              `json:"member,omitempty"`
 	Of     string              `json:"of,omitempty"`
 	Part   string              `json:"part,omitempty"`
@@ -65,11 +65,13 @@ type Fill struct {
 	SO int64  `json:"so"`
 	SN int64  `json:"sn,omitempty"`
 	M  string `json:"m"`
+	// 1.8-avrx1: "lz4" fills take N bytes from D on in the decompressed block
+	D int64 `json:"d,omitempty"`
 }
 
 type Recipe struct {
 	Format int    `json:"format"`
-	Kind   string `json:"kind"` // vrx, air
+	Kind   string `json:"kind"` // vrx, air, avrx (1.8-avrx1: the standard Ascent VRX's .fwu)
 	Name   string `json:"name"` // file name of the finished image
 	Out    struct {
 		Size   int64  `json:"size"`
@@ -115,11 +117,14 @@ func readRecipe(path string) (*Recipe, error) {
 	if err := json.Unmarshal(js, &r); err != nil {
 		return nil, fmt.Errorf("Rezeptdatei beschädigt: %w", err)
 	}
-	if r.Format != 1 || (r.Kind != "vrx" && r.Kind != "air") || r.Out.Size <= 0 || len(r.Out.SHA256) != 64 {
+	if r.Format != 1 || (r.Kind != "vrx" && r.Kind != "air" && r.Kind != "avrx") || r.Out.Size <= 0 || len(r.Out.SHA256) != 64 {
 		return nil, errors.New("Rezeptdatei: unbekanntes Format (neueren Patcher verwenden)")
 	}
 	if r.Kind == "air" && !airNameRe.MatchString(r.Name) {
 		return nil, errors.New("Rezeptdatei: falscher Name für die Air Unit")
+	}
+	if r.Kind == "avrx" && !avrxNameRe.MatchString(r.Name) {
+		return nil, errors.New("Rezeptdatei: falscher Name für den Ascent VRX")
 	}
 	r.path, r.skelOff = path, int64(10+n)
 	return &r, nil
@@ -193,6 +198,17 @@ func (a *assembler) source(id string) ([]byte, error) {
 		var base []byte
 		if base, err = a.source(s.Of); err == nil {
 			b, err = applyEdit(base, s.Ops)
+		}
+	case "otra": // 1.8-avrx1: a NAND partition of Caddx's Ascent VRX image
+		var img []byte
+		if img, err = a.source(s.Of); err == nil {
+			a.status("Lese die Caddx-VRX-Firmware …")
+			b, err = otraPart(img, s.Part)
+		}
+	case "ubivol": // 1.8-avrx1: a UBI volume of such a partition
+		var part []byte
+		if part, err = a.source(s.Of); err == nil {
+			b, err = ubiVolume(part, s.Part)
 		}
 	default:
 		err = fmt.Errorf("Rezept: unbekannte Quellart %q", s.Kind)
@@ -330,6 +346,18 @@ func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, do
 			if int64(len(piece)) != fl.N {
 				return errors.New("die Kompression ergibt nicht dasselbe Ergebnis - abgebrochen, es wird nichts geschrieben")
 			}
+		case "lz4": // 1.8-avrx1: an LZ4 block of the source, decompressed, N bytes from D on
+			if fl.SN <= 0 || fl.SO+fl.SN > int64(len(b)) || fl.D < 0 || fl.D+fl.N > 1<<20 {
+				return errors.New("Rezeptdatei beschädigt (Quelle zu kurz)")
+			}
+			dec, err := lz4Block(b[fl.SO:fl.SO+fl.SN], int(fl.D+fl.N))
+			if err != nil {
+				// a block that decompresses to more than D+N: try the squashfs block size
+				if dec, err = lz4Block(b[fl.SO:fl.SO+fl.SN], 131072); err != nil || fl.D+fl.N > int64(len(dec)) {
+					return errors.New("ein Teil der Caddx-VRX-Firmware lässt sich nicht entpacken - abgebrochen, es wird nichts geschrieben")
+				}
+			}
+			piece = dec[fl.D : fl.D+fl.N]
 		default:
 			return fmt.Errorf("Rezept: unbekannte Füllart %q", fl.M)
 		}

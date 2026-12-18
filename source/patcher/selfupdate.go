@@ -73,6 +73,11 @@ func newer(a, b string) bool {
 // patcherUpdate: the release's patcher, when it is newer than this one and
 // this one can replace itself (Windows, the exe). Caller holds mu.
 func patcherUpdate() *Asset {
+	// 1.8-avrx4: never in the testers' build - the release's patcher (for
+	// everyone) has the devices in test locked, and would replace it.
+	if testerBuild == "1" {
+		return nil
+	}
 	if rel == nil || (runtime.GOOS != "windows" && os.Getenv("PATCHER_SELFUPDATE_ANYOS") == "") || os.Getenv("PATCHER_NO_SELFUPDATE") != "" {
 		return nil
 	}
