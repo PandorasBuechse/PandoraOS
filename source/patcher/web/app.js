@@ -5,6 +5,7 @@ import { WebSerialLink } from './fpvos/transports/web-serial.js';
 import { LinkLostError } from './fpvos/transports/ascent.js';
 import { CONNECT_FILTERS, USB_FILTERS, profileForUsb, profileForDevice, leftInUpdateMode } from './fpvos/devices/index.js';
 import { prepareFirmware, evaluateSelection, flashFirmware } from './fpvos/flasher.js';
+import { vrxStockRestore, unitStockRoot, VRX_STOCK_ROOTS } from './fpvos/stages/vrx-stock-restore.js';
 import { T, translatePage } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -148,6 +149,7 @@ let busy = false;
 async function refresh() {
   S = await api('/api/state');
   $('ver').textContent = S.version;
+  avrxLock();
   const r = S.release;
   $('rel').innerHTML = T(r ? `Neuestes Release: <b>${r.name || r.tag}</b>` : S.releaseError ? `<span class="bad">GitHub: ${S.releaseError}</span> · eigene Dateien gehen trotzdem` : 'Lade Release von GitHub …');
   const none = S.releaseError ? 'nicht erreichbar' : r ? 'keine Datei für Patcher 1.1 im Release' : '…';
@@ -399,6 +401,7 @@ async function reselect() {
 async function connect() {
   if (busy) return;
   if (A.link) { await A.link.close().catch(() => {}); disconnected(); return; }
+  if (V.link) { status('air', '✖ Erst den Ascent VRX unten trennen: Air Unit und VRX nicht gleichzeitig verbinden.', 'err'); return; }
   if (!('serial' in navigator)) { status('air', '✖ Dieser Browser kann kein Web Serial. Den Patcher in Edge oder Chrome öffnen.', 'err'); return; }
   let port;
   try { port = await navigator.serial.requestPort({ filters: CONNECT_FILTERS }); } catch { return; }
@@ -423,7 +426,7 @@ async function connect() {
     log(`verbunden: ${A.info.firmware || A.info.name} (hw ${A.info.hardware}, sn ${A.info.serial})`);
     if (stranded) status('air', '✖ Die Air Unit hängt noch im Update-Modus eines früheren Versuchs: USB und Strom abziehen, wieder anstecken, neu verbinden.', 'err');
     else if (!A.profile) status('air', '✖ Dieses Gerät wird nicht unterstützt.', 'err');
-    else if (A.profile.meta.id !== 'ascent-air') status('air', `✖ Das ist ${A.profile.meta.name}, keine Air Unit. Die SD-Karte des VRX Pro links schreiben.`, 'err');
+    else if (A.profile.meta.id !== 'ascent-air') status('air', VRX_IDS.includes(A.profile.meta.id) ? (avrxLocked() ? '✖ Das ist ein Ascent VRX (ohne Pro): der ist momentan noch im Test.' : '✖ Das ist ein Ascent VRX: unten unter „Ascent VRX“ flashen.') : `✖ Das ist ${A.profile.meta.name}, keine Air Unit. Die SD-Karte des VRX Pro links schreiben.`, 'err');
     else status('air', 'Air Unit verbunden.');
   } catch (e) {
     log(`keine Antwort: ${e.message}`, 'error');
@@ -551,6 +554,7 @@ function render() {
   $('stock').disabled = busy || !connected || A.profile.meta.id !== 'ascent-air';
   $('sd-go').disabled = busy;
   for (const id of ['sd-rel', 'sd-own', 'air-rel', 'air-own', 'disk', 'disk-refresh', 'verify', 'preset-ask', 'rescue', 'logs-go', 'backup-go', 'set-save', 'set-restore', 'sd-format']) $(id).disabled = busy;
+  if (typeof renderVrx === 'function' && $('vrx-go')) renderVrx();
 }
 
 $('sd-rel').onclick = () => { pickSd('release'); if (S.releaseError) retryRelease(); };
@@ -612,6 +616,274 @@ $('stock').onclick = toStock;
 $('rescue').onclick = rescue;
 navigator.serial?.addEventListener('disconnect', () => { if (A.link && !busy) A.link.close().catch(() => {}); });
 window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+
+
+// ------------------------------------------------- ASCENT VRX (1.8-avrx1) --
+// The standard Ascent VRX (AR9311). The fpvOS Flasher's own code does the work
+// (unchanged, ./fpvos): from Caddx's stock 17.5.3, 17.5.8 or 18.21.10 it loads
+// its RAM updater and installs the bundle; a VRX already on fpvOS/PandoraOS
+// takes the bundle through its own recovery service. Back to stock: Caddx's VRX
+// image of the stock version the VRX ran before, made into a kernel/DTB
+// restoration bundle and checked against the stock system the VRX keeps.
+const V = { link: null, session: null, info: null, profile: null, image: null, portRequest: null, note: null };
+
+// 1.8-avrx4: the Ascent VRX (ohne Pro) is in test - for everyone but the
+// testers' patcher its card is greyed out with a note, and nothing in it works.
+function avrxLocked() { return S.avrxOpen !== true; }
+function avrxLock() {
+  const locked = avrxLocked();
+  $('avrx').classList.toggle('locked', locked);
+  $('avrx-lock').hidden = !locked;
+  $('tester-badge').hidden = S.tester !== true;
+  if (locked) for (const b of $('avrx').querySelectorAll('button,input')) b.disabled = true;
+}
+const VRX_IDS = ['ascent-vrx', 'fpvos-ar9311'];
+
+function vrxChecks(err) {
+  const ul = $('vrx-checks');
+  if (err) { ul.innerHTML = T(`<li><b class="bad">✖</b> ${esc(err)}</li>`); return; }
+  if (!V.image) { ul.innerHTML = T('<li>Noch keine Firmware geprüft.</li>'); return; }
+  const p = V.image.parsed ?? {};
+  const rows = [];
+  const ok = !p.errors?.length && p.profileId === 'fpvos-ar9311';
+  rows.push([ok, 'Format', ok ? `fpvOS-Paket für den Ascent VRX (Gnd485), ${p.kind === 1 ? 'Rückweg zu Caddx' : 'zum Installieren'}` : (p.errors?.[0] ?? 'kein Paket für den Ascent VRX')]);
+  if (ok) rows.push([true, 'Prüfsummen', 'alle drei Teile (Kernel, Gerätebaum, System) stimmen']);
+  if (ok && p.kind === 0) {
+    const pandora = /^PandoraOS /.test(p.versionText ?? '');
+    rows.push([true, 'Version', `${esc(p.versionText ?? '?')}${pandora ? '' : ' <b class="bad">(kein PandoraOS-Paket)</b>'}`]);
+  }
+  if (V.note) rows.push([true, 'Rückweg', esc(V.note)]);
+  ul.innerHTML = T(rows.map(([g, n, t]) => `<li><b class="${g ? 'ok' : 'bad'}">${g ? '✔' : '✖'}</b><span><b style="width:auto">${n}:</b> ${t}</span></li>`).join(''));
+}
+
+async function vrxOpenFile(file) {
+  V.note = null;
+  try {
+    V.image = await prepareFirmware(file, { profile: V.profile });
+    const p = V.image.parsed ?? {};
+    log(`VRX: ${file.name}: ${V.image.bytes?.length ?? file.size} Bytes, ${p.boardName ?? 'kein Image'} ${p.versionText ?? ''}${V.image.md5 ? `, md5 ${V.image.md5}` : ''}`);
+    if (p.profileId !== 'fpvos-ar9311' || p.kind !== 0) throw new Error('Das ist kein PandoraOS-Paket für den Ascent VRX (.pandora oder .fwu).');
+    $('vrx-own-name').textContent = file.name;
+    vrxChecks();
+    status('vrx', V.profile ? 'Firmware geprüft. „PandoraOS installieren“ drücken.' : 'Firmware geprüft. Jetzt den VRX verbinden.');
+  } catch (e) {
+    V.image = null;
+    vrxChecks(e.message);
+    status('vrx', `✖ ${e.message}`, 'err');
+  }
+  render();
+}
+
+function vrxAskForPort() {
+  $('vrx-reselect').hidden = false;
+  status('vrx', 'Der VRX startet sein Update-Programm. Chrome/Edge braucht ihn noch einmal: <b>„VRX erneut auswählen“</b> klicken und den <b>neuen</b> Eintrag in der Liste wählen.');
+  log('VRX: neu gestartet, erneut auswählen', 'warn');
+  return new Promise((resolve) => { V.portRequest = resolve; });
+}
+
+async function vrxReselect() {
+  try {
+    const port = await navigator.serial.requestPort({ filters: V.link?.filters ?? USB_FILTERS });
+    $('vrx-reselect').hidden = true;
+    V.portRequest?.(port);
+    V.portRequest = null;
+  } catch { /* chooser closed */ }
+}
+
+function vrxDisconnected() {
+  V.link = V.session = V.info = V.profile = null;
+  log('VRX getrennt');
+  render();
+}
+
+async function vrxConnect() {
+  if (avrxLocked()) return;
+  if (busy) return;
+  if (V.link) { await V.link.close().catch(() => {}); vrxDisconnected(); return; }
+  if (A.link) { status('vrx', '✖ Erst die Air Unit oben trennen: Air Unit und VRX nicht gleichzeitig verbinden.', 'err'); return; }
+  if (!('serial' in navigator)) { status('vrx', '✖ Dieser Browser kann kein Web Serial. Den Patcher in Edge oder Chrome öffnen.', 'err'); return; }
+  let port;
+  try { port = await navigator.serial.requestPort({ filters: CONNECT_FILTERS }); } catch { return; }
+  const usbProfile = profileForUsb(port.getInfo());
+  if (!usbProfile) { status('vrx', '✖ Das ist kein Gerät, das der Patcher kennt.', 'err'); return; }
+  const link = new WebSerialLink(port, {
+    acceptPort: (info) => profileForUsb(info) !== null,
+    serial: usbProfile.transport.serial, filters: USB_FILTERS, log,
+    onNeedPort: vrxAskForPort, onPortBack: () => { $('vrx-reselect').hidden = true; V.portRequest = null; },
+  });
+  status('vrx', 'Verbinde …');
+  try { await link.open(); } catch (e) {
+    status('vrx', `✖ Port lässt sich nicht öffnen (${e.message}). Andere Programme schließen, die den VRX benutzen (Caddx-Tool, fpvOS Flasher in einem anderen Tab).`, 'err');
+    return;
+  }
+  V.link = link;
+  V.session = usbProfile.transport.protocol.createSession(link, log, usbProfile.transport);
+  try {
+    V.info = await V.session.deviceInfo({ timeoutMs: usbProfile.transport.timeouts.connect ?? 6000 });
+    const stranded = leftInUpdateMode(V.info, port.getInfo());
+    V.profile = stranded ? null : profileForDevice(V.info, port.getInfo());
+    log(`VRX verbunden: ${V.info.firmware || V.info.name} (hw ${V.info.hardware}, sn ${V.info.serial})`);
+    if (stranded) status('vrx', '✖ Der VRX hängt noch im Update-Modus eines früheren Versuchs: Strom abziehen, wieder anstecken, neu verbinden.', 'err');
+    else if (!V.profile) status('vrx', '✖ Dieses Gerät wird nicht unterstützt.', 'err');
+    else if (V.profile.meta.id === 'ascent-air') status('vrx', '✖ Das ist eine Air Unit: oben unter „Air Unit“ patchen.', 'err');
+    else if (!VRX_IDS.includes(V.profile.meta.id)) status('vrx', `✖ Das ist ${V.profile.meta.name}, kein Ascent VRX.`, 'err');
+    else status('vrx', V.profile.meta.id === 'ascent-vrx' ? 'Ascent VRX mit Caddx-Firmware verbunden.' : 'Ascent VRX mit PandoraOS/fpvOS verbunden.');
+  } catch (e) {
+    log(`VRX: keine Antwort: ${e.message}`, 'error');
+    status('vrx', '✖ Der VRX antwortet nicht. Warten, bis er ganz gestartet ist, dann neu verbinden.', 'err');
+    await link.close().catch(() => {});
+    V.link = V.session = V.info = V.profile = null;
+  }
+  link.closed.then(() => { if (V.link === link && !busy) vrxDisconnected(); });
+  if (V.image?.file) V.image = await prepareFirmware(V.image.file, { profile: V.profile }).catch(() => V.image);
+  render();
+}
+
+function vrxReady() { return !!V.info && !!V.profile && VRX_IDS.includes(V.profile.meta.id); }
+function vrxPlan(image = V.image) { return evaluateSelection({ info: V.info, profile: V.profile, image }); }
+
+async function vrxFlash(image, title, text, button, done) {
+  const plan = vrxPlan(image);
+  if (!plan.canFlash) {
+    status('vrx', '✖ ' + (plan.issues.filter((i) => i.level === 'error').map((i) => i.text).join(' ') || 'Nicht flashbar.'), 'err');
+    return;
+  }
+  if (!await ask(title, text, button)) return;
+  busy = true; render();
+  const t0 = Date.now();
+  try {
+    const after = await flashFirmware(V.session, V.profile, image, {
+      info: V.info, usbInfo: V.link.port.getInfo(), unlock: false,
+      progress: ({ stage, frac, text: t }) => { status('vrx', `${t ?? stage}`); bar('vrx', frac ?? null); }, log,
+    });
+    const secs = Math.round((Date.now() - t0) / 1000);
+    status('vrx', `✔ ${done} (${secs} s). ${after ? `Der VRX meldet jetzt ${after.firmware || after.name}.` : 'Der VRX startet neu.'}`, 'done');
+    log(`VRX: fertig in ${secs} s`);
+    if (after) { V.info = after; V.profile = profileForDevice(after, V.link.port.getInfo()); }
+  } catch (e) {
+    status('vrx', `✖ ${e.message} Den VRX nicht vom Strom nehmen, wenn er noch arbeitet. Sonst: Strom ab, wieder an, neu verbinden und erneut versuchen.`, 'err');
+    log(`VRX Fehler: ${e.message}`, 'error');
+  } finally {
+    bar('vrx', null);
+    $('vrx-reselect').hidden = true;
+    busy = false;
+    if (!V.link?.writer) vrxDisconnected();
+    render();
+  }
+}
+
+async function vrxGo() {
+  if (avrxLocked()) return;
+  if (busy || !V.image || !vrxReady()) return;
+  const plan = vrxPlan();
+  const warn = plan.issues.filter((i) => i.level === 'warn').map((i) => `<li>${esc(i.text)}</li>`).join('');
+  const fromStock = V.profile.meta.id === 'ascent-vrx';
+  await vrxFlash(V.image, 'PandoraOS auf den Ascent VRX?',
+    `<p><b>${esc(V.image.parsed.versionText)}</b> auf deinen <b>Ascent VRX</b> installieren.</p>
+     <p>⚠ <b>Testversion.</b> Den VRX an externem Strom lassen und nicht abziehen, bis „Fertig“ dasteht.${fromStock ? ' Nach dem ersten Schritt startet der VRX sein Update-Programm neu: dann <b>„VRX erneut auswählen“</b> klicken und den neuen Eintrag wählen.' : ''}</p>
+     ${warn ? `<details><summary>Hinweise des Flashers (englisch)</summary><ul>${warn}</ul></details>` : ''}`,
+    'Installieren', 'PandoraOS ist installiert');
+}
+
+// A Caddx VRX image -> the restoration bundle, as the fpvOS Flasher's page does it.
+async function vrxRestoreImage(file) {
+  const opened = await prepareFirmware(file, { profile: V.profile });
+  if (opened.parsed.profileId !== 'ascent-vrx') throw new Error('Das ist keine Caddx-Firmware für den Ascent VRX (Ascent_G_Gnd_….img).');
+  if (opened.parsed.errors.length) throw new Error(opened.parsed.errors[0]);
+  let unit;
+  try { unit = await unitStockRoot(V.session); } catch (e) {
+    throw new Error(/does not know/.test(e.message) ? 'Dieser VRX kann nicht sagen, welche Caddx-Version zu ihm gehört.' : `Das Caddx-System auf dem VRX ließ sich nicht lesen: ${e.message}`);
+  }
+  const r = await vrxStockRestore(opened.bytes, opened.parsed);
+  const keeps = VRX_STOCK_ROOTS[unit];
+  log(`VRX: auf dem VRX liegt Caddx ${keeps ? `${keeps.version} (gebaut ${keeps.built})` : `unbekannt (${unit.slice(0, 12)})`}; ${opened.name} enthält ${r.version}`);
+  if (r.fingerprint !== unit) {
+    const e = new Error(!keeps
+      ? `Auf dem VRX liegt eine Caddx-Version, die der Patcher nicht kennt, nicht ${r.version}.`
+      : `Auf dem VRX liegt Caddx ${keeps.version} (gebaut ${keeps.built}), nicht ${r.version}: dafür braucht es Ascent_G_Gnd_${keeps.version.replaceAll('.', '_')}.img von Caddx.`);
+    e.wrongVersion = true;
+    throw e;
+  }
+  V.note = `Caddx ${r.version}: Kernel und Gerätebaum aus ${opened.name}`;
+  return prepareFirmware(new File([r.bundle], `caddx-stock-${r.version}.fwu`));
+}
+
+async function vrxPickCaddxFile() {
+  return new Promise((res) => {
+    const inp = $('vrx-caddx-file');
+    inp.value = '';
+    inp.onchange = () => res(inp.files[0] ?? null);
+    inp.oncancel = () => res(null);
+    inp.click();
+  });
+}
+
+async function vrxToStock() {
+  if (busy || !vrxReady()) return;
+  if (V.profile.meta.id === 'ascent-vrx') {
+    await ask('Zurück auf Caddx', '<p>Dieser VRX läuft schon mit der Caddx-Firmware.</p>', 'OK', '');
+    return;
+  }
+  if (!await ask('Zurück auf Caddx-Firmware?', `<p>Die Caddx-Firmware liegt noch auf dem VRX. Zurückgeschrieben werden nur ihr Kernel und ihr Gerätebaum, aus der Original-Firmware von Caddx.</p>
+    <p>Der Patcher nimmt dafür <b>Ascent_G_Gnd_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx). Lief der VRX vorher mit einer anderen Caddx-Version, fragt er nach dieser Datei.</p>`, 'Weiter')) return;
+  let image = null;
+  try {
+    busy = true; render();
+    await buildWith('vrx', () => api('/api/caddx/vrx', { method: 'POST' }), 'Lade die Caddx-Firmware');
+    const r = await api('/api/vrx/caddx-file', { raw: true });
+    const file = new File([await r.blob()], r.headers.get('X-File-Name') || 'Ascent_G_Gnd_18_21_10.img');
+    image = await vrxRestoreImage(file);
+  } catch (e) {
+    if (!e.wrongVersion && !e.caddx) { busy = false; status('vrx', `✖ ${e.message}`, 'err'); render(); return; }
+    busy = false; render();
+    if (!await ask('Andere Caddx-Version nötig', `<p>${esc(e.message)}</p><p>Die passende Datei vom Caddx-Wiki laden und hier wählen.</p>`, 'Datei wählen')) { status('vrx', `✖ ${e.message}`, 'err'); return; }
+    const f = await vrxPickCaddxFile();
+    if (!f) { status('vrx', '✖ Keine Datei gewählt.', 'err'); return; }
+    try { busy = true; render(); image = await vrxRestoreImage(f); } catch (e2) { busy = false; status('vrx', `✖ ${e2.message}`, 'err'); render(); return; }
+  }
+  busy = false;
+  vrxChecks();
+  await vrxFlash(image, 'Zurück auf Caddx-Firmware?', `<p>${esc(V.note ?? '')} auf den VRX schreiben. Danach startet der VRX die Caddx-Firmware.</p><p>Den VRX an externem Strom lassen und nicht abziehen.</p>`, 'Zurückschreiben', 'Der VRX ist zurück auf der Caddx-Firmware');
+}
+
+function renderVrx() {
+  if (avrxLocked()) { avrxLock(); return; }
+  const ready = vrxReady();
+  $('vrx-unit').innerHTML = T(ready
+    ? `<b>${V.profile.meta.describe(V.info).model}</b> · ${V.profile.meta.describe(V.info).firmware ?? ''} <span class="sub">(sn ${V.info.serial ?? '?'})</span>`
+    : V.info ? `${V.info.firmware || V.info.name}` : 'Nicht verbunden.');
+  $('vrx-connect').textContent = T(V.link ? 'Trennen' : 'Verbinden');
+  $('vrx-connect').disabled = busy;
+  let can = ready && !!V.image && V.image.parsed?.profileId === 'fpvos-ar9311' && V.image.parsed?.kind === 0;
+  if (can) can = vrxPlan().canFlash;
+  $('vrx-go').disabled = busy || !can;
+  $('vrx-stock').disabled = busy || !ready;
+  $('vrx-own').disabled = busy;
+}
+
+$('vrx-own').onclick = () => { if (!busy) $('vrx-file').click(); };
+$('vrx-file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (!f.name.toLowerCase().endsWith('.pandora')) { await vrxOpenFile(f); return; }
+  // the recipe: the patcher puts the bundle together from Caddx's VRX firmware and fpvOS's release, then checks it
+  busy = true; render();
+  try {
+    status('vrx', `Übernehme ${f.name} …`);
+    await buildWith('vrx', () => api(`/api/upload?what=avrx&name=${encodeURIComponent(f.name)}`, { body: f }), 'Baue');
+    const r = await api('/api/vrx/file', { raw: true });
+    const built = new File([await r.blob()], r.headers.get('X-File-Name') || 'PandoraOS-AscentVRX.fwu');
+    busy = false;
+    await vrxOpenFile(built);
+    $('vrx-own-name').textContent = `${f.name} → ${built.name}`;
+  } catch (err) { status('vrx', `✖ ${err.message}`, 'err'); }
+  busy = false; render();
+};
+$('vrx-connect').onclick = vrxConnect;
+$('vrx-reselect').onclick = vrxReselect;
+$('vrx-go').onclick = vrxGo;
+$('vrx-stock').onclick = vrxToStock;
+navigator.serial?.addEventListener('disconnect', () => { if (V.link && !busy) V.link.close().catch(() => {}); });
 
 (async function init() {
   if (!TOKEN) { document.body.innerHTML = '<p style="padding:40px">Bitte den Patcher über PandoraOS-Patcher.exe starten.</p>'; return; }
