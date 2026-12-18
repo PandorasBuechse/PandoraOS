@@ -1,0 +1,170 @@
+From 45eb3f2a8b2545c57df22c20d366583198a3b2d0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 07:36:38 +0100
+Subject: [PATCH] PandoraOS Air 1.7.2: KA_CMD_CAM_TRIM - the camera's frame
+ some sensor lines longer for the VRX's Camera Sync (camtrim= in the info)
+
+---
+ protocol/kestrel_air.h   |  4 ++++
+ src/camera/pipeline.c    | 48 ++++++++++++++++++++++++++++++++++++++++
+ src/camera/pipeline.h    |  3 +++
+ src/ground/commands.c    |  2 ++
+ src/ground/reports.c     |  5 +++++
+ src/sdk/cv610.h          |  1 +
+ stubs/vendor-symbols.txt |  1 +
+ 7 files changed, 64 insertions(+)
+
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index 764c3e9..d6024d4 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -92,6 +92,10 @@
+                                // next power-up only; an air unit that takes it says retx=1,
+                                // retx_now=N (booted with) and retx_reverted=1 when its safety
+                                // net (no link in 2 min with fewer retries) put it back to 6
++#define KA_CMD_CAM_TRIM 0x4E   // s8 (PandoraOS Air 1.8): the camera's frame this many sensor lines
++                               // longer (-8..8, 0: its own), for the VRX's Camera Sync - it steers the
++                               // camera's frames onto its screen's refresh; an air unit that takes
++                               // it says camtrim=<lines now> in its info (KA_MSG_INFO)
+ #define KA_CMD_NIGHT    0x46   // u8: the goggle's Night Mode, 0 off, 1 normal, 2 strong: a
+                                // shadow-lifting gamma in the ISP, before the encoder (the
+                                // goggle then lifts nothing on its screen); an air unit that
+diff --git a/src/camera/pipeline.c b/src/camera/pipeline.c
+index e02a372..ccf381e 100644
+--- a/src/camera/pipeline.c
++++ b/src/camera/pipeline.c
+@@ -350,6 +350,52 @@ uint32_t camera_readout_us(void) {
+     return (uint32_t)(row_us * cap_h + 0.5);
+ }
+ 
++// PandoraOS Air 1.8: the camera's frame a few sensor lines longer (n > 0) or
++// shorter, for the VRX's Camera Sync (KA_CMD_CAM_TRIM). A "100 fps" Lite+ runs
++// 100.13 against a 100.000 Hz screen, so a picture is dropped on the VRX every
++// 8 s or so and each one waits a random part of a refresh there; a line is
++// ~9 us of the 10 ms frame, and the VRX holds the pictures' arrival on its
++// refresh by asking for one line more or less now and then.
++// Through the ISP: the frame rate asked of the sensor driver, which sets the
++// frame length (VTS) from it - the AE's exposure limits follow. Its frame
++// length at our rate is read from the CV2004 (0x3020/0x3021, as its driver
++// writes it); the OS02K10's from its row time. Longer frames only where the
++// driver will not run faster than the mode's rate (it refuses that): n < 0
++// then comes back as the error.
++static int trim_base = -1, trim_now = 0;
++int camera_trim_now(void) { return trim_now; }
++int camera_trim(int n) {
++    if (!isp_running || fps <= 0) return -1;
++    if (n < -8 || n > 8) return -1;
++    if (trim_base < 0) {
++        if (sns == &sensors[0]) {
++            char dev[16];
++            snprintf(dev, sizeof(dev), "/dev/i2c-%d", SNS_I2C);
++            const int fd = open(dev, O_RDWR);
++            if (fd >= 0 && ioctl(fd, 0x0706 /* I2C_SLAVE_FORCE */, SNS_ADDR) == 0) {
++                const int lo = sensor_read(fd, 0x3020), hi = sensor_read(fd, 0x3021);
++                if (lo >= 0 && hi >= 0) trim_base = lo | hi << 8;
++            }
++            if (fd >= 0) close(fd);
++        } else {
++            const double row_us = (fps == 144 || fps == 120 ? 805.0 : 831.0) / 108.3;
++            trim_base = (int)(1e6 / (fps * row_us) + 0.5);
++        }
++        printf("camera: trim: the sensor's frame %d lines at %d fps\n", trim_base, fps);
++        if (trim_base < 500 || trim_base > 5000) { trim_base = 0; }
++    }
++    if (trim_base <= 0) { printf("camera: trim: no frame length - off\n"); return -1; }
++    if (n == trim_now) return 0;
++    ot_isp_pub_attr pub;
++    if (ss_mpi_isp_get_pub_attr(VI_PIPE, &pub) != TD_SUCCESS) return -1;
++    pub.frame_rate = (float)((double)fps * trim_base / (trim_base + n));
++    const td_s32 e = ss_mpi_isp_set_pub_attr(VI_PIPE, &pub);
++    printf("camera: trim %+d lines (%.4f fps asked) -> 0x%x\n", n, (double)pub.frame_rate, e);
++    if (e != TD_SUCCESS) return -1;
++    trim_now = n;
++    return 0;
++}
++
+ // Ours: 864p120 - 1536x864 at 120 fps, from a window of the sensor read at
+ // 120 fps: the CV2004's 1536x864 (80%: 864 rows fit its 120 fps frame where
+ // 1080 do not), the OS02K10's 1856x1044 (97%: the ISP takes ~250 Mpx a second
+@@ -553,6 +599,8 @@ void camera_pipeline_destroy(void) {
+     ot_mpp_chn src = { OT_ID_VI, VI_PIPE, VI_CHN };
+     ot_mpp_chn dst = { OT_ID_VPSS, VPSS_GRP, 0 };
+ 
++    trim_base = -1;   // Camera Sync: the next pipeline's own frame length, its own rate
++    trim_now = 0;
+     ss_mpi_sys_unbind(&src, &dst);
+     ss_mpi_vpss_stop_grp(VPSS_GRP);
+     ss_mpi_vpss_disable_chn(VPSS_GRP, VPSS_CHN);
+diff --git a/src/camera/pipeline.h b/src/camera/pipeline.h
+index 75635ee..a5bd988 100644
+--- a/src/camera/pipeline.h
++++ b/src/camera/pipeline.h
+@@ -22,3 +22,6 @@ int  camera_has_720p90(void);                 // ours: 720p at 90 fps (the P1's
+ int  camera_has_864p144(void);                // ours: and 864p144 (the OS02K10's 1536x864 window at 144 fps)
+ int  camera_sensor_probe(void);               // ours: find the sensor before the first pipeline
+ uint32_t camera_readout_us(void);             // ours: the sensor's readout of the picture's rows, us
++// PandoraOS Air 1.8: the camera's frame n sensor lines longer (Camera Sync); 0 ok.
++int camera_trim(int n);
++int camera_trim_now(void);
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 485c529..765ae0d 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -1,5 +1,6 @@
+ // The ground's commands: settings, the video's size and rate, keyframes,
+ // pairing, the radio's channels, bandwidth and caps.
++#include "camera/pipeline.h"
+ #include "radio/retx.h"
+ #include "audio/audio.h"
+ #include "ka_audio.h"
+@@ -332,6 +333,7 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
+     case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
++    case KA_CMD_CAM_TRIM: if (len >= 2) camera_trim((int8_t)p[1]); break;   // PandoraOS Air 1.8
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
+     case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
+     case KA_CMD_AUDIO:    if (len >= 2) audio_set(p[1]); break;   // PandoraOS: the microphone
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 38d8214..14c9d3a 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -213,6 +213,11 @@ static void send_info(void) {
+     // pandora-audio's blocks come in.
+     char aud[224];
+     if (!audio_info(aud, (int)sizeof(aud))) aud[0] = '\0';
++    // PandoraOS Air 1.8: Camera Sync taken (KA_CMD_CAM_TRIM), the lines it holds now.
++    {
++        const size_t l = strlen(aud);
++        snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\n", camera_trim_now());
++    }
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+                                  "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+                                  camera_readout_us(), (unsigned)isp.exp_time_us,
+diff --git a/src/sdk/cv610.h b/src/sdk/cv610.h
+index b145a4e..7414e5c 100644
+--- a/src/sdk/cv610.h
++++ b/src/sdk/cv610.h
+@@ -1221,6 +1221,7 @@ int32_t ss_mpi_isp_run(ot_vi_pipe pipe);
+ int32_t ss_mpi_isp_exit(ot_vi_pipe pipe);
+ int32_t ss_mpi_isp_set_bind_attr(ot_vi_pipe pipe, const ot_isp_bind_attr *attr);
+ int32_t ss_mpi_isp_set_pub_attr(ot_vi_pipe pipe, const ot_isp_pub_attr *attr);
++int32_t ss_mpi_isp_get_pub_attr(ot_vi_pipe pipe, ot_isp_pub_attr *attr);   // PandoraOS Air 1.8 (Camera Sync)
+ int32_t ss_mpi_isp_get_ctrl_param(ot_vi_pipe pipe, ot_isp_ctrl_param *param);
+ int32_t ss_mpi_isp_set_ctrl_param(ot_vi_pipe pipe, const ot_isp_ctrl_param *param);
+ int32_t ss_mpi_isp_get_csc_attr(ot_vi_pipe pipe, ot_isp_csc_attr *attr);
+diff --git a/stubs/vendor-symbols.txt b/stubs/vendor-symbols.txt
+index 257f6f1..53b23f4 100644
+--- a/stubs/vendor-symbols.txt
++++ b/stubs/vendor-symbols.txt
+@@ -81,6 +81,7 @@ libss_mpi_isp.so ss_mpi_isp_set_bind_attr
+ libss_mpi_isp.so ss_mpi_isp_set_csc_attr
+ libss_mpi_isp.so ss_mpi_isp_set_ctrl_param
+ libss_mpi_isp.so ss_mpi_isp_set_pub_attr
++libss_mpi_isp.so ss_mpi_isp_get_pub_attr
+ libss_mpi_isp.so ss_mpi_isp_set_sharpen_attr
+ 
+ libss_mpi_ae.so ss_mpi_ae_register
+-- 
+2.43.0
+
