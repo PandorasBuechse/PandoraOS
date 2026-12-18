@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.7.2** (VRX Pro), **PandoraOS Air 1.7.2** (Ascent Lite+) and **Patcher 1.7.2**.
+Current: **PandoraOS 1.7.3** (VRX Pro), **PandoraOS Air 1.7.3** (Ascent Lite+) and **Patcher 1.7.3**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -89,13 +89,15 @@ Instead of lots of single switches you pick a profile under **RADIO › Profile*
 | Profile | For |
 |---|---|
 | LATENCY | As little delay as possible. No radio retries, no smoothing. |
-| **BALANCED** | The everyday default. 40 MHz, good bitrate, 3 radio retries, smoothing on. |
+| **BALANCED** | The everyday default. 40 MHz, good bitrate (up to 25 Mbit since Air 1.7.3), 3 radio retries, smoothing on. |
 | QUALITY | The best picture close in. |
 | RANGE | Furthest, with less bitrate. |
 | CADDX ORIGINAL | Like the stock firmware. |
 | CUSTOM | Every value by hand. |
 
 ![Bitrate per profile](docs/media/chart-bitrate-en.svg)
+
+Since PandoraOS Air 1.7.3 the video may use up to 25 instead of 20 Mbit. That is the maximum Caddx itself states for the Lite+; we had capped it at 20 to be on the safe side. Above 20 Mbit only happens at 40 MHz with a good signal. The values above are still from the flight tests with 20 Mbit.
 
 [↑ Back to overview](#overview)
 
@@ -176,7 +178,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 ## Install
 
-Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
+Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2, for up to 25 instead of 20 Mbit Air 1.7.3). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technical details
 

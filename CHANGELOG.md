@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.3 (VRX Pro) + Air 1.7.3 (Ascent Lite+) + Patcher 1.7.3
+Kleines Update fürs Bild. Für die höhere Bitrate muss die Air Unit neu gepatcht werden.
+- **Bitrate bis 25 statt 20 Mbit** (mit Air 1.7.3): So viel, wie Caddx selbst als Maximum der Lite+ angibt. Wir hatten das bisher vorsichtshalber auf 20 begrenzt. Im Test lief die Air Unit 60 s lang mit knapp 26 Mbit, ohne Verluste, ohne Neustart und unter 60 °C. Mehr als 20 Mbit gibt es nur bei 40 MHz und gutem Signal. Bei 20 MHz reicht der Funk dafür nicht. Das Video nutzt weiter höchstens 65 % des Funks, damit Platz für Wiederholungen bleibt.
+- **Kamera-Schärfe AUTO als Standard**: Im Bildtest sah AUTO am besten aus (die Kamera regelt die Schärfe selbst). Hohe feste Stufen wirken im Stand schärfer, brauchen aber mehr Bitrate, und im Flug gibt es mehr Klötzchen. Der Patcher hat dafür auf der Einstellungsseite in der Gruppe **Bild** die neue Zeile **Kamera-Schärfe** (Standard AUTO). Der VRX schickt den Wert beim ersten Verbinden nach dem Patchen einmal an die Air Unit, danach gilt wieder das Menü **VIDEO › Schärfe**. Wer seine Schärfe behalten will, wählt dort „nicht ändern“. Das geht mit jeder Air-Version.
+- **Patcher: Bildsynchronisation**: Patcher 1.7.2 zeigte auf der Einstellungsseite noch AUS als Standard, KAMERA fehlte. Der VRX hat trotzdem einmal auf KAMERA umgestellt. Jetzt steht im Patcher KAMERA als Standard, wie im VRX, und wer dort AUS wählt, behält AUS.
+- Mit Air 1.7.2 läuft VRX 1.7.3 wie 1.7.2 (bis 20 Mbit). Air 1.7.3 bringt die 25 Mbit auch mit einem VRX auf 1.7.2. Patcher 1.7.2 bietet das Update beim Start selbst an.
+
 ## 1.7.2 (VRX Pro) + Air 1.7.2 (Ascent Lite+) + Patcher 1.7.2
 Kleines Update: weniger Latenz durch Kamera-Sync. Für den Kamera-Sync müssen VRX und Air Unit neu gepatcht werden.
 - **Kamera-Sync** (mit Air 1.7.2): Die Kamera der Lite+ macht 100,13 Bilder pro Sekunde, der Bildschirm 100,00. Jedes Bild kam deshalb irgendwann zwischen zwei Bildwechseln an und wartete im Schnitt eine halbe Bildwiederholung. Jetzt misst der VRX, wann die Bilder ankommen, und sagt der Air Unit, um wie viele Sensorzeilen sie ihre Bilder länger machen soll (eine Zeile sind je nach Sensor etwa 4 bis 8 µs). So kommt jedes Bild kurz vor dem Bildwechsel an. Der VRX passt das höchstens alle 0,3 bis 0,5 s um eine Zeile an. Das HDMI-Signal zu den Goggles bleibt unverändert.
