@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8 (VRX Pro) + Air 1.8 (Ascent Lite+) + Patcher 1.8
+Neue Optik fürs HUD. Dafür reicht es, die SD-Karte neu zu patchen. Air 1.8 ist dieselbe Air-Firmware wie 1.7.3, nur mit neuer Versionsnummer: Wer Air 1.7.3 hat, muss die Air Unit nicht neu patchen.
+- **14 neue HUD-Stile** (HUD › HUD-Stil): JET, MINIMAL, RACE, KINO, RAND, COCKPIT, ANALOG, ARCADE, MECHA, DASHBOARD, TICKER, STICKER, TAKTIK und TELEMETRIE, dazu wie bisher GLAS, ARENA, ARENA FULL und AUS. Jeder Stil zeigt Akku, Link, Flugzeit, Flugmodus, Temperaturen und Aufnahme auf seine Art. Warnungen, Flugbericht und Drohnenfinder sehen in allen Stilen gleich aus. Die Farben kommen aus DISPLAY › Akzentfarbe, jedes Farbschema passt also zu jedem Stil.
+  - JET zeigt Horizont, Tempo, Höhe, Steigrate und Kurs. Der Horizont braucht im Betaflight-OSD die Elemente Pitch Angle und Roll Angle, Tempo und Kurs brauchen GPS.
+  - TELEMETRIE zeigt Latenz, SNR, Akku und Link als Karten mit dem Verlauf der letzten 30 s.
+  - Der HUD-Editor verschiebt weiterhin nur die Blöcke von GLAS.
+- **20 Farbeffekte** (DISPLAY › Farbeffekt): PULS, NEON-ATMEN, HERZSCHLAG, REGENBOGEN, REGENBOGEN-WELLE, VERLAUF, GLANZ, SCANLINE, NEONRÖHRE, GLITCH, LAUFLICHT, FEUER, AURORA, SYNTHWAVE, DISCO, AKKU-AMPEL, SIGNAL-PULS, GAS-GLÜHEN, ZEITFARBE und ARM-WELLE. Sie gehen mit jedem Stil und ändern nur die Akzentfarbe und die zweite Neonfarbe. Weiße Zahlen, Grautöne und das Gelb und Rot der Warnungen bleiben, wie sie sind. AKKU-AMPEL, SIGNAL-PULS, GAS-GLÜHEN und ZEITFARBE folgen Akku, Link, Strom und Flugzeit, ARM-WELLE läuft beim Armen und Disarmen einmal durchs HUD.
+  - **Effekt-Tempo**: LANGSAM / MITTEL / SCHNELL.
+  - **Effekt im Flug**: LÄUFT, oder RUHIG: Dann blendet der Effekt beim Armen aus und beim Disarmen wieder ein.
+  - Solange ein Effekt läuft, zeichnet der VRX das HUD 30-mal pro Sekunde neu. Im Test lagen Latenz und verlorene Bilder auf dem Stand von 1.7.3.
+- **Neue Schriften** für einige Stile: VT323, Press Start 2P, Bangers und Black Ops One (alle SIL Open Font License).
+- **Patcher 1.8**: Auf der Einstellungsseite stehen bei **HUD-Stil** alle neuen Stile. Patcher 1.7.3 bietet das Update beim Start selbst an.
+- VRX 1.8 läuft mit Air 1.7.3 genauso wie mit Air 1.8.
+
 ## 1.7.3 (VRX Pro) + Air 1.7.3 (Ascent Lite+) + Patcher 1.7.3
 Kleines Update fürs Bild. Für die höhere Bitrate muss die Air Unit neu gepatcht werden.
 - **Bitrate bis 25 statt 20 Mbit** (mit Air 1.7.3): So viel, wie Caddx selbst als Maximum der Lite+ angibt. Wir hatten das bisher vorsichtshalber auf 20 begrenzt. Im Test lief die Air Unit 60 s lang mit knapp 26 Mbit, ohne Verluste, ohne Neustart und unter 60 °C. Mehr als 20 Mbit gibt es nur bei 40 MHz und gutem Signal. Bei 20 MHz reicht der Funk dafür nicht. Das Video nutzt weiter höchstens 65 % des Funks, damit Platz für Wiederholungen bleibt.

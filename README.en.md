@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.7.3** (VRX Pro), **PandoraOS Air 1.7.3** (Ascent Lite+) and **Patcher 1.7.3**.
+Current: **PandoraOS 1.8** (VRX Pro), **PandoraOS Air 1.8** (Ascent Lite+) and **Patcher 1.8**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -13,20 +13,64 @@ Current: **PandoraOS 1.7.3** (VRX Pro), **PandoraOS Air 1.7.3** (Ascent Lite+) a
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
 
-1. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
-2. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
-3. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
-4. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-5. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
-6. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
-7. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
-8. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-9. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-10. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
-11. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
-12. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
+1. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
+2. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
+3. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
+4. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
+5. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
+6. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+7. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
+8. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
+9. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
+10. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
+11. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
+12. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
+13. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
+
+<a id="hud-styles"></a>
+### HUD styles and colour effects
+
+Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to pixel type. Each shows the important values its own way: battery, link, flight time, flight mode, temperatures, recording. Warnings, flight report and drone finder look the same in every style. The colours come from **DISPLAY › Accent**, so every colour scheme works with every style. Menu: **HUD › HUD Style**, also on the patcher's settings page.
+
+| Style | What it looks like |
+|---|---|
+| **JET** | Fighter jet HUD: horizon, ladders for speed and altitude, compass at the top |
+| **MINIMAL** | only battery and link at the bottom, flight time at the top |
+| **RACE** | big flight time, battery as a bar at the bottom, link as a column on the right |
+| **CINEMA** | black bars at the top and bottom like in a cinema, the values sit inside them |
+| **EDGE** | battery and link as glowing strips along the left and right edge |
+| **COCKPIT** | three round gauges for battery, link and temperature |
+| **ANALOG** | like a classic analog OSD |
+| **ARCADE** | pixel type, battery as hearts, link as a power bar |
+| **MECHA** | arcs around the centre, temperatures in hexagons |
+| **DASHBOARD** | one bar at the bottom with battery, link, time and temperature |
+| **TICKER** | everything in one line at the very bottom |
+| **STICKER** | bright, tilted stickers |
+| **TACTICAL** | crosshair, compass and values in square brackets |
+| **TELEMETRY** | four cards with the last 30 s as a graph: latency, SNR, battery, link |
+
+Without GPS, speed and heading stay empty. JET's horizon needs the Pitch Angle and Roll Angle elements on in Betaflight's OSD. The HUD editor only moves GLASS's blocks.
+
+**Colour effects** *(new in 1.8)*: 20 moving colours, in every style. They only change the accent and the second neon colour. White figures, greys and the warnings' amber and red stay as they are.
+
+- PULSE, NEON BREATH, HEARTBEAT, RAINBOW, RAINBOW WAVE, GRADIENT, SHINE, SCANLINE, NEON TUBE, GLITCH, CHASER, FIRE, AURORA, SYNTHWAVE and DISCO simply run.
+- **BATTERY LIGHT**: green, yellow or red depending on the battery. The emptier the battery, the faster it pulses.
+- **SIGNAL PULSE**: pulses faster the weaker the link.
+- **THROTTLE GLOW**: gets brighter the more current the drone draws.
+- **TIME COLOUR**: moves from turquoise to orange over 5 minutes of flight time.
+- **ARM WAVE**: a colour wave runs through the HUD once when you arm and disarm.
+
+Menu: **DISPLAY › Color Effect**, plus **Effect Speed** (SLOW / MEDIUM / FAST) and **Effect in Flight** (RUNS, or CALM: the effect fades out when you arm and comes back when you disarm). While an effect runs, the VRX redraws the HUD 30 times a second. In our test, latency and lost pictures were still on the level of 1.7.3.
+
+| HUD styles | Colour effects |
+|---|---|
+| ![HUD styles](docs/media/hud-styles.gif) | ![Colour effects](docs/media/colour-effects.gif) |
+
+The animations show PandoraOS's real HUD, laid over old recordings on a PC with example values. All 20 effects as a video are on the [website](https://pandorasbuechse.github.io/PandoraOS/en/#hud-styles).
+
+[↑ Back to overview](#overview)
 
 <a id="radio"></a>
 ### Your radio as a remote
@@ -186,6 +230,6 @@ What exactly changed on which chip (radio, encoder, decoder, healing, NPU, radio
 
 ## License and source
 
-GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/), rebuild steps in [source/README.md](source/README.md). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP (SIL OFL).
+GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/), rebuild steps in [source/README.md](source/README.md). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
 PandoraOS is a private hobby project and is not affiliated with Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
