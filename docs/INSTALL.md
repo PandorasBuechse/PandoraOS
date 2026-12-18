@@ -18,8 +18,8 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS ve
    - Klappt der automatische Download von Caddx nicht, zeigt er den Link zum [Caddx-Wiki](https://wiki.caddxfpv.com/en/Download/Ascent-HD-Firmware): dort bei **V18.21.10** (nicht der neuesten Version) auf „Click to Download“ klicken und die ZIP im Patcher auswählen, ohne sie zu entpacken.
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
-3. **Air Unit (PandoraOS Air 1.7.3; Ton, Funke, der Rauschfilter im Nachtmodus und der Kamera-Sync brauchen mindestens Air 1.7.2):** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.7.3` stehen, unter **INFO › Air-App** `pandora-1.7.3`, unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
+3. **Air Unit (PandoraOS Air 1.8; Ton, Funke, der Rauschfilter im Nachtmodus und der Kamera-Sync brauchen mindestens Air 1.7.2):** Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.8` stehen, unter **INFO › Air-App** `pandora-1.8` (oder `pandora-1.7.3`, wenn du die Air Unit nicht neu gepatcht hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 
