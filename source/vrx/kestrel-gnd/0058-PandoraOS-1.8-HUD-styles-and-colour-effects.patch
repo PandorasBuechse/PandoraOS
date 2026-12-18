@@ -1,0 +1,2397 @@
+From 68f00a8937d7059440383520efdbda28541b791d Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <pandorasbuechse@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 19:25:56 +0100
+Subject: [PATCH] PandoraOS 1.8: 14 more HUD styles (HUD > Style)
+ and 20 colour effects (DISPLAY > Color Effect)
+
+---
+ CMakeLists.txt              |    2 +-
+ cmake/pandora_soft.cmake    |    2 +-
+ hud/hud_fx.cpp              |  197 ++++++
+ hud/hud_fx.hpp              |   50 ++
+ hud/hud_pandora.cpp         |   72 +-
+ hud/hud_styles.cpp          | 1273 +++++++++++++++++++++++++++++++++++
+ hud/lang_de.inc             |   35 +
+ hud/lang_en.inc             |    8 +
+ hud/lang_es.inc             |   43 ++
+ hud/lang_it.inc             |   43 ++
+ hud/lang_ja.inc             |   44 ++
+ hud/lang_zh.inc             |   44 ++
+ hud/osd.cpp                 |   12 +
+ hud/osd.hpp                 |   37 +-
+ hud/osd_frame.cpp           |    3 +-
+ hud/osd_menu_rows.cpp       |   48 +-
+ hud/settings.hpp            |    5 +
+ msp/msp_osd.cpp             |    4 +-
+ msp/msp_telem.cpp           |    2 +
+ msp/msp_telem.hpp           |    1 +
+ render/text_cache.cpp       |    9 +-
+ system/flight_telemetry.hpp |    6 +
+ tools/test/hud_shot.cpp     |   18 +-
+ 23 files changed, 1944 insertions(+), 14 deletions(-)
+ create mode 100644 hud/hud_fx.cpp
+ create mode 100644 hud/hud_fx.hpp
+ create mode 100644 hud/hud_styles.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1cefeef..6edc0ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -205,7 +205,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+-            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
++            hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 830e3d8..7109eaa 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -84,7 +84,7 @@ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+     hud/osd_games.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+-    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
++    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_display kg_platform kg_dvr kg_region
+     ${CAIRO_LIBRARIES})
+diff --git a/hud/hud_fx.cpp b/hud/hud_fx.cpp
+new file mode 100644
+index 0000000..cbd5560
+--- /dev/null
++++ b/hud/hud_fx.cpp
+@@ -0,0 +1,197 @@
++#include "hud/hud_fx.hpp"
++
++#include <algorithm>
++#include <cmath>
++
++namespace hudfx {
++namespace {
++
++constexpr float kPi = 3.14159265f;
++
++int   g_effect = 0, g_speed = 1, g_calm = 0;
++float g_t = 0.0f;           // the effect's clock, seconds at its speed
++float g_k = 0.0f;           // how much of the effect shows (it calms while armed)
++float g_ph = 0.0f;          // SIGNAL PULSE's phase
++uint64_t g_last_us = 0;
++float g_acc[3] = {1, 1, 1}, g_acc2[3] = {1, 1, 1};
++In    g_in;
++int   g_prev_arm = -2;
++float g_wave_t = -100.0f;   // ARM WAVE: g_t at the last arm or disarm
++float g_amp_peak = 30.0f;   // THROTTLE GLOW: the current that counts as full
++
++float s01(float x) { return 0.5f + 0.5f * std::sin(x); }
++float rnd(float n) { const float s = std::sin(n * 12.9898f) * 43758.5453f; return s - std::floor(s); }
++void mix(float* c, const float* b, float k) { for (int i = 0; i < 3; ++i) c[i] += (b[i] - c[i]) * k; }
++void scale(float* c, float k) { for (int i = 0; i < 3; ++i) c[i] = std::min(1.0f, c[i] * k); }
++void hsl(float* c, float h, float s, float l) {
++    h = std::fmod(std::fmod(h, 360.0f) + 360.0f, 360.0f) / 360.0f;
++    for (int i = 0; i < 3; ++i) {
++        const float n = i == 0 ? 0.0f : i == 1 ? 8.0f : 4.0f;
++        const float k = std::fmod(n + h * 12.0f, 12.0f);
++        c[i] = l - s * std::min(l, 1 - l) * std::max(-1.0f, std::min({k - 3, 9 - k, 1.0f}));
++    }
++}
++const float kWhite[3] = {1, 1, 1};
++
++}  // namespace
++
++const char* label(int e) {
++    static const char* const k[kCount] = {
++        "OFF", "PULSE", "NEON BREATH", "HEARTBEAT", "RAINBOW", "RAINBOW WAVE", "GRADIENT", "SHINE", "SCANLINE",
++        "NEON TUBE", "GLITCH", "CHASER", "FIRE", "AURORA", "SYNTHWAVE", "DISCO", "BATTERY LIGHT", "SIGNAL PULSE",
++        "THROTTLE GLOW", "TIME COLOUR", "ARM WAVE"};
++    return k[e < 0 || e >= kCount ? 0 : e];
++}
++const char* speed_label(int s) {
++    static const char* const k[kSpeeds] = {"SLOW", "MEDIUM", "FAST"};
++    return k[s < 0 || s >= kSpeeds ? 1 : s];
++}
++
++void set(int effect, int speed, int calm) {
++    g_effect = effect < 0 || effect >= kCount ? 0 : effect;
++    g_speed = speed < 0 || speed >= kSpeeds ? 1 : speed;
++    g_calm = calm ? 1 : 0;
++}
++int effect() { return g_effect; }
++
++void frame(uint64_t now, const In& in, const float* a, const float* a2) {
++    float dt = g_last_us ? (float)(now - g_last_us) / 1e6f : 0.0f;
++    if (dt < 0 || dt > 0.25f) dt = 0.033f;   // a stall is not a leap
++    g_last_us = now;
++    static const float kSpeed[kSpeeds] = {0.5f, 1.0f, 1.8f};
++    g_t += dt * kSpeed[g_speed];
++    for (int i = 0; i < 3; ++i) { g_acc[i] = a[i]; g_acc2[i] = a2[i]; }
++    g_in = in;
++    // Calm while armed: the effect fades out over a second, and back in at disarm.
++    const float want = (g_calm && in.arm == 1) ? 0.0f : 1.0f;
++    g_k += std::clamp(want - g_k, -dt, dt);
++    if (g_effect == kOff) g_k = want;
++    // ARM WAVE: at each arm and disarm, and when the HUD first comes up.
++    if (in.arm != g_prev_arm && (in.arm == 1 || in.arm == 0)) g_wave_t = g_t;
++    g_prev_arm = in.arm;
++    // SIGNAL PULSE: faster the weaker the link.
++    const float q = in.link >= 0 ? std::clamp(in.link, 0.0f, 1.0f) : 1.0f;
++    g_ph += dt * kSpeed[g_speed] * 2 * kPi * (0.6f + (1.0f - q) * 3.5f);
++    if (g_ph > 1000.0f) g_ph = std::fmod(g_ph, 2 * kPi);
++    // THROTTLE GLOW: full is the highest current lately (30 A at least).
++    if (in.amps > g_amp_peak) g_amp_peak = in.amps;
++    g_amp_peak = std::max(30.0f, g_amp_peak - dt * 2.0f);
++}
++
++bool active() { return g_effect != kOff && g_k > 0.0f; }
++bool per_element() { return g_effect == kDisco || g_effect == kGlitch; }
++
++void color(float* c, float x, float y, int role, float* alpha, float* dx) {
++    if (dx) *dx = 0.0f;
++    if (g_effect == kOff || g_k <= 0.0f) return;
++    const float base[3] = {c[0], c[1], c[2]};
++    const float* other = role ? g_acc : g_acc2;     // the theme's other colour
++    const float ux = 0.5f * (x + 1.0f), uy = 0.5f * (1.0f - y);   // 0..1, left to right, top to bottom
++    const float t = g_t;
++    float o[3] = {c[0], c[1], c[2]};
++    float a = 1.0f;
++    switch (g_effect) {
++        case kPulse: scale(o, 0.45f + 0.55f * s01(t * 2.6f)); break;
++        case kNeonBreath: mix(o, other, s01(t * 2.0f)); break;
++        case kHeartbeat: {
++            const float p = std::fmod(t, 1.2f);
++            const float b = std::exp(-(p - 0.1f) * (p - 0.1f) / 0.004f) + 0.7f * std::exp(-(p - 0.38f) * (p - 0.38f) / 0.004f);
++            scale(o, 0.6f);
++            mix(o, kWhite, std::min(1.0f, b) * 0.55f);
++            break;
++        }
++        case kRainbow: hsl(o, t * 45.0f + role * 150.0f, 0.9f, 0.62f); break;
++        case kRainbowWave: hsl(o, t * 110.0f - ux * 300.0f - uy * 60.0f + role * 150.0f, 0.9f, 0.62f); break;
++        case kGradient: mix(o, other, s01(ux * 6.0f - t * 1.4f)); break;
++        case kShine: {
++            const float p = std::fmod(t, 3.0f) / 1.2f * 1.6f - 0.3f;
++            const float k = std::max(0.0f, 1.0f - std::fabs(ux + 0.25f * uy - p) * 7.0f);
++            mix(o, kWhite, k * 0.85f);
++            break;
++        }
++        case kScanline: {
++            const float p = std::fmod(t, 2.2f) / 2.2f * 1.3f - 0.15f;
++            const float k = std::max(0.0f, 1.0f - std::fabs(uy - p) * 6.0f);
++            scale(o, 0.75f);
++            mix(o, kWhite, k * 0.8f);
++            break;
++        }
++        case kNeonTube: {
++            const bool off = rnd(std::floor(t * 0.7f)) > 0.55f && rnd(std::floor(t * 14.0f)) > 0.5f;
++            if (off) a = 0.25f;
++            break;
++        }
++        case kGlitch: {
++            if (std::fmod(t, 2.6f) < 0.14f) {
++                for (int i = 0; i < 3; ++i) o[i] = other[i];
++                if (dx) *dx = (rnd(std::floor(t * 30.0f) + std::floor(ux * 9.0f) * 3.7f + std::floor(uy * 6.0f)) - 0.5f) * 0.02f * g_k;
++            }
++            break;
++        }
++        case kChaser: {
++            const int n = 14, i = (int)std::floor(t * 12.0f) % n, seg = std::min(n - 1, (int)(ux * n));
++            const int d = std::abs(seg - i);
++            if (d == 0) mix(o, kWhite, 0.8f);
++            else scale(o, d == 1 ? 0.95f : 0.55f);
++            break;
++        }
++        case kFire: {
++            const float n = rnd(std::floor(t * 10.0f) + std::floor(ux * 12.0f) * 1.3f);
++            hsl(o, 24.0f + 26.0f * s01(t * 7.0f + ux * 9.0f + n * 2.0f), 1.0f, 0.55f);   // orange to yellow, never red
++            break;
++        }
++        case kAurora: {
++            const float k = s01(t * 0.9f + ux * 2.5f + role * 1.5f);
++            const float tq[3] = {0.18f, 0.83f, 0.75f}, gn[3] = {0.29f, 0.87f, 0.50f}, vi[3] = {0.65f, 0.55f, 0.98f};
++            if (k < 0.5f) { for (int i = 0; i < 3; ++i) o[i] = tq[i]; mix(o, gn, k * 2); }
++            else { for (int i = 0; i < 3; ++i) o[i] = gn[i]; mix(o, vi, (k - 0.5f) * 2); }
++            break;
++        }
++        case kSynthwave: {
++            static const float C[3][3] = {{1.0f, 0.17f, 0.84f}, {0.10f, 0.96f, 0.83f}, {0.65f, 0.55f, 0.98f}};
++            const float p = std::fmod(t * 0.5f + role * 1.0f, 3.0f);
++            const int i = (int)p;
++            for (int j = 0; j < 3; ++j) o[j] = C[i][j];
++            mix(o, C[(i + 1) % 3], p - i);
++            break;
++        }
++        case kDisco: {
++            const float cell = std::floor(ux * 8.0f) * 7.0f + std::floor(uy * 5.0f) * 13.0f;
++            hsl(o, 30.0f + rnd(std::floor(t * 2.0f) + cell) * 300.0f, 0.95f, 0.6f);   // no red: that is a warning's
++            break;
++        }
++        case kBattLight: {
++            if (g_in.batt < 0) break;
++            const float f = std::clamp(g_in.batt, 0.0f, 1.0f);
++            const float gr[3] = {0.29f, 0.87f, 0.50f}, ye[3] = {0.98f, 0.80f, 0.08f}, rd[3] = {1.0f, 0.30f, 0.30f};
++            if (f > 0.5f) { for (int i = 0; i < 3; ++i) o[i] = ye[i]; mix(o, gr, (f - 0.5f) * 2); }
++            else { for (int i = 0; i < 3; ++i) o[i] = rd[i]; mix(o, ye, f * 2); }
++            scale(o, 0.65f + 0.35f * s01(t * (1.0f + (1.0f - f) * 5.0f) * 2.0f));
++            break;
++        }
++        case kSignalPulse: scale(o, 0.5f + 0.5f * s01(g_ph)); break;
++        case kThrottleGlow: {
++            const float g = g_in.amps > 0 ? std::clamp(g_in.amps / g_amp_peak, 0.0f, 1.0f) : 0.0f;
++            scale(o, 0.7f);
++            mix(o, kWhite, g * 0.75f);
++            break;
++        }
++        case kTimeColour: {
++            const float f = g_in.timer_s > 0 ? std::clamp(g_in.timer_s / 300.0f, 0.0f, 1.0f) : 0.0f;
++            hsl(o, 185.0f - f * 160.0f + role * 40.0f, 0.85f, 0.6f);
++            break;
++        }
++        case kArmWave: {
++            const float p = (t - g_wave_t) / 0.9f;
++            const float k = p >= 0 && p < 1.4f ? std::max(0.0f, 1.0f - std::fabs(ux - p) * 3.5f) : 0.0f;
++            mix(o, other, k);
++            break;
++        }
++        default: break;
++    }
++    for (int i = 0; i < 3; ++i) c[i] = base[i] + (o[i] - base[i]) * g_k;
++    if (alpha) *alpha *= 1.0f + (a - 1.0f) * g_k;
++    if (dx) *dx *= 1.0f;
++}
++
++}  // namespace hudfx
+diff --git a/hud/hud_fx.hpp b/hud/hud_fx.hpp
+new file mode 100644
+index 0000000..dbf1538
+--- /dev/null
++++ b/hud/hud_fx.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++// PandoraOS 1.8: moving colours for the HUD (DISPLAY > Color Effect).
++//
++// An effect changes the theme's two colours - the accent and the second neon -
++// over time, and some of them over the screen; white type, the quiet greys and
++// the warnings' amber and red are never touched. Each HUD frame asks for the
++// colour at a point (frame() once first); the HUD then wants another frame,
++// at most 30 a second (active()).
++#include <cstdint>
++
++namespace hudfx {
++
++enum Effect {
++    kOff = 0, kPulse, kNeonBreath, kHeartbeat, kRainbow, kRainbowWave, kGradient, kShine, kScanline,
++    kNeonTube, kGlitch, kChaser, kFire, kAurora, kSynthwave, kDisco, kBattLight, kSignalPulse,
++    kThrottleGlow, kTimeColour, kArmWave, kCount
++};
++const char* label(int effect);          // the menu's (English; menu_de translates)
++constexpr int kSpeeds = 3;              // SLOW, MEDIUM, FAST
++const char* speed_label(int s);
++
++// The settings: the effect, its speed, and 1 to calm it while armed.
++void set(int effect, int speed, int calm_in_flight);
++int  effect();
++
++// What the effects that follow the aircraft read; -1 where unknown.
++struct In {
++    float batt = -1.0f;    // charge left, 0..1
++    float link = -1.0f;    // link quality, 0..1
++    float amps = -1.0f;
++    int   timer_s = -1;    // flight time
++    int   arm = -1;        // 1 armed, 0 disarmed
++};
++// Once a HUD frame, before any colour is asked for. accent/accent2: the
++// theme's own (rgb 0..1).
++void frame(uint64_t now_us, const In& in, const float* accent, const float* accent2);
++// An effect is on and moving.
++bool active();
++// Glitch and disco colour a whole element alike: ask for them at one point
++// of it, not per corner.
++bool per_element();
++
++// The colour for a theme colour at (x, y): the HUD plane over the screen,
++// -1..1 left to right and bottom to top. role 0 the accent, 1 the second
++// neon. rgb is changed in place; *alpha (may be null) multiplied by what the
++// effect fades it to; *dx (may be null) set to a sideways jolt, in screen
++// halves (glitch).
++void color(float* rgb, float x, float y, int role, float* alpha = nullptr, float* dx = nullptr);
++
++}  // namespace hudfx
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index e73b64c..d3a718a 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -16,6 +16,7 @@
+ #include "hud/osd.hpp"
+ #include "base/encprof_link.hpp"
+ #include "hud/hud_theme.hpp"
++#include "hud/hud_fx.hpp"
+ #include "render/software/canopy.hpp"
+ #include "base/time_util.h"
+ #include "base/flight_stats.hpp"
+@@ -315,7 +316,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     // PandoraOS 1.4: the HUD editor's move mode draws the HUD with sample
+     // values, so a block can be placed with no air unit on (the real one
+     // shows nothing before the first link of a boot).
+-    const bool demo = hud_edit_el_ >= 0;
++    const bool demo = hud_edit_el_ >= 0 || hud_demo_;
+     CanopyIn demo_in;
+     if (demo) {
+         demo_in = in0;
+@@ -351,6 +352,19 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         demo_in.bf.have_lq = true; demo_in.bf.lq_pct = 97;
+         demo_in.bf.arm = 1;
+         demo_in.bf.have_fc_temp = true; demo_in.bf.fc_temp_c = 46.0f;   // 1.7
++        // 1.8: what the styles show beyond GLASS.
++        demo_in.bf.have_mah = true; demo_in.bf.mah_drawn = 650; demo_in.bf.capacity_mah = 1300;
++        demo_in.bf.have_batt_pct = true; demo_in.bf.batt_pct = 50;
++        demo_in.bf.have_alt = true; demo_in.bf.alt_m = 12.0f;
++        demo_in.bf.have_vario = true; demo_in.bf.vario_ms = 1.2f;
++        demo_in.bf.have_speed = true; demo_in.bf.speed_kmh = 38.0f;
++        demo_in.bf.have_pitch = true; demo_in.bf.pitch_deg = 3.0f;
++        demo_in.bf.have_roll = true; demo_in.bf.roll_deg = 8.0f;
++        demo_in.bf.have_gps = true; demo_in.bf.gps_fix = 2; demo_in.bf.sats = 12;
++        demo_in.bf.have_course = true; demo_in.bf.course_deg = 352.0f;
++        demo_in.bf.have_home = true; demo_in.bf.home_dist_m = 120; demo_in.bf.home_dir_deg = 20;
++        demo_in.dist_m = 120;
++        if (hud_demo_) { demo_in.rec_active = true; demo_in.rec_secs = 84; demo_in.bf.timer_s = 84; }
+     }
+     const CanopyIn& in = demo ? demo_in : in0;
+     const HudTheme& TH = hud_theme_current();
+@@ -371,6 +385,38 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     auto P = [&](float px) { return px * u; };
+     canopy_top_y_ = fh - P(120.0f);          // the menu keeps clear of the chips
+ 
++    // PandoraOS 1.8: the colour effect (DISPLAY > Color Effect) - its clock and
++    // the figures it may follow, once a frame; then at most 30 frames a second
++    // while it moves.
++    {
++        hudfx::In fi;
++        const BfTelem& b = in.bf;
++        if (b.have_batt_pct) fi.batt = b.batt_pct / 100.0f;
++        else {
++            float cv = b.have_cell_v ? b.cell_v : (b.have_pack_v && pandora_cells_ > 0 ? b.pack_v / pandora_cells_ : 0.0f);
++            if (cv > 2.0f) fi.batt = std::clamp((cv - 3.30f) / 0.90f, 0.0f, 1.0f);
++        }
++        if (in.link_up || demo) fi.link = in.quality;
++        if (b.have_amps) fi.amps = b.amps;
++        if (b.have_timer) fi.timer_s = b.timer_s;
++        fi.arm = b.arm;
++        hudfx::frame(now, fi, TH.accent, TH.accent2);
++        fx_wants_frame_.store(hudfx::active(), std::memory_order_relaxed);
++    }
++    const bool fx_on = hudfx::active();
++    const Rgb fx_acc{TH.accent[0], TH.accent[1], TH.accent[2]}, fx_acc2{TH.accent2[0], TH.accent2[1], TH.accent2[2]};
++    // A theme colour at (x, y) through the effect; type, greys and warnings as they are.
++    auto fx = [&](Rgb& c, float x, float y, float& a) {
++        if (!fx_on) return;
++        auto same = [](Rgb p, Rgb q) { return std::fabs(p.r - q.r) + std::fabs(p.g - q.g) + std::fabs(p.b - q.b) < 1e-4f; };
++        const int role = same(c, fx_acc) ? 0 : (same(c, fx_acc2) && !same(fx_acc2, kWhite)) ? 1 : -1;
++        if (role < 0) return;
++        float rgb[3] = {c.r, c.g, c.b}, am = 1.0f;
++        hudfx::color(rgb, x / fw, y / fh, role, &am, nullptr);
++        c = {rgb[0], rgb[1], rgb[2]};
++        a *= am;
++    };
++
+     canvas_->set_transform(mvp);
+     canvas_->set_feather(0.0f);
+     // Linked once, not now: everything stays, dimmed, holding the last
+@@ -390,6 +436,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 const float t = (k * 90.0f + i * 15.0f) * 3.14159265f / 180.0f;
+                 pts.push_back({cx[k] + r * std::cos(t), cy[k] + r * std::sin(t)});
+             }
++        fx(c, x + w * 0.5f, y + h * 0.5f, a);
+         canvas_->poly(pts, a * dim, c.r, c.g, c.b);
+     };
+     // Glass: a hairline of light, the tinted ground inside it.
+@@ -403,6 +450,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                                        {x + c, y}, {x, y + c}};
+     };
+     auto cut_poly = [&](float x, float y, float w, float h, float c, float a, Rgb col) {
++        fx(col, x + w * 0.5f, y + h * 0.5f, a);
+         canvas_->poly(cut_pts(x, y, w, h, c), a * dim, col.r, col.g, col.b);
+     };
+     // The ring between the cut outline and the same outline t inside it.
+@@ -411,7 +459,10 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const auto i = cut_pts(x + t, y + t, w - 2 * t, h - 2 * t, c - t * 0.586f);
+         for (size_t k = 0; k < o.size(); ++k) {
+             const size_t n = (k + 1) % o.size();
+-            canvas_->poly({o[k], o[n], i[n], i[k]}, a * dim, col.r, col.g, col.b);
++            Rgb ec = col;
++            float ea = a;
++            fx(ec, 0.5f * (o[k].x + o[n].x), 0.5f * (o[k].y + o[n].y), ea);
++            canvas_->poly({o[k], o[n], i[n], i[k]}, ea * dim, ec.r, ec.g, ec.b);
+         }
+     };
+     auto glass = [&](float x, float y, float w, float h, float r, float strength = 1.0f) {
+@@ -438,6 +489,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const float sc = scale_for(cap_px);
+         const float w = canvas_->text_width(t, sc);
+         const float tx = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
++        fx(c, tx + w * 0.5f, base + P(cap_px) * 0.5f, a);
+         const float k = a * dim;
+         if (cap_px >= 40.0f) canvas_->set_text_hires(true);
+         canvas_->text(t, tx, base - sc * kBaseInCell, sc, false, c.r * k, c.g * k, c.b * k);
+@@ -551,7 +603,21 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     // The settings panel covers the middle: chips and blocks give way to it.
+     const float menu_t = std::clamp(ui_open_[0] + ui_band_, 0.0f, 1.0f);
+     dim = base_dim * (1.0f - menu_t);
+-    if (dim > 0.004f) {
++    if (dim > 0.004f && hud_style >= kHudJet) {
++        // PandoraOS 1.8: another style in the place of the chips and blocks.
++        StyleIn si;
++        si.in = &in;
++        si.mvp = mvp;
++        si.bf = bf;
++        si.have_cell = have_cell;
++        si.stage = stage;
++        si.vrx_stage = vrx_stage;
++        si.blink_on = blink_on;
++        si.now = now;
++        si.dim = dim;
++        draw_hud_style(si);
++        canvas_->set_transform(mvp);
++    } else if (dim > 0.004f) {
+     // ---- top chips ---------------------------------------------------------
+     const float chip_h = P(46.0f), chip_r = P(14.0f), chip_cap = 17.0f, pad = P(18.0f);
+     const float chip_y0 = fh - M - chip_h;
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+new file mode 100644
+index 0000000..fef4d3a
+--- /dev/null
++++ b/hud/hud_styles.cpp
+@@ -0,0 +1,1273 @@
++// PandoraOS 1.8 - the HUD styles after GLASS (HUD > Style).
++//
++// Each style takes the place of GLASS's chips and blocks; the warning
++// banners, the flight report and the cards stay draw_pandora_hud's, the same
++// for every style. The colours are the theme's roles (DISPLAY > Accent), so
++// any theme goes with any style; warnings keep their fixed amber and red.
++//
++// The layouts were drawn on a 960 x 540 board (the design artboards), and are
++// written here in its pixels: Kit maps a board pixel to the HUD plane, each
++// element anchored to the edge it sits by, so a UI scale other than 1 grows
++// it from that edge. Shapes are built as triangles with a pixel-wide fade on
++// their edges (the HUD has no multisampling) and drawn in one call; the text
++// comes after them, through the text cache like the rest of the HUD.
++#include "hud/osd_detail.hpp"
++#include "hud/osd.hpp"
++#include "hud/hud_theme.hpp"
++#include "hud/hud_fx.hpp"
++#include "render/software/canopy.hpp"
++#include "base/time_util.h"
++#include <algorithm>
++#include <cmath>
++#include <cstdarg>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace {
++
++constexpr float kPi = 3.14159265f;
++inline float rad(float deg) { return deg * kPi / 180.0f; }
++
++struct C3 { float r, g, b; };
++constexpr C3 kRedW{1.0f, 0.302f, 0.302f};     // #FF4D4D, the boards' warning red
++constexpr C3 kAmberW{1.0f, 0.72f, 0.16f};
++constexpr C3 kWhiteC{1.0f, 1.0f, 1.0f};
++constexpr C3 kBlackC{0.0f, 0.0f, 0.0f};
++inline C3 c3(const float* v) { return {v[0], v[1], v[2]}; }
++
++// The faces (text_cache.cpp's marker bytes).
++enum Face { kDot = -1, kSans = 0, kMono = 1, kDisp = 2, kVt = 3, kPress = 4, kBang = 5, kOps = 6 };   // kDot: a drawn dot (the faces have no U+25CF)
++// How a string stands off the picture.
++enum Shade { kNoShade = 0, kSoft, kOutline, kHard };
++
++std::string fmt(const char* f, ...) {
++    char b[160];
++    va_list ap;
++    va_start(ap, f);
++    vsnprintf(b, sizeof(b), f, ap);
++    va_end(ap);
++    return b;
++}
++
++struct V2 { float x, y; };
++
++class Kit {
++public:
++    Kit(render::Canvas* cv, const float* mvp, float fw, float fh, float s, float dim)
++        : cv_(cv), mvp_(mvp), fw(fw), fh(fh), u(fh / 540.0f * s), px(fh / 540.0f), dim_(dim) {
++        const HudTheme& T = hud_theme_current();
++        tx = c3(T.text); da = c3(T.accent); gr = c3(T.ground); qu = c3(T.quiet); a2 = c3(T.accent2);
++    }
++    ~Kit() { flush(); }
++
++    const float fw, fh, u, px;
++    C3 tx, da, gr, qu, a2;
++
++    // ---- the board's pixels ------------------------------------------------
++    float S(float m) const { return m * 2.0f * u; }
++    float xL(float m) const { return -fw + S(m); }
++    float xR(float m) const { return fw - S(960.0f - m); }
++    float xC(float m) const { return S(m - 480.0f); }
++    float yT(float m) const { return fh - S(m); }
++    float yB(float m) const { return -fh + S(540.0f - m); }
++    float yC(float m) const { return S(270.0f - m); }
++
++    // ---- where things are drawn ---------------------------------------------
++    // Another transform for what follows (the shapes and text so far are
++    // drawn through the one before).
++    void use(const float* mvp) { if (mvp == mvp_) return; flush(); mvp_ = mvp; }
++    // A rotation (degrees, counter-clockwise) about a point, for what is
++    // drawn until rot_off().
++    void rot(float cx, float cy, float deg) {
++        const float c = std::cos(rad(deg)), s = std::sin(rad(deg));
++        A_[0] = c; A_[1] = s; A_[2] = -s; A_[3] = c;
++        A_[4] = cx - c * cx + s * cy; A_[5] = cy - s * cx - c * cy;
++    }
++    void rot_off() { A_[0] = 1; A_[1] = 0; A_[2] = 0; A_[3] = 1; A_[4] = 0; A_[5] = 0; }
++
++    // ---- shapes -------------------------------------------------------------
++    void line(float x0, float y0, float x1, float y1, float w, C3 c, float a = 1.0f) {
++        anc_ok_ = false;
++        V2 p{x0, y0}, q{x1, y1};
++        xf(p); xf(q);
++        float dx = q.x - p.x, dy = q.y - p.y;
++        const float l = std::sqrt(dx * dx + dy * dy);
++        if (l <= 0.0f) return;
++        dx /= l; dy /= l;
++        const float nx = -dy, ny = dx, f = 0.5f * px;
++        const float hw = 0.5f * w, core = std::max(0.0f, hw - f), out = hw + f;
++        const float aa = a * std::min(1.0f, w / px);
++        auto P = [&](V2 b, float o) { return V2{b.x + nx * o, b.y + ny * o}; };
++        quad(P(p, -out), P(q, -out), P(q, -core), P(p, -core), c, 0, 0, aa, aa);
++        quad(P(p, -core), P(q, -core), P(q, core), P(p, core), c, aa, aa, aa, aa);
++        quad(P(p, core), P(q, core), P(q, out), P(p, out), c, aa, aa, 0, 0);
++    }
++    void polyline(const std::vector<V2>& p, float w, C3 c, float a = 1.0f) {
++        for (size_t i = 1; i < p.size(); ++i) line(p[i - 1].x, p[i - 1].y, p[i].x, p[i].y, w, c, a);
++        for (size_t i = 1; i + 1 < p.size(); ++i) disc(p[i].x, p[i].y, w * 0.5f, c, a);   // the joins
++    }
++    // A convex polygon, its edges faded over a pixel.
++    void fill(std::vector<V2> p, C3 c, float a = 1.0f) {
++        anc_ok_ = false;
++        if (p.size() < 3) return;
++        for (auto& v : p) xf(v);
++        float area = 0;
++        for (size_t i = 0; i < p.size(); ++i) { const V2& s = p[i]; const V2& t = p[(i + 1) % p.size()]; area += s.x * t.y - t.x * s.y; }
++        if (area < 0) std::reverse(p.begin(), p.end());
++        const size_t n = p.size();
++        std::vector<V2> in(n), out(n);
++        const float f = 0.5f * px;
++        for (size_t i = 0; i < n; ++i) {
++            const V2& a0 = p[(i + n - 1) % n]; const V2& b = p[i]; const V2& c1 = p[(i + 1) % n];
++            V2 e0{b.x - a0.x, b.y - a0.y}, e1{c1.x - b.x, c1.y - b.y};
++            auto nrm = [](V2 e) { const float l = std::sqrt(e.x * e.x + e.y * e.y); return l > 0 ? V2{e.y / l, -e.x / l} : V2{0, 0}; };
++            const V2 n0 = nrm(e0), n1 = nrm(e1);
++            V2 m{n0.x + n1.x, n0.y + n1.y};
++            const float ml = std::sqrt(m.x * m.x + m.y * m.y);
++            if (ml > 0) { m.x /= ml; m.y /= ml; }
++            const float d = std::max(0.3f, m.x * n1.x + m.y * n1.y);
++            m.x /= d; m.y /= d;
++            in[i] = {b.x - m.x * f, b.y - m.y * f};
++            out[i] = {b.x + m.x * f, b.y + m.y * f};
++        }
++        V2 ctr{0, 0};
++        for (auto& v : in) { ctr.x += v.x; ctr.y += v.y; }
++        ctr.x /= n; ctr.y /= n;
++        for (size_t i = 0; i < n; ++i) {
++            const size_t j = (i + 1) % n;
++            tri(ctr, in[i], in[j], c, a, a, a);
++            quad(in[i], in[j], out[j], out[i], c, a, a, 0, 0);
++        }
++    }
++    void rect(float x, float y, float w, float h, C3 c, float a = 1.0f) {
++        fill({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, c, a);
++    }
++    void rrect(float x, float y, float w, float h, float r, C3 c, float a = 1.0f) {
++        r = std::max(0.0f, std::min(r, std::min(w, h) * 0.5f));
++        if (r <= px) { rect(x, y, w, h, c, a); return; }
++        std::vector<V2> p;
++        const float cx[4] = {x + w - r, x + r, x + r, x + w - r};
++        const float cy[4] = {y + h - r, y + h - r, y + r, y + r};
++        for (int k = 0; k < 4; ++k)
++            for (int i = 0; i <= 6; ++i) {
++                const float t = rad(k * 90.0f + i * 15.0f);
++                p.push_back({cx[k] + r * std::cos(t), cy[k] + r * std::sin(t)});
++            }
++        fill(p, c, a);
++    }
++    void disc(float cx, float cy, float r, C3 c, float a = 1.0f) {
++        const int n = std::clamp((int)(r / px * 0.8f), 10, 48);
++        std::vector<V2> p;
++        for (int i = 0; i < n; ++i) p.push_back({cx + r * std::cos(2 * kPi * i / n), cy + r * std::sin(2 * kPi * i / n)});
++        fill(p, c, a);
++    }
++    // A band of a ring from a0 to a1 (radians, counter-clockwise from +x).
++    void arc(float cx, float cy, float r0, float r1, float a0, float a1, C3 c, float a = 1.0f, bool caps = false) {
++        anc_ok_ = false;
++        const float span = a1 - a0;
++        const int n = std::clamp((int)(std::fabs(span) * r1 / (3.0f * px)), 4, 160);
++        const float f = 0.5f * px, w = r1 - r0;
++        const float i0 = std::min(r0 + f, r0 + w * 0.5f), i1 = std::max(r1 - f, r0 + w * 0.5f);
++        const float aa = a * std::min(1.0f, w / px);
++        for (int i = 0; i < n; ++i) {
++            const float t0 = a0 + span * i / n, t1 = a0 + span * (i + 1) / n;
++            auto P = [&](float t, float r) { V2 v{cx + r * std::cos(t), cy + r * std::sin(t)}; xf(v); return v; };
++            quad(P(t0, r0 - f), P(t1, r0 - f), P(t1, i0), P(t0, i0), c, 0, 0, aa, aa);
++            quad(P(t0, i0), P(t1, i0), P(t1, i1), P(t0, i1), c, aa, aa, aa, aa);
++            quad(P(t0, i1), P(t1, i1), P(t1, r1 + f), P(t0, r1 + f), c, aa, aa, 0, 0);
++        }
++        if (caps) {
++            const float rm = 0.5f * (r0 + r1);
++            disc(cx + rm * std::cos(a0), cy + rm * std::sin(a0), w * 0.5f, c, a);
++            disc(cx + rm * std::cos(a1), cy + rm * std::sin(a1), w * 0.5f, c, a);
++        }
++    }
++    void ring(float cx, float cy, float r, float w, C3 c, float a = 1.0f) {
++        arc(cx, cy, r - w * 0.5f, r + w * 0.5f, 0, 2 * kPi, c, a);
++    }
++    // Shapes with no faded edge: a fan about its first point (a star), a
++    // quad of four colours (gradients, the vignette).
++    void fan(const std::vector<V2>& p, C3 c, float a = 1.0f) {
++        anc_ok_ = false;
++        for (size_t i = 1; i + 1 < p.size(); ++i) { V2 o = p[0], s = p[i], t = p[i + 1]; xf(o); xf(s); xf(t); tri(o, s, t, c, a, a, a); }
++    }
++    void quad_a(V2 p0, V2 p1, V2 p2, V2 p3, C3 c, float a0, float a1, float a2_, float a3) {
++        anc_ok_ = false;
++        xf(p0); xf(p1); xf(p2); xf(p3);
++        quad(p0, p1, p2, p3, c, a0, a1, a2_, a3);
++    }
++
++    // ---- text ---------------------------------------------------------------
++    // A string by its em in board pixels, placed on its baseline; align 0
++    // left, 1 centre, 2 right. Run through the goggle's language first.
++    // Returns its width on the HUD plane.
++    float text(int face, const char* s0, float x, float base, float em, int align, C3 c, float a = 1.0f,
++               int shade = kSoft, float shear = 0.0f) {
++        if (!s0 || !s0[0]) return 0.0f;
++        const char* t = tr(s0);
++        std::string s = face ? std::string(1, (char)face) + t : std::string(t);
++        const float sc = S(em) * 64.0f / 40.0f;
++        const float w = cv_->text_width(s.c_str(), sc);
++        const float x0 = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
++        const bool hi = S(em) / px > 42.0f;
++        // The colour effect, once for the whole string at its middle.
++        float fx_dx = 0.0f;
++        if (hudfx::active()) {
++            const int r = role(c);
++            if (r >= 0) {
++                V2 m{x0 + w * 0.5f, base + S(em) * 0.3f};
++                xf(m);
++                float rgb[3] = {c.r, c.g, c.b}, am = 1.0f;
++                hudfx::color(rgb, m.x / fw, m.y / fh, r, &am, &fx_dx);
++                c = {rgb[0], rgb[1], rgb[2]};
++                a *= am;
++                fx_dx *= fw;
++            }
++        }
++        auto put = [&](float dx, float dy, C3 col, float al) {
++            dx += fx_dx;
++            Txt e;
++            e.s = s; e.x = x0 + dx; e.gy = base + dy - 0.25f * sc; e.sc = sc;
++            e.rgb[0] = col.r; e.rgb[1] = col.g; e.rgb[2] = col.b; e.a = al * dim_; e.hi = hi;
++            // The text's own place: the shear about its baseline, then the rotation.
++            const float k = shear, bb = base + dy;
++            float T[6] = {A_[0], A_[1], A_[0] * k + A_[2], A_[1] * k + A_[3], A_[0] * (-k * bb) + A_[4], A_[1] * (-k * bb) + A_[5]};
++            math::Mat4 m;
++            memset(m, 0, sizeof(m));
++            m[0] = T[0]; m[1] = T[1]; m[4] = T[2]; m[5] = T[3]; m[12] = T[4]; m[13] = T[5]; m[10] = 1; m[15] = 1;
++            math::multiply(e.m, m, mvp_);
++            txt_.push_back(std::move(e));
++        };
++        const float p1 = px;
++        switch (shade) {
++            case kSoft:
++                for (int i = 0; i < 4; ++i) put((i & 1 ? 1 : -1) * p1, (i & 2 ? 1 : -1) * p1, kBlackC, 0.35f * a);
++                put(1.5f * p1, -2.0f * p1, kBlackC, 0.45f * a);
++                break;
++            case kOutline:
++                for (int i = 0; i < 8; ++i) put(std::cos(i * kPi / 4) * 1.8f * p1, std::sin(i * kPi / 4) * 1.8f * p1, kBlackC, 0.95f * a);
++                break;
++            case kHard: put(S(2.0f), -S(2.0f), kBlackC, 0.7f * a); break;
++            default: break;
++        }
++        put(0, 0, c, a);
++        return w;
++    }
++    float width(int face, const char* s0, float em) {
++        if (!s0 || !s0[0]) return 0.0f;
++        const char* t = tr(s0);
++        std::string s = face ? std::string(1, (char)face) + t : std::string(t);
++        return cv_->text_width(s.c_str(), S(em) * 64.0f / 40.0f);
++    }
++
++    void flush() {
++        if (!tri_.empty()) cv_->triangles(tri_.data(), (int)(tri_.size() / 6), mvp_);
++        tri_.clear();
++        bool hi = false;
++        for (auto& e : txt_) {
++            cv_->set_transform(e.m);
++            if (e.hi != hi) { cv_->set_text_hires(e.hi); hi = e.hi; }
++            cv_->text_quad(e.s.c_str(), e.x, e.gy, e.sc, 0, e.rgb, e.a);
++        }
++        if (hi) cv_->set_text_hires(false);
++        txt_.clear();
++        cv_->set_transform(mvp_);
++    }
++
++private:
++    struct Txt { std::string s; float x, gy, sc; float rgb[3]; float a; math::Mat4 m; bool hi; };
++    void xf(V2& v) const {
++        const float x = A_[0] * v.x + A_[2] * v.y + A_[4], y = A_[1] * v.x + A_[3] * v.y + A_[5];
++        v.x = x; v.y = y;
++    }
++    // The theme's two colours go through the colour effect (DISPLAY > Color
++    // Effect); every other colour - type, greys, the warnings - as it is.
++    int role(C3 c) const {
++        auto same = [](C3 a, C3 b) { return std::fabs(a.r - b.r) + std::fabs(a.g - b.g) + std::fabs(a.b - b.b) < 1e-4f; };
++        if (same(c, da)) return 0;
++        if (same(c, a2) && !same(a2, tx)) return 1;
++        return -1;
++    }
++    void vtx(V2 p, C3 c, float a) {
++        const int r = hudfx::active() ? role(c) : -1;
++        if (r >= 0) {
++            V2 q = p;
++            if (hudfx::per_element()) { if (!anc_ok_) { anc_ = p; anc_ok_ = true; } q = anc_; }
++            float rgb[3] = {c.r, c.g, c.b}, am = 1.0f, dx = 0.0f;
++            hudfx::color(rgb, q.x / fw, q.y / fh, r, &am, &dx);
++            c = {rgb[0], rgb[1], rgb[2]};
++            a *= am;
++            p.x += dx * fw;
++        }
++        a *= dim_;
++        tri_.insert(tri_.end(), {p.x, p.y, c.r * a, c.g * a, c.b * a, a});
++    }
++    void tri(V2 p, V2 q, V2 r, C3 c, float a0, float a1, float a2_) { vtx(p, c, a0); vtx(q, c, a1); vtx(r, c, a2_); }
++    void quad(V2 p0, V2 p1, V2 p2, V2 p3, C3 c, float a0, float a1, float a2_, float a3) {
++        tri(p0, p1, p2, c, a0, a1, a2_);
++        tri(p0, p2, p3, c, a0, a2_, a3);
++    }
++
++    render::Canvas* cv_;
++    const float* mvp_;
++    float dim_;
++    float A_[6] = {1, 0, 0, 1, 0, 0};
++    V2 anc_{0, 0};
++    bool anc_ok_ = false;
++    std::vector<float> tri_;
++    std::vector<Txt> txt_;
++};
++
++// What every style shows, worked out once.
++struct Dat {
++    bool cell = false; float cell_v = 0;
++    bool pack = false; float pack_v = 0;
++    bool amps = false; float amps_v = 0;
++    bool mah = false; int mah_v = 0; int cap = 0;
++    bool pct = false; int pct_v = 0;
++    bool bok = false; float bfrac = 0;        // the pack's charge left, 0..1
++    int cells = 0;
++    int stage = 0; bool flash = false;        // the battery's warning: 1 amber, 2 red (flashing)
++    std::string mode; int arm = -1;
++    bool timer = false; int ts = 0; std::string tstr;
++    bool rec = false; unsigned rec_s = 0; bool rec_lit = true; std::string rec_fail;
++    bool video = false, frozen = false, link = false;
++    float mbps = 0, q = 0; int lw = 0;
++    float snr = -1; bool lat = false; float lat_ms = 0; std::string freq;
++    std::string vmode;
++    struct Temp { const char* lbl; float c; int lvl; float hot; };
++    Temp t[3]; int nt = 0; int hot = -1;
++    bool alt = false; float alt_v = 0; bool spd = false; float spd_v = 0; bool vs = false; float vs_v = 0;
++    bool att = false; float pitch = 0, roll = 0;
++    bool hdg = false; float hdg_v = 0;
++    bool home = false; int home_d = 0, home_dir = 0;
++    int dist = -1; bool gps = false; int sats = 0;
++    bool any_warn = false, bad_warn = false;
++};
++
++std::string clock_str(int s) { return fmt("%d:%02d", s / 60, s % 60); }
++std::string clock2(int s) { return fmt("%02d:%02d", s / 60, s % 60); }
++
++C3 lvl_col(int lvl, C3 normal) { return lvl >= 2 ? kRedW : lvl == 1 ? kAmberW : normal; }
++C3 batt_col(const Dat& d, C3 normal) { return d.stage == 2 ? kRedW : d.stage == 1 ? kAmberW : normal; }
++C3 link_col(const Dat& d, C3 normal) { return (d.lw == 2 || d.frozen) ? kRedW : d.lw == 1 ? kAmberW : normal; }
++C3 mode_col(const Dat& d, C3 normal) { return d.arm == 0 ? kAmberW : normal; }
++float batt_a(const Dat& d) { return d.flash ? 0.45f : 1.0f; }
++std::string cell_txt(const Dat& d) { return d.cell ? fmt("%.2f", d.cell_v) : std::string("-.--"); }
++std::string mbps_txt(const Dat& d) { return (d.video && !d.frozen && d.mbps > 0) ? fmt("%.1f", d.mbps) : std::string("--"); }
++float wrap180(float a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
++float smooth(float e0, float e1, float x) { const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f); return t * t * (3 - 2 * t); }
++
++const char* const kDeg = "\xC2\xB0";
++const char* const kMid = " \xC2\xB7 ";
++
++// Pieces of text in a row, measured first so the row can be centred or
++// right-aligned as a whole.
++struct Piece { int face; std::string s; float em; C3 c; float a = 1.0f; float gap = 0; };
++float row_width(Kit& k, const std::vector<Piece>& p) {
++    float w = 0;
++    for (auto& e : p) w += (e.face == kDot ? k.S(e.em * 0.6f) : k.width(e.face, e.s.c_str(), e.em)) + k.S(e.gap);
++    return w;
++}
++float row(Kit& k, const std::vector<Piece>& p, float x, float base, int align, int shade = kSoft, float shear = 0) {
++    const float w = row_width(k, p);
++    float cx = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
++    for (auto& e : p) {
++        if (e.face == kDot) {
++            k.disc(cx + k.S(e.em * 0.3f) + shear * k.S(e.em * 0.35f), base + k.S(e.em * 0.35f), k.S(e.em * 0.27f), e.c, e.a);
++            cx += k.S(e.em * 0.6f);
++        } else cx += k.text(e.face, e.s.c_str(), cx, base, e.em, 0, e.c, e.a, shade, shear);
++        cx += k.S(e.gap);
++    }
++    return w;
++}
++
++// ============================================================================
++// 01 JET
++// ============================================================================
++void tape(Kit& k, bool have, float val, float ax, bool left, const char* unit, float ppu, float minor, float major) {
++    const C3 da = k.da;
++    const float dir = left ? -1.0f : 1.0f;
++    k.line(ax, k.yC(160), ax, k.yC(380), k.S(1.6f), da);
++    const float v0 = have ? val : 0.0f;
++    const float span = 112.0f / ppu;
++    for (float m = std::floor((v0 - span) / minor) * minor; m <= v0 + span; m += minor) {
++        const float y = (m - v0) * ppu;
++        if (std::fabs(y) > 110.0f) continue;
++        const bool maj = std::fabs(std::remainder(m, major)) < minor * 0.25f;
++        const float L = maj ? 10.0f : 5.0f;
++        const float fade = 1.0f - smooth(90.0f, 110.0f, std::fabs(y));
++        k.line(ax, k.yC(270 - y), ax + dir * k.S(L), k.yC(270 - y), k.S(1.4f), da, fade);
++        if (maj && have && std::fabs(y) > 18.0f)
++            k.text(kMono, fmt("%.0f", m).c_str(), ax + dir * k.S(16), k.yC(270 - y + 4), 12, left ? 2 : 0, da, fade);
++    }
++    // The value's box, pointing at the scale.
++    const float b0 = ax + dir * k.S(58), b1 = ax + dir * k.S(12), tip = ax + dir * k.S(2);
++    const float yt = k.yC(258), yb = k.yC(282), ym = k.yC(270);
++    k.fill({{b0, yt}, {b1, yt}, {tip, ym}, {b1, yb}, {b0, yb}}, k.gr, 0.72f);
++    k.polyline({{b0, yt}, {b1, yt}, {tip, ym}, {b1, yb}, {b0, yb}, {b0, yt}}, k.S(1.6f), da);
++    k.text(kMono, have ? fmt("%.0f", val).c_str() : "--", ax + dir * k.S(34), k.yC(277), 18, 1, k.tx);
++    k.text(kMono, unit, ax + dir * k.S(30), k.yC(400), 12, 1, da);
++}
++
++void style_jet(Kit& k, const Dat& d, const float* vp, const float* mvp) {
++    const C3 da = k.da, qu = k.qu, a2 = k.a2;
++    // Heading: the course over ground (GPS), the bearing home on it.
++    if (d.hdg) {
++        const float ppd = k.S(4.5f);
++        for (int deg = (int)std::floor((d.hdg_v - 36) / 5) * 5; deg <= d.hdg_v + 36; deg += 5) {
++            const float off = deg - d.hdg_v;
++            if (std::fabs(off) > 34.0f) continue;
++            const float x = off * ppd, fade = 1.0f - smooth(26.0f, 34.0f, std::fabs(off));
++            const int v = ((deg % 360) + 360) % 360;
++            const bool maj = v % 10 == 0;
++            k.line(x, k.yT(maj ? 34 : 38), x, k.yT(44), k.S(1.6f), da, fade);
++            if (maj) {
++                const std::string lb = v == 0 ? "N" : v == 90 ? "E" : v == 180 ? "S" : v == 270 ? "W" : fmt("%02d", v / 10);
++                k.text(kMono, lb.c_str(), x, k.yT(28), 13, 1, da, fade);
++            }
++        }
++        k.fill({{0, k.yT(48)}, {k.S(6), k.yT(56)}, {-k.S(6), k.yT(56)}}, da);
++        if (d.home) {
++            const float rel = wrap180((float)d.home_dir - d.hdg_v);
++            if (std::fabs(rel) < 33.0f) {
++                const float x = rel * ppd;
++                k.line(x, k.yT(46), x, k.yT(50), k.S(2), a2);
++                k.text(kMono, "H", x + k.S(4), k.yT(60), 12, 0, a2);
++            }
++        }
++    } else {
++        k.text(kMono, "HDG ---", 0, k.yT(30), 13, 1, qu, 0.85f);
++    }
++    if (d.home) k.text(kMono, fmt("HOME %dM", d.home_d).c_str(), 0, k.yT(81), 12, 1, qu);
++    else if (d.dist >= 0) k.text(kMono, fmt("DIST %dM", d.dist).c_str(), 0, k.yT(81), 12, 1, qu);
++
++    tape(k, d.spd, d.spd_v, k.xC(210), true, "KM/H", 4.4f, 2.5f, 10.0f);
++    tape(k, d.alt, d.alt_v, k.xC(750), false, "M", 8.8f, 1.25f, 5.0f);
++
++    // The pitch ladder and the horizon, banked by the roll: on the screen,
++    // not on the HUD's own (Dynamic HUD) motion.
++    k.use(vp);
++    if (d.att) {
++        k.rot(0, 0, d.roll);
++        const float ppd = 4.0f;
++        for (int L = -90; L <= 90; L += 10) {
++            const float y = (L - d.pitch) * ppd;
++            if (std::fabs(y) > 118.0f) continue;
++            const float fade = 1.0f - smooth(85.0f, 118.0f, std::fabs(y));
++            const float Y = k.S(y);
++            if (L == 0) {
++                k.line(-k.S(160), Y, -k.S(50), Y, k.S(2), da, fade);
++                k.line(k.S(50), Y, k.S(160), Y, k.S(2), da, fade);
++                k.line(-k.S(50), Y, -k.S(50), Y - k.S(7), k.S(2), da, fade);
++                k.line(k.S(50), Y, k.S(50), Y - k.S(7), k.S(2), da, fade);
++                continue;
++            }
++            const float w = 50.0f, tick = L > 0 ? -6.0f : 6.0f;
++            for (int side = -1; side <= 1; side += 2) {
++                const float xi = side * k.S(50), xo = side * k.S(50 + w);
++                if (L > 0) k.line(xi, Y, xo, Y, k.S(1.6f), da, fade);
++                else for (float s0 = 0; s0 < w; s0 += 11.0f)   // below the horizon: dashed
++                    k.line(side * k.S(50 + s0), Y, side * k.S(50 + std::min(w, s0 + 6.0f)), Y, k.S(1.6f), da, fade);
++                k.line(xi, Y, xi, Y + k.S(tick), k.S(1.6f), da, fade);
++                k.text(kMono, fmt("%d", L).c_str(), side * k.S(50 + w + 6), Y - k.S(4), 12, side < 0 ? 2 : 0, da, fade);
++            }
++        }
++        k.rot_off();
++    } else {
++        k.text(kMono, "HORIZONT: BF-OSD PITCH + ROLL AN", 0, k.yC(318), 11, 1, qu, 0.8f);
++    }
++    // The aircraft's mark, fixed.
++    k.ring(0, 0, k.S(7), k.S(2), da);
++    k.line(-k.S(18), 0, -k.S(7), 0, k.S(2), da);
++    k.line(k.S(7), 0, k.S(18), 0, k.S(2), da);
++    k.line(0, k.S(7), 0, k.S(15), k.S(2), da);
++    k.use(mvp);
++
++    // The corners.
++    k.text(kMono, d.mode.c_str(), k.xL(40), k.yT(37), 16, 0, mode_col(d, da));
++    k.text(kMono, d.vmode.c_str(), k.xL(40), k.yT(57), 13, 0, qu);
++    if (d.timer) k.text(kMono, ("T " + d.tstr).c_str(), k.xR(920), k.yT(37), 16, 2, da);
++    if (!d.rec_fail.empty()) k.text(kMono, d.rec_fail.c_str(), k.xR(920), k.yT(57), 13, 2, kRedW);
++    else if (d.rec) {
++        const float w = k.text(kMono, fmt("REC %s", clock_str(d.rec_s).c_str()).c_str(), k.xR(920), k.yT(57), 13, 2, kRedW);
++        k.disc(k.xR(920) - w - k.S(8), k.yT(53), k.S(3.5f), kRedW, d.rec_lit ? 1.0f : 0.25f);
++    }
++    std::string b1 = "BAT " + cell_txt(d) + "V";
++    if (d.cells) b1 += fmt(" %dS", d.cells);
++    if (d.pack) b1 += fmt("  %.1fV", d.pack_v);
++    k.text(kMono, b1.c_str(), k.xL(40), k.yB(490), 15, 0, batt_col(d, da), batt_a(d));
++    std::string b2;
++    if (d.amps) b2 += fmt("%.1fA", d.amps_v);
++    if (d.mah) b2 += fmt("%s%dMAH", b2.empty() ? "" : "  ", d.mah_v);
++    k.text(kMono, b2.c_str(), k.xL(40), k.yB(510), 15, 0, da);
++    std::string l1 = d.frozen ? std::string("LNK KEIN BILD") : "LNK " + mbps_txt(d) + "MB";
++    if (d.snr >= 0) l1 += fmt("  %.0fDB", d.snr);
++    k.text(kMono, l1.c_str(), k.xR(920), k.yB(490), 15, 2, link_col(d, da));
++    std::string l2 = d.lat ? fmt("%.0fMS", d.lat_ms) : std::string();
++    if (!d.freq.empty()) l2 += (l2.empty() ? "" : "  ") + d.freq;
++    k.text(kMono, l2.c_str(), k.xR(920), k.yB(510), 15, 2, da);
++    if (d.gps) k.text(kMono, fmt("SAT %d", d.sats).c_str(), k.xC(150), k.yC(431), 12, 0, qu);
++    if (d.vs) k.text(kMono, fmt("VS %+.1f", d.vs_v).c_str(), k.xC(750), k.yC(431), 12, 0, qu);
++}
++
++// ============================================================================
++// 02 MINIMAL
++// ============================================================================
++void style_minimal(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu;
++    k.text(kDisp, d.mode.c_str(), k.xL(34), k.yT(38), 13, 0, mode_col(d, tx), 0.85f);
++    if (d.timer || d.rec) {
++        const std::string t = d.timer ? d.tstr : clock_str(d.rec_s);
++        const float w = k.width(kSans, t.c_str(), 18), dw = d.rec ? k.S(12) : 0.0f;
++        const float x0 = -(w + dw) * 0.5f;
++        if (d.rec) k.disc(x0 + k.S(3.5f), k.yT(33), k.S(3.5f), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        k.text(kSans, t.c_str(), x0 + dw, k.yT(39), 18, 0, tx);
++    }
++    if (d.hot >= 0) {
++        const auto& t = d.t[d.hot];
++        k.text(kDisp, fmt("%s %.0f%s", t.lbl, t.c, kDeg).c_str(), k.xR(926), k.yT(38), 13, 2, lvl_col(t.lvl, tx), 0.85f);
++    }
++    // The cell, its bar.
++    const C3 bc = batt_col(d, tx);
++    const float w = k.text(kSans, cell_txt(d).c_str(), k.xL(36), k.yB(495), 38, 0, bc, batt_a(d));
++    k.text(kSans, "V", k.xL(36) + w + k.S(4), k.yB(495), 13, 0, qu);
++    k.rect(k.xL(38), k.yB(514), k.S(96), k.S(3), qu, 0.4f);
++    if (d.bok) k.rect(k.xL(38), k.yB(514), k.S(96) * d.bfrac, k.S(3), batt_col(d, k.da));
++    // The video's bitrate, the link in four dots.
++    const float wu = k.text(kSans, d.frozen ? "" : "MBIT", k.xR(924), k.yB(495), 13, 2, qu);
++    k.text(kSans, d.frozen ? "KEIN BILD" : mbps_txt(d).c_str(), k.xR(924) - wu - k.S(4), k.yB(495), d.frozen ? 24 : 38, 2,
++           link_col(d, tx));
++    const int lit = d.link ? (int)std::lround(d.q * 4) : 0;
++    for (int i = 0; i < 4; ++i)
++        k.disc(k.xR(876 + i * 14), k.yB(511), k.S(4), i < lit ? link_col(d, k.da) : qu, i < lit ? 1.0f : 0.4f);
++}
++
++// ============================================================================
++// 04 RACE
++// ============================================================================
++void style_race(Kit& k, const Dat& d, int tenths) {
++    const C3 tx = k.tx, da = k.da, qu = k.qu, gr = k.gr;
++    const float sh = 0.21f;
++    k.text(kDisp, "FLUGZEIT", 0, k.yT(23), 12, 1, qu, 1.0f, kSoft, sh);
++    if (d.timer) {
++        const std::string big = clock_str(d.ts), small = tenths >= 0 ? fmt(".%d", tenths) : std::string();
++        row(k, {{kDisp, big, 48, tx}, {kDisp, small, 26, da}}, 0, k.yT(70), 1, kSoft, sh);
++    } else {
++        k.text(kDisp, "-:--", 0, k.yT(70), 48, 1, tx, 0.6f, kSoft, sh);
++    }
++    // Slanted tags: the mode (filled), recording and the hottest part.
++    auto tag = [&](float x_edge, bool right, bool filled, const std::vector<Piece>& p) {
++        const float tw = row_width(k, p), w = tw + k.S(28), h = k.S(27);
++        const float x0 = right ? x_edge - w : x_edge, top = k.yT(22), bot = top - h, s = 0.125f * h;
++        const std::vector<V2> pg{{x0 - s, bot}, {x0 + w - s, bot}, {x0 + w + s, top}, {x0 + s, top}};
++        if (filled) k.fill(pg, mode_col(d, da));
++        else {
++            k.fill(pg, gr, 0.72f);
++            std::vector<V2> pl = pg; pl.push_back(pg[0]);
++            k.polyline(pl, k.S(1.5f), da);
++        }
++        row(k, p, x0 + w * 0.5f, k.yT(41), 1, filled ? kNoShade : kSoft, sh);
++    };
++    tag(k.xL(26), false, true, {{kDisp, d.mode, 15, gr}});
++    std::vector<Piece> rp;
++    if (d.rec) { rp.push_back({kDot, "", 15, kRedW, d.rec_lit ? 1.0f : 0.25f, 4}); rp.push_back({kDisp, "REC", 15, tx, 1.0f, 12}); }
++    if (d.hot >= 0) rp.push_back({kDisp, fmt("%.0f%s", d.t[d.hot].c, kDeg), 15, lvl_col(d.t[d.hot].lvl, tx)});
++    if (!rp.empty()) tag(k.xR(934), true, false, rp);
++    // The battery, 24 slanted blocks along the bottom.
++    const int lit = d.bok ? (int)std::lround(d.bfrac * 24) : 0;
++    for (int i = 0; i < 24; ++i) {
++        const float x = 14.0f + i * 38.0f;
++        const bool on = i < lit;
++        k.fill({{k.xL(x), k.yB(530)}, {k.xL(x + 32), k.yB(530)}, {k.xL(x + 38), k.yB(516)}, {k.xL(x + 6), k.yB(516)}},
++               on ? batt_col(d, da) : gr, on ? batt_a(d) : 0.5f);
++    }
++    std::string det = "V/ZELLE";
++    if (d.pack) det += fmt("%s%.1f V", kMid, d.pack_v);
++    if (d.amps) det += fmt("%s%.1f A", kMid, d.amps_v);
++    row(k, {{kDisp, cell_txt(d), 24, batt_col(d, tx), batt_a(d), 6}, {kDisp, det, 14, qu}}, k.xL(22), k.yB(503), 0, kSoft, sh);
++    if (d.pct) row(k, {{kDisp, fmt("%d", d.pct_v), 24, batt_col(d, da), 1.0f, 4}, {kDisp, "%", 14, qu}}, k.xR(938), k.yB(503), 2, kSoft, sh);
++    // The link, 14 blocks up the right edge.
++    const int ll = d.link ? (int)std::lround(d.q * 14) : 0;
++    for (int i = 0; i < 14; ++i) {
++        const float y = (13 - i) * 20.0f + 130.0f;
++        const bool on = i < ll;
++        k.fill({{k.xR(929), k.yC(y + 18)}, {k.xR(943), k.yC(y + 18)}, {k.xR(946), k.yC(y + 4)}, {k.xR(932), k.yC(y + 4)}},
++               on ? link_col(d, da) : gr, on ? 1.0f : 0.5f);
++    }
++    k.text(kDisp, d.frozen ? "--" : mbps_txt(d).c_str(), k.xR(918), k.yC(175), 26, 2, link_col(d, tx), 1.0f, kSoft, sh);
++    k.text(kDisp, "MBIT", k.xR(918), k.yC(196), 12, 2, qu, 1.0f, kSoft, sh);
++}
++
++// ============================================================================
++// 05 CINEMA (KINO)
++// ============================================================================
++void style_kino(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu, gr = k.gr;
++    k.rect(-k.fw, k.yT(66), 2 * k.fw, k.fh - k.yT(66), gr, 0.92f);
++    k.rect(-k.fw, -k.fh, 2 * k.fw, k.yB(474) + k.fh, gr, 0.92f);
++    std::string tl = d.mode;
++    if (!d.vmode.empty()) tl += kMid + d.vmode;
++    k.text(kSans, tl.c_str(), k.xL(40), k.yT(36), 13, 0, d.arm == 0 ? kAmberW : qu, 1.0f, kNoShade);
++    if (d.timer || d.rec) {
++        const std::string t = d.timer ? d.tstr : clock_str(d.rec_s);
++        const float w = k.width(kMono, t.c_str(), 24), dw = d.rec ? k.S(14) : 0.0f, x0 = -(w + dw) * 0.5f;
++        if (d.rec) k.disc(x0 + k.S(4), k.yT(31), k.S(4), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        k.text(kMono, t.c_str(), x0 + dw, k.yT(39), 24, 0, tx, 1.0f, kNoShade);
++    }
++    std::vector<Piece> tp;
++    for (int i = 0; i < d.nt; ++i) {
++        if (i) tp.push_back({kSans, kMid, 13, qu});
++        tp.push_back({kSans, fmt("%s %.0f%s", d.t[i].lbl, d.t[i].c, kDeg), 13, lvl_col(d.t[i].lvl, qu)});
++    }
++    row(k, tp, k.xR(920), k.yT(36), 2, kNoShade);
++    // Bottom: the battery, a line of its charge, the link.
++    k.text(kSans, "AKKU", k.xL(40), k.yB(496), 10, 0, qu, 1.0f, kNoShade);
++    std::string bd = " V/ZELLE ";
++    if (d.pack) bd += fmt("  %.1f V", d.pack_v);
++    if (d.amps) bd += fmt("%s%.1f A", kMid, d.amps_v);
++    if (d.mah) bd += fmt("%s%d mAh", kMid, d.mah_v);
++    row(k, {{kMono, cell_txt(d), 24, batt_col(d, tx), batt_a(d)}, {kSans, bd, 12, qu}}, k.xL(40), k.yB(519), 0, kNoShade);
++    k.rect(k.xC(380), k.yB(509), k.S(200), k.S(3), qu, 0.4f);
++    if (d.bok) k.rect(k.xC(380), k.yB(509), k.S(200) * d.bfrac, k.S(3), batt_col(d, k.da));
++    k.text(kSans, "LINK", k.xR(920), k.yB(496), 10, 2, qu, 1.0f, kNoShade);
++    std::string ld;
++    if (d.snr >= 0) ld += fmt("SNR %.0f dB", d.snr);
++    if (d.lat) ld += (ld.empty() ? "" : kMid) + fmt("%.0f ms", d.lat_ms);
++    if (!d.freq.empty()) ld += (ld.empty() ? "" : kMid) + d.freq;
++    if (!ld.empty()) ld += "   ";
++    row(k, {{kSans, ld, 12, qu}, {kMono, d.frozen ? std::string("KEIN BILD") : mbps_txt(d), 24, link_col(d, tx)},
++            {kSans, d.frozen ? "" : " Mbit/s", 12, qu}}, k.xR(920), k.yB(519), 2, kNoShade);
++}
++
++// ============================================================================
++// 06 EDGE (RAND)
++// ============================================================================
++void style_rand(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu, gr = k.gr, da = k.da;
++    auto bar = [&](bool left, bool have, float frac, C3 col, float a, const std::vector<Piece>& tagp, const char* name) {
++        const float x = left ? k.xL(10) : k.xR(944);
++        k.rrect(x, k.yC(480), k.S(6), k.S(420), k.S(3), gr, 0.5f);
++        float top = 480.0f;
++        if (have) {
++            const float h = 420.0f * std::clamp(frac, 0.0f, 1.0f);
++            k.rrect(x, k.yC(480), k.S(6), k.S(std::max(6.0f, h)), k.S(3), col, a);
++            top = 480.0f - h;
++        }
++        const float tt = std::clamp(top - 14.0f, 60.0f, 453.0f);
++        const float tw = row_width(k, tagp), w = tw + k.S(16), h = k.S(27);
++        const float x0 = left ? k.xL(24) : k.xR(936) - w;
++        k.rrect(x0, k.yC(tt + 27), w, h, k.S(4), gr, 0.72f);
++        row(k, tagp, x0 + k.S(8), k.yC(tt + 3 + 16), 0, kNoShade);
++        k.text(kDisp, name, left ? k.xL(22) : k.xR(938), k.yC(496), 11, left ? 0 : 2, tx, 0.85f);
++    };
++    bar(true, d.bok, d.bfrac, batt_col(d, da), batt_a(d),
++        {{kDisp, cell_txt(d) + " ", 16, batt_col(d, tx)}, {kDisp, "V/ZELLE", 11, qu}}, "AKKU");
++    bar(false, d.link, d.q, link_col(d, da), 1.0f,
++        {{kDisp, (d.frozen ? std::string("--") : mbps_txt(d)) + " ", 16, link_col(d, tx)}, {kDisp, "MBIT", 11, qu}}, "LINK");
++    // Top edge: the pack used (mAh of its capacity), the flight time.
++    k.rect(-k.fw, k.yT(4), 2 * k.fw, k.S(4), gr, 0.5f);
++    if (d.mah && d.cap > 0) k.rect(-k.fw, k.yT(4), 2 * k.fw * std::clamp((float)d.mah_v / d.cap, 0.0f, 1.0f), k.S(4), k.a2);
++    if (d.timer || d.rec) {
++        const std::string t = d.timer ? d.tstr : clock_str(d.rec_s);
++        const float w = k.width(kDisp, t.c_str(), 14), dw = d.rec ? k.S(12) : 0.0f, x0 = -(w + dw) * 0.5f;
++        if (d.rec) k.disc(x0 + k.S(4), k.yT(18), k.S(3.5f), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        k.text(kDisp, t.c_str(), x0 + dw, k.yT(23), 14, 0, tx);
++    }
++    std::string tl = d.mode;
++    if (d.mah) tl += d.cap > 0 ? fmt("%s%d / %d mAh", kMid, d.mah_v, d.cap) : fmt("%s%d mAh", kMid, d.mah_v);
++    k.text(kDisp, tl.c_str(), k.xL(34), k.yT(26), 12, 0, mode_col(d, tx), 0.9f);
++    // Bottom edge: each temperature against its limit.
++    for (int i = 0; i < d.nt; ++i) {
++        const float x = 480.0f - (d.nt * 110.0f - 14.0f) * 0.5f + i * 110.0f;
++        const auto& t = d.t[i];
++        k.rect(k.xC(x), -k.fh, k.S(96), k.S(4), gr, 0.5f);
++        k.rect(k.xC(x), -k.fh, k.S(96) * std::clamp(t.c / t.hot, 0.0f, 1.0f), k.S(4), lvl_col(t.lvl, da));
++        k.text(kDisp, fmt("%s %.0f%s", t.lbl, t.c, kDeg).c_str(), k.xC(x + 48), k.yB(529), 11, 1, lvl_col(t.lvl, tx), 0.9f);
++    }
++}
++
++// ============================================================================
++// 07 COCKPIT
++// ============================================================================
++void gauge(Kit& k, float cxm, const char* label, const std::string& val, const char* unit, bool have, float frac, C3 col) {
++    const float cx = k.xC(cxm), cy = k.yB(458);
++    k.disc(cx, cy, k.S(56), k.gr, 0.72f);
++    k.ring(cx, cy, k.S(56), k.S(1), k.qu, 0.4f);
++    const float a0 = rad(-150.0f), span = rad(-240.0f);
++    k.arc(cx, cy, k.S(41), k.S(47), a0, a0 + span, k.qu, 0.4f, true);
++    frac = std::clamp(frac, 0.0f, 1.0f);
++    if (have && frac > 0.005f) k.arc(cx, cy, k.S(41), k.S(47), a0, a0 + span * frac, col, 1.0f, true);
++    for (int i = 0; i < 9; ++i) {
++        const float t = a0 + span * i / 8;
++        k.line(cx + k.S(50) * std::cos(t), cy + k.S(50) * std::sin(t), cx + k.S(54) * std::cos(t), cy + k.S(54) * std::sin(t),
++               k.S(1.4f), k.qu);
++    }
++    if (have) {
++        const float t = a0 + span * frac;
++        k.line(cx, cy, cx + k.S(36) * std::cos(t), cy + k.S(36) * std::sin(t), k.S(2.4f), k.tx);
++        k.disc(cx + k.S(36) * std::cos(t), cy + k.S(36) * std::sin(t), k.S(1.2f), k.tx);
++    }
++    k.disc(cx, cy, k.S(4), k.tx);
++    k.text(kMono, val.c_str(), cx, k.yB(486), 17, 1, have ? col : k.tx, 1.0f, kNoShade);
++    k.text(kSans, unit, cx, k.yB(500), 9, 1, k.qu, 1.0f, kNoShade);
++    k.text(kDisp, label, cx, k.yB(530), 11, 1, k.tx);
++}
++
++void style_cockpit(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu, da = k.da;
++    gauge(k, 330, "AKKU", cell_txt(d), "V/ZELLE", d.bok, d.bfrac, batt_col(d, da));
++    gauge(k, 480, "LINK", d.frozen ? std::string("--") : mbps_txt(d), "MBIT/S", d.link, d.q, link_col(d, da));
++    if (d.hot >= 0) {
++        const auto& t = d.t[d.hot];
++        const char* unit = !strcmp(t.lbl, "AIR") ? "AIR UNIT" : t.lbl;
++        gauge(k, 630, "TEMP", fmt("%.0f%s", t.c, kDeg), unit, true, t.c / t.hot, lvl_col(t.lvl, da));
++    } else gauge(k, 630, "TEMP", "--", "", false, 0, da);
++    // The pill along the top.
++    k.rrect(k.xC(350), k.yT(46), k.S(260), k.S(30), k.S(15), k.gr, 0.72f);
++    const bool three = d.rec;
++    const float c0 = three ? 393.0f : 415.0f, c1 = three ? 480.0f : 545.0f;
++    k.text(kDisp, d.mode.c_str(), k.xC(c0), k.yT(36), 13, 1, mode_col(d, da), 1.0f, kNoShade);
++    k.text(kMono, d.timer ? d.tstr.c_str() : "--:--", k.xC(c1), k.yT(36), 15, 1, tx, 1.0f, kNoShade);
++    if (three) {
++        const float w = k.width(kDisp, "REC", 13);
++        k.disc(k.xC(567) - w * 0.5f - k.S(7), k.yT(31), k.S(3.5f), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        k.text(kDisp, "REC", k.xC(567) + k.S(4), k.yT(36), 13, 1, tx, 1.0f, kNoShade);
++    }
++    // The waterline.
++    k.polyline({{k.xC(452), k.yC(270)}, {k.xC(470), k.yC(270)}, {k.xC(476), k.yC(278)}, {k.xC(480), k.yC(270)},
++                {k.xC(484), k.yC(278)}, {k.xC(490), k.yC(270)}, {k.xC(508), k.yC(270)}}, k.S(2), tx);
++    std::string bl;
++    if (d.pack) bl += fmt("%.1f V", d.pack_v);
++    if (d.amps) bl += (bl.empty() ? "" : kMid) + fmt("%.1f A", d.amps_v);
++    if (d.mah) bl += (bl.empty() ? "" : kMid) + fmt("%d mAh", d.mah_v);
++    k.text(kSans, bl.c_str(), k.xL(30), k.yB(513), 11, 0, qu);
++    std::string br;
++    if (d.snr >= 0) br += fmt("SNR %.0f dB", d.snr);
++    if (d.lat) br += (br.empty() ? "" : kMid) + fmt("%.0f ms", d.lat_ms);
++    if (!d.freq.empty()) br += (br.empty() ? "" : kMid) + d.freq;
++    k.text(kSans, br.c_str(), k.xR(930), k.yB(513), 11, 2, qu);
++}
++
++// ============================================================================
++// 08 ANALOG
++// ============================================================================
++void style_analog(Kit& k, const Dat& d) {
++    const C3 w = k.tx;
++    const float em = 27;
++    auto T = [&](const std::string& s, float x, float y, int al, C3 c = {-1, 0, 0}, float a = 1.0f) {
++        k.text(kVt, s.c_str(), x, y, em, al, c.r < 0 ? w : c, a, kOutline);
++    };
++    T(d.mode, k.xL(44), k.yT(53), 0, mode_col(d, w));
++    T(d.frozen ? std::string("KEIN BILD") : mbps_txt(d) + "MB", 0, k.yT(53), 1, link_col(d, w));
++    if (d.timer) T("T " + d.tstr, k.xR(916), k.yT(53), 2);
++    if (!d.rec_fail.empty()) T(d.rec_fail, k.xR(916), k.yT(81), 2, kRedW);
++    else if (d.rec) {
++        const float tw = k.width(kVt, "REC", em);
++        k.disc(k.xR(916) - tw - k.S(9), k.yT(74), k.S(5), kBlackC, d.rec_lit ? 0.9f : 0.2f);
++        k.disc(k.xR(916) - tw - k.S(9), k.yT(74), k.S(4), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        T("REC", k.xR(916), k.yT(81), 2, kRedW);
++    }
++    if (d.alt) T(fmt("ALT %.0fM", d.alt_v), k.xL(44), k.yC(277), 0);
++    if (d.spd) T(fmt("%.0fKM/H", d.spd_v), k.xR(916), k.yC(277), 2);
++    k.text(kVt, "-+-", 0, k.yC(279), 30, 1, w, 1.0f, kOutline);
++    if (d.pack) {
++        k.rect(k.xL(44), k.yB(472), k.S(8), k.S(16), kBlackC, 0.9f);
++        k.rect(k.xL(45), k.yB(471), k.S(6), k.S(14), batt_col(d, k.da));
++        T(fmt("%.1fV", d.pack_v), k.xL(58), k.yB(469), 0, batt_col(d, w), batt_a(d));
++    }
++    T(cell_txt(d) + "V", k.xL(44), k.yB(497), 0, batt_col(d, w), batt_a(d));
++    std::string c;
++    if (d.amps) c += fmt("%.1fA", d.amps_v);
++    if (d.mah) c += fmt("%s%dMAH", c.empty() ? "" : " ", d.mah_v);
++    T(c, 0, k.yB(497), 1);
++    if (d.snr >= 0) T(fmt("SNR %.0fDB", d.snr), k.xR(916), k.yB(469), 2, link_col(d, w));
++    if (d.lat) T(fmt("LAT %.0fMS", d.lat_ms), k.xR(916), k.yB(497), 2);
++}
++
++// ============================================================================
++// 10 ARCADE
++// ============================================================================
++void style_arcade(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, a2 = k.a2, da = k.da, gr = k.gr;
++    auto T = [&](const std::string& s, float x, float y, float em, int al, C3 c, float a = 1.0f) {
++        k.text(kPress, s.c_str(), x, y, em, al, c, a, kHard);
++    };
++    T("1UP", k.xL(30), k.yT(36), 12, 0, a2);
++    T(d.mode, k.xL(30), k.yT(60), 16, 0, mode_col(d, tx));
++    T("TIME", 0, k.yT(36), 12, 1, a2);
++    T(d.timer ? d.tstr : std::string("--:--"), 0, k.yT(64), 20, 1, tx);
++    T("HEAT", k.xR(930), k.yT(36), 12, 2, a2);
++    if (d.hot >= 0) T(fmt("%.0f%s", d.t[d.hot].c, kDeg), k.xR(930), k.yT(60), 16, 2, lvl_col(d.t[d.hot].lvl, tx));
++    // LIVES: the battery in four pixel hearts.
++    static const char* const kHeart[6] = {"0110110", "1111111", "1111111", "0111110", "0011100", "0001000"};
++    T("LIVES", k.xL(30), k.yB(470), 12, 0, a2);
++    const int full = d.bok ? (int)std::lround(d.bfrac * 4) : 0;
++    const C3 hc = batt_col(d, a2);
++    for (int h = 0; h < 4; ++h)
++        for (int r = 0; r < 6; ++r)
++            for (int c = 0; c < 7; ++c) {
++                if (kHeart[r][c] != '1') continue;
++                const bool edge = r == 0 || c == 0 || c == 6 || kHeart[r - 1][c] == '0' || kHeart[r][c - 1] == '0' ||
++                                  kHeart[r][c + 1] == '0' || (r < 5 && kHeart[r + 1][c] == '0');
++                if (h >= full && !edge) continue;
++                const float x = 30.0f + h * 34.0f + c * 4.0f, y = 478.0f + r * 4.0f;
++                k.rect(k.xL(x), k.yB(y + 4), k.S(4), k.S(4), hc, batt_a(d));
++            }
++    T(cell_txt(d) + "V", k.xL(30), k.yB(525), 11, 0, batt_col(d, tx), batt_a(d));
++    // POWER: the link in ten blocks.
++    T("POWER", k.xR(930), k.yB(470), 12, 2, a2);
++    const int lit = d.link ? (int)std::lround(d.q * 10) : 0;
++    for (int i = 0; i < 10; ++i)
++        k.rect(k.xR(791 + i * 14.0f), k.yB(500), k.S(11), k.S(20), i < lit ? link_col(d, da) : gr, i < lit ? 1.0f : 0.5f);
++    T(d.frozen ? std::string("NO PIC") : mbps_txt(d) + "MB", k.xR(930), k.yB(525), 11, 2, link_col(d, tx));
++    if (d.rec) {
++        const float w = k.width(kPress, "REC", 12);
++        k.rect(-w * 0.5f - k.S(16), k.yB(516), k.S(9), k.S(9), kRedW, d.rec_lit ? 1.0f : 0.25f);
++        T("REC", k.S(6), k.yB(515), 12, 1, kRedW, d.rec_lit ? 1.0f : 0.35f);
++    }
++}
++
++// ============================================================================
++// 11 MECHA
++// ============================================================================
++void style_mecha(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, da = k.da, qu = k.qu, a2 = k.a2, gr = k.gr;
++    const float r0 = k.S(205), r1 = k.S(215);
++    // Left: the battery, filling from the bottom of the arc.
++    k.arc(0, 0, r0, r1, rad(-145), rad(-215), qu, 0.4f, true);
++    if (d.bok && d.bfrac > 0.01f) k.arc(0, 0, r0, r1, rad(-145), rad(-145 - 70 * d.bfrac), batt_col(d, da), batt_a(d), true);
++    for (int a = 145; a <= 215; a += 7)
++        k.line(k.S(222) * std::cos(rad(-a)), k.S(222) * std::sin(rad(-a)), k.S(230) * std::cos(rad(-a)), k.S(230) * std::sin(rad(-a)),
++               k.S(1.4f), da);
++    // Right: the link.
++    k.arc(0, 0, r0, r1, rad(-35), rad(35), qu, 0.4f, true);
++    if (d.link && d.q > 0.01f) k.arc(0, 0, r0, r1, rad(-35), rad(-35 + 70 * d.q), link_col(d, a2), 1.0f, true);
++    for (int a = -35; a <= 35; a += 7)
++        k.line(k.S(222) * std::cos(rad(a)), k.S(222) * std::sin(rad(a)), k.S(230) * std::cos(rad(a)), k.S(230) * std::sin(rad(a)),
++               k.S(1.4f), a2);
++    k.text(kDisp, "PWR", k.xL(96), k.yC(246), 11, 0, da);
++    k.text(kMono, (cell_txt(d) + "V").c_str(), k.xL(96), k.yC(275), 24, 0, batt_col(d, tx), batt_a(d));
++    k.text(kDisp, "LNK", k.xR(864), k.yC(246), 11, 2, a2);
++    k.text(kMono, d.frozen ? "--" : mbps_txt(d).c_str(), k.xR(864), k.yC(275), 24, 2, link_col(d, tx));
++    // The reticle.
++    const int nd = 14;
++    for (int i = 0; i < nd; ++i) {
++        const float t0 = 2 * kPi * i / nd, t1 = t0 + 2 * kPi / nd * 0.55f;
++        k.arc(0, 0, k.S(39.3f), k.S(40.7f), t0, t1, da);
++    }
++    k.arc(0, 0, k.S(23), k.S(25), rad(-60), rad(60), tx);
++    k.arc(0, 0, k.S(23), k.S(25), rad(120), rad(240), tx);
++    k.disc(0, 0, k.S(2.5f), a2);
++    // The temperatures in hexagons.
++    const float hc[3][2] = {{54, 48}, {104, 48}, {79, 91}};
++    for (int i = 0; i < d.nt; ++i) {
++        const float cx = k.xL(hc[i][0]), cy = k.yT(hc[i][1]);
++        std::vector<V2> p;
++        for (int j = 0; j < 6; ++j) p.push_back({cx + k.S(26) * std::cos(rad(60 * j + 30)), cy + k.S(26) * std::sin(rad(60 * j + 30))});
++        k.fill(p, gr, 0.72f);
++        p.push_back(p[0]);
++        k.polyline(p, k.S(1.4f), lvl_col(d.t[i].lvl, da));
++        k.text(kSans, d.t[i].lbl, cx, cy + k.S(4), 9, 1, qu, 1.0f, kNoShade);
++        k.text(kMono, fmt("%.0f%s", d.t[i].c, kDeg).c_str(), cx, cy - k.S(12), 15, 1, lvl_col(d.t[i].lvl, tx), 1.0f, kNoShade);
++    }
++    std::string tr_ = d.mode;
++    if (!d.vmode.empty()) tr_ += " // " + d.vmode;
++    k.text(kDisp, tr_.c_str(), k.xR(930), k.yT(36), 13, 2, mode_col(d, da));
++    if (d.timer) k.text(kMono, ("T+" + d.tstr).c_str(), k.xR(930), k.yT(63), 22, 2, a2);
++    // The state line.
++    const char* st = d.bad_warn ? "WARNUNG" : d.any_warn ? "ACHTUNG" : "ALLE SYSTEME OK";
++    const C3 sc = d.bad_warn ? kRedW : d.any_warn ? kAmberW : tx;
++    std::vector<Piece> p{{kDisp, "[", 12, da, 1.0f, 6}, {kDisp, st, 12, sc, 1.0f, 6}, {kDisp, "]", 12, da}};
++    if (d.rec) { p.back().gap = 18; p.push_back({kDot, "", 12, kRedW, d.rec_lit ? 1.0f : 0.25f, 4}); p.push_back({kDisp, "REC", 12, tx}); }
++    row(k, p, 0, k.yB(515), 1);
++}
++
++// ============================================================================
++// 13 DASHBOARD
++// ============================================================================
++void style_dash(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu, da = k.da, gr = k.gr;
++    const float x0 = k.xC(240), y0 = k.yB(516), w = k.S(480), h = k.S(64);
++    k.rrect(x0, y0, w, h, k.S(12), gr, 0.72f);
++    k.rect(x0 + k.S(10), y0 + h - k.S(2), w - k.S(20), k.S(2), da);
++    for (int i = 1; i < 4; ++i) k.rect(k.xC(248 + 116 * i), k.yB(506), k.S(1), k.S(44), qu, 0.4f);
++    struct Col { const char* l; std::string v; const char* u; C3 c; float a; };
++    Col cols[4] = {{"AKKU", cell_txt(d), "V/ZELLE", batt_col(d, tx), batt_a(d)},
++                   {"LINK", d.frozen ? std::string("--") : mbps_txt(d), "MBIT", link_col(d, tx), 1.0f},
++                   {"ZEIT", d.timer ? d.tstr : std::string("--:--"), "", tx, 1.0f},
++                   {"TEMP", d.hot >= 0 ? fmt("%.0f%s", d.t[d.hot].c, kDeg) : std::string("--"), d.hot >= 0 ? d.t[d.hot].lbl : "",
++                    d.hot >= 0 ? lvl_col(d.t[d.hot].lvl, tx) : tx, 1.0f}};
++    for (int i = 0; i < 4; ++i) {
++        const float cx = k.xC(306 + 116 * i);
++        k.text(kDisp, cols[i].l, cx, k.yB(473), 10, 1, qu, 1.0f, kNoShade);
++        row(k, {{kMono, cols[i].v, 24, cols[i].c, cols[i].a, 3}, {kSans, cols[i].u, 11, qu}}, cx, k.yB(499), 1, kNoShade);
++    }
++    if (d.rec) {
++        k.disc(k.xC(707), k.yB(451), k.S(9), gr);
++        k.disc(k.xC(707), k.yB(451), k.S(7), kRedW, d.rec_lit ? 1.0f : 0.3f);
++    }
++    k.text(kDisp, d.mode.c_str(), 0, k.yB(439), 12, 1, mode_col(d, tx));
++}
++
++// ============================================================================
++// 14 TICKER
++// ============================================================================
++void style_ticker(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, qu = k.qu, da = k.da;
++    k.rect(-k.fw, -k.fh, 2 * k.fw, k.S(28), k.gr, 0.85f);
++    k.rect(-k.fw, k.yB(513), 2 * k.fw, k.S(1), da, 0.35f);
++    std::vector<std::vector<Piece>> g;
++    auto add = [&](const std::string& lbl, const std::string& v, C3 c, float a = 1.0f) {
++        std::vector<Piece> e;
++        if (!lbl.empty()) e.push_back({kMono, lbl + " ", 14, qu});
++        e.push_back({kMono, v, 14, c, a});
++        g.push_back(e);
++    };
++    add("", d.mode, mode_col(d, tx));
++    if (d.rec) g.push_back({{kDot, "", 14, kRedW, d.rec_lit ? 1.0f : 0.25f, 4},
++                            {kMono, d.timer ? d.tstr : clock_str(d.rec_s), 14, tx}});
++    else if (d.timer) add("", d.tstr, tx);
++    add("", cell_txt(d) + " V/Z", batt_col(d, tx), batt_a(d));
++    if (d.pack) add("", fmt("%.1f V", d.pack_v), tx);
++    if (d.amps) add("", fmt("%.1f A", d.amps_v), tx);
++    if (d.mah) add("", fmt("%d mAh", d.mah_v), tx);
++    add("", d.frozen ? std::string("KEIN BILD") : mbps_txt(d) + " Mbit", link_col(d, tx));
++    if (d.snr >= 0) add("SNR", fmt("%.0f dB", d.snr), link_col(d, tx));
++    if (d.lat) add("", fmt("%.0f ms", d.lat_ms), tx);
++    for (int i = 0; i < d.nt; ++i) add(d.t[i].lbl, fmt("%.0f%s", d.t[i].c, kDeg), lvl_col(d.t[i].lvl, tx));
++    std::vector<Piece> p;
++    for (size_t i = 0; i < g.size(); ++i) {
++        if (i) { p.back().gap += 9; p.push_back({kMono, "\xC2\xB7", 14, da, 1.0f, 9}); }
++        p.insert(p.end(), g[i].begin(), g[i].end());
++    }
++    row(k, p, 0, k.yB(531), 1, kNoShade);
++}
++
++// ============================================================================
++// 16 STICKER
++// ============================================================================
++// A sticker: a rounded card with a white rim and a hard shadow, turned by
++// css_deg (clockwise, as the board's CSS has it) about its centre.
++void sticker(Kit& k, float cx, float cy, float w, float h, float r, float css_deg, C3 bg, C3 rim, float rim_w) {
++    k.rot(cx, cy, -css_deg);
++    const float x = cx - w * 0.5f, y = cy - h * 0.5f;
++    k.rrect(x - rim_w + k.S(4), y - rim_w - k.S(5), w + 2 * rim_w, h + 2 * rim_w, r + rim_w, kBlackC, 0.45f);
++    k.rrect(x - rim_w, y - rim_w, w + 2 * rim_w, h + 2 * rim_w, r + rim_w, rim);
++    k.rrect(x, y, w, h, r, bg);
++}
++
++void style_sticker(Kit& k, const Dat& d) {
++    const C3 da = k.da, a2 = k.a2, gs = k.gr;
++    const float rim = k.S(4);
++    // The flight mode.
++    {
++        const std::string t = d.mode + "!";
++        const float tw = k.width(kBang, t.c_str(), 30), w = tw + k.S(28), h = k.S(42);
++        const float cx = k.xL(26) + rim + w * 0.5f, cy = k.yT(22) - rim - h * 0.5f;
++        sticker(k, cx, cy, w, h, k.S(14), -6, d.arm == 0 ? kAmberW : a2, kWhiteC, rim);
++        k.text(kBang, t.c_str(), cx, cy - k.S(11), 30, 1, kWhiteC, 1.0f, kNoShade);
++        k.rot_off();
++    }
++    // The flight time in a star.
++    {
++        const float cx = 0, cy = k.yT(64);
++        std::vector<V2> p{{cx, cy}};
++        for (int i = 0; i <= 28; ++i) {
++            const float r = (i % 2 == 0) ? k.S(58) : k.S(40), a = kPi * i / 14 + kPi / 2;
++            p.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
++        }
++        k.fan(p, da);
++        std::vector<V2> rimp(p.begin() + 1, p.end());
++        k.polyline(rimp, k.S(4), kWhiteC);
++        k.rot(cx, cy, 4);
++        k.text(kBang, d.timer ? clock_str(d.ts).c_str() : "--", cx, cy - k.S(14), 40, 1, gs, 1.0f, kNoShade);
++        k.rot_off();
++    }
++    // Recording.
++    if (d.rec) {
++        const float cx = k.xR(895), cy = k.yT(59);
++        k.disc(cx + k.S(3), cy - k.S(4), k.S(35), kBlackC, 0.45f);
++        k.disc(cx, cy, k.S(35), kWhiteC);
++        k.disc(cx, cy, k.S(31), kRedW, d.rec_lit ? 1.0f : 0.55f);
++        k.rot(cx, cy, -8);
++        k.text(kBang, "REC", cx, cy - k.S(8), 22, 1, kWhiteC, 1.0f, kNoShade);
++        k.rot_off();
++    }
++    // The battery.
++    {
++        std::string v = cell_txt(d) + " V";
++        for (auto& c : v) if (c == '.') c = ',';
++        const std::string l1 = d.pct ? fmt("AKKU %d%%", d.pct_v) : std::string("AKKU");
++        const float w = std::max(k.width(kBang, l1.c_str(), 16), k.width(kBang, v.c_str(), 46)) + k.S(28), h = k.S(70);
++        const float cx = k.xL(30) + rim + w * 0.5f, cy = k.yB(510) + rim + h * 0.5f;
++        sticker(k, cx, cy, w, h, k.S(14), 4, batt_col(d, da), kWhiteC, rim);
++        const float top = cy + h * 0.5f;
++        k.text(kBang, l1.c_str(), cx - w * 0.5f + k.S(14), top - k.S(19), 16, 0, gs, 1.0f, kNoShade);
++        k.text(kBang, v.c_str(), cx - w * 0.5f + k.S(14), top - k.S(58), 46, 0, gs, batt_a(d), kNoShade);
++        k.rot_off();
++    }
++    // The link.
++    {
++        std::string l1 = "SIGNAL";
++        if (d.snr >= 0) l1 += fmt("%sSNR %.0f", kMid, d.snr);
++        const std::string v = d.frozen ? std::string("KEIN BILD!") : (d.video && d.mbps > 0 ? fmt("%.0f MBIT!", d.mbps) : std::string("--"));
++        const float w = std::max(k.width(kBang, l1.c_str(), 16), k.width(kBang, v.c_str(), 46)) + k.S(28), h = k.S(70);
++        const float cx = k.xR(930) - rim - w * 0.5f, cy = k.yB(506) + rim + h * 0.5f;
++        const C3 lc = link_col(d, a2);
++        sticker(k, cx, cy, w, h, k.S(14), -3, kWhiteC, lc, rim);
++        const float top = cy + h * 0.5f;
++        k.text(kBang, l1.c_str(), cx - w * 0.5f + k.S(14), top - k.S(19), 16, 0, lc, 1.0f, kNoShade);
++        k.text(kBang, v.c_str(), cx - w * 0.5f + k.S(14), top - k.S(58), 46, 0, gs, 1.0f, kNoShade);
++        k.rot_off();
++    }
++    // The hottest part.
++    if (d.hot >= 0) {
++        const std::string t = fmt("%.0f%s", d.t[d.hot].c, kDeg);
++        const float w = k.width(kBang, t.c_str(), 20) + k.S(20), h = k.S(27);
++        const float cx = k.xR(820) + rim + w * 0.5f, cy = k.yC(236) - rim - h * 0.5f;
++        sticker(k, cx, cy, w, h, k.S(8), 10, gs, kWhiteC, rim);
++        k.text(kBang, t.c_str(), cx, cy - k.S(7), 20, 1, lvl_col(d.t[d.hot].lvl, kWhiteC), 1.0f, kNoShade);
++        k.rot_off();
++    }
++}
++
++// ============================================================================
++// 18 TACTICAL (TAKTIK)
++// ============================================================================
++void style_taktik(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, da = k.da, qu = k.qu;
++    // The vignette: clear inside 55 % of the way to the corners, 45 % black there.
++    {
++        const int n = 64;
++        const float rx = k.fw * 1.4142f, ry = k.fh * 1.4142f;
++        for (int i = 0; i < n; ++i) {
++            const float t0 = 2 * kPi * i / n, t1 = 2 * kPi * (i + 1) / n;
++            const V2 a{0.55f * rx * std::cos(t0), 0.55f * ry * std::sin(t0)}, b{0.55f * rx * std::cos(t1), 0.55f * ry * std::sin(t1)};
++            const V2 c{rx * std::cos(t1), ry * std::sin(t1)}, e{rx * std::cos(t0), ry * std::sin(t0)};
++            k.quad_a(a, b, c, e, kBlackC, 0, 0, 0.45f, 0.45f);
++        }
++    }
++    // The corners.
++    const float L = 40, b = k.S(3);
++    k.polyline({{k.xL(24), k.yT(24 + L)}, {k.xL(24), k.yT(24)}, {k.xL(24 + L), k.yT(24)}}, b, da);
++    k.polyline({{k.xR(936), k.yT(24 + L)}, {k.xR(936), k.yT(24)}, {k.xR(936 - L), k.yT(24)}}, b, da);
++    k.polyline({{k.xL(24), k.yB(516 - L)}, {k.xL(24), k.yB(516)}, {k.xL(24 + L), k.yB(516)}}, b, da);
++    k.polyline({{k.xR(936), k.yB(516 - L)}, {k.xR(936), k.yB(516)}, {k.xR(936 - L), k.yB(516)}}, b, da);
++    // The mil-dot reticle.
++    const float lw = k.S(1.6f);
++    k.line(k.xC(360), 0, k.xC(462), 0, lw, da);
++    k.line(k.xC(498), 0, k.xC(600), 0, lw, da);
++    k.line(0, k.yC(160), 0, k.yC(252), lw, da);
++    k.line(0, k.yC(288), 0, k.yC(380), lw, da);
++    for (int i = 1; i <= 6; ++i) {
++        const float o = k.S(18 + i * 14);
++        k.disc(-o, 0, k.S(2.2f), da); k.disc(o, 0, k.S(2.2f), da);
++        k.disc(0, -o, k.S(2.2f), da); k.disc(0, o, k.S(2.2f), da);
++    }
++    k.polyline({{-k.S(6), -k.S(6)}, {k.S(6), -k.S(6)}, {k.S(6), k.S(6)}, {-k.S(6), k.S(6)}, {-k.S(6), -k.S(6)}}, k.S(1.4f), tx);
++    // The compass: the course over ground with GPS.
++    if (d.hdg) {
++        const float ppd = 3.0f;
++        for (int deg = (int)std::floor((d.hdg_v - 48) / 5) * 5; deg <= d.hdg_v + 48; deg += 5) {
++            const float x = (deg - d.hdg_v) * ppd;
++            if (std::fabs(x) > 140) continue;
++            const float fade = 1.0f - smooth(110, 140, std::fabs(x));
++            const int v = ((deg % 360) + 360) % 360;
++            k.line(k.S(x), k.yT(v % 15 == 0 ? 38 : 44), k.S(x), k.yT(50), k.S(1.4f), da, fade);
++            if (v % 30 == 0) {
++                const std::string lb = v == 0 ? "N" : v == 90 ? "E" : v == 180 ? "S" : v == 270 ? "W" : fmt("%03d", v);
++                k.text(kOps, lb.c_str(), k.S(x), k.yT(28), 14, 1, da, fade);
++            }
++        }
++    } else {
++        for (int i = 0; i <= 20; ++i) k.line(k.xC(340 + i * 14), k.yT(i % 5 ? 44 : 38), k.xC(340 + i * 14), k.yT(50), k.S(1.4f), da, 0.6f);
++        k.text(kOps, "HDG ---", 0, k.yT(28), 14, 1, qu);
++    }
++    k.fill({{0, k.yT(54)}, {k.S(6), k.yT(62)}, {-k.S(6), k.yT(62)}}, tx);
++    // The columns.
++    auto n3 = [](bool have, float v) { return have ? fmt("%03d", (int)std::lround(std::max(0.0f, v))) : std::string("---"); };
++    const int dist = d.dist >= 0 ? d.dist : d.home ? d.home_d : -1;
++    const std::string lv[3] = {"SPD " + n3(d.spd, d.spd_v), "ALT " + n3(d.alt, d.alt_v), "DST " + n3(dist >= 0, (float)dist)};
++    for (int i = 0; i < 3; ++i)
++        row(k, {{kOps, "[", 16, da, 1.0f, 6}, {kOps, lv[i], 16, tx, 1.0f, 6}, {kOps, "]", 16, da}}, k.xL(44), k.yC(211 + i * 30), 0);
++    struct RV { std::string s; C3 c; float a; };
++    const RV rv[3] = {{"BAT " + cell_txt(d), batt_col(d, tx), batt_a(d)},
++                      {"LNK " + (d.frozen ? std::string("--") : mbps_txt(d)), link_col(d, tx), 1.0f},
++                      {d.snr >= 0 ? fmt("SNR %.0f", d.snr) : std::string("SNR --"), link_col(d, tx), 1.0f}};
++    for (int i = 0; i < 3; ++i)
++        row(k, {{kOps, "[", 16, da, 1.0f, 6}, {kOps, rv[i].s, 16, rv[i].c, rv[i].a, 6}, {kOps, "]", 16, da}}, k.xR(916),
++            k.yC(211 + i * 30), 2);
++    // The bottom line.
++    std::vector<Piece> p;
++    if (d.rec) { p.push_back({kDot, "", 14, kRedW, d.rec_lit ? 1.0f : 0.25f, 4}); p.push_back({kOps, "REC ", 14, da}); }
++    p.push_back({kOps, d.timer ? d.tstr : std::string("--:--"), 14, da});
++    p.push_back({kOps, "  |  ", 14, da});
++    p.push_back({kOps, d.mode, 14, mode_col(d, da)});
++    if (d.nt) p.push_back({kOps, "  |  ", 14, da});
++    for (int i = 0; i < d.nt; ++i) p.push_back({kOps, fmt("%s%s %.0f", i ? " " : "", d.t[i].lbl, d.t[i].c), 14, lvl_col(d.t[i].lvl, da)});
++    row(k, p, 0, k.yB(506), 1);
++}
++
++// ============================================================================
++// 19 TELEMETRY
++// ============================================================================
++void spark_panel(Kit& k, float ox, float oy, const char* label, const std::string& val, const char* unit, C3 vc,
++                 const std::vector<float>& h, float min_span, const std::string& note) {
++    const C3 qu = k.qu, da = k.da;
++    k.rrect(ox, oy - k.S(84), k.S(200), k.S(84), k.S(8), k.gr, 0.72f);
++    k.text(kDisp, label, ox + k.S(10), oy - k.S(22), 10, 0, qu, 1.0f, kNoShade);
++    row(k, {{kMono, val, 18, vc, 1.0f, 3}, {kSans, unit, 10, qu}}, ox + k.S(190), oy - k.S(22), 2, kNoShade);
++    k.text(kSans, note.c_str(), ox + k.S(10), oy - k.S(35), 9, 0, qu, 1.0f, kNoShade);
++    // The curve: the last 30 s, its own range (at least min_span).
++    float lo = 1e9f, hi = -1e9f;
++    for (float v : h) if (v >= 0) { lo = std::min(lo, v); hi = std::max(hi, v); }
++    if (lo > hi) return;
++    if (hi - lo < min_span) { const float m = 0.5f * (hi + lo); lo = m - min_span * 0.5f; hi = m + min_span * 0.5f; }
++    const float x0 = ox + k.S(10), w = k.S(180), y0 = oy - k.S(78), ht = k.S(36);
++    const size_t n = 120;
++    const float dx = w / (float)(n - 1);
++    const float xs = x0 + w - dx * (float)(h.size() - 1);
++    std::vector<V2> seg;
++    auto flush_seg = [&]() {
++        if (seg.size() >= 2) {
++            for (size_t i = 1; i < seg.size(); ++i)
++                k.quad_a({seg[i - 1].x, y0}, {seg[i].x, y0}, seg[i], seg[i - 1], da, 0.05f, 0.05f, 0.3f, 0.3f);
++            k.polyline(seg, k.S(1.6f), da);
++        }
++        seg.clear();
++    };
++    for (size_t i = 0; i < h.size(); ++i) {
++        if (h[i] < 0) { flush_seg(); continue; }
++        seg.push_back({xs + dx * (float)i, y0 + ht * std::clamp((h[i] - lo) / (hi - lo), 0.0f, 1.0f)});
++    }
++    flush_seg();
++}
++
++void style_telem(Kit& k, const Dat& d, const std::vector<float>* hist) {
++    auto ext = [](const std::vector<float>& v, bool mx) {
++        float r = mx ? -1e9f : 1e9f;
++        for (float x : v) if (x >= 0) r = mx ? std::max(r, x) : std::min(r, x);
++        return r;
++    };
++    const float lmax = ext(hist[0], true), smin = ext(hist[1], false), cmin = ext(hist[2], false), mmin = ext(hist[3], false);
++    spark_panel(k, k.xL(20), k.yT(20), "LATENZ", d.lat ? fmt("%.0f", d.lat_ms) : "--", "ms", k.tx, hist[0], 8.0f,
++                lmax > 0 ? fmt("max %.0f ms%s30 s", lmax, kMid) : std::string());
++    spark_panel(k, k.xR(740), k.yT(20), "SNR", d.snr >= 0 ? fmt("%.0f", d.snr) : "--", "dB", link_col(d, k.tx), hist[1], 6.0f,
++                smin < 1e8f ? fmt("min %.0f dB%s30 s", smin, kMid) : std::string());
++    spark_panel(k, k.xL(20), k.yB(436), "AKKU", cell_txt(d), "V/ZELLE", batt_col(d, k.tx), hist[2], 0.3f,
++                cmin < 1e8f ? fmt("min %.2f V%s30 s", cmin, kMid) : std::string());
++    spark_panel(k, k.xR(740), k.yB(436), "LINK", d.frozen ? std::string("--") : mbps_txt(d), "Mbit", link_col(d, k.tx), hist[3], 8.0f,
++                mmin < 1e8f ? fmt("min %.1f Mbit%s30 s", mmin, kMid) : std::string());
++    std::vector<Piece> p{{kDisp, d.mode, 13, mode_col(d, k.tx)}};
++    if (d.timer) { p.push_back({kDisp, kMid, 13, k.tx}); p.push_back({kMono, d.tstr, 15, k.tx}); }
++    if (d.rec) { p.push_back({kDisp, kMid, 13, k.tx}); p.push_back({kDot, "", 13, kRedW, d.rec_lit ? 1.0f : 0.25f, 4}); p.push_back({kDisp, "REC", 13, k.tx}); }
++    row(k, p, 0, k.yT(35), 1);
++}
++
++}  // namespace
++
++void OSD::draw_hud_style(const StyleIn& si) {
++    const CanopyIn& in = *si.in;
++    const BfTelem& bf = si.bf;
++    const uint64_t now = si.now;
++    Dat d;
++    // The battery.
++    d.cell = si.have_cell; d.cell_v = bf.cell_v;
++    d.pack = bf.have_pack_v && bf.pack_v > 1.0f; d.pack_v = bf.pack_v;
++    d.amps = bf.have_amps; d.amps_v = bf.amps;
++    d.mah = bf.have_mah; d.mah_v = bf.mah_drawn; d.cap = bf.capacity_mah;
++    d.pct = bf.have_batt_pct; d.pct_v = bf.batt_pct;
++    if (d.pct) { d.bok = true; d.bfrac = d.pct_v / 100.0f; }
++    else if (d.cell) { d.bok = true; d.bfrac = std::clamp((d.cell_v - 3.30f) / 0.90f, 0.0f, 1.0f); }
++    if (d.cell && d.pack && d.pack_v > d.cell_v) {
++        const int c = (int)std::lround(d.pack_v / d.cell_v);
++        if (c >= 1 && c <= 12) d.cells = c;
++    }
++    d.stage = si.stage;
++    d.flash = si.stage == 2 && !si.blink_on;
++    // Mode, time, recording.
++    d.arm = bf.arm;
++    d.mode = bf.arm == 0 ? "DISARMED" : (bf.have_mode && bf.mode[0]) ? bf.mode : "--";
++    d.timer = bf.have_timer; d.ts = bf.timer_s; d.tstr = clock2(bf.timer_s);
++    d.rec = in.rec_active; d.rec_s = in.rec_secs;
++    d.rec_lit = ((now / 600000ULL) & 1ULL) == 0;
++    if (in.rec_failed[0]) d.rec_fail = in.rec_failed;
++    // The link.
++    d.video = in.video_active; d.frozen = in.frozen;
++    d.link = in.link_up || hud_demo_;
++    d.mbps = in.mbps; d.q = std::clamp(in.quality, 0.0f, 1.0f); d.lw = in.link_warn;
++    d.snr = in.snr_db;
++    d.lat = in.have_lat; d.lat_ms = in.lat_med_ms;
++    if (in.link_freq_mhz > 0)
++        d.freq = (in.link_bw_idx >= 0 && in.link_bw_idx < 6) ? fmt("%d/%s", in.link_freq_mhz, gnd::bw_step_label(in.link_bw_idx))
++                                                            : fmt("%d", in.link_freq_mhz);
++    {
++        const int vfps = in.fps > 0 ? canopy::snapped_fps(in.fps) : 0;
++        if (in.v_h > 0 && vfps > 0) d.vmode = fmt("%dp%d", in.v_h, vfps);
++    }
++    // The temperatures, the hottest against its own limits.
++    auto add = [&](const char* l, float c, float warn, float hot) {
++        Dat::Temp& t = d.t[d.nt++];
++        t.lbl = l; t.c = c; t.hot = hot; t.lvl = c >= hot ? 2 : c >= warn ? 1 : 0;
++    };
++    if (in.vrx_temp_c > 1.0f) add("VRX", in.vrx_temp_c, canopy::kTempWarnC, canopy::kTempHotC);
++    if (in.vtx_temp_valid && in.vtx_temp_c > 1.0f) add("AIR", in.vtx_temp_c, 85.0f, 95.0f);
++    if (bf.have_fc_temp) add("FC", bf.fc_temp_c, 70.0f, 85.0f);
++    float worst = -1;
++    for (int i = 0; i < d.nt; ++i) { const float r = d.t[i].c / d.t[i].hot; if (r > worst) { worst = r; d.hot = i; } }
++    // Flight.
++    d.alt = bf.have_alt; d.alt_v = bf.alt_m;
++    d.spd = bf.have_speed; d.spd_v = bf.speed_kmh;
++    d.vs = bf.have_vario; d.vs_v = bf.vario_ms;
++    d.att = bf.have_pitch && bf.have_roll; d.pitch = bf.pitch_deg; d.roll = bf.roll_deg;
++    d.hdg = bf.have_course; d.hdg_v = bf.course_deg;
++    d.home = bf.have_home; d.home_d = bf.home_dist_m; d.home_dir = bf.home_dir_deg;
++    d.dist = in.dist_m;
++    d.gps = bf.have_gps; d.sats = bf.sats;
++    for (int i = 0; i < d.nt; ++i) { if (d.t[i].lvl == 2) d.bad_warn = true; if (d.t[i].lvl == 1) d.any_warn = true; }
++    if (d.stage == 2 || d.frozen || d.lw == 2 || si.vrx_stage == 2) d.bad_warn = true;
++    if (d.stage == 1 || d.lw == 1 || si.vrx_stage == 1) d.any_warn = true;
++    if (d.rec) signal_render(prof::kWakeAnim);   // the blinking dot
++
++    Kit k(canvas_.get(), si.mvp, in.frustum_w, in.frustum_h, in.s, si.dim);
++    switch (hud_style) {
++        case kHudJet: style_jet(k, d, in.vp, si.mvp); break;
++        case kHudMinimal: style_minimal(k, d); break;
++        case kHudRace: {
++            // The tenths between the flight controller's seconds, while it counts.
++            if (d.timer && d.ts != race_timer_prev_) { race_timer_prev_ = d.ts; race_timer_us_ = now; }
++            int tenths = -1;
++            if (d.timer && bf.arm == 1 && race_timer_us_) tenths = (int)std::min<uint64_t>(9, (now - race_timer_us_) / 100000ULL);
++            style_race(k, d, tenths);
++            break;
++        }
++        case kHudKino: style_kino(k, d); break;
++        case kHudRand: style_rand(k, d); break;
++        case kHudCockpit: style_cockpit(k, d); break;
++        case kHudAnalog: style_analog(k, d); break;
++        case kHudArcade: style_arcade(k, d); break;
++        case kHudMecha: style_mecha(k, d); break;
++        case kHudDash: style_dash(k, d); break;
++        case kHudTicker: style_ticker(k, d); break;
++        case kHudSticker: style_sticker(k, d); break;
++        case kHudTaktik: style_taktik(k, d); break;
++        case kHudTelem: {
++            // 30 s of each figure, four a second; -1 where there was none.
++            if (now - tl_last_us_ >= 250000ULL) {
++                tl_last_us_ = now;
++                const float v[4] = {d.lat ? d.lat_ms : -1.0f, d.snr >= 0 ? d.snr : -1.0f, d.cell ? d.cell_v : -1.0f,
++                                    (d.video && !d.frozen) ? d.mbps : -1.0f};
++                for (int i = 0; i < 4; ++i) {
++                    tl_hist_[i].push_back(v[i]);
++                    if (tl_hist_[i].size() > 120) tl_hist_[i].erase(tl_hist_[i].begin());
++                }
++            }
++            style_telem(k, d, tl_hist_);
++            break;
++        }
++        default: break;
++    }
++}
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 3410e0b..702dc51 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -145,3 +145,38 @@
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "Nicht auf dem Ascent VRX: die Spiele brauchen den VRX Pro."},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Öffnet die Spieleliste: DOOM, die PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) und eigene NES- und Game-Boy-Spiele - die .nes-, .gb-, .gbc- oder .zip-Dateien von Spielen, die du besitzt, in PandoraOS/Games auf die Karte legen; eine eigene DOOM.WAD oder DOOM2.WAD kommt nach PandoraOS/Doom. Ton über HDMI. Nur solange die Drohne nicht scharf ist: Armen beendet ein Spiel. BACK zwei Sekunden halten beendet ein Spiel sofort."},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "Die Kamera folgt dem Bildschirm: Ihre Bilder werden um Sensorzeilen länger oder kürzer,\nbis jedes Bild kurz vor einem Refresh ankommt. Der Bildschirm bleibt unberührt. Braucht PandoraOS Air 1.8."},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "Farbeffekt"},
++    {"Effect Speed", "Effekt-Tempo"},
++    {"Effect in Flight", "Effekt im Flug"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Bewegte Farben fürs HUD, in jedem Stil: Akzentfarbe und zweite Neonfarbe ändern sich mit der Zeit. Weiße Zahlen, die Grautöne und das Gelb und Rot der Warnungen bleiben, wie sie sind. AKKU-AMPEL, SIGNAL-PULS, GAS-GLÜHEN und ZEITFARBE folgen Akku, Link, Strom und Flugzeit. Solange sich einer bewegt, wird das HUD 30-mal pro Sekunde gezeichnet."},
++    {"How fast the colour effect moves.", "Wie schnell sich der Farbeffekt bewegt."},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "LÄUFT: Der Effekt läuft auch im Flug. RUHIG: Er blendet beim Armen aus und kommt beim Disarmen wieder."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Farben: DISPLAY > Akzentfarbe, bewegte Farben: DISPLAY > Farbeffekt. Der HUD-EDITOR verschiebt nur die Blöcke von GLAS. Ohne GPS bleiben Tempo und Kurs leer; der Horizont (JET) braucht Pitch Angle und Roll Angle im Betaflight-OSD."},
++    {"SLOW", "LANGSAM"},
++    {"RUNS", "LÄUFT"},
++    {"CALM", "RUHIG"},
++    {"PULSE", "PULS"},
++    {"NEON BREATH", "NEON-ATMEN"},
++    {"HEARTBEAT", "HERZSCHLAG"},
++    {"RAINBOW", "REGENBOGEN"},
++    {"RAINBOW WAVE", "REGENBOGEN-WELLE"},
++    {"GRADIENT", "VERLAUF"},
++    {"SHINE", "GLANZ"},
++    {"SCANLINE", "SCANLINE"},
++    {"NEON TUBE", "NEONRÖHRE"},
++    {"GLITCH", "GLITCH"},
++    {"CHASER", "LAUFLICHT"},
++    {"FIRE", "FEUER"},
++    {"AURORA", "AURORA"},
++    {"SYNTHWAVE", "SYNTHWAVE"},
++    {"DISCO", "DISCO"},
++    {"BATTERY LIGHT", "AKKU-AMPEL"},
++    {"SIGNAL PULSE", "SIGNAL-PULS"},
++    {"THROTTLE GLOW", "GAS-GLÜHEN"},
++    {"TIME COLOUR", "ZEITFARBE"},
++    {"ARM WAVE", "ARM-WELLE"},
++    {"CINEMA", "KINO"},
++    {"EDGE", "RAND"},
++    {"TACTICAL", "TAKTIK"},
++    {"TELEMETRY", "TELEMETRIE"},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 5ac0ef2..55ab0df 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -92,3 +92,11 @@
+     {"aus der letzten Sitzung · %d Satelliten", "from the last session · %d satellites"},
+     {"mit dem Handy scannen: Karte", "scan with a phone: map"},
+     {"LETZTE GPS-POSITION", "LAST GPS POSITION"},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"FLUGZEIT", "FLIGHT TIME"},
++    {"ZEIT", "TIME"},
++    {"LATENZ", "LATENCY"},
++    {"ALLE SYSTEME OK", "ALL SYSTEMS OK"},
++    {"WARNUNG", "WARNING"},
++    {"ACHTUNG", "CAUTION"},
++    {"HORIZONT: BF-OSD PITCH + ROLL AN", "HORIZON: TURN ON BF OSD PITCH + ROLL"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 6a25d73..04a5496 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -335,3 +335,46 @@
+     {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Un interruptor de tu emisora para el modo nocturno: arriba B/N, abajo APAGADO. Elige su canal AUX; el número al lado es el canal ahora. Se lee a través de la controladora: requiere PandoraOS Air 1.7 o posterior, nada que ajustar en Betaflight."},
+     {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Un interruptor de tu emisora para la grabación: arriba la inicia, abajo la detiene. Elige su canal AUX; el número al lado es el canal ahora. Requiere PandoraOS Air 1.7 o posterior."},
+     {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "El menú con los sticks, mientras está desarmado. Abrir: gas en el centro, yaw a la derecha y pitch arriba durante un segundo. Luego los sticks son los botones del VRX: pitch arriba y abajo, roll izquierda y derecha, yaw derecha OK, yaw izquierda ATRÁS. Después el gas puede estar en cualquier sitio menos arriba del todo. Requiere PandoraOS Air 1.7 o posterior."},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "Efecto de color"},
++    {"Effect Speed", "Velocidad del efecto"},
++    {"Effect in Flight", "Efecto en vuelo"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Colores en movimiento para el HUD, en todos los estilos: el acento y el segundo neón cambian con el tiempo. Las cifras blancas, los grises y el ámbar y rojo de las advertencias no cambian. SEMÁFORO BATERÍA, PULSO DE SEÑAL, BRILLO DE GAS y COLOR DE TIEMPO siguen la batería, el enlace, la corriente y el tiempo de vuelo. Mientras uno se mueve, el HUD se dibuja 30 veces por segundo."},
++    {"How fast the colour effect moves.", "Lo rápido que se mueve el efecto de color."},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "SIGUE: el efecto también se mueve en vuelo. CALMA: se desvanece al armar y vuelve al desarmar."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Colores: Pantalla > Acento; en movimiento: Pantalla > Efecto de color. El EDITOR HUD solo mueve los bloques de CRISTAL. Sin GPS, velocidad y rumbo quedan vacíos; el horizonte (JET) necesita Pitch y Roll Angle activados en el OSD de Betaflight."},
++    {"SLOW", "LENTO"},
++    {"RUNS", "SIGUE"},
++    {"CALM", "CALMA"},
++    {"PULSE", "PULSO"},
++    {"NEON BREATH", "RESPIRACIÓN NEÓN"},
++    {"HEARTBEAT", "LATIDO"},
++    {"RAINBOW", "ARCOÍRIS"},
++    {"RAINBOW WAVE", "ONDA ARCOÍRIS"},
++    {"GRADIENT", "DEGRADADO"},
++    {"SHINE", "BRILLO"},
++    {"SCANLINE", "LÍNEA DE ESCANEO"},
++    {"NEON TUBE", "TUBO DE NEÓN"},
++    {"GLITCH", "GLITCH"},
++    {"CHASER", "LUZ CORRIDA"},
++    {"FIRE", "FUEGO"},
++    {"AURORA", "AURORA"},
++    {"SYNTHWAVE", "SYNTHWAVE"},
++    {"DISCO", "DISCO"},
++    {"BATTERY LIGHT", "SEMÁFORO BATERÍA"},
++    {"SIGNAL PULSE", "PULSO DE SEÑAL"},
++    {"THROTTLE GLOW", "BRILLO DE GAS"},
++    {"TIME COLOUR", "COLOR DE TIEMPO"},
++    {"ARM WAVE", "ONDA DE ARMADO"},
++    {"CINEMA", "CINE"},
++    {"EDGE", "BORDE"},
++    {"TACTICAL", "TÁCTICO"},
++    {"TELEMETRY", "TELEMETRÍA"},
++    {"FAST", "RÁPIDO"},
++    {"FLUGZEIT", "TIEMPO DE VUELO"},
++    {"ZEIT", "TIEMPO"},
++    {"LATENZ", "LATENCIA"},
++    {"ALLE SYSTEME OK", "TODOS LOS SISTEMAS OK"},
++    {"WARNUNG", "ADVERTENCIA"},
++    {"ACHTUNG", "PRECAUCIÓN"},
++    {"HORIZONT: BF-OSD PITCH + ROLL AN", "HORIZONTE: ACTIVA PITCH + ROLL EN EL OSD DE BF"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 8c485f8..e9228be 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -335,3 +335,46 @@
+     {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Un interruttore della tua radio per la modalità notte: su B/N, giù OFF. Scegli il suo canale AUX; il numero accanto è il canale ora. Letto tramite il flight controller: richiede PandoraOS Air 1.7 o successivo, niente da impostare in Betaflight."},
+     {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Un interruttore della tua radio per la registrazione: su la avvia, giù la ferma. Scegli il suo canale AUX; il numero accanto è il canale ora. Richiede PandoraOS Air 1.7 o successivo."},
+     {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "Il menu con gli stick, mentre è disarmato. Apri: gas al centro, yaw a destra e pitch su per un secondo. Poi gli stick sono i tasti del VRX: pitch su e giù, roll sinistra e destra, yaw destra OK, yaw sinistra INDIETRO. Il gas può poi stare ovunque tranne che al massimo. Richiede PandoraOS Air 1.7 o successivo."},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "Effetto colore"},
++    {"Effect Speed", "Velocità effetto"},
++    {"Effect in Flight", "Effetto in volo"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Colori in movimento per l'HUD, in ogni stile: l'accento e il secondo neon cambiano nel tempo. Le cifre bianche, i grigi e l'ambra e il rosso degli avvisi restano come sono. SEMAFORO BATTERIA, IMPULSO SEGNALE, BAGLIORE GAS e COLORE TEMPO seguono batteria, link, corrente e tempo di volo. Mentre uno si muove, l'HUD viene disegnato 30 volte al secondo."},
++    {"How fast the colour effect moves.", "Quanto velocemente si muove l'effetto colore."},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "CONTINUA: l'effetto si muove anche in volo. CALMO: svanisce all'arm e torna al disarm."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Colori: Display > Accento; in movimento: Display > Effetto colore. L'EDITOR HUD sposta solo i blocchi di VETRO. Senza GPS velocità e rotta restano vuote; l'orizzonte (JET) richiede Pitch e Roll Angle attivi nell'OSD di Betaflight."},
++    {"SLOW", "LENTO"},
++    {"RUNS", "CONTINUA"},
++    {"CALM", "CALMO"},
++    {"PULSE", "PULSAZIONE"},
++    {"NEON BREATH", "RESPIRO NEON"},
++    {"HEARTBEAT", "BATTITO"},
++    {"RAINBOW", "ARCOBALENO"},
++    {"RAINBOW WAVE", "ONDA ARCOBALENO"},
++    {"GRADIENT", "SFUMATURA"},
++    {"SHINE", "LUCCICHIO"},
++    {"SCANLINE", "SCANLINE"},
++    {"NEON TUBE", "TUBO AL NEON"},
++    {"GLITCH", "GLITCH"},
++    {"CHASER", "LUCI A RINCORSA"},
++    {"FIRE", "FUOCO"},
++    {"AURORA", "AURORA"},
++    {"SYNTHWAVE", "SYNTHWAVE"},
++    {"DISCO", "DISCO"},
++    {"BATTERY LIGHT", "SEMAFORO BATTERIA"},
++    {"SIGNAL PULSE", "IMPULSO SEGNALE"},
++    {"THROTTLE GLOW", "BAGLIORE GAS"},
++    {"TIME COLOUR", "COLORE TEMPO"},
++    {"ARM WAVE", "ONDA ARM"},
++    {"CINEMA", "CINEMA"},
++    {"EDGE", "BORDO"},
++    {"TACTICAL", "TATTICO"},
++    {"TELEMETRY", "TELEMETRIA"},
++    {"FAST", "VELOCE"},
++    {"FLUGZEIT", "TEMPO DI VOLO"},
++    {"ZEIT", "TEMPO"},
++    {"LATENZ", "LATENZA"},
++    {"ALLE SYSTEME OK", "TUTTI I SISTEMI OK"},
++    {"WARNUNG", "AVVISO"},
++    {"ACHTUNG", "ATTENZIONE"},
++    {"HORIZONT: BF-OSD PITCH + ROLL AN", "ORIZZONTE: ATTIVA PITCH + ROLL NELL'OSD BF"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index b39ee9e..4f27fce 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -335,3 +335,47 @@
+     {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "プロポのスイッチでナイトモード：上で白黒、下でオフ。AUX チャンネルを選びます。横の数字はそのチャンネルの現在値です。フライトコントローラー経由で読み取り：PandoraOS Air 1.7 以降が必要、Betaflight での設定は不要です。"},
+     {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "プロポのスイッチで録画：上で開始、下で停止。AUX チャンネルを選びます。横の数字はそのチャンネルの現在値です。PandoraOS Air 1.7 以降が必要です。"},
+     {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "ディスアーム中にスティックでメニューを操作。開く：スロットル中央でヨー右とピッチ上を1秒。その後スティックが VRX のボタンになります：ピッチ上下、ロール左右、ヨー右 OK、ヨー左 戻る。その後スロットルは最上部以外ならどこでも構いません。PandoraOS Air 1.7 以降が必要です。"},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "カラーエフェクト"},
++    {"Effect Speed", "エフェクト速度"},
++    {"Effect in Flight", "飛行中のエフェクト"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "HUD の動く色。すべてのスタイルで使えます：アクセントと 2 つ目のネオンが時間とともに変わります。白い数字、グレー、警告の黄色と赤は変わりません。バッテリーライト、シグナルパルス、スロットルグロー、タイムカラーはバッテリー、リンク、電流、飛行時間に連動します。動いている間、HUD は毎秒 30 回描画されます。"},
++    {"How fast the colour effect moves.", "カラーエフェクトの速さ。"},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "動く：飛行中もエフェクトが動きます。静か：アーム時にフェードアウトし、ディスアームで戻ります。"},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "色：ディスプレイ > アクセント、動く色：ディスプレイ > カラーエフェクト。HUD エディターはガラスのブロックだけを動かします。GPS がないと速度と方位は空です。水平線（JET）には Betaflight OSD の Pitch と Roll Angle が必要です。"},
++    {"SLOW", "遅い"},
++    {"RUNS", "動く"},
++    {"CALM", "静か"},
++    {"PULSE", "パルス"},
++    {"NEON BREATH", "ネオン呼吸"},
++    {"HEARTBEAT", "鼓動"},
++    {"RAINBOW", "レインボー"},
++    {"RAINBOW WAVE", "レインボーウェーブ"},
++    {"GRADIENT", "グラデーション"},
++    {"SHINE", "シャイン"},
++    {"SCANLINE", "スキャンライン"},
++    {"NEON TUBE", "ネオン管"},
++    {"GLITCH", "グリッチ"},
++    {"CHASER", "チェイサー"},
++    {"FIRE", "ファイア"},
++    {"AURORA", "オーロラ"},
++    {"SYNTHWAVE", "シンセウェーブ"},
++    {"DISCO", "ディスコ"},
++    {"BATTERY LIGHT", "バッテリーライト"},
++    {"SIGNAL PULSE", "シグナルパルス"},
++    {"THROTTLE GLOW", "スロットルグロー"},
++    {"TIME COLOUR", "タイムカラー"},
++    {"ARM WAVE", "アームウェーブ"},
++    {"CINEMA", "シネマ"},
++    {"EDGE", "エッジ"},
++    {"TACTICAL", "タクティカル"},
++    {"TELEMETRY", "テレメトリー"},
++    {"FAST", "速い"},
++    {"FLUGZEIT", "飛行時間"},
++    {"ZEIT", "時間"},
++    {"TEMP", "温度"},
++    {"LATENZ", "遅延"},
++    {"ALLE SYSTEME OK", "全システム正常"},
++    {"WARNUNG", "警告"},
++    {"ACHTUNG", "注意"},
++    {"HORIZONT: BF-OSD PITCH + ROLL AN", "水平線：BF OSD の PITCH + ROLL をオン"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index b6ae56c..a7324d8 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -335,3 +335,47 @@
+     {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "遥控器上的一个开关用于夜间模式：上为黑白，下为关闭。选择它的 AUX 通道；旁边的数字是该通道当前的值。通过飞控读取：需要 PandoraOS Air 1.7 或更新版本，Betaflight 中无需设置。"},
+     {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "遥控器上的一个开关用于录像：上为开始，下为停止。选择它的 AUX 通道；旁边的数字是该通道当前的值。需要 PandoraOS Air 1.7 或更新版本。"},
+     {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "未解锁时用摇杆操作菜单。打开：油门在中间，偏航向右并俯仰向上保持一秒。之后摇杆就是 VRX 的按键：俯仰上下、横滚左右、偏航向右为确定、偏航向左为返回。之后油门可在任意位置，但不能推到最高。需要 PandoraOS Air 1.7 或更新版本。"},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "颜色效果"},
++    {"Effect Speed", "效果速度"},
++    {"Effect in Flight", "飞行中效果"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "HUD 的动态颜色，适用于所有样式：强调色和第二霓虹色随时间变化。白色数字、灰色以及警告的琥珀色和红色保持不变。电池信号灯、信号脉冲、油门辉光和时间颜色跟随电池、链路、电流和飞行时间。效果运行时 HUD 每秒绘制 30 次。"},
++    {"How fast the colour effect moves.", "颜色效果的变化速度。"},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "运行：飞行中效果继续。安静：解锁时淡出，上锁后恢复。"},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "颜色：显示 > 强调色；动态颜色：显示 > 颜色效果。HUD 编辑器只移动玻璃样式的区块。没有 GPS 时速度和航向为空；地平线（JET）需要在 Betaflight OSD 中开启 Pitch 和 Roll Angle。"},
++    {"SLOW", "慢"},
++    {"RUNS", "运行"},
++    {"CALM", "安静"},
++    {"PULSE", "脉动"},
++    {"NEON BREATH", "霓虹呼吸"},
++    {"HEARTBEAT", "心跳"},
++    {"RAINBOW", "彩虹"},
++    {"RAINBOW WAVE", "彩虹波"},
++    {"GRADIENT", "渐变"},
++    {"SHINE", "光泽"},
++    {"SCANLINE", "扫描线"},
++    {"NEON TUBE", "霓虹灯管"},
++    {"GLITCH", "故障"},
++    {"CHASER", "跑马灯"},
++    {"FIRE", "火焰"},
++    {"AURORA", "极光"},
++    {"SYNTHWAVE", "合成波"},
++    {"DISCO", "迪斯科"},
++    {"BATTERY LIGHT", "电池信号灯"},
++    {"SIGNAL PULSE", "信号脉冲"},
++    {"THROTTLE GLOW", "油门辉光"},
++    {"TIME COLOUR", "时间颜色"},
++    {"ARM WAVE", "解锁波"},
++    {"CINEMA", "电影"},
++    {"EDGE", "边缘"},
++    {"TACTICAL", "战术"},
++    {"TELEMETRY", "遥测"},
++    {"FAST", "快"},
++    {"FLUGZEIT", "飞行时间"},
++    {"ZEIT", "时间"},
++    {"TEMP", "温度"},
++    {"LATENZ", "延迟"},
++    {"ALLE SYSTEME OK", "系统全部正常"},
++    {"WARNUNG", "警告"},
++    {"ACHTUNG", "注意"},
++    {"HORIZONT: BF-OSD PITCH + ROLL AN", "地平线：在 BF OSD 中开启 PITCH + ROLL"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index c4fca17..d101ee0 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -3,6 +3,7 @@
+ #include "base/grey_slices.hpp"
+ #include "base/audio_link.hpp"
+ #include "hud/osd_detail.hpp"
++#include "hud/hud_fx.hpp"
+ 
+ // ---------------------------------------------------------------------------
+ // Async asset prefetch.
+@@ -144,6 +145,14 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+         hud_theme_set(hud_theme_idx);
+     }
+     menu_hud_theme = hud_theme_idx;
++    {   // PandoraOS 1.8: the colour effect
++        const int e = settings_.get(hud::setting::hud_fx), sp = settings_.get(hud::setting::hud_fx_speed),
++                  fl = settings_.get(hud::setting::hud_fx_flight);
++        menu_hud_fx_ = (e >= 0 && e < hudfx::kCount) ? e : 0;
++        menu_hud_fx_speed_ = (sp >= 0 && sp < hudfx::kSpeeds) ? sp : 1;
++        menu_hud_fx_flight_ = fl ? 1 : 0;
++        hudfx::set(menu_hud_fx_, menu_hud_fx_speed_, menu_hud_fx_flight_);
++    }
+     menu_open_at_start = s_menu_at_start;
+     if (s_menu_start_tab >= 0 && s_menu_start_tab < kMenuTabs) {
+         menu_tab = s_menu_start_tab;
+@@ -405,6 +414,9 @@ uint64_t OSD::next_render_interval_us() {
+     if (anim) return 16667;                                  // animating: 60 Hz
+ #endif
+ 
++    // PandoraOS 1.8: a colour effect moving - 30 frames a second.
++    if (fx_wants_frame_.load(std::memory_order_relaxed)) return 33333;
++
+     uint64_t us = (uint64_t)refresh_frequency_ms * 1000;    // idle: 1 s
+     // (The HUD moving with the craft asks for frames itself while its spring
+     // is settling - see render_frame.)
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index bab7962..480635d 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -384,6 +384,9 @@ class OSD : public display::VideoListener {
+         // is into that table, and is clamped on load.
+         int  hud_theme_idx = 0;
+         int  menu_hud_theme = 0;
++        // PandoraOS 1.8: DISPLAY > Color Effect, Effect Speed, Effect in Flight.
++        int  menu_hud_fx_ = 0, menu_hud_fx_speed_ = 1, menu_hud_fx_flight_ = 0;
++        std::atomic<bool> fx_wants_frame_{false};   // the effect moved: the next frame in 33 ms
+         int  clock_show = 1;
+         int  menu_clock_show = 1;
+         int  clock_mode = 2;
+@@ -398,7 +401,17 @@ class OSD : public display::VideoListener {
+         // fastest, then the two overlays from plainest to fullest. The
+         // ordinals are display order, not a default - see where hud_style is
+         // initialised and migrated for what a fresh goggle actually starts on.
+-        enum HudStyle { kHudOff = 0, kHudCanopy, kHudArena, kHudArenaFull, kHudStyleCount };
++        // PandoraOS 1.8: the HUD styles after ARENA FULL (hud_styles.cpp) - new
++        // ordinals at the end, so a value saved by an older build still means
++        // what it meant. The menu lists them after GLASS (kHudStyleOrder).
++        enum HudStyle { kHudOff = 0, kHudCanopy, kHudArena, kHudArenaFull,
++                        kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog,
++                        kHudArcade, kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem,
++                        kHudStyleCount };
++        // A style drawn by draw_pandora_hud: GLASS or one of the 1.8 styles.
++        static bool hud_style_pandora(int st) { return st == kHudCanopy || (st >= kHudJet && st < kHudStyleCount); }
++        // The next style in the menu's order (osd_menu_rows.cpp).
++        int hud_style_step(int cur, int dir) const;
+         int  hud_style = kHudCanopy;
+         int  menu_hud_style = kHudCanopy;
+         // Betaflight's own OSD canvas, drawn whole over whichever style is on.
+@@ -722,7 +735,7 @@ class OSD : public display::VideoListener {
+         // so a listed index goes through disp_row(). Screen Mode, before them,
+         // never moves (its pending choice is menu_dirty[3][kDispScreenMode]).
+         enum DisplayRow {
+-            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight, kDispDetect, kDispBfWarn,
++            kDispTheme = 0, kDispFx, kDispFxSpeed, kDispFxFlight, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNight, kDispDetect, kDispBfWarn,
+             kDispHdrAdvanced, kDispScreenMode, kDispRefreshSync, kDispSyncMargin, kDispFrameMode,
+             kDispSyncSlice
+         };
+@@ -1099,6 +1112,25 @@ class OSD : public display::VideoListener {
+         void draw_canopy_hud(const CanopyIn& in);
+         // PandoraOS 1.1 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
++        // PandoraOS 1.8: one of the styles after GLASS in the place of its chips
++        // and blocks (hud_styles.cpp). The warnings, the report and the cards
++        // stay draw_pandora_hud's, the same for every style.
++        struct StyleIn {
++            const CanopyIn* in = nullptr;
++            const float* mvp = nullptr;   // the HUD plane, with the Dynamic HUD's motion
++            BfTelem bf;                   // with the cell worked out from the pack
++            bool  have_cell = false;
++            int   stage = 0, vrx_stage = 0;   // the battery's warning stage, the VRX supply's
++            bool  blink_on = true;
++            uint64_t now = 0;
++            float dim = 1.0f;
++        };
++        void draw_hud_style(const StyleIn& si);
++        bool hud_demo_ = false;                    // hud_shot: the styles with sample values
++        std::vector<float> tl_hist_[4];            // TELEMETRY: 30 s of latency, SNR, cell, Mbit/s
++        uint64_t tl_last_us_ = 0;
++        int      race_timer_prev_ = -1;            // RACE: the tenths between the timer's seconds
++        uint64_t race_timer_us_ = 0;
+         void flight_report_track(const CanopyIn& in);   // 1.1.3 (hud_pandora.cpp)
+         // The canopy awake (osd.cpp), and the blades' names while a side is
+         // being picked (hud_canopy.cpp), in the blades' own slanted space.
+@@ -1389,6 +1421,7 @@ class OSD : public display::VideoListener {
+         void test_init();
+         // hud_shot: a flight report on screen, as at a disarm (1.1.3).
+         void test_antenna_check(bool on) { ant_open_ = on; }
++        void test_hud_demo(bool on) { hud_demo_ = on; }   // PandoraOS 1.8: the HUD styles with sample values
+         // PandoraOS: the menu on LINK > Radio Retries (hud_shot).
+         void test_retx_row() {
+             const auto rf = ar_rf_items();
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 0433597..95d8dcd 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -12,6 +12,7 @@
+ void OSD::render_frame() {
+     if (!layer_ready_) return;
+     frame_timers();                // whatever is on the screen, the gallery too
++    fx_wants_frame_.store(false, std::memory_order_relaxed);   // draw_pandora_hud says again if the colour effect moves
+     pilot_link_sync();             // PandoraOS 1.2: a name typed on the web page
+     Frame f;
+     if (!frame_begin(f)) return;   // the gallery took the frame
+@@ -495,7 +496,7 @@ void OSD::frame_take(Frame& f) {
+     // - the canopy reads the same numbers. ARENA FULL adds the arena's
+     // verbose rows; the canopy has no such level.
+     hud_panels     = (hud_style != kHudOff);
+-    canopy_on      = (hud_style == kHudCanopy);
++    canopy_on      = hud_style_pandora(hud_style);   // GLASS and the 1.8 styles
+     legacy_panels  = (hud_style == kHudArena || hud_style == kHudArenaFull);
+     hud_verbose    = (hud_style == kHudArenaFull);
+     legacy_verbose = hud_verbose;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index c6b8bd2..f362f52 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -9,6 +9,7 @@
+ #include "hal/hdmi_beep.hpp"
+ #include "base/time_util.h"
+ #include "hud/osd_detail.hpp"
++#include "hud/hud_fx.hpp"
+ #include "kestrel_gnd_config.h"
+ 
+ #include <algorithm>
+@@ -152,6 +153,18 @@ int OSD::menu_step_zone(int row, int dir) {
+ // stops at the ends instead: that is what lets menu_options walk to the start
+ // of a set and along it to the end, and so learn a row's values in their own
+ // order without a table of every row's domain.
++// PandoraOS 1.8: HUD > Style in the menu's order - GLASS, then the new
++// styles, the two ARENA ones last - whatever their ordinals.
++int OSD::hud_style_step(int cur, int dir) const {
++    static const int kHudStyleOrder[] = {
++        kHudOff, kHudCanopy, kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog, kHudArcade,
++        kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem, kHudArena, kHudArenaFull};
++    static_assert(sizeof(kHudStyleOrder) / sizeof(kHudStyleOrder[0]) == kHudStyleCount, "every style listed once");
++    int pos = 0;
++    for (int i = 0; i < kHudStyleCount; i++) if (kHudStyleOrder[i] == cur) pos = i;
++    return kHudStyleOrder[menu_step(pos, dir, kHudStyleCount)];
++}
++
+ int OSD::menu_step(int v, int dir, int n) const {
+     if (n <= 1) return 0;
+     if (menu_stepping_) {
+@@ -536,6 +549,10 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+         wifi = wifi_ap_describe();
+         return wifi.c_str();
+     }
++    if (tab == 2 && i == kHudRowStyle && menu_hud_style >= kHudJet)
++        return "Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves "
++               "GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs "
++               "Pitch and Roll Angle on in Betaflight's OSD.";
+     if (tab == 2 && i == kHudRowStyle && menu_hud_style == kHudCanopy)
+         return "Battery, flight mode and GPS come from the flight controller "
+                "(polled over MSP) and the HUD's movement from the camera's IMU.\n"
+@@ -869,6 +886,15 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         // Order matches DisplayRow in osd.hpp - change both together.
+         items = {
+             {"Accent", 1, "The colour of the border, bars and live values."},
++            // PandoraOS 1.8: hud/hud_fx.hpp. Order matches DisplayRow.
++            {"Color Effect", 1, "Moving colours for the HUD, in every style: the accent and the second neon change over "
++                                "time. White figures, the greys and the warnings' amber and red stay as they are. "
++                                "BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the "
++                                "link, the current and the flight time. While one moves the HUD is drawn 30 times "
++                                "a second."},
++            {"Effect Speed", 1, "How fast the colour effect moves."},
++            {"Effect in Flight", 1, "RUNS: the effect moves in flight too. CALM: it fades out when the craft arms "
++                                    "and comes back at disarm."},
+             {"Background Video", 1, "Play the idle scene when nothing is linked."},
+             {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
+             {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
+@@ -1457,7 +1483,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+        }
+     } else if (menu_tab == 2) { // HUD - rows as listed in menu_items(), see hud_row()
+         if (hud_row(menu_index) == kHudRowStyle) {
+-            menu_hud_style = menu_step(menu_hud_style, dir, kHudStyleCount);
++            menu_hud_style = hud_style_step(menu_hud_style, dir);
+             if (!menu_stepping_) {
+                 hud_style = menu_hud_style;
+                 settings_.set(hud::setting::hud_overlay, hud_style);
+@@ -1520,6 +1546,16 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // Only stages the choice: the display is set up once, at start,
+             // so Enter saves it and restarts kestrel (osd_keys.cpp).
+             menu_screen_mode = menu_step(screen_mode_menu(), dir, (int)screen_modes().size() + 1);
++        } else if (row == kDispFx || row == kDispFxSpeed || row == kDispFxFlight) {
++            if (row == kDispFx) menu_hud_fx_ = menu_step(menu_hud_fx_, dir, hudfx::kCount);
++            else if (row == kDispFxSpeed) menu_hud_fx_speed_ = menu_step(menu_hud_fx_speed_, dir, hudfx::kSpeeds);
++            else menu_hud_fx_flight_ = menu_step(menu_hud_fx_flight_, dir, 2);
++            if (!menu_stepping_) {
++                hudfx::set(menu_hud_fx_, menu_hud_fx_speed_, menu_hud_fx_flight_);
++                settings_.set(hud::setting::hud_fx, menu_hud_fx_);
++                settings_.set(hud::setting::hud_fx_speed, menu_hud_fx_speed_);
++                settings_.set(hud::setting::hud_fx_flight, menu_hud_fx_flight_);
++            }
+         } else if (row == kDispDetect) {
+             menu_detect_ = menu_step(menu_detect_, dir, 3);
+             if (!menu_stepping_) {
+@@ -1908,7 +1944,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+         }
+         } else if (menu_tab == 2) { // HUD Tab - see menu_items() and hud_row()
+             if (hud_row(i) == kHudRowStyle) {
+-                static const char* kStyleLabels[kHudStyleCount] = { "OFF", "GLASS", "ARENA", "ARENA FULL" };
++                static const char* kStyleLabels[kHudStyleCount] = { "OFF", "GLASS", "ARENA", "ARENA FULL",
++                    "JET", "MINIMAL", "RACE", "CINEMA", "EDGE", "COCKPIT", "ANALOG", "ARCADE", "MECHA",
++                    "DASHBOARD", "TICKER", "STICKER", "TACTICAL", "TELEMETRY" };
+                 int m = (menu_hud_style >= 0 && menu_hud_style < kHudStyleCount) ? menu_hud_style : 0;
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+@@ -1945,6 +1983,12 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s >", screen_mode_label(screen_mode_menu()).c_str());
+             } else if (row == kDispBrightness) {
+                 snprintf(val_buf, cap, "< %d >", menu_brightness);
++            } else if (row == kDispFx) {
++                snprintf(val_buf, cap, "< %s >", hudfx::label(menu_hud_fx_));
++            } else if (row == kDispFxSpeed) {
++                snprintf(val_buf, cap, "< %s >", hudfx::speed_label(menu_hud_fx_speed_));
++            } else if (row == kDispFxFlight) {
++                snprintf(val_buf, cap, "< %s >", menu_hud_fx_flight_ ? "CALM" : "RUNS");
+             } else if (row == kDispDetect) {
+                 static const char* const kDetectLabels[3] = {"OFF", "PERSONS", "ALL"};
+                 if (!detect::g_available.load() && menu_detect_ > 0)
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 0d6c858..8735dfe 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -11,6 +11,11 @@ inline constexpr Setting<int> hud_overlay{"hud_overlay", -1};
+ inline constexpr Setting<int> hud_detail{"hud_detail", 2};   // older: 0 MINIMAL 1 MEDIUM 2 FULL
+ inline constexpr Setting<int> hud_style{"hud_style", 1};     // older: 0 LEGACY 1 CANOPY
+ inline constexpr Setting<int> hud_theme{"hud_theme", 0};
++// PandoraOS 1.8: DISPLAY > Color Effect (hud/hud_fx.hpp), its speed (0 SLOW
++// 1 MEDIUM 2 FAST) and in flight (0 RUNS, 1 CALM: fades out while armed).
++inline constexpr Setting<int> hud_fx{"hud_fx", 0};
++inline constexpr Setting<int> hud_fx_speed{"hud_fx_speed", 1};
++inline constexpr Setting<int> hud_fx_flight{"hud_fx_flight", 0};
+ // The Betaflight OSD on or off (-1: not chosen yet: off since PandoraOS 1.3).
+ inline constexpr Setting<int> bf_osd{"bf_osd", -1};
+ inline constexpr Setting<int> msp_mode{"msp_mode", 1};
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 849eb44..aad538c 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -871,16 +871,18 @@ BfTelem MspOsd::get_telem() {
+             t.have_amps = true; t.amps = s.amps; t.osd_src &= ~BfTelem::kElAmps;
+             t.have_mah = true; t.mah_drawn = s.mah_drawn;
+             if (s.capacity_mah > 0) {
++                t.capacity_mah = s.capacity_mah;   // PandoraOS 1.8
+                 int pct = 100 - (int)((100LL * s.mah_drawn) / s.capacity_mah);
+                 t.have_batt_pct = true; t.batt_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+             }
+         }
+-        if (s.have_alt && fresh(MspTelem::G_ALT, 2000)) { t.have_alt = true; t.alt_m = s.alt_m; }
++        if (s.have_alt && fresh(MspTelem::G_ALT, 2000)) { t.have_alt = true; t.alt_m = s.alt_m; t.have_vario = true; t.vario_ms = s.vario_ms; }
+         if (s.have_gps && fresh(MspTelem::G_GPS, 4000)) {
+             t.have_gps = true; t.gps_fix = s.fix; t.sats = s.sats;
+             if (s.fix >= 1) {
+                 t.have_pos = true; t.lat = s.lat; t.lon = s.lon;
+                 t.have_speed = true; t.speed_kmh = s.gps_speed_kmh; t.osd_src &= ~BfTelem::kElSpeed;
++                if (s.have_course) { t.have_course = true; t.course_deg = s.course_deg; }   // PandoraOS 1.8
+             }
+         }
+         if (s.have_home && fresh(MspTelem::G_HOME, 4000)) {
+diff --git a/msp/msp_telem.cpp b/msp/msp_telem.cpp
+index f02d14f..118fa7c 100644
+--- a/msp/msp_telem.cpp
++++ b/msp/msp_telem.cpp
+@@ -69,6 +69,8 @@ unsigned MspTelem::handle(uint16_t fn, const uint8_t* p, size_t n) {
+         st_.lat = i32(p + 2) / 1e7;
+         st_.lon = i32(p + 6) / 1e7;
+         st_.gps_speed_kmh = u16(p + 12) * 0.036f;
++        // PandoraOS 1.8: the course over ground, in tenths of a degree.
++        if (n >= 16) { st_.have_course = true; st_.course_deg = (u16(p + 14) % 3600) / 10.0f; }
+         return G_GPS;
+ 
+     case 107:       // MSP_COMP_GPS: distance to home u16 m, direction to home i16 deg
+diff --git a/msp/msp_telem.hpp b/msp/msp_telem.hpp
+index 5146553..4870f36 100644
+--- a/msp/msp_telem.hpp
++++ b/msp/msp_telem.hpp
+@@ -16,6 +16,7 @@ struct MspTelemState {
+     bool have_alt = false;   float alt_m = 0, vario_ms = 0;
+     // MSP_RAW_GPS
+     bool have_gps = false;   int fix = 0, sats = 0;  double lat = 0, lon = 0;  float gps_speed_kmh = 0;
++    bool have_course = false; float course_deg = 0;   // PandoraOS 1.8: over ground, degrees
+     // MSP_COMP_GPS
+     bool have_home = false;  int home_dist_m = 0, home_dir_deg = 0;
+     // MSP_STATUS flags + MSP_BOXIDS
+diff --git a/render/text_cache.cpp b/render/text_cache.cpp
+index ace0bbc..699688d 100644
+--- a/render/text_cache.cpp
++++ b/render/text_cache.cpp
+@@ -22,10 +22,15 @@ static bool has_cjk(const char* t) {
+     }
+     return false;
+ }
++// PandoraOS 1.8: the HUD styles' own faces, unmodified OFL fonts: \x03 VT323
++// (ANALOG), \x04 Press Start 2P (ARCADE), \x05 Bangers (STICKER), \x06 Black
++// Ops One (TACTICAL).
+ static const char* face_for(const char*& text) {
+     const char* cjk = text_cjk_japanese ? "Noto Sans JP" : "Noto Sans SC";
+-    if (text[0] == '\x01') { text++; return has_cjk(text) ? cjk : "Pandora Mono"; }
+-    if (text[0] == '\x02') { text++; return has_cjk(text) ? cjk : "Pandora Display"; }
++    static const char* const kFaces[] = {nullptr, "Pandora Mono", "Pandora Display", "VT323",
++                                         "Press Start 2P", "Bangers", "Black Ops One"};
++    const unsigned char m = (unsigned char)text[0];
++    if (m >= 1 && m <= 6) { text++; return has_cjk(text) ? cjk : kFaces[m]; }
+     return has_cjk(text) ? cjk : "Pandora Sans";
+ }
+ static void select_face(cairo_t* c, const char* face) {
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index 3eb0737..14e919b 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -47,6 +47,12 @@ struct BfTelem {
+     bool  have_gps      = false; int gps_fix = 0, sats = 0;    // fix: 0 none, 1 2D, 2 3D
+     bool  have_pos      = false; double lat = 0.0, lon = 0.0;
+     bool  have_home     = false; int home_dist_m = 0, home_dir_deg = 0;   // to home
++    // PandoraOS 1.8 (the HUD styles): climb rate (MSP_ALTITUDE), the course
++    // over ground (MSP_RAW_GPS) and the pack's capacity as set in Betaflight
++    // (MSP_BATTERY_STATE, 0 = not set).
++    bool  have_vario    = false; float vario_ms = 0.0f;
++    bool  have_course   = false; float course_deg = 0.0f;
++    int   capacity_mah  = 0;
+     // PandoraOS 1.6: Betaflight's arming disable flags (MSP_STATUS), and how
+     // long the flight controller has been silent while it had answered before.
+     bool  have_arm_dis = false; uint32_t arm_dis = 0; int arm_dis_n = 0;   // n: the FC's flag count (its last = ARM_SWITCH)
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index b600e8d..ece1391 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -320,7 +320,12 @@ int main(int argc, char** argv) {
+     const std::string style = argc > 2 ? argv[2] : "canopy";
+     const char* node = argc > 3 ? argv[3] : "/dev/dri/renderD128";
+     if (const char* a = getenv("HUD_ASSETS")) osd_set_assets_dir(a);
+-    const int overlay = style == "off" ? 0 : style == "canopy" ? 1 : style == "arena" ? 2 : style == "arena_full" ? 3 : -1;
++    // PandoraOS 1.8: the styles after ARENA FULL by name too (OSD::HudStyle's order).
++    static const char* const kNames[] = {"off", "canopy", "arena", "arena_full", "jet", "minimal", "race", "kino", "rand",
++                                         "cockpit", "analog", "arcade", "mecha", "dashboard", "ticker", "sticker",
++                                         "taktik", "telemetrie"};
++    int overlay = -1;
++    for (int i = 0; i < (int)(sizeof(kNames) / sizeof(kNames[0])); ++i) if (style == kNames[i]) overlay = i;
+     if (overlay < 0) { fprintf(stderr, "unknown style %s\n", style.c_str()); return 2; }
+     const int fd = open(node, O_RDWR | O_CLOEXEC);
+     const bool surfaceless = fd < 0;   // no GPU here: Mesa's llvmpipe, pbuffers
+@@ -335,6 +340,9 @@ int main(int argc, char** argv) {
+     settings.set(hud::setting::clock_show, 0);
+     settings.set(hud::setting::bg_video_enabled, false);
+     settings.set(hud::setting::hud_overlay, overlay);
++    // PandoraOS 1.8: HUD_THEME (DISPLAY > Accent), HUD_FX (DISPLAY > Color Effect).
++    if (const char* t = getenv("HUD_THEME")) settings.set(hud::setting::hud_theme, atoi(t));
++    if (const char* t = getenv("HUD_FX")) settings.set(hud::setting::hud_fx, atoi(t));
+     zones::load(settings);
+ 
+     // A 1080p screen with nothing behind it: the OSD's frames are drawn into
+@@ -429,8 +437,16 @@ int main(int argc, char** argv) {
+     osd.set_video_resolution(1920, 1080);
+     // The FC's own screen over it (HUD > Betaflight OSD).
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
++    if (getenv("HUD_DEMO")) osd.test_hud_demo(true);   // 1.8: every figure the styles show
+     r.video(2500);
+     r.shot((style + "_live").c_str());
++    // HUD_FX_FRAMES=n: n more pictures 150 ms apart, for a colour effect.
++    if (const char* fx = getenv("HUD_FX_FRAMES")) {
++        for (int i = 0, n = atoi(fx); i < n; ++i) {
++            r.video(150);
++            r.shot((style + "_fx" + std::to_string(i)).c_str(), false);
++        }
++    }
+     // HUD_LATTEST: the 1.8-lat test's window over the live screen (its texts).
+     if (getenv("HUD_LATTEST")) {
+         kg::lat_test().set("LATENZTEST 1/5 \xC2\xB7 DROHNE SCHWENKEN", "A: bisher (Sync AUS, Glättung normal) - noch 40 s");
+-- 
+2.43.0
+
