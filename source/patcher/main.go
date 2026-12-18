@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.7.3"
+const version = "1.8"
 
 // 1.8-avrx4: the standard Ascent VRX (ohne Pro) is still in test. The patcher
 // for everyone shows its card greyed out ("MOMENTAN IM TEST"); the testers'
