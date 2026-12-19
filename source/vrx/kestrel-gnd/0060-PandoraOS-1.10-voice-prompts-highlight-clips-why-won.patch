@@ -1,0 +1,2368 @@
+From 2523d33e99282a61bfbefa46b850ce95f4e82e99 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <pandorasbuechse@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:23:23 +0100
+Subject: [PATCH] PandoraOS 1.10: voice prompts, highlight clips, why won't it
+ arm, TELEMETRY the default style, a stuck button ignored
+
+---
+ CMakeLists.txt                   |   2 +-
+ bsp/vrx_buttons.hpp              |  23 ++
+ cmake/ascent.cmake               |   2 +-
+ cmake/pandora_soft.cmake         |   2 +-
+ dvr/dvr.cpp                      |  20 ++
+ dvr/dvr.hpp                      |   9 +
+ dvr/highlights.cpp               | 486 +++++++++++++++++++++++++++++++
+ dvr/highlights.hpp               |  53 ++++
+ hal/hdmi_beep.cpp                | 221 ++++++++++++--
+ hal/hdmi_beep.hpp                |  18 +-
+ hud/hud_boot.cpp                 |  74 ++++-
+ hud/hud_idle.cpp                 |   9 +-
+ hud/hud_lang_ui.cpp              |   2 +
+ hud/hud_pandora.cpp              |  81 +++++-
+ hud/hud_styles.cpp               |  17 +-
+ hud/lang_de.inc                  |  37 +++
+ hud/osd.cpp                      |  14 +-
+ hud/osd.hpp                      |  18 +-
+ hud/osd_assist.cpp               |  57 ++++
+ hud/osd_frame.cpp                |  13 +-
+ hud/osd_keys.cpp                 |   2 +-
+ hud/osd_menu_rows.cpp            |  33 ++-
+ hud/osd_night.cpp                |   3 +
+ hud/settings.hpp                 |   5 +
+ msp/msp_osd.cpp                  |   5 +
+ msp/msp_osd.hpp                  |   5 +
+ platform/panel_logic.hpp         |  23 ++
+ render/canvas.hpp                |   8 +
+ render/canvas_gles.cpp           | 102 ++++++-
+ render/canvas_gles.hpp           |  10 +
+ tools/test/ascent_panel_test.cpp |  16 +
+ tools/test/hud_shot.cpp          |   6 +-
+ 32 files changed, 1323 insertions(+), 53 deletions(-)
+ create mode 100644 dvr/highlights.cpp
+ create mode 100644 dvr/highlights.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 29dd465..b555ff5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -200,7 +200,7 @@ kestrel_module(platform FOLDERS platform DEPS hal bsp render display
+     LIBS ${GFX_LIBRARIES} ${DRM_LIBRARIES})
+ kestrel_module(dvr FOLDERS dvr DEPS platform system
+     SOURCES dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track.cpp dvr/dvr_sink.cpp dvr/writer.cpp dvr/mp4.cpp
+-            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp)
++            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp
+diff --git a/bsp/vrx_buttons.hpp b/bsp/vrx_buttons.hpp
+index a4c4f16..5f25d1c 100644
+--- a/bsp/vrx_buttons.hpp
++++ b/bsp/vrx_buttons.hpp
+@@ -43,7 +43,27 @@ class VrxButtons {
+             if (cur != pending_) { pending_ = cur; stable_ = 0; return VB_NONE; }
+             if (stable_ < 2) { stable_++; if (stable_ < 2) return VB_NONE; }
+ 
++            // PandoraOS 1.9.1-t2: a button read as held for 10 s on end is stuck
++            // (jammed, the case pressing on it, damp - the ladder then idles at
++            // its voltage): ignored until the ladder has read idle for 0.5 s, so
++            // the menu does not run away and the sticks and the phone page work.
++            if (stuck_ != VB_NONE) {
++                if (cur == VB_NONE) {
++                    if (!idle_since_) idle_since_ = now_ms;
++                    if (now_ms - idle_since_ >= 500) {
++                        printf("VRX buttons: %s let go - read again\n", name(stuck_));
++                        stuck_ = VB_NONE;
++                    }
++                } else idle_since_ = 0;
++                if (cur == stuck_) { held_ = VB_NONE; return VB_NONE; }
++            }
+             if (cur == VB_NONE) { held_ = VB_NONE; return VB_NONE; }
++            if (cur == held_ && now_ms - held_since_ >= kStuckMs) {
++                stuck_ = cur; idle_since_ = 0; held_ = VB_NONE;
++                printf("VRX buttons: %s held for %d s on end (%d mV) - taken as stuck, ignored until it lets go\n",
++                       name(cur), kStuckMs / 1000, mv);
++                return VB_NONE;
++            }
+             if (cur != held_) {                       // fresh press
+                 held_ = cur;
+                 held_since_ = now_ms;
+@@ -74,6 +94,7 @@ class VrxButtons {
+     private:
+         static const int kRepeatDelayMs = 450;
+         static const int kRepeatRateMs  = 140;
++        static const int kStuckMs       = 10000;   // 1.9.1-t2
+ 
+         static bool repeats(Key b) {
+             return b == VB_UP || b == VB_DOWN || b == VB_LEFT || b == VB_RIGHT;
+@@ -105,6 +126,8 @@ class VrxButtons {
+         Key held_    = VB_NONE;
+         int stable_  = 0;
+         uint64_t held_since_ = 0, next_repeat_ = 0;
++        Key stuck_ = VB_NONE;          // 1.9.1-t2: a button taken as stuck
++        uint64_t idle_since_ = 0;
+ };
+ 
+ // The BIND button: one key alone on its own ADC channel, idling high and
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 802ac3e..f4799ab 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -44,7 +44,7 @@ target_include_directories(ascent-export-probe PRIVATE "${DRM_UAPI_INCLUDE_DIR}"
+ target_link_libraries(ascent-export-probe PRIVATE kg_hal)
+ add_subdirectory(hud/lvgl)
+ add_library(kg_dvr STATIC dvr/export_job.cpp dvr/export_source.cpp dvr/telemetry_track.cpp dvr/thumbnails.cpp dvr/stream_recorder.cpp dvr/stream_player.cpp dvr/dvr_sink.cpp dvr/hevc_repair.cpp dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp
+-    dvr/dvr_recover.cpp dvr/sidecars.cpp)
++    dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ target_link_libraries(kg_dvr PUBLIC kg_base)
+ add_executable(kestrel-export app/ascent_export.cpp)
+ target_include_directories(kestrel-export PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index c38ba73..3561955 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -78,7 +78,7 @@ target_link_libraries(kg_display PUBLIC kg_hal)
+ add_library(kg_platform STATIC platform/caps.cpp platform/soft_hud.cpp platform/status_led.cpp ${KESTREL_PLATFORM_SRC} ${KESTREL_PANEL_SRC})
+ target_link_libraries(kg_platform PUBLIC kg_display kg_bsp kg_render)
+ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track_none.cpp dvr/dvr_sink.cpp
+-    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp)
++    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 4faa4ff..c1e6930 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -435,6 +435,7 @@ void DVR::run_screen_rga() {
+ 	auto write = [&](const uint8_t* d, size_t len, int dur) {
+ 		to_sink(d, len, dur);
+ 		if (!mux || write_failed_) return;   // the card has stopped taking it (said once)
++		if (!vt) { uint64_t z = 0; t0_us_.compare_exchange_strong(z, get_time_us()); }
+ 		vt += dur;
+ 		auto r = mp4_h26x_write_nal(&mp4wr, d, (int)len, dur);
+ 		if (!(MP4E_STATUS_OK == r || MP4E_STATUS_BAD_ARGUMENTS == r))
+@@ -831,6 +832,7 @@ void DVR::run_dvr() {
+ 		if (picture) {
+ 			if (res == MP4E_STATUS_OK) samples_written++; else samples_dropped++;
+ 			if (res == MP4E_STATUS_OK) {
++				if (!vt) { uint64_t z = 0; t0_us_.compare_exchange_strong(z, get_time_us()); }   // PandoraOS 1.9.1
+ 				if (audio_ && cap_us) { audio_->anchor(vt, cap_us); audio_->write(); }
+ 				vt += dur;
+ 			}
+@@ -973,6 +975,7 @@ void DVR::enqueueDvrPacket(const bus::PictureRef& pic, uint64_t us) {
+ #include <pthread.h>
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/dvr_recover.hpp"
++#include "dvr/highlights.hpp"
+ #include "dvr/sidecars.hpp"
+ 
+ namespace {
+@@ -1055,7 +1058,10 @@ void DvrRecorder::configure(Settings& settings, VideoCodec codec, int framerate,
+                 st.st_dev == parent.st_dev)
+                 return;                          // no recordings partition mounted
+             dvr_recover_recordings(d, [] { return DvrRecorder::instance().current_file(); });
++            // PandoraOS 1.9.1-t2: a highlight clip the last switch-off cut short, done now.
++            ::dvr::highlights_resume(d, [](const std::string& f) { DvrRecorder::instance().web_finished(f); });
+         }).detach();
++        ::dvr::highlights_set_busy([] { return DvrRecorder::instance().is_recording(); });
+     }
+ }
+ 
+@@ -1100,6 +1106,18 @@ std::string DvrRecorder::current_file() const {
+     return file_;
+ }
+ 
++void DvrRecorder::mark_highlight(uint64_t us) {
++    std::string file, dir;
++    uint64_t t0 = 0;
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!running_.load() || !dvr_ || file_.empty()) return;
++        file = file_; dir = dir_; t0 = dvr_->t0_us();
++    }
++    if (!t0 || us <= t0) return;
++    ::dvr::highlight_mark(dir, file, (us - t0) / 1e6);
++}
++
+ // Starting and stopping run under ctl_ only - one at a time - and take m_
+ // just to read the configuration and to publish or retract the recording.
+ // They used to hold m_ throughout: a stop joins the DVR's thread, which
+@@ -1327,6 +1345,8 @@ void DvrRecorder::finish_recording(std::shared_ptr<DVR> dvr, pthread_t tid, cons
+     // The file is complete now (moov written): its gallery thumbnail can be
+     // made in the background, ready before the gallery is opened.
+     if (web_hooks_.recording_finished) web_hooks_.recording_finished(file);
++    // PandoraOS 1.9.1: its tricks cut into a highlight clip beside it (if any were marked).
++    ::dvr::highlights_finished(path, file, web_hooks_.recording_finished);
+     // A phone still watching gets its own screen encoder back.
+     {
+         std::lock_guard<std::mutex> lk(m_);
+diff --git a/dvr/dvr.hpp b/dvr/dvr.hpp
+index 5af196b..ee43005 100644
+--- a/dvr/dvr.hpp
++++ b/dvr/dvr.hpp
+@@ -58,6 +58,7 @@ class DVR {
+         std::string card_dir_;
+         std::function<void(const char*)> on_write_failure_;
+         std::atomic<bool> write_failed_{false};
++        std::atomic<uint64_t> t0_us_{0};   // PandoraOS 1.9.1: when the first picture went into the file
+         void make_writer();
+         DvrFormat format;
+ 
+@@ -252,6 +253,9 @@ class DVR {
+         }
+         // The card stopped taking this recording: what reached it ends early.
+         bool write_failed() const { return write_failed_; }
++        // PandoraOS 1.9.1: when its first picture was written (get_time_us), 0 before -
++        // the recording's time 0, for the highlight clips' trick times.
++        uint64_t t0_us() const { return t0_us_.load(); }
+         // Before init(): the screen encoder's bitrate and highest frame rate.
+         // max_bps > 0: variable rate under that ceiling.
+         void set_encoding(int bitrate_bps, int fps_cap, int max_bps = 0) {
+@@ -325,6 +329,9 @@ class DvrRecorder : public RecordingTarget {
+         void stop_if_recording();
+         bool is_recording() const;
+         std::string current_file() const;    // basename of the open file, or ""
++        // PandoraOS 1.9.1-t2: a trick at us (get_time_us) in the running recording,
++        // for its highlight clip (dvr/highlights.hpp). Nothing if none is running.
++        void mark_highlight(uint64_t us);
+         // The last recording that ended by itself, the card no longer taking
+         // it: why ("CARD FULL", "CARD ERROR") and when (get_time_us), or ""
+         // if none has. For the HUD to say why REC went off.
+@@ -382,6 +389,8 @@ class DvrRecorder : public RecordingTarget {
+             std::function<bool(const uint8_t* p, size_t n, int dur)> feed_screen;
+         };
+         void set_web_hooks(WebHooks hooks) { web_hooks_ = std::move(hooks); }
++        // PandoraOS 1.9.1-t2: a file finished outside a recording (a highlight clip): its thumbnail.
++        void web_finished(const std::string& file) { if (web_hooks_.recording_finished) web_hooks_.recording_finished(file); }
+ 
+     private:
+         DvrRecorder() {}
+diff --git a/dvr/highlights.cpp b/dvr/highlights.cpp
+new file mode 100644
+index 0000000..862e77b
+--- /dev/null
++++ b/dvr/highlights.cpp
+@@ -0,0 +1,486 @@
++// PandoraOS 1.9.1: see highlights.hpp.
++#include "dvr/highlights.hpp"
++
++#include "dvr/mp4_api.hpp"
++#include "base/time_util.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <dirent.h>
++#include <fcntl.h>
++#include <mutex>
++#include <set>
++#include <pthread.h>
++#include <sys/resource.h>
++#include <sys/statvfs.h>
++#include <sys/stat.h>
++#include <thread>
++#include <unistd.h>
++
++namespace dvr {
++
++namespace {
++
++int read_cb(int64_t off, void* buf, size_t n, void* tok) {
++    const int fd = *static_cast<int*>(tok);
++    auto* p = static_cast<uint8_t*>(buf);
++    while (n) {
++        const ssize_t k = pread(fd, p, n, off);
++        if (k < 0 && errno == EINTR) continue;
++        if (k <= 0) return 1;
++        p += k; off += k; n -= (size_t)k;
++    }
++    return 0;
++}
++
++int write_cb(int64_t off, const void* buf, size_t n, void* tok) {
++    const int fd = *static_cast<int*>(tok);
++    auto* p = static_cast<const uint8_t*>(buf);
++    while (n) {
++        const ssize_t k = pwrite(fd, p, n, off);
++        if (k < 0 && errno == EINTR) continue;
++        if (k <= 0) return 1;
++        p += k; off += k; n -= (size_t)k;
++    }
++    return 0;
++}
++
++struct Fd {
++    int fd = -1;
++    ~Fd() { if (fd >= 0) ::close(fd); }
++};
++
++// The HEVC parameter sets (VPS, SPS, PPS) of an hvcC, each with a start code.
++bool hvcc_params(const uint8_t* c, unsigned n, std::vector<uint8_t>* out, unsigned* len_bytes) {
++    if (n < 23) return false;
++    *len_bytes = (c[21] & 3) + 1;
++    unsigned at = 22;
++    const unsigned arrays = c[at++];
++    bool vps = false, sps = false, pps = false;
++    for (unsigned a = 0; a < arrays; a++) {
++        if (at + 3 > n) return false;
++        const unsigned type = c[at] & 63, count = (unsigned)c[at + 1] << 8 | c[at + 2];
++        at += 3;
++        for (unsigned k = 0; k < count; k++) {
++            if (at + 2 > n) return false;
++            const unsigned len = (unsigned)c[at] << 8 | c[at + 1];
++            at += 2;
++            if (len < 2 || at + len > n) return false;
++            if (type >= 32 && type <= 34) {
++                const uint8_t sc[4] = {0, 0, 0, 1};
++                out->insert(out->end(), sc, sc + 4);
++                out->insert(out->end(), c + at, c + at + len);
++                (type == 32 ? vps : type == 33 ? sps : pps) = true;
++            }
++            at += len;
++        }
++    }
++    return vps && sps && pps;
++}
++
++// The H.264 parameter sets (SPS, PPS) of an avcC, each with a start code.
++bool avcc_params(const uint8_t* c, unsigned n, std::vector<uint8_t>* out, unsigned* len_bytes) {
++    if (n < 7) return false;
++    *len_bytes = (c[4] & 3) + 1;
++    unsigned at = 5;
++    bool sps = false, pps = false;
++    for (int kind = 0; kind < 2; kind++) {
++        if (at >= n) return false;
++        const unsigned count = kind == 0 ? (c[at] & 31) : c[at];
++        at++;
++        for (unsigned k = 0; k < count; k++) {
++            if (at + 2 > n) return false;
++            const unsigned len = (unsigned)c[at] << 8 | c[at + 1];
++            at += 2;
++            if (!len || at + len > n) return false;
++            const uint8_t sc[4] = {0, 0, 0, 1};
++            out->insert(out->end(), sc, sc + 4);
++            out->insert(out->end(), c + at, c + at + len);
++            (kind == 0 ? sps : pps) = true;
++            at += len;
++        }
++    }
++    return sps && pps;
++}
++
++bool is_key_nal(const uint8_t* nal, bool hevc) {
++    if (hevc) { const unsigned t = (nal[0] >> 1) & 63; return t >= 16 && t <= 21; }
++    return (nal[0] & 31) == 5;
++}
++
++// A sample (length-prefixed NAL units) as Annex B; *irap: it starts a picture
++// that needs nothing before it (IDR, CRA, BLA: NAL types 16..21).
++bool to_annexb(const uint8_t* s, size_t n, unsigned lb, bool hevc, std::vector<uint8_t>* out, bool* irap) {
++    *irap = false;
++    size_t at = 0;
++    while (at + lb <= n) {
++        size_t len = 0;
++        for (unsigned i = 0; i < lb; i++) len = len << 8 | s[at + i];
++        at += lb;
++        if (!len || at + len > n) return false;
++        if (is_key_nal(s + at, hevc)) *irap = true;
++        const uint8_t sc[4] = {0, 0, 0, 1};
++        out->insert(out->end(), sc, sc + 4);
++        out->insert(out->end(), s + at, s + at + len);
++        at += len;
++    }
++    return at == n;
++}
++
++}  // namespace
++
++bool cut_highlights(const std::string& src, const std::string& dst, std::vector<double> t_s,
++                    const HighlightCut& opt, std::string* err, double* out_s,
++                    std::function<void(float)> progress, std::function<bool()> busy) {
++    auto fail = [&](const char* why) { if (err) *err = why; return false; };
++    if (t_s.empty()) return fail("no tricks");
++    std::sort(t_s.begin(), t_s.end());
++    Fd in;
++    in.fd = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
++    if (in.fd < 0) return fail("cannot open the recording");
++    struct stat st{};
++    if (fstat(in.fd, &st) != 0 || st.st_size < 1024) return fail("the recording is empty");
++    MP4D_demux_t mp4;
++    memset(&mp4, 0, sizeof(mp4));
++    if (!MP4D_open(&mp4, read_cb, &in.fd, st.st_size)) return fail("not an MP4 (not finished?)");
++    struct Closer { MP4D_demux_t* m; ~Closer() { MP4D_close(m); } } closer{&mp4};
++    int vt = -1, at = -1;
++    for (unsigned i = 0; i < mp4.track_count; i++) {
++        const MP4D_track_t& t = mp4.track[i];
++        if (vt < 0 && t.handler_type == MP4D_HANDLER_TYPE_VIDE &&
++            (t.object_type_indication == MP4_OBJECT_TYPE_HEVC || t.object_type_indication == MP4_OBJECT_TYPE_AVC)) vt = (int)i;
++        if (at < 0 && t.handler_type == MP4D_HANDLER_TYPE_SOUN && t.object_type_indication == MP4_OBJECT_TYPE_AUDIO_ISO_IEC_14496_3) at = (int)i;
++    }
++    if (vt < 0) return fail("no H.265/H.264 picture track");
++    const MP4D_track_t& V = mp4.track[vt];
++    if (!V.sample_count || !V.timescale) return fail("an empty picture track");
++    const bool hevc = V.object_type_indication == MP4_OBJECT_TYPE_HEVC;
++    std::vector<uint8_t> params;
++    unsigned lb = 4;
++    if (!V.dsi || !(hevc ? hvcc_params(V.dsi, V.dsi_bytes, &params, &lb) : avcc_params(V.dsi, V.dsi_bytes, &params, &lb)))
++        return fail("no parameter sets");
++
++    // Each video sample: its time, and whether it is a keyframe.
++    struct VS { uint64_t off; unsigned bytes; double t; double dur; unsigned dur_ts; bool key; };
++    std::vector<VS> vs(V.sample_count);
++    {
++        for (unsigned i = 0; i < V.sample_count; i++) {
++            unsigned bytes = 0, ts = 0, dur = 0;
++            const uint64_t off = MP4D_frame_offset(&mp4, vt, i, &bytes, &ts, &dur);
++            vs[i] = VS{off, bytes, (double)ts / V.timescale, (double)dur / V.timescale, dur, false};
++            // the keyframes: the first NAL's type (the screen recording: every 2 s)
++            if (bytes >= lb + 2) {
++                uint8_t h[8];
++                if (read_cb((int64_t)off, h, lb + 2, &in.fd) == 0) vs[i].key = is_key_nal(h + lb, hevc);
++            }
++        }
++    }
++    // The pieces: [trick - pre, trick + post], started at the keyframe at or
++    // before, merged where they meet; the clip at most max_s long.
++    struct Piece { unsigned a, b; };   // samples [a, b)
++    std::vector<Piece> pieces;
++    double total = 0;
++    for (double t : t_s) {
++        const double t0 = t - opt.pre_s, t1 = t + opt.post_s;
++        unsigned a = 0;
++        while (a + 1 < vs.size() && vs[a + 1].t <= t0) a++;
++        while (a > 0 && !vs[a].key) a--;
++        if (!vs[a].key) continue;
++        unsigned b = a;
++        while (b < vs.size() && vs[b].t < t1) b++;
++        if (b <= a) continue;
++        if (!pieces.empty() && a <= pieces.back().b) { pieces.back().b = std::max(pieces.back().b, b); continue; }
++        pieces.push_back(Piece{a, b});
++    }
++    if (pieces.empty()) return fail("no keyframe before the tricks");
++    // the length cap: pieces dropped from the end
++    uint64_t bytes = 0;
++    {
++        std::vector<Piece> kept;
++        for (const Piece& p : pieces) {
++            const double d = vs[p.b - 1].t + vs[p.b - 1].dur - vs[p.a].t;
++            if (total + d > opt.max_s && !kept.empty()) break;
++            kept.push_back(p); total += d;
++            for (unsigned i = p.a; i < p.b; i++) bytes += vs[i].bytes;
++        }
++        pieces.swap(kept);
++    }
++    // Room on the card: the clip, and 300 MB left for the next recording.
++    {
++        const size_t slash = dst.rfind('/');
++        const std::string dir = slash == std::string::npos ? "." : dst.substr(0, slash);
++        struct statvfs fs{};
++        if (statvfs(dir.c_str(), &fs) == 0 &&
++            (uint64_t)fs.f_bavail * fs.f_frsize < bytes + bytes / 50 + 300ULL * 1024 * 1024)
++            return fail("not enough room on the card");
++    }
++
++    const std::string tmp = dst + ".part";
++    Fd out;
++    out.fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++    if (out.fd < 0) return fail("cannot write the clip");
++    MP4E_mux_t* mux = MP4E_open(0, 0, &out.fd, write_cb);
++    if (!mux) { unlink(tmp.c_str()); return fail("the MP4 writer did not start"); }
++    mp4_h26x_writer_t wr;
++    memset(&wr, 0, sizeof(wr));
++    int width = V.SampleDescription.video.width, height = V.SampleDescription.video.height;
++    if (MP4E_STATUS_OK != mp4_h26x_write_init(&wr, mux, width, height, hevc ? 1 : 0)) {
++        MP4E_close(mux); unlink(tmp.c_str()); return fail("the picture track could not be set up");
++    }
++    int atrack = -1;
++    if (at >= 0) {
++        const MP4D_track_t& A = mp4.track[at];
++        MP4E_track_t tr;
++        memset(&tr, 0, sizeof(tr));
++        tr.object_type_indication = MP4_OBJECT_TYPE_AUDIO_ISO_IEC_14496_3;
++        memcpy(tr.language, "und", 4);
++        tr.track_media_kind = e_audio;
++        tr.time_scale = A.timescale;
++        tr.default_duration = 1024;
++        tr.u.a.channelcount = A.SampleDescription.audio.channelcount ? A.SampleDescription.audio.channelcount : 1;
++        atrack = MP4E_add_track(mux, &tr);
++        if (atrack < 0 || !A.dsi || MP4E_set_dsi(mux, atrack, A.dsi, (int)A.dsi_bytes) != MP4E_STATUS_OK) atrack = -1;
++    }
++    bool ok = true;
++    std::vector<uint8_t> raw, ab;
++    bool first = true;
++    double out_v = 0, out_a = 0;   // the clip's picture and sound so far, seconds
++    unsigned ai = 0;               // the next sound sample
++    uint64_t done_bytes = 0;
++    for (const Piece& p : pieces) {
++        while (busy && busy()) usleep(200000);   // a recording: the card is its
++        for (unsigned i = p.a; i < p.b && ok; i++) {
++            done_bytes += vs[i].bytes;
++            if (progress && (i & 15) == 0) progress(bytes ? (float)done_bytes / bytes : 0.0f);
++            raw.resize(vs[i].bytes);
++            if (read_cb((int64_t)vs[i].off, raw.data(), raw.size(), &in.fd)) { ok = false; break; }
++            ab.clear();
++            if (first) ab = params;   // the parameter sets ahead of the first keyframe
++            bool irap = false;
++            if (!to_annexb(raw.data(), raw.size(), lb, hevc, &ab, &irap)) { ok = false; break; }
++            // the source's duration, in 90 kHz
++            const int dur90 = (int)((uint64_t)vs[i].dur_ts * 90000ULL / V.timescale);
++            if (mp4_h26x_write_nal(&wr, ab.data(), (int)ab.size(), dur90) != MP4E_STATUS_OK) { ok = false; break; }
++            first = false;
++        }
++        if (!ok) break;
++        out_v += vs[p.b - 1].t + vs[p.b - 1].dur - vs[p.a].t;
++        if (atrack >= 0) {   // the sound from the piece's start, as long as its picture
++            const MP4D_track_t& A = mp4.track[at];
++            const double t0 = vs[p.a].t;
++            for (; ai < A.sample_count; ai++) {   // to the piece (the pieces go forward)
++                unsigned b = 0, ts = 0, d = 0;
++                MP4D_frame_offset(&mp4, at, ai, &b, &ts, &d);
++                if ((double)ts / A.timescale >= t0) break;
++            }
++            for (; ai < A.sample_count; ai++) {
++                unsigned b = 0, ts = 0, d = 0;
++                const uint64_t off = MP4D_frame_offset(&mp4, at, ai, &b, &ts, &d);
++                if (!d) d = 1024;
++                if (out_a + 0.5 * d / A.timescale > out_v) break;
++                raw.resize(b);
++                if (read_cb((int64_t)off, raw.data(), raw.size(), &in.fd)) break;
++                MP4E_put_sample(mux, atrack, raw.data(), (int)raw.size(), (int)d, MP4E_SAMPLE_RANDOM_ACCESS);
++                out_a += (double)d / A.timescale;
++            }
++        }
++    }
++    MP4E_close(mux);
++    mp4_h26x_write_close(&wr);
++    if (!ok) { unlink(tmp.c_str()); return fail("the recording could not be read through"); }
++    fsync(out.fd);
++    if (rename(tmp.c_str(), dst.c_str()) != 0) { unlink(tmp.c_str()); return fail("the clip could not be named"); }
++    if (out_s) *out_s = total;
++    return true;
++}
++
++namespace {
++std::mutex g_m;
++std::string g_file;              // the recording the marks are for
++std::vector<double> g_marks;     // seconds into the recording
++std::mutex g_cut;                // one cut at a time
++std::mutex g_busy_m;
++std::function<bool()> g_busy;
++std::atomic<int> g_progress{-1};
++std::atomic<uint64_t> g_done_us{0};
++std::atomic<bool> g_ok{false};
++
++bool busy_now() {
++    std::lock_guard<std::mutex> lk(g_busy_m);
++    return g_busy && g_busy();
++}
++
++std::string dir_of(const std::string& path) {
++    const size_t slash = path.rfind('/');
++    return slash == std::string::npos ? "." : path.substr(0, slash);
++}
++std::string base_of(const std::string& path) {
++    const size_t slash = path.rfind('/');
++    return slash == std::string::npos ? path : path.substr(slash + 1);
++}
++std::string clip_of(const std::string& path) {
++    std::string dst = path;
++    if (dst.size() > 4 && dst.compare(dst.size() - 4, 4, ".mp4") == 0) dst.resize(dst.size() - 4);
++    return dst + "_highlights.mp4";
++}
++
++// The jobs not finished: "<recording's file name> t1 t2 ...", a line each.
++std::string pending_path(const std::string& dir) { return dir + "/PandoraOS/highlights-pending.txt"; }
++std::vector<std::pair<std::string, std::vector<double>>> pending_read(const std::string& dir) {
++    std::vector<std::pair<std::string, std::vector<double>>> jobs;
++    FILE* f = fopen(pending_path(dir).c_str(), "r");
++    if (!f) return jobs;
++    char line[4096];
++    while (fgets(line, sizeof line, f)) {
++        char* save = nullptr;
++        char* tok = strtok_r(line, " \t\r\n", &save);
++        if (!tok || !strstr(tok, ".mp4") || strchr(tok, '/')) continue;
++        std::pair<std::string, std::vector<double>> j{tok, {}};
++        while ((tok = strtok_r(nullptr, " \t\r\n", &save))) j.second.push_back(atof(tok));
++        if (!j.second.empty()) jobs.push_back(j);
++    }
++    fclose(f);
++    return jobs;
++}
++void pending_write(const std::string& dir, const std::vector<std::pair<std::string, std::vector<double>>>& jobs) {
++    const std::string p = pending_path(dir);
++    if (jobs.empty()) { unlink(p.c_str()); return; }
++    mkdir((dir + "/PandoraOS").c_str(), 0755);
++    const std::string tmp = p + ".tmp";
++    FILE* f = fopen(tmp.c_str(), "w");
++    if (!f) return;
++    for (const auto& j : jobs) {
++        fprintf(f, "%s", j.first.c_str());
++        for (double t : j.second) fprintf(f, " %.2f", t);
++        fprintf(f, "\n");
++    }
++    fflush(f); fsync(fileno(f)); fclose(f);
++    rename(tmp.c_str(), p.c_str());
++}
++std::mutex g_pend;   // the file, and:
++std::set<std::string> g_cut_files;   // cut (or given up) in this run: not added again
++void pending_add(const std::string& dir, const std::string& file, const std::vector<double>& t_s) {
++    std::lock_guard<std::mutex> lk(g_pend);
++    if (g_cut_files.count(file)) return;
++    auto jobs = pending_read(dir);
++    for (const auto& j : jobs)   // the marks only grow: a later write may come first
++        if (j.first == file && j.second.size() >= t_s.size()) return;
++    for (auto it = jobs.begin(); it != jobs.end();) it = it->first == file ? jobs.erase(it) : it + 1;
++    jobs.push_back({file, t_s});
++    while (jobs.size() > 20) jobs.erase(jobs.begin());
++    pending_write(dir, jobs);
++}
++void pending_remove(const std::string& dir, const std::string& file) {
++    std::lock_guard<std::mutex> lk(g_pend);
++    g_cut_files.insert(file);
++    auto jobs = pending_read(dir);
++    const size_t n = jobs.size();
++    for (auto it = jobs.begin(); it != jobs.end();) it = it->first == file ? jobs.erase(it) : it + 1;
++    if (jobs.size() != n) pending_write(dir, jobs);
++}
++
++// One cut, on the caller's thread (g_cut held): the clip beside the recording.
++void run_job(const std::string& path, const std::vector<double>& t_s, std::function<void(const std::string&)> done) {
++    const std::string dst = clip_of(path), dir = dir_of(path), file = base_of(path);
++    std::string err;
++    double secs = 0;
++    while (busy_now()) usleep(500000);   // after the recording, not beside it
++    const uint64_t t = get_time_us();
++    g_progress.store(0);
++    const bool ok = cut_highlights(path, dst, t_s, HighlightCut{}, &err, &secs,
++                                   [](float f) { g_progress.store(std::min(99, (int)(f * 100))); }, busy_now);
++    g_progress.store(-1);
++    g_ok.store(ok);
++    g_done_us.store(get_time_us());
++    if (ok) {
++        printf("highlights: %zu tricks cut into %s (%.1f s of clip, %.1f s to cut)\n",
++               t_s.size(), dst.c_str(), secs, (get_time_us() - t) / 1e6);
++        if (done) done(base_of(dst));
++    } else {
++        printf("highlights: no clip for %s (%s)\n", path.c_str(), err.c_str());
++    }
++    // Done either way: a recording that cannot be cut is not tried again at every start.
++    pending_remove(dir, file);
++}
++}  // namespace
++
++void highlight_mark(const std::string& dir, const std::string& file, double t_s) {
++    if (file.empty() || t_s <= 0) return;
++    std::vector<double> marks;
++    {
++        std::lock_guard<std::mutex> lk(g_m);
++        if (file != g_file) { g_file = file; g_marks.clear(); }
++        if (g_marks.size() >= 400) return;
++        g_marks.push_back(t_s);
++        marks = g_marks;
++    }
++    // a few dozen bytes, once a trick - not on the HUD's thread (the card can be slow)
++    std::thread([dir, file, marks]() { pending_add(dir, file, marks); }).detach();
++}
++
++void highlights_set_busy(std::function<bool()> busy) {
++    std::lock_guard<std::mutex> lk(g_busy_m);
++    g_busy = std::move(busy);
++}
++
++void highlights_test_progress(int percent) { g_progress.store(percent); }
++
++int highlights_progress(uint64_t* done_us, bool* ok) {
++    if (done_us) *done_us = g_done_us.load();
++    if (ok) *ok = g_ok.load();
++    return g_progress.load();
++}
++
++void highlights_finished(const std::string& path, const std::string& file,
++                         std::function<void(const std::string&)> done) {
++    std::vector<double> t_s;
++    {
++        std::lock_guard<std::mutex> lk(g_m);
++        if (file.empty() || file != g_file) return;
++        t_s = g_marks;
++        g_file.clear(); g_marks.clear();
++    }
++    if (t_s.empty()) return;
++    g_progress.store(0);                    // the HUD shows it from now
++    std::thread([path, t_s, done]() {
++        pthread_setname_np(pthread_self(), "dvr-highlights");
++        setpriority(PRIO_PROCESS, 0, 19);   // this thread only, on Linux
++        std::lock_guard<std::mutex> lk(g_cut);
++        run_job(path, t_s, done);
++    }).detach();
++}
++
++void highlights_resume(const std::string& dir, std::function<void(const std::string&)> done) {
++    // What was left at the last switch-off (read now, before this run marks its own).
++    std::vector<std::pair<std::string, std::vector<double>>> jobs;
++    { std::lock_guard<std::mutex> pl(g_pend); jobs = pending_read(dir); }
++    std::thread([dir, done, jobs]() {
++        pthread_setname_np(pthread_self(), "dvr-highlights");
++        setpriority(PRIO_PROCESS, 0, 19);
++        sleep(20);   // not while the start screen runs: the card and the CPU are its
++        std::lock_guard<std::mutex> lk(g_cut);
++        for (const auto& j : jobs) {
++            const std::string path = dir + "/" + j.first;
++            struct stat st{};
++            if (stat(path.c_str(), &st) != 0) { pending_remove(dir, j.first); continue; }
++            printf("highlights: %s was not cut before the switch-off - cutting it now\n", j.first.c_str());
++            run_job(path, j.second, done);
++        }
++        // A .part left by a switch-off whose job is gone: removed.
++        if (DIR* d = opendir(dir.c_str())) {
++            while (struct dirent* e = readdir(d)) {
++                const std::string n = e->d_name;
++                if (n.size() > 20 && n.compare(n.size() - 20, 20, "_highlights.mp4.part") == 0) {
++                    const std::string p = dir + "/" + n;
++                    if (unlink(p.c_str()) == 0) printf("highlights: removed the unfinished %s\n", n.c_str());
++                }
++            }
++            closedir(d);
++        }
++    }).detach();
++}
++
++}  // namespace dvr
+diff --git a/dvr/highlights.hpp b/dvr/highlights.hpp
+new file mode 100644
+index 0000000..9381078
+--- /dev/null
++++ b/dvr/highlights.hpp
+@@ -0,0 +1,53 @@
++#pragma once
++// PandoraOS 1.9.1: DVR > Highlight Clips - after a recording, its tricks cut
++// into one short clip beside it (<name>_highlights.mp4): a few seconds before
++// each trick to a little after, the pieces one after the other. Only copied,
++// never encoded again: each piece starts on a keyframe (the screen recording
++// has one every 2 s), the sound goes with the picture.
++
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace dvr {
++
++struct HighlightCut {
++    double pre_s = 2.5;    // before a trick (from the keyframe at or before that)
++    double post_s = 1.6;   // after it
++    double max_s = 60.0;   // the clip's length at most
++};
++
++// t_s: the tricks' times in the recording (seconds from its first picture).
++// False (and why in *err) if the recording cannot be read or nothing to cut.
++// progress(0..1) as it goes; busy() true: waits (a recording running - the
++// card is its first).
++bool cut_highlights(const std::string& src, const std::string& dst, std::vector<double> t_s,
++                    const HighlightCut& opt, std::string* err, double* out_s = nullptr,
++                    std::function<void(float)> progress = nullptr, std::function<bool()> busy = nullptr);
++
++// The recorder (DvrRecorder::mark_highlight): a trick t_s into `file` (the
++// recording's basename, in dir). Each goes into the pending file at once, so
++// a switch-off before the recording is closed still has its clip cut at the
++// next start. Only marked tricks are cut.
++void highlight_mark(const std::string& dir, const std::string& file, double t_s);
++
++// The recorder: `file` is complete at `path`. Its marks, if any, cut on a
++// thread of its own (lowest priority); done(basename) once the clip is there
++// (its gallery thumbnail).
++void highlights_finished(const std::string& path, const std::string& file,
++                         std::function<void(const std::string&)> done);
++
++// 1.9.1-t2: a cut not finished (the VRX switched off first - the clip of a
++// long flight takes 20 s) is in <dir>/PandoraOS/highlights-pending.txt and
++// done at the next start (after any recording); a stray .part removed.
++void highlights_resume(const std::string& dir, std::function<void(const std::string&)> done);
++// Waits while this is true (set by the recorder: is a recording running).
++void highlights_set_busy(std::function<bool()> busy);
++
++// For the HUD: percent while a clip is cut (-1: none); *done_us when the last
++// finished (0: none yet), *ok whether it worked.
++int highlights_progress(uint64_t* done_us = nullptr, bool* ok = nullptr);
++void highlights_test_progress(int percent);   // tools/test/hud_shot (HUD_HL)
++
++}  // namespace dvr
+diff --git a/hal/hdmi_beep.cpp b/hal/hdmi_beep.cpp
+index a10251b..2985e4d 100644
+--- a/hal/hdmi_beep.cpp
++++ b/hal/hdmi_beep.cpp
+@@ -1,6 +1,7 @@
+ // PandoraOS 1.3: see hdmi_beep.hpp.
+ #include "hal/hdmi_beep.hpp"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cctype>
+ #include <cmath>
+@@ -8,11 +9,14 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <deque>
++#include <map>
+ #include <mutex>
++#include <string>
+ #include <thread>
+ #include <vector>
+ 
+ #include <tinyalsa/pcm.h>
++#include <time.h>
+ 
+ namespace hal {
+ 
+@@ -49,20 +53,83 @@ int hdmi_card() {
+     return found;
+ }
+ 
++// PandoraOS 1.9.1: a spoken prompt, read once and kept (16-bit mono PCM).
++struct Clip { std::vector<int16_t> pcm; int rate = 0; bool ok = false; };
++
++Clip load_wav(const std::string& path) {
++    Clip c;
++    FILE* f = fopen(path.c_str(), "rb");
++    if (!f) return c;
++    std::vector<uint8_t> d;
++    uint8_t buf[4096];
++    size_t n;
++    while ((n = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
++    fclose(f);
++    auto u32 = [&](size_t o) { return (uint32_t)d[o] | (uint32_t)d[o + 1] << 8 | (uint32_t)d[o + 2] << 16 | (uint32_t)d[o + 3] << 24; };
++    auto u16 = [&](size_t o) { return (uint16_t)(d[o] | d[o + 1] << 8); };
++    if (d.size() < 44 || memcmp(d.data(), "RIFF", 4) || memcmp(d.data() + 8, "WAVE", 4)) return c;
++    int ch = 0, bits = 0;
++    for (size_t o = 12; o + 8 <= d.size();) {
++        const uint32_t len = u32(o + 4);
++        if (!memcmp(d.data() + o, "fmt ", 4) && o + 24 <= d.size()) {
++            ch = u16(o + 10); c.rate = (int)u32(o + 12); bits = u16(o + 22);
++        } else if (!memcmp(d.data() + o, "data", 4)) {
++            if (ch != 1 || bits != 16 || c.rate < 8000) return c;
++            const size_t m = std::min<size_t>(len, d.size() - (o + 8)) / 2;
++            c.pcm.resize(m);
++            memcpy(c.pcm.data(), d.data() + o + 8, m * 2);
++            c.ok = m > 0;
++            return c;
++        }
++        o += 8 + len + (len & 1);
++    }
++    return c;
++}
++
++struct Item { bool voice = false; Beep b = Beep::Test; std::string name; int level = 0; uint64_t asked_us = 0; };
++
++uint64_t now_us() {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
++}
++
++// PandoraOS 1.9.1: the HDMI sound is opened once for a run of sounds, not for
++// each. A goggle takes a moment to unmute after HDMI sound starts and drops
++// what it still holds when it stops: opened for each prompt, short ones were
++// swallowed whole ("Armed") and long ones lost their end ("Recording stopped"
++// heard as "Recording"). Now: 0.3 s of silence first, the sounds one after
++// another, and the stream kept open on silence until 1.5 s after the last.
++constexpr int kLeadMs = 300, kLingerMs = 1500, kChunk = 960;   // 20 ms a write
++
+ struct Player {
+     std::mutex mu;
+     std::condition_variable wake;
+-    std::deque<Beep> q;
++    std::deque<Item> q;
+     std::atomic<bool> on{false};
+     bool started = false;
+     std::atomic<bool> failed_said{false};
+     std::thread t;
++    std::atomic<int> voice{0};
++    std::string lang = "en";            // under mu
++    std::map<std::string, Clip> clips;  // the player's thread only
++    struct pcm* pcm = nullptr;          // the player's thread only
++    uint64_t t0_us = now_us();
+ 
+-    void play(Beep b) {
++    void start_locked() {
++        if (!started) {
++            started = true;
++            t = std::thread([this] { run(); });
++            t.detach();
++        }
++    }
++
++    bool open() {
++        if (pcm) return true;
+         const int card = hdmi_card();
+         if (card < 0) {
+-            if (!failed_said) { printf("beep: no HDMI sound card\n"); failed_said = true; }
+-            return;
++            if (!failed_said) { printf("voice: no HDMI sound card\n"); failed_said = true; }
++            return false;
+         }
+         struct pcm_config cfg;
+         memset(&cfg, 0, sizeof(cfg));
+@@ -71,16 +138,57 @@ struct Player {
+         cfg.format = PCM_FORMAT_S16_LE;
+         cfg.period_size = 480;
+         cfg.period_count = 4;
+-        struct pcm* pcm = pcm_open((unsigned)card, 0, PCM_OUT, &cfg);
++        pcm = pcm_open((unsigned)card, 0, PCM_OUT, &cfg);
+         if (!pcm || !pcm_is_ready(pcm)) {
+             if (!failed_said) {
+-                printf("beep: HDMI sound card %d not ready: %s\n", card, pcm ? pcm_get_error(pcm) : "?");
++                printf("voice: HDMI sound card %d not ready: %s\n", card, pcm ? pcm_get_error(pcm) : "?");
+                 failed_said = true;
+             }
+             if (pcm) pcm_close(pcm);
+-            return;
++            pcm = nullptr;
++            return false;
++        }
++        std::vector<int16_t> lead((size_t)kRate * kLeadMs / 1000 * 2, 0);
++        return write(lead);
++    }
++    void close() {
++        if (pcm) pcm_close(pcm);
++        pcm = nullptr;
++    }
++    bool write(const std::vector<int16_t>& buf) {
++        if (!pcm) return false;
++        if (pcm_writei(pcm, buf.data(), (unsigned)(buf.size() / 2)) < 0) {
++            if (!failed_said) { printf("voice: HDMI sound write failed: %s\n", pcm_get_error(pcm)); failed_said = true; }
++            close();
++            return false;
+         }
+-        std::vector<int16_t> buf;
++        return true;
++    }
++
++    // A prompt as 48 kHz stereo frames (linear interpolation).
++    bool render_voice(const std::string& path, std::vector<int16_t>& buf) {
++        auto it = clips.find(path);
++        if (it == clips.end()) {
++            it = clips.emplace(path, load_wav(path)).first;
++            if (!it->second.ok) printf("voice: %s not found or not 16-bit mono\n", path.c_str());
++        }
++        const Clip& c = it->second;
++        if (!c.ok) return false;
++        const double step = (double)c.rate / kRate;
++        const size_t n = (size_t)((double)c.pcm.size() / step);
++        buf.reserve(n * 2);
++        for (size_t i = 0; i < n; i++) {
++            const double x = i * step;
++            const size_t k = (size_t)x;
++            const double f = x - k;
++            const int a = c.pcm[std::min(k, c.pcm.size() - 1)], b = c.pcm[std::min(k + 1, c.pcm.size() - 1)];
++            const int16_t s = (int16_t)std::lround((a + (b - a) * f) * 0.9);
++            buf.push_back(s);
++            buf.push_back(s);
++        }
++        return true;
++    }
++    void render_beep(Beep b, std::vector<int16_t>& buf) {
+         for (const Tone& tn : pattern(b)) {
+             const int n = kRate * tn.ms / 1000;
+             const int fade = kRate * 5 / 1000;   // 5 ms in and out: no clicks
+@@ -97,24 +205,44 @@ struct Player {
+                 buf.push_back(s);
+             }
+         }
+-        // Some silence after, so the end is not cut by the close.
+-        buf.insert(buf.end(), (size_t)(kRate / 20) * 2, 0);
+-        const int frames = (int)(buf.size() / 2);
+-        const int w = pcm_writei(pcm, buf.data(), (unsigned)frames);
+-        if (w < 0 && !failed_said) { printf("beep: write failed: %s\n", pcm_get_error(pcm)); failed_said = true; }
+-        pcm_close(pcm);
+     }
+ 
+     void run() {
++        uint64_t last_sound_us = 0;
++        const std::vector<int16_t> quiet((size_t)kChunk * 2, 0);
+         for (;;) {
+-            Beep b;
++            Item it;
++            bool have = false;
++            std::string path;
+             {
+                 std::unique_lock<std::mutex> l(mu);
+-                wake.wait(l, [&] { return !q.empty(); });
+-                b = q.front();
+-                q.pop_front();
++                if (!pcm) wake.wait(l, [&] { return !q.empty(); });
++                if (!q.empty()) {
++                    it = q.front();
++                    q.pop_front();
++                    have = true;
++                    if (it.voice) path = "/usr/share/pandora/voice/" + lang + "/" + it.name + ".wav";
++                }
++            }
++            if (!have) {   // open, nothing waiting: silence, until the linger runs out
++                if (now_us() - last_sound_us > (uint64_t)kLingerMs * 1000ULL) close();
++                else write(quiet);   // blocks ~20 ms: the pace of the wait
++                continue;
+             }
+-            if (on.load()) play(b);
++            std::vector<int16_t> buf;
++            if (it.voice) {
++                if (voice.load() < it.level) continue;
++                if (!render_voice(path, buf)) continue;
++            } else {
++                if (!on.load()) continue;
++                render_beep(it.b, buf);
++            }
++            if (!open()) continue;
++            const uint64_t t = now_us();
++            if (it.voice)
++                printf("voice: \"%s\" at %.1f s (%.2f s after it was asked)\n", it.name.c_str(), (t - t0_us) / 1e6,
++                       (t - it.asked_us) / 1e6);
++            if (write(buf)) last_sound_us = now_us();   // the write blocks until it is in the card's buffer
+         }
+     }
+ };
+@@ -134,11 +262,7 @@ void beep_enable(bool on) {
+     if (on) {
+         std::lock_guard<std::mutex> l(p.mu);
+         p.failed_said = false;
+-        if (!p.started) {
+-            p.started = true;
+-            p.t = std::thread([&p] { p.run(); });
+-            p.t.detach();
+-        }
++        p.start_locked();
+     }
+ }
+ 
+@@ -150,7 +274,54 @@ void beep(Beep b) {
+     {
+         std::lock_guard<std::mutex> l(p.mu);
+         if (!p.started || p.q.size() >= 4) return;
+-        p.q.push_back(b);
++        Item it; it.b = b;
++        p.q.push_back(it);
++    }
++    p.wake.notify_one();
++}
++
++void voice_level(int level) {
++    Player& p = player();
++    p.voice = level < 0 ? 0 : level > 2 ? 2 : level;
++    if (p.voice.load() > 0) {
++        std::lock_guard<std::mutex> l(p.mu);
++        p.failed_said = false;
++        p.start_locked();
++    }
++}
++
++int voice_level() { return player().voice.load(); }
++
++void voice_lang(const char* lang) {
++    Player& p = player();
++    std::lock_guard<std::mutex> l(p.mu);
++    p.lang = (lang && !strcmp(lang, "de")) ? "de" : "en";
++}
++
++void say(const char* name, int level, bool first) {
++    Player& p = player();
++    if (!name || !name[0] || p.voice.load() < level) return;
++    {
++        std::lock_guard<std::mutex> l(p.mu);
++        if (!p.started) return;
++        if (p.q.size() >= 2 && first) {   // before the tricks waiting: one of them makes room (and its "new")
++            for (auto i = p.q.begin(); i != p.q.end(); ++i)
++                if (i->voice && i->level >= 2) {
++                    printf("voice: \"%s\" dropped for \"%s\"\n", i->name.c_str(), name);
++                    i = p.q.erase(i);
++                    if (i != p.q.end() && i->voice && i->name == "new") p.q.erase(i);
++                    break;
++                }
++        }
++        if (p.q.size() >= 2) {
++            if (level >= 2) { printf("voice: \"%s\" dropped - two waiting\n", name); return; }   // a trick or the time: not into a backlog
++            // an important one: the oldest unimportant prompt waiting makes room
++            for (auto i = p.q.begin(); i != p.q.end(); ++i)
++                if (i->voice && i->level >= 2) { printf("voice: \"%s\" dropped for \"%s\"\n", i->name.c_str(), name); p.q.erase(i); break; }
++            if (p.q.size() >= 3) { printf("voice: \"%s\" dropped - three waiting\n", name); return; }
++        }
++        Item it; it.voice = true; it.name = name; it.level = level; it.asked_us = now_us();
++        p.q.push_back(it);
+     }
+     p.wake.notify_one();
+ }
+diff --git a/hal/hdmi_beep.hpp b/hal/hdmi_beep.hpp
+index 9f0bfa3..bb12eac 100644
+--- a/hal/hdmi_beep.hpp
++++ b/hal/hdmi_beep.hpp
+@@ -2,8 +2,10 @@
+ // PandoraOS 1.3: SYSTEM > Warn Tones - short tones on the HDMI audio, for the
+ // goggle's headphones (if the goggle passes HDMI audio on). Off by default.
+ // The card is the one /proc/asound/cards names with "hdmi"; it is opened for
+-// each tone and closed after it. Everything runs on a thread of its own: a
+-// call never waits, and a tone that finds the queue full is dropped.
++// a run of sounds (1.9.1: with 0.3 s of silence first, and kept open on
++// silence until 1.5 s after the last - a goggle swallows the start and the end
++// of a stream opened and closed for each). Everything runs on a thread of its
++// own: a call never waits, and a tone that finds the queue full is dropped.
+ 
+ namespace hal {
+ 
+@@ -19,4 +21,16 @@ void beep_enable(bool on);
+ bool beep_enabled();
+ void beep(Beep b);
+ 
++// PandoraOS 1.9.1: SYSTEM > Voice - spoken prompts on the same HDMI audio:
++// /usr/share/pandora/voice/<lang>/<name>.wav (16-bit mono, any rate; lang
++// "de" or "en"). voice_level: 0 off, 1 the important ones, 2 everything. A
++// prompt waits behind at most two; an unimportant one that finds two waiting
++// is dropped (a burst of tricks says the last, not a backlog).
++void voice_level(int level);
++int voice_level();
++void voice_lang(const char* lang);
++// level: 1 important (battery, signal, recording), 2 extended (tricks, time).
++// first: an extended one that goes before the tricks waiting (the crash).
++void say(const char* name, int level, bool first = false);
++
+ }  // namespace hal
+diff --git a/hud/hud_boot.cpp b/hud/hud_boot.cpp
+index 40526f9..290882d 100644
+--- a/hud/hud_boot.cpp
++++ b/hud/hud_boot.cpp
+@@ -418,11 +418,33 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+     if (!boot_since_us_) boot_since_us_ = now;
+     const float t = (float)(now - boot_since_us_) / 1e6f;
+     const bool anim = anim_level_ > 0;
++    // PandoraOS 1.9.1: how evenly the intro runs (it stuttered on the VRX Pro):
++    // the gaps between its frames, once, after 10 s.
++    if (!boot_paced_) {
++        if (boot_prev_us_ && t > 0.5f) {
++            const uint64_t gap = now - boot_prev_us_;
++            ++boot_frames_; boot_gap_sum_us_ += gap;
++            boot_gap_max_us_ = std::max(boot_gap_max_us_, gap);
++            if (gap > 20000) ++boot_slow_;
++        }
++        boot_prev_us_ = now;
++        if ((t > 10.0f || alpha < 0.05f) && boot_frames_ > 10) {
++            boot_paced_ = true;
++            printf("boot: the intro drew %d frames from 0.5 s on (%.1f s), %.1f ms apart on average, %d gaps over 20 ms, the longest %.1f ms; "
++                   "a frame took %.1f ms to draw on average, the longest %.1f ms\n",
++                   boot_frames_, t, boot_gap_sum_us_ / 1000.0 / boot_frames_, boot_slow_, boot_gap_max_us_ / 1000.0,
++                   boot_draw_n_ ? boot_draw_sum_us_ / 1000.0 / boot_draw_n_ : 0.0, boot_draw_max_us_ / 1000.0);
++        }
++    }
+     // Animations off: the intro's end state at once, nothing moving but the radar.
+     const float T = anim ? t : 12.0f;
+ 
+     canvas_->set_transform(mvp);
+     canvas_->set_feather(0.0f);
++    // PandoraOS 1.9.1: some 4000 polygons a frame - one draw instead of 4000
++    // (it stuttered on the VRX Pro); text in between flushes them in order.
++    struct Batch { render::Canvas* c; ~Batch() { c->end_batch(); } } batch{canvas_.get()};
++    canvas_->begin_batch();
+     // The design frame (1280 x 720, y down) on the HUD plane: fit the height.
+     const float k = fh * 2.0f / 720.0f;
+     auto X = [&](float dx) { return (dx - 640.0f) * k; };
+@@ -510,9 +532,47 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+ 
+     // ---- the ground: deep violet, a glow behind the box, the neon grid, the horizon ----
+     poly({{-fw, -fh}, {fw, -fh}, {fw, fh}, {-fw, fh}}, 1.0f, bg);
+-    for (int i = 0; i < 7; ++i) {
+-        const float s = 1.0f - i / 7.0f;
+-        ellipse(640, kCy - 20, 900 * s, 430 * s, 0.07f, {0.165f, 0.051f, 0.290f}, 40);
++    {   // the glow behind the box: seven ellipses one on another, alpha 0.07
++        // each - 1.9.1: drawn as one mesh where the batch takes it (the seven
++        // were almost four screens of pixels a frame on the VRX Pro)
++        const C3 gc = {0.165f, 0.051f, 0.290f};
++        const int kSeg = 40, kRings = 7;
++        bool meshed = false;
++        if (alpha > 0.002f) {
++            // n ellipses on one another with the 2D program (src (rgb a, a a)):
++            // colour rgb (1 - (1 - a^2)^n) / a, alpha 1 - (1 - a^2)^n. mesh()
++            // gives (rgb p, p p) of (rgb, p): so p = sqrt(alpha), rgb / p.
++            const float ae = 0.07f * alpha;
++            auto vtx = [&](float x, float y, float n, float* v) {
++                const float A = 1.0f - std::pow(1.0f - ae * ae, n), p = std::sqrt(std::max(A, 1e-9f));
++                const float c = A / ae / p;
++                v[0] = x; v[1] = y; v[2] = gc.r * c; v[3] = gc.g * c; v[4] = gc.b * c; v[5] = p;
++            };
++            // Ring r (0 the outside) lies where r of the seven reach past it;
++            // half a step more, so the smooth slope carries what the steps did.
++            auto ring_v = [&](int r, int sg, float* v) {
++                const float f = 1.0f - (float)r / kRings, q = sg * 2 * kPi / kSeg;
++                vtx(X(640 + 900 * f * std::cos(q)), Y(kCy - 20 + 430 * f * std::sin(q)), r + 0.5f, v);
++            };
++            std::vector<float> mv;
++            mv.reserve((size_t)kSeg * (2 * kRings - 1) * 3 * 6);
++            auto put = [&](const float* v) { mv.insert(mv.end(), v, v + 6); };
++            float A[6], B[6], C[6], D[6], Z[6];
++            vtx(X(640), Y(kCy - 20), (float)kRings, Z);
++            for (int r = 0; r < kRings; ++r)
++                for (int sg = 0; sg < kSeg; ++sg) {
++                    ring_v(r, sg, A); ring_v(r, sg + 1, B);
++                    if (r == kRings - 1) { put(Z); put(A); put(B); continue; }   // the middle: a fan
++                    ring_v(r + 1, sg, C); ring_v(r + 1, sg + 1, D);
++                    put(A); put(B); put(C); put(B); put(D); put(C);
++                }
++            meshed = canvas_->mesh(mv.data(), (int)(mv.size() / 6));
++        }
++        if (!meshed)
++            for (int i = 0; i < 7; ++i) {
++                const float s = 1.0f - i / 7.0f;
++                ellipse(640, kCy - 20, 900 * s, 430 * s, 0.07f, gc, 40);
++            }
+     }
+     {
+         const W hd = norm(W{CF.x, 0, CF.z});
+@@ -838,7 +898,13 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+             else { draw_light(); draw_box(); }
+         }
+     }
+-    if (anim) signal_render(prof::kWakeAnim);
++    if (anim) {
++        // 1.9.1: in step with the screen's refreshes, as the menu's animations
++        // (a free 16.7 ms timer landed its frames on uneven refreshes)
++        phase_lock_.store(true, std::memory_order_relaxed);
++        signal_render(prof::kWakeAnim);
++    }
++    boot_drawn_ = true;
+ 
+     // ---- the name, and the pilot ----
+     const float la = ramp(T, 4.6f, 5.3f);
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 83c7787..569f69e 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -91,12 +91,9 @@ void OSD::draw_backdrop(Frame& f) {
+         canvas_->panel(-frustum_w, -frustum_h, frustum_w * 2.0f, frustum_h * 2.0f,
+                    1.0f, 0.0f, 0.0f, 0.0f);
+     } else if (!lock_screen && vs == VideoState::BACKGROUND) {
+-        if (bg_video_enabled && bg_have_frame_) {
+-            draw_bg_video(frustum_w, frustum_h, mvp_c, 0.0f);
+-            // No signal_render() here — on_new_frame callback drives wakeups
+-        } else {
+-            draw_bg_png(frustum_w, frustum_h, mvp_c);
+-        }
++        // PandoraOS 1.9.1: nothing - the start screen (draw_pandora_boot, below)
++        // covers the whole screen, and the clip drawn under it each frame was
++        // a full-screen pass for nothing.
+     } else if (vs == VideoState::TRANSITION) {
+         if (bg_video_enabled && bg_have_frame_) {
+             draw_bg_video(frustum_w, frustum_h, mvp_c, trans_t);
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index 8f3cec2..07495ac 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -2,6 +2,7 @@
+ // editor (a letter wheel, Up/Down the letter, Left/Right the place) and, at
+ // the very first start, the language picker. Drawn in the design's 1280 x 720
+ // frame like the start screen (hud_boot.cpp), in the Neon look.
++#include "hal/hdmi_beep.hpp"
+ #include "base/lat_test.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "hud/osd.hpp"
+@@ -29,6 +30,7 @@ bool is_enter(int k) { return k == 13 || k == '\n'; }
+ 
+ void OSD::set_language(int lang, bool save) {
+     ui_lang_set(lang);
++    hal::voice_lang(ui_lang() == 0 ? "de" : "en");   // PandoraOS 1.9.1
+     if (save) {
+         settings_.set(hud::setting::ui_lang, ui_lang());
+         settings_.set(hud::setting::ui_lang_set, 1);
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index fe4273a..8b3da9e 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -398,6 +398,14 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             demo_in.bf.arm_dis_n = 30;
+             demo_in.bf.fc_seen = true;
+         }
++        // hud_shot: arming disable flags of choice (1.9.1, WHY WON'T IT ARM?).
++        if (hud_demo_ && hud_demo_arm_dis_) {
++            demo_in.bf.arm = 0;
++            demo_in.bf.have_arm_dis = true;
++            demo_in.bf.arm_dis = hud_demo_arm_dis_;
++            demo_in.bf.arm_dis_n = 30;
++            demo_in.bf.fc_seen = true;
++        }
+     }
+     const CanopyIn& in = demo ? demo_in : in0;
+     const HudTheme& TH = hud_theme_current();
+@@ -572,6 +580,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         stage = pandora_stage_on_[1] ? 2 : pandora_stage_on_[0] ? 1 : 0;
+         // PandoraOS 1.3: Warn Tones, once each time a stage is reached.
+         if (stage > beep_stage_) hal::beep(stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
++        if (stage > beep_stage_) hal::say(stage == 2 ? "batt_crit" : "batt_low", 1);   // 1.9.1
+         beep_stage_ = stage;
+     }
+     // PandoraOS 1.7: the VRX's own supply, per cell, with the battery's two
+@@ -612,6 +621,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         vtrack(1, kWarn2);
+         vrx_stage = vrx_stage_on_[1] ? 2 : vrx_stage_on_[0] ? 1 : 0;
+         if (vrx_stage > vrx_beep_stage_) hal::beep(vrx_stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
++        if (vrx_stage > vrx_beep_stage_) hal::say("vrx_low", 1);   // 1.9.1
+         vrx_beep_stage_ = vrx_stage;
+     }
+ 
+@@ -972,6 +982,9 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const bool quiet = link_up && in.bf.fc_seen && in.bf.fc_quiet_ms > 1500;
+         if (!quiet) fc_lost_since_us_ = 0;
+         else if (!fc_lost_since_us_) fc_lost_since_us_ = now - (uint64_t)in.bf.fc_quiet_ms * 1000ULL;
++        // 1.9.1: the voice, once each time the FC goes quiet
++        if (quiet && !voice_fc_said_) { hal::say("fc_lost", 1); voice_fc_said_ = true; }
++        if (!quiet) voice_fc_said_ = false;
+         // Betaflight's arming disable flags: all of them while disarmed (why it
+         // won't arm), in flight only failsafe, RX loss and a crash.
+         static const char* const kArmDis[30] = {
+@@ -982,6 +995,43 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             "ACC NOT CALIBRATED", "MOTOR PROTOCOL", "CRASHFLIP", "ALT HOLD", "POS HOLD", "AUTOPILOT", "ARM SWITCH ON"};
+         char why[240] = "";
+         bool in_flight = false;
++        // PandoraOS 1.9.1: WHY WON'T IT ARM? - once the arm switch is flipped
++        // (Betaflight's ARM SWITCH flag) while something else blocks arming, the
++        // reasons in plain words with what to do, up to three (bit = kArmDis).
++        static const char* const kWhy[30] = {
++            "No gyro found \xE2\x80\x93 check the flight controller",
++            "Failsafe \xE2\x80\x93 is the radio on and bound?",
++            "No signal from the radio \xE2\x80\x93 turn it on, check the receiver",
++            "After a signal loss \xE2\x80\x93 flip the arm switch off first",
++            "The failsafe switch is on \xE2\x80\x93 flip it off",
++            "Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again",
++            "A crash was detected \xE2\x80\x93 flip the arm switch off and on",
++            "Throttle not all the way down \xE2\x80\x93 pull it down",
++            "Too tilted \xE2\x80\x93 put the quad down level",
++            "The flight controller is still starting \xE2\x80\x93 wait a few seconds",
++            "Prearm missing \xE2\x80\x93 flip the prearm switch first",
++            "Flight controller overloaded \xE2\x80\x93 lower the loop rate or features",
++            "Gyro calibrating \xE2\x80\x93 keep the quad still",
++            "Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator",
++            nullptr,   // Betaflight's menu: a banner of its own
++            nullptr,   // BST
++            "The Betaflight configurator is connected \xE2\x80\x93 unplug USB",
++            "Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again",
++            "No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)",
++            "The rescue switch is on \xE2\x80\x93 flip it off",
++            "No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot",
++            "Reboot required \xE2\x80\x93 unplug the battery and plug it in again",
++            "DShot bitbang error \xE2\x80\x93 check the motor settings",
++            "Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight",
++            "No motor protocol \xE2\x80\x93 set it in Betaflight",
++            "The crashflip switch is on \xE2\x80\x93 flip it off",
++            "Altitude Hold is on \xE2\x80\x93 flip it off",
++            "Position Hold is on \xE2\x80\x93 flip it off",
++            "The autopilot switch is on \xE2\x80\x93 flip it off",
++            nullptr};
++        const char* why_lines[3] = {nullptr, nullptr, nullptr};
++        int why_n = 0;
++        bool arm_try = false;
+         // PandoraOS 1.8.1: Betaflight's own menu open (BfTelem::fc_menu_open) gets
+         // a banner of its own, whatever HUD > Betaflight Warnings says: arming
+         // stays blocked until it is closed, and it says how to close it.
+@@ -994,6 +1044,13 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             const uint32_t fl = in.bf.arm_dis;
+             const int n = in.bf.arm_dis_n;
+             size_t len = 0;
++            arm_try = !in_flight && n > 0 && n <= 32 && (fl & (1u << (n - 1)));
++            if (arm_try && !voice_block_said_) hal::say("arm_blocked", 1);   // 1.9.1: once a try
++            if (arm_try) {
++                for (int b = 0; b < n - 1 && b < 30 && why_n < 3; b++)
++                    if ((fl & (1u << b)) && kWhy[b]) why_lines[why_n++] = kWhy[b];
++                if (!why_n) why_lines[why_n++] = "The arm switch was already on \xE2\x80\x93 flip it off and on again";
++            }
+             for (int b = 0; b < 32 && b < n; b++) {
+                 if (!(fl & (1u << b))) continue;
+                 if (in_flight && b != 1 && b != 2 && b != 6) continue;
+@@ -1004,6 +1061,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 if (len >= sizeof(why) - 1) break;
+             }
+         }
++        voice_block_said_ = arm_try;   // 1.9.1: said again only after the switch went back
+         if ((quiet || why[0] || fc_menu || bf_blocked) && menu_t < 0.99f && !(report_up && !quiet)) {
+             char sub[160];
+             const char* msg;
+@@ -1021,13 +1079,21 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 snprintf(sub, sizeof(sub), menu_de("Air unit linked, FC silent for %d s \xE2\x80\x93 check its power and UART"),
+                          (int)((now - fc_lost_since_us_) / 1000000ULL));
+                 col = kRed;
++            } else if (arm_try) {
++                msg = menu_de("WHY WON'T IT ARM?");
++                sub[0] = 0;
++                col = kAmber;
+             } else {
+                 msg = in_flight ? menu_de("BETAFLIGHT WARNING") : menu_de("ARMING BLOCKED");
+                 snprintf(sub, sizeof(sub), "%s", why);
+                 col = in_flight ? kRed : kAmber;
+             }
+-            const float cap = 28.0f, cap2 = 19.0f;
+-            const float w = std::max(width(msg, cap), width(sub, cap2)) + P(64.0f) + P(80.0f), h = P(104.0f);
++            const bool many = arm_try && !fc_menu && !bf_blocked && !quiet && why_n > 0;
++            const float cap = 28.0f, cap2 = 19.0f, line_h = P(34.0f);
++            float wl = width(sub, cap2);
++            if (many) for (int i = 0; i < why_n; i++) wl = std::max(wl, width(why_lines[i], cap2) + P(22.0f));
++            const float w = std::max(width(msg, cap), wl) + P(64.0f) + P(80.0f);
++            const float h = many ? P(96.0f) + line_h * why_n : P(104.0f);
+             const float x0 = -w * 0.5f;
+             // Under the middle banners (battery, radio retries), clear of them.
+             float y0 = fh * 0.42f - h * 0.5f - P(128.0f);
+@@ -1045,7 +1111,16 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             canvas_->poly({{tx, ty}, {tx + ts, ty}, {tx + ts * 0.5f, ty + ts * 0.9f}}, a * dim, col.r, col.g, col.b);
+             text("!", tx + ts * 0.5f, ty + P(3.0f), cap * 0.62f, 1, ground);
+             text(msg, tx + ts + P(18.0f), base, cap, 0, col, urgent ? (0.6f + 0.4f * a) : 1.0f);
+-            text(sub, tx + ts + P(18.0f), y0 + P(20.0f), cap2, 0, kWhite);
++            if (many) {   // the reasons, one a line, under the title
++                for (int i = 0; i < why_n; i++) {
++                    const float ly = base - P(22.0f) - line_h * (i + 1);
++                    canvas_->poly({{tx + ts + P(18.0f), ly + P(6.0f)}, {tx + ts + P(28.0f), ly + P(6.0f)},
++                                   {tx + ts + P(28.0f), ly + P(16.0f)}, {tx + ts + P(18.0f), ly + P(16.0f)}}, dim, col.r, col.g, col.b);
++                    text(why_lines[i], tx + ts + P(40.0f), ly, cap2, 0, kWhite);
++                }
++            } else {
++                text(sub, tx + ts + P(18.0f), y0 + P(20.0f), cap2, 0, kWhite);
++            }
+             dim = base_dim;
+             if (urgent) signal_render(prof::kWakeAnim);
+         }
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 358acaf..84747c6 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -11,6 +11,7 @@
+ // it from that edge. Shapes are built as triangles with a pixel-wide fade on
+ // their edges (the HUD has no multisampling) and drawn in one call; the text
+ // comes after them, through the text cache like the rest of the HUD.
++#include "dvr/highlights.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "hud/osd.hpp"
+ #include "hud/hud_theme.hpp"
+@@ -1795,7 +1796,12 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+     const bool de = ui_lang() == 0;
+     const bool banner = crash_active_ && !crash_prompted_ && !assist_page_;
+     const bool replay = replay_state_.load() == 1 && !replay_msg_.empty();
+-    if (!compass_show_ && !banner && !replay) return;
++    // 1.9.1-t2: the highlight clip being cut after a recording, and done
++    uint64_t hl_done = 0; bool hl_ok = false;
++    const int hl = dvr::highlights_progress(&hl_done, &hl_ok);
++    const uint64_t now = get_time_us();
++    const bool hl_show = hl >= 0 || (hl_done && now >= hl_done && now - hl_done < 5000000ULL);
++    if (!compass_show_ && !banner && !replay && !hl_show) return;
+     {
+         Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
+         if (compass_show_) {
+@@ -1830,7 +1836,14 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+                                   : (de ? "BILD WEG  -  OK: CRASH-ASSISTENT" : "PICTURE LOST  -  OK: CRASH ASSISTANT"),
+                  crash_report_ok_ ? k.da : kAmberW, 11);
+         else if (replay) call(replay_msg_.c_str(), k.da, 10);
++        else if (hl_show) {
++            std::string m;
++            if (hl >= 0) m = fmt(de ? "HIGHLIGHT-CLIP WIRD ERSTELLT  %d %%" : "MAKING THE HIGHLIGHT CLIP  %d %%", hl);
++            else m = hl_ok ? (de ? "HIGHLIGHT-CLIP FERTIG" : "HIGHLIGHT CLIP READY")
++                           : (de ? "KEIN HIGHLIGHT-CLIP" : "NO HIGHLIGHT CLIP");
++            call(m.c_str(), hl >= 0 ? kAmberW : (hl_ok ? k.da : kAmberW), 10);
++        }
+     }
+     canvas_->set_transform(mvp);
+-    if (compass_show_ || replay) signal_render(prof::kWakeAnim);
++    if (compass_show_ || replay) signal_render(prof::kWakeAnim);   // the highlight clip: the 10 Hz refresh is enough
+ }
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 1bae1ce..d6fd9aa 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -16,6 +16,41 @@
+     {"NO DATA FROM THE FLIGHT CONTROLLER", "KEINE DATEN VOM FLIGHT CONTROLLER"},
+     {"Air unit linked, FC silent for %d s – check its power and UART", "Air Unit verbunden, FC seit %d s still – Strom und UART prüfen"},
+     {"ARMING BLOCKED", "ARMEN GESPERRT"},
++    // PandoraOS 1.9.1: SYSTEM > Voice
++    {"Voice", "Sprachansagen"},
++    {"IMPORTANT", "WICHTIGES"},
++    {"EXTENDED", "ERWEITERT"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio.", "Sprachansagen über den HDMI-Ton, auf Deutsch oder Englisch (je nach Menüsprache). WICHTIGES: Akku niedrig und kritisch, Signal schwach, Bild weg und wieder da, Aufnahme, keine Daten vom Flight Controller, Armen gesperrt. ERWEITERT: dazu Armed und Disarmed, jeder Trick (ein einfacher Roll nur beim ersten Mal), ein Crash, ein neuer Highscore und jede Flugminute. Nur wenn die Brille HDMI-Ton abspielt."},
++    // PandoraOS 1.9.1: WHY WON'T IT ARM?
++    {"WHY WON'T IT ARM?", "WARUM ARMT SIE NICHT?"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "Kein Gyro erkannt \xE2\x80\x93 Flight Controller prüfen"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "Failsafe \xE2\x80\x93 ist die Funke an und gebunden?"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "Kein Signal von der Funke \xE2\x80\x93 einschalten, Empfänger prüfen"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "Nach einem Signalverlust \xE2\x80\x93 Arm-Schalter erst aus"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "Failsafe-Schalter ist an \xE2\x80\x93 umlegen"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Runaway-Schutz hat ausgelöst \xE2\x80\x93 Akku ab und wieder an"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "Crash erkannt \xE2\x80\x93 Arm-Schalter aus und wieder an"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "Gas nicht ganz unten \xE2\x80\x93 ganz runter ziehen"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "Zu schräg \xE2\x80\x93 Drohne gerade hinstellen"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "Flight Controller startet noch \xE2\x80\x93 ein paar Sekunden warten"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "Prearm fehlt \xE2\x80\x93 erst den Prearm-Schalter umlegen"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "Flight Controller überlastet \xE2\x80\x93 Looprate oder Funktionen reduzieren"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "Gyro kalibriert \xE2\x80\x93 Drohne still halten"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "Betaflight-CLI ist offen \xE2\x80\x93 Configurator trennen"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "Betaflight Configurator verbunden \xE2\x80\x93 USB abziehen"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze ist an \xE2\x80\x93 Akku ab und wieder an"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "Kein GPS-Fix \xE2\x80\x93 auf genug Satelliten warten (GPS Rescue)"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "Rescue-Schalter ist an \xE2\x80\x93 umlegen"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "Keine Drehzahl von den ESCs \xE2\x80\x93 Bidirectional DShot prüfen"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "Neustart nötig \xE2\x80\x93 Akku ab und wieder an"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "DShot-Bitbang-Fehler \xE2\x80\x93 Motor-Einstellungen prüfen"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "Beschleunigungssensor nicht kalibriert \xE2\x80\x93 in Betaflight kalibrieren"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "Kein Motor-Protokoll \xE2\x80\x93 in Betaflight einstellen"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "Crashflip-Schalter ist an \xE2\x80\x93 umlegen"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold ist an \xE2\x80\x93 Schalter umlegen"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold ist an \xE2\x80\x93 Schalter umlegen"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "Autopilot-Schalter ist an \xE2\x80\x93 umlegen"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "Arm-Schalter war schon an \xE2\x80\x93 einmal aus und wieder an"},
+     {"BETAFLIGHT WARNING", "BETAFLIGHT-WARNUNG"},
+     {"NO GYRO", "KEIN GYRO"},
+     {"RX LOSS", "KEIN RC-SIGNAL"},
+@@ -186,6 +221,8 @@
+     {"TELEMETRY", "TELEMETRIE"},
+     // PandoraOS 1.8.1-t3: trick counter, Signal Compass, crash assistant, air update over the link
+     {"Trick Counter", "Trick-Zähler"},
++    {"Highlight Clips", "Highlight-Clips"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "Nach einer Aufnahme mit Tricks: ein kurzer Clip nur mit den Tricks daneben auf der Karte (..._highlights.mp4, auch in der Galerie) - ein paar Sekunden vor jedem Trick bis kurz danach, höchstens eine Minute. Kopiert, nicht neu kodiert: gleiches Bild, dauert ein paar Sekunden. Braucht den Trick-Zähler."},
+     {"Highscores", "Highscores"},
+     {"Signal Compass", "Signal-Kompass"},
+     {"Crash Assistant", "Crash-Assistent"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index faf9865..3d0f9a7 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -171,9 +171,14 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+         // that never had either key takes.
+         int hl = settings_.get(hud::setting::hud_overlay);
+         if (hl < 0 || hl >= kHudStyleCount) {
++            // PandoraOS 1.9.1: a VRX with none of the older keys either starts on
++            // TELEMETRY, the default style now (the Patcher writes it too).
++            const bool older = !settings_.text(hud::setting::hud_detail).empty() ||
++                               !settings_.text(hud::setting::hud_style).empty();
+             int hd = settings_.get(hud::setting::hud_detail);   // 0 MINIMAL 1 MEDIUM 2 FULL
+             int hs = settings_.get(hud::setting::hud_style);    // 0 LEGACY 1 CANOPY
+-            if (hd == 0)      hl = kHudOff;
++            if (!older)       hl = kHudTelem;
++            else if (hd == 0) hl = kHudOff;
+             else if (hs != 0) hl = kHudCanopy;
+             else              hl = (hd == 2) ? kHudArenaFull : kHudArena;
+         }
+@@ -380,7 +385,14 @@ void OSD::run() {
+         anim_pending_ = false;   // this frame answers it; render_frame asks again if still animating
+         pthread_mutex_unlock(&osd_mutex);
+         loop_start_us_ = get_time_us();
++        boot_drawn_ = false;
+         if (layer_ready_) render_frame();
++        // 1.9.1: how long the start screen's frames take to draw (its log line)
++        if (boot_drawn_ && !boot_paced_) {
++            const uint64_t d = get_time_us() - loop_start_us_;
++            boot_draw_sum_us_ += d; boot_draw_n_++;
++            boot_draw_max_us_ = std::max(boot_draw_max_us_, d);
++        }
+     }
+ }
+ 
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 79d1826..61e4d0c 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -754,13 +754,14 @@ class OSD : public display::VideoListener {
+             kSysBuild = 0, kSysVersion, kSysDecoder, kSysWifi,
+             kSysLang, kSysPilot, kSysAnim,          // PandoraOS 1.2
+             kSysTones,                              // PandoraOS 1.3: Warn Tones
++            kSysVoice,                              // PandoraOS 1.9.1: Voice
+             kSysBackup,                             // PandoraOS 1.4: Settings Backup
+             kSysHdrRc, kSysRcNight, kSysRcRec, kSysRcSticks,   // PandoraOS 1.7: RADIO CONTROL
+             kSysHdrFun,                             // EXTRAS
+ #ifndef PANDORA_NO_GAMES
+             kSysGames,                              // PandoraOS 1.8: EXTRAS > Games
+ #endif
+-            kSysTricks, kSysScores, kSysCompass, kSysCrash, kSysCrashPage,   // PandoraOS 1.8.1-t3
++            kSysTricks, kSysHighlights, kSysScores, kSysCompass, kSysCrash, kSysCrashPage,   // PandoraOS 1.8.1-t3 (Highlight Clips: 1.9.1)
+ #ifdef PANDORA_HDZ_CAPTURE
+             kSysHdzCap,                             // test builds: EXTRAS > HDZero Capture
+ #endif
+@@ -773,6 +774,12 @@ class OSD : public display::VideoListener {
+         int  menu_licence_ = 0;   // SYSTEM > Amateur Licence's mirror (zones::licensed())
+         int  menu_backup_ = 1;    // PandoraOS 1.4: SYSTEM > Settings Backup
+         int  menu_tones_ = 0;     // PandoraOS 1.3: SYSTEM > Warn Tones (hal/hdmi_beep)
++        int  menu_voice_ = 0;     // PandoraOS 1.9.1: SYSTEM > Voice, 0 OFF 1 IMPORTANT 2 EXTENDED
++        // 1.9.1: the voice's state - what was said, so each is said once
++        bool voice_fc_said_ = false, voice_block_said_ = false, voice_lost_said_ = false;
++        uint64_t voice_weak_us_ = 0, voice_arm_us_ = 0, voice_back_since_us_ = 0;
++        int voice_min_ = 0, voice_arm_last_ = -1;
++        uint64_t voice_crash_us_ = 0;   // 1.9.1: the knock last said "Crash" for
+         // PandoraOS 1.7: SYSTEM > RADIO CONTROL - the rows' values, and what the
+         // button thread reads (rc_config) once a value is set.
+         int  menu_rc_night_ = 0, menu_rc_rec_ = 0, menu_rc_sticks_ = 0;
+@@ -787,6 +794,7 @@ class OSD : public display::VideoListener {
+         // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp): the trick counter, the Signal
+         // Compass, the crash assistant and its replay, the highscore page, the air update.
+         int menu_tricks_ = 0, menu_compass_ = 1, menu_crash_ = 1;
++        int menu_highlights_ = 1;   // PandoraOS 1.9.1: EXTRAS > Highlight Clips
+         void assist_init();
+         // hud_styles.cpp: the trick counter in the HUD style's look; the Signal
+         // Compass and the crash assistant's call (every style, ARENA's too).
+@@ -1259,6 +1267,12 @@ class OSD : public display::VideoListener {
+         // PandoraOS 1.2: the start screen (hud_boot.cpp), and how much moves.
+         void draw_pandora_boot(float fw, float fh, const float* mvp, float alpha);
+         uint64_t boot_since_us_ = 0, boot_linked_us_ = 0, boot_sd_checked_us_ = 0;
++        // PandoraOS 1.9.1: the start screen's pace, logged once after 10 s
++        uint64_t boot_prev_us_ = 0, boot_gap_max_us_ = 0, boot_gap_sum_us_ = 0;
++        int boot_frames_ = 0, boot_slow_ = 0; bool boot_paced_ = false;
++        uint64_t boot_draw_sum_us_ = 0, boot_draw_max_us_ = 0; int boot_draw_n_ = 0;   // 1.9.1: render_frame's own time
++        bool boot_drawn_ = false;   // this frame drew the start screen
++        bool bg_stopped_for_boot_ = false;   // 1.9.1: background.mp4 stopped under the start screen
+         float    boot_sd_free_gb_ = -1.0f;
+         bool     boot_static_ = false;
+         int      anim_level_ = 2;            // 0 off, 1 light, 2 full (settings anim_level)
+@@ -1483,8 +1497,10 @@ class OSD : public display::VideoListener {
+         int   hud_demo_arm_ = 1;
+         // PandoraOS 1.8.1: Betaflight's own menu open, for hud_shot.
+         void test_fc_menu(bool on) { hud_demo_fc_menu_ = on; bf_cms_ = on; }
++        void test_arm_dis(uint32_t flags) { hud_demo_arm_dis_ = flags; }   // 1.9.1
+         void test_bf_menu_blocked() { bf_menu_blocked_until_us_ = ~0ULL; }
+         bool  hud_demo_fc_menu_ = false;
++        uint32_t hud_demo_arm_dis_ = 0;   // 1.9.1: hud_shot, HUD_ARM_DIS
+         // PandoraOS: the menu on LINK > Radio Retries (hud_shot).
+         void test_retx_row() {
+             const auto rf = ar_rf_items();
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index a831a90..c43fa63 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -3,9 +3,11 @@
+ // read out) and the air update's menu rows. The figures come from
+ // motion/tricks.hpp, base/crash_analysis.hpp and base/assist.hpp; the HUD's
+ // in-flight drawing of these is hud/osd_assist_hud.inc (in draw_pandora_hud).
++#include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "base/assist.hpp"
+ #include "dvr/dvr_library.hpp"
++#include "dvr/highlights.hpp"
+ #include "motion/imu_stream.hpp"
+ 
+ #include <algorithm>
+@@ -26,6 +28,7 @@ void bearing(double la1, double lo1, double la2, double lo2, float* deg, float*
+ 
+ void OSD::assist_init() {
+     menu_tricks_ = settings_.get(hud::setting::trick_counter) == 1 ? 1 : 0;
++    menu_highlights_ = settings_.get(hud::setting::highlight_clips) == 0 ? 0 : 1;
+     menu_compass_ = settings_.get(hud::setting::signal_compass) == 0 ? 0 : 1;
+     menu_crash_ = settings_.get(hud::setting::crash_assist) == 0 ? 0 : 1;
+     motion::TrickCounter::get().set_dir(dvr_lib::dir() + "/PandoraOS");
+@@ -50,6 +53,19 @@ void OSD::assist_track(const CanopyIn& in) {
+     T.tick(now);
+     motion::TrickEvent e;
+     while (T.take_event(&e)) {
++        // 1.9.1: the voice, EXTENDED - the trick's name, and "new" for a first.
++        // A plain ROLL only the first time (t1: a roll said each time was too many).
++        if (e.name != "ROLL" || e.first) {
++            std::string f;
++            for (char ch : e.name) {
++                if (ch == '\'') continue;
++                f += (ch == ' ' || ch == '-') ? '_' : (char)tolower((unsigned char)ch);
++            }
++            hal::say(f.c_str(), 2);
++            if (e.first) hal::say("new", 2);
++        }
++        // 1.9.1: a mark for the recording's highlight clip
++        if (menu_highlights_) DvrRecorder::instance().mark_highlight(e.t_us ? e.t_us : now);
+         trick_pops_.push_back(TrickPop{e.name, e.points, e.combo, now, e.first});
+         trick_last_us_ = now; trick_last_combo_ = e.combo;
+         if (trick_pops_.size() > 3) trick_pops_.erase(trick_pops_.begin());
+@@ -72,6 +88,47 @@ void OSD::assist_track(const CanopyIn& in) {
+         assist_disarm_us_ = now;
+         if (menu_tricks_) trick_result_us_ = now;   // ARENA's result card (the others have the flight report)
+     }
++    // ---- 1.9.1: the voice - armed and disarmed, every minute (EXTENDED),
++    // a new high score; signal weak, video lost and back (IMPORTANT) ----
++    if (in.link_up && (arm == 0 || arm == 1) && arm != voice_arm_last_) {
++        if (voice_arm_last_ >= 0) hal::say(arm == 1 ? "armed" : "disarmed", 2);
++        if (arm == 1) { voice_arm_us_ = now; voice_min_ = 0; }
++        if (arm == 0 && voice_arm_last_ == 1 && menu_tricks_) {
++            const motion::TrickCounter::Flight fl = T.flight();
++            if (fl.new_high && fl.points > 0) hal::say("highscore", 2);
++        }
++        voice_arm_last_ = arm;
++    }
++    {   // 1.9.1: a knock over 6 g in flight (or just as it disarms) - "Crash", once in 5 s
++        float g = 0;
++        const uint64_t hit = msp_osd.impact_us(&g);
++        if (hit && hit > voice_crash_us_ && now >= hit && now - hit < 1500000ULL &&
++            (armed_now || (assist_disarm_us_ && hit + 2000000ULL > assist_disarm_us_)) &&
++            (!voice_crash_us_ || hit > voice_crash_us_ + 5000000ULL)) {
++            printf("voice: a knock of %.1f g in flight - \"crash\"\n", g);
++            hal::say("crash", 2, true);
++            voice_crash_us_ = hit;
++        }
++    }
++    if (armed_now && voice_arm_us_) {
++        const int m = (int)((now - voice_arm_us_) / 60000000ULL);
++        if (m > voice_min_ && m >= 1 && m <= 10) { char b[8]; snprintf(b, sizeof b, "min%d", m); hal::say(b, 2); }
++        if (m > voice_min_) voice_min_ = m;
++    }
++    {
++        const bool lost_now = !in.link_up || in.frozen;
++        if (armed_now && !good && !lost_now && compass_bad_since_us_ && now - compass_bad_since_us_ > 700000ULL &&
++            now - voice_weak_us_ > 8000000ULL) {
++            hal::say("signal_weak", 1); voice_weak_us_ = now;
++        }
++        if (armed_now && lost_now && crash_bad_since_us_ && now - crash_bad_since_us_ > 1000000ULL && !voice_lost_said_) {
++            hal::say("video_lost", 1); voice_lost_said_ = true; voice_back_since_us_ = 0;
++        }
++        if (voice_lost_said_ && !lost_now) {
++            if (!voice_back_since_us_) voice_back_since_us_ = now;
++            if (now - voice_back_since_us_ > 500000ULL) { hal::say("video_back", 1); voice_lost_said_ = false; voice_weak_us_ = now; }
++        } else if (lost_now) voice_back_since_us_ = 0;
++    }
+     if (replay_rec_ && !armed_now && assist_disarm_us_ && now - assist_disarm_us_ > 5000000ULL && in.link_up && !crash_active_)
+         assist_rec_req_.store(2);
+     assist_was_armed_ = armed_now;
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index f2bdd57..943b2e2 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -353,6 +353,7 @@ void OSD::frame_timers() {
+     if (recording_now != beep_rec_) {
+         beep_rec_ = recording_now;
+         hal::beep(recording_now ? hal::Beep::RecOn : hal::Beep::RecOff);
++        hal::say(recording_now ? "rec_on" : "rec_off", 1);   // PandoraOS 1.9.1
+     }
+     // PandoraOS 1.3: the recording's subtitles and GPS track (dvr/sidecars).
+     if (dvr::Sidecars::instance().active()) {
+@@ -633,8 +634,18 @@ void OSD::frame_video(Frame& f) {
+         video_active = (vs == VideoState::LIVE) && (t <= last || t - last < 1500000ULL);
+     }
+ 
++    // PandoraOS 1.9.1: the start screen covers the clip (BACKGROUND): one picture
++    // of it is kept for the warp as the video comes in, and its decoding (60 a
++    // second, and a wake of this loop each time) stopped - it made the start
++    // screen stutter. Stopped as at the link: outside the mutex, it joins.
++    const bool boot_covers = vs == VideoState::BACKGROUND;
++    if (boot_covers && bg_video_enabled && bg_player_ && bg_have_frame_ && !bg_stopped_for_boot_) {
++        bg_stopped_for_boot_ = true;
++        fprintf(stderr, "[BgVideo] under the start screen - one picture kept, decoding stopped\n");
++        bg_player_->stop();
++    }
+     // Upload / import latest bg video frame while not fully live (video path only)
+-    if (!video_active && bg_video_enabled && bg_player_) {
++    if (!video_active && bg_video_enabled && bg_player_ && !(boot_covers && bg_have_frame_)) {
+         if (bg_player_->is_drm() && canvas_->video_supported()) {
+             // --- Zero-copy: the decoder's NV12 buffer taken as it is ---
+             if (import_drm_frame(bg_player_, bg_ext_tex_)) bg_have_frame_ = true;
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 43e029f..39f43af 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -824,7 +824,7 @@ void OSD::handle_key(int key) {
+     // pthread_join() which blocks until the decode thread exits, and the
+     // decode thread calls on_new_frame → signal_render → locks osd_mutex.
+     if (do_stop_player && bg_player_)  bg_player_->stop();
+-    else if (do_start_player && bg_player_) bg_player_->start();
++    else if (do_start_player && bg_player_) { bg_player_->start(); bg_stopped_for_boot_ = false; bg_have_frame_ = false; }
+ }
+ 
+ // DVR > Format Card: the first Enter arms it for 5 s (and checks again what
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index f7d5fe6..9e6ad79 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1031,6 +1031,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         items.push_back({"Warn Tones", 1, "Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V "
+                                           "and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. "
+                                           "A test tone plays when switched on."});
++        items.push_back({"Voice", 1, "Spoken prompts on the HDMI audio, in German or English (the menu's language). "
++                                     "IMPORTANT: battery low and critical, signal weak, video lost and back, recording, "
++                                     "no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain "
++                                     "roll only the first time), a crash, a new high score and every minute of flight. "
++                                     "Only if the goggle plays HDMI audio."});
+         items.push_back({"Settings Backup", 1, "ON: a copy of every setting goes to the recordings card "
+                                                "(PandoraOS/settings-backup.yaml). After a fresh flash the VRX "
+                                                "takes its settings back from that copy at the first start. "
+@@ -1065,6 +1070,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                              "the flight report has the flight's points, the best flights go on the "
+                                              "highscore list on the card. Needs the flight controller's gyro: PandoraOS Air "
+                                              "1.9 reads it often enough. A crash is no trick."});
++        items.push_back({"Highlight Clips", 1, "After a recording with tricks in it: a short clip of just the tricks "
++                                               "next to it on the card (..._highlights.mp4, in the gallery too) - "
++                                               "a few seconds before each trick to just after, at most a minute. "
++                                               "Copied, not encoded again: same picture, takes a few seconds. "
++                                               "Needs the trick counter."});
+         items.push_back({"Highscores", 3, "The ten best flights of the trick counter, kept on the card "
+                                           "(PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher "
+                                           "resets them only when you tick that in its settings.", "ENTER: OPEN"});
+@@ -1386,8 +1396,8 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
+     if (tab == kTabSystem) return (index >= kSysLicence && index <= kSysTimezone) || index == kSysLang || index == kSysAnim ||
+-                                  index == kSysTones || index == kSysBackup ||
+-                                  index == kSysTricks || index == kSysCompass || index == kSysCrash ||
++                                  index == kSysTones || index == kSysVoice || index == kSysBackup ||
++                                  index == kSysTricks || index == kSysHighlights || index == kSysCompass || index == kSysCrash ||
+                                   (index >= kSysRcNight && index <= kSysRcSticks);
+     return false;
+ }
+@@ -1739,6 +1749,20 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 if (menu_tones_) hal::beep(hal::Beep::Test);
+                 printf("menu: warn tones %s\n", menu_tones_ ? "on" : "off");
+             }
++        } else if (menu_index == kSysVoice) {   // PandoraOS 1.9.1
++            menu_voice_ = menu_step(menu_voice_, dir, 3);
++            if (!menu_stepping_) {
++                settings_.set(hud::setting::voice, menu_voice_);
++                hal::voice_level(menu_voice_);
++                if (menu_voice_) hal::say("voice_on", 1);
++                printf("menu: voice %d\n", menu_voice_);
++            }
++        } else if (menu_index == kSysHighlights) {   // PandoraOS 1.9.1
++            menu_highlights_ = menu_step(menu_highlights_, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(hud::setting::highlight_clips, menu_highlights_);
++                printf("menu: highlight clips %s\n", menu_highlights_ ? "on" : "off");
++            }
+         } else if (menu_index == kSysTricks || menu_index == kSysCompass || menu_index == kSysCrash) {
+             // PandoraOS 1.8.1-t3
+             int& v = menu_index == kSysTricks ? menu_tricks_ : menu_index == kSysCompass ? menu_compass_ : menu_crash_;
+@@ -2170,6 +2194,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", kAnim[anim_level_ < 0 ? 0 : anim_level_ > 2 ? 2 : anim_level_]);
+             } else if (i == kSysTones) {
+                 snprintf(val_buf, cap, "< %s >", menu_tones_ ? "ON" : "OFF");
++            } else if (i == kSysVoice) {
++                static const char* kVoice[3] = {"OFF", "IMPORTANT", "EXTENDED"};
++                snprintf(val_buf, cap, "< %s >", kVoice[menu_voice_ < 0 ? 0 : menu_voice_ > 2 ? 2 : menu_voice_]);
+             } else if (i == kSysBackup) {
+                 snprintf(val_buf, cap, "< %s >", menu_backup_ ? "ON" : "OFF");
+             } else if (i == kSysRcNight || i == kSysRcRec) {
+@@ -2199,6 +2226,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             } else if (i == kSysGames) {
+                 val_buf[0] = '\0';                     // an action: its status is the action column's
+                 return;
++            } else if (i == kSysHighlights) {   // PandoraOS 1.9.1
++                snprintf(val_buf, cap, "< %s >", menu_highlights_ ? "ON" : "OFF");
+             } else if (i == kSysTricks || i == kSysCompass || i == kSysCrash) {   // PandoraOS 1.8.1-t3
+                 const int v = i == kSysTricks ? menu_tricks_ : i == kSysCompass ? menu_compass_ : menu_crash_;
+                 snprintf(val_buf, cap, "< %s >", v ? "ON" : "OFF");
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+index c8e0eca..1714408 100644
+--- a/hud/osd_night.cpp
++++ b/hud/osd_night.cpp
+@@ -66,6 +66,7 @@ void OSD::night_init() {
+     pilot_name_ = settings_.get(hud::setting::pilot_name);
+     { const int a = settings_.get(hud::setting::anim_level); anim_level_ = a < 0 ? 0 : a > 2 ? 2 : a; }
+     menu_tones_ = settings_.get(hud::setting::warn_tones) == 1 ? 1 : 0;   // PandoraOS 1.3
++    { const int v = settings_.get(hud::setting::voice); menu_voice_ = v < 0 ? 0 : v > 2 ? 2 : v; }   // 1.9.1
+     {   // PandoraOS 1.7: SYSTEM > RADIO CONTROL
+         const int na = settings_.get(hud::setting::rc_night_aux), ra = settings_.get(hud::setting::rc_rec_aux);
+         menu_rc_night_ = na < 0 || na > 12 ? 0 : na;
+@@ -77,6 +78,8 @@ void OSD::night_init() {
+     hal::beep_enable(menu_tones_ != 0);
+     // 1.2: the language; never picked yet - the very first start - and the picker comes first.
+     ui_lang_set(settings_.get(hud::setting::ui_lang));
++    hal::voice_lang(ui_lang() == 0 ? "de" : "en");   // 1.9.1: German, else English
++    hal::voice_level(menu_voice_);
+     if (!settings_.get(hud::setting::ui_lang_set)) { lang_pick_open_ = true; lang_pick_sel_ = ui_lang(); }
+     kg::night_link().want = night_mode_.load();
+     // Always set: a table left on the CRTC by an earlier run goes when it is off.
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 8f919db..67b4662 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -15,6 +15,8 @@ inline constexpr Setting<int> trick_counter{"trick_counter", 0};
+ inline constexpr Setting<int> signal_compass{"signal_compass", 1};
+ inline constexpr Setting<int> crash_assist{"crash_assist", 1};
+ inline constexpr Setting<int> trick_hs_reset{"trick_hs_reset", 0};
++// PandoraOS 1.9.1: SYSTEM > EXTRAS > Highlight Clips (dvr/highlights.hpp), on.
++inline constexpr Setting<int> highlight_clips{"highlight_clips", 1};
+ inline constexpr Setting<int> hud_detail{"hud_detail", 2};   // older: 0 MINIMAL 1 MEDIUM 2 FULL
+ inline constexpr Setting<int> hud_style{"hud_style", 1};     // older: 0 LEGACY 1 CANOPY
+ inline constexpr Setting<int> hud_theme{"hud_theme", 0};
+@@ -78,6 +80,9 @@ inline constexpr Setting<int> detect_warn{"detect_warn", 2};
+ inline constexpr Setting<int> bf_warn{"bf_warn", 1};
+ // PandoraOS 1.3: SYSTEM > Warn Tones on the HDMI audio, 0 OFF (default), 1 ON.
+ inline constexpr Setting<int> warn_tones{"warn_tones", 0};
++// PandoraOS 1.9.1: SYSTEM > Voice, spoken prompts on the HDMI audio: 0 OFF
++// (default), 1 IMPORTANT (battery, signal, recording), 2 EXTENDED (tricks, time too).
++inline constexpr Setting<int> voice{"voice", 0};
+ // PandoraOS 1.7: SYSTEM > RADIO CONTROL (base/rc_control.hpp) - the pilot's radio
+ // as a remote, read through the flight controller: Night Switch and Record
+ // Switch 0 OFF or the AUX channel 1..12, Stick Menu 0 OFF, 1 ON.
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 2d700de..d19971c 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1189,6 +1189,11 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     }
+                     double w[3] = {-fc_gyro_[1] / gyro_div_, -fc_gyro_[2] / gyro_div_, fc_gyro_[0] / gyro_div_};
+                     motion::TrickCounter::get().sample(tnow, w, acc_1g_ > 1 ? a / acc_1g_ : -1.0, 0);
++                    // 1.9.1: a knock over 6 g armed - a crash, for the voice (the 1 g learned first)
++                    if (msp_arm_ == 1 && acc_1g_n_ >= 8 && a / acc_1g_ > 6.0) {
++                        impact_g_.store((float)(a / acc_1g_));
++                        impact_us_.store(tnow);
++                    }
+                     if (yaw_int_us_ && tnow - yaw_int_us_ < 300000ULL) yaw_int_ += w[1] * (tnow - yaw_int_us_) / 1e6;
+                     yaw_int_us_ = tnow;
+                 }
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index 3da4dae..ddd20a9 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -103,6 +103,9 @@ class MspOsd {
+         uint64_t att_us_ = 0;
+         double   acc_1g_ = 2048.0;   // the accelerometer's 1 g, learned at rest on the ground
+         int      acc_1g_n_ = 0;      // readings it was learned from
++        // PandoraOS 1.9.1: the last hard knock in flight (over 6 g), for the voice's "Crash"
++        std::atomic<uint64_t> impact_us_{0};
++        std::atomic<float> impact_g_{0.0f};
+         double   acc_all_ = 0; int acc_all_n_ = 0;   // 1.8.1-t4: |acc| over every reading, moving or not
+         // PandoraOS 1.8.1-t4: what MSP_RAW_IMU's gyro is in. Betaflight sends deg/s
+         // with its accelerometer scaled to 256 or 512 for 1 g; newer firmware sends
+@@ -217,6 +220,8 @@ class MspOsd {
+         // PandoraOS 1.8.1-t3: the camera IMU's rates in the aircraft's axes (its tilt taken
+         // out), as the reactive HUD reads them: x pitch, y yaw, z roll, deg/s. False without one.
+         bool cam_aircraft_rates(double w[3]);
++        // PandoraOS 1.9.1: when the FC's accelerometer last read over 6 g armed (0: never), and how much.
++        uint64_t impact_us(float* g = nullptr) const { if (g) *g = impact_g_.load(); return impact_us_.load(); }
+         // What this end has received and understood, for AIR UNIT > SERIAL: MSP frames
+         // and their bytes, and whether one came in the last 3 s.
+         struct MspCounts { uint32_t frames = 0, bytes = 0; bool active = false; };
+diff --git a/platform/panel_logic.hpp b/platform/panel_logic.hpp
+index 25f2e24..8ec89b3 100644
+--- a/platform/panel_logic.hpp
++++ b/platform/panel_logic.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "bsp/ascent_panel.hpp"
++#include <cstdio>
+ #include <optional>
+ 
+ namespace platform {
+@@ -23,6 +24,19 @@ class PanelDebouncer {
+         }
+         if (have_ && now - last_sample_ > 100)
+             reset();
++        // PandoraOS 1.9.1-t2: a key read as held for 10 s on end is stuck (see
++        // bsp/vrx_buttons.hpp): it reads as no key until the ladder has been
++        // really idle for 0.5 s - the others, the sticks and the phone page work.
++        if (stuck_ != PanelKey::None) {
++            if (raw == PanelKey::None) {
++                if (!idle_since_) idle_since_ = now;
++                if (now - idle_since_ >= 500) {
++                    std::printf("panel: the stuck key (%d) let go - read again\n", (int)stuck_);
++                    stuck_ = PanelKey::None;
++                }
++            } else idle_since_ = 0;
++            if (raw == stuck_) raw = PanelKey::None;
++        }
+         if (!have_ || raw != pending_) {
+             pending_ = raw;
+             since_ = now;
+@@ -52,6 +66,12 @@ class PanelDebouncer {
+             next_ = now + 450;
+             if (raw != PanelKey::Link && raw != PanelKey::OkBack)
+                 return PanelEvent{raw, false, now};
++        } else if (raw == held_ && raw != PanelKey::Link && raw != PanelKey::OkBack && now - pressed_ >= stuck_ms) {
++            std::printf("panel: key %d held for 10 s on end - taken as stuck, ignored until it lets go\n", (int)raw);
++            stuck_ = raw;
++            held_ = PanelKey::None;
++            armed_ = true;   // another key can be a press
++            return {};
+         } else if (raw == held_ && raw == PanelKey::OkBack && now - pressed_ >= hold_ms && !held_fired_) {
+             held_fired_ = true;
+             return PanelEvent{PanelKey::Back, false, now};
+@@ -68,6 +88,9 @@ class PanelDebouncer {
+ 
+   private:
+     static constexpr uint64_t hold_ms = 500;
++    static constexpr uint64_t stuck_ms = 10000;   // 1.9.1-t2
++    PanelKey stuck_ = PanelKey::None;
++    uint64_t idle_since_ = 0;
+     bool held_fired_ = false;
+     PanelKey pending_ = PanelKey::None, held_ = PanelKey::None;
+     bool have_ = false, armed_ = false;
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index 41a6cc9..66b229c 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -181,6 +181,14 @@ public:
+     // Text drawn until this is cleared comes from a cache rendered at twice
+     // the cell's resolution, for figures shown large (PandoraOS battery).
+     virtual void set_text_hires(bool) {}
++    // PandoraOS 1.9.1: poly() calls between these go to the GPU as one draw
++    // (in order; anything else drawn in between flushes them first).
++    virtual void begin_batch() {}
++    virtual void end_batch() {}
++    // PandoraOS 1.9.1: triangles with a colour at each vertex, into the batch:
++    // n vertices of x, y, r, g, b, a (a as poly()'s alpha). False, drawing
++    // nothing, where there is no batch open (the caller draws it another way).
++    virtual bool mesh(const float* xyrgba, int n) { (void)xyrgba; (void)n; return false; }
+ };
+ 
+ }  // namespace render
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index 022c32e..749e47e 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -5,6 +5,7 @@
+ #include "render/gl_context.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cmath>
+ #include <vector>
+ 
+@@ -50,11 +51,13 @@ void CanvasGles::begin_frame(int w, int h) {
+ }
+ 
+ void CanvasGles::clip(int x, int y, int w, int h) {
++    flush_batch();
+     glEnable(GL_SCISSOR_TEST);
+     glScissor(x, y, w, h);
+ }
+ 
+-void CanvasGles::unclip() { glDisable(GL_SCISSOR_TEST); }
++void CanvasGles::unclip() {
++    flush_batch(); glDisable(GL_SCISSOR_TEST); }
+ 
+ void CanvasGles::viewport(int w, int h) { glViewport(0, 0, w, h); }
+ 
+@@ -69,15 +72,50 @@ void CanvasGles::blend_over() {
+ }
+ 
+ void CanvasGles::set_transform(const float* mvp) {
++    flush_batch();
++    std::copy(mvp, mvp + 16, mvp_);   // for the batch (flush_batch)
+     glUseProgram(gl_.program);
+     glUniformMatrix4fv(gl_.u_mvp, 1, GL_FALSE, mvp);
+ }
+ 
+ // The 2D program's per-vertex fade, held as a constant attribute.
+ void CanvasGles::set_fade(float alpha) {
++    fade_ = alpha;   // a batched polygon takes it per vertex
+     if (gl_.a_alpha_factor != -1) glVertexAttrib1f(gl_.a_alpha_factor, alpha);
+ }
+ 
++// PandoraOS 1.9.1: the start screen drew some 4000 polygons a frame, each its
++// own glBufferData and draw call - too many for the frame time on the VRX Pro.
++// Batched, they go up once a frame and draw as one with the flat-colour program
++// (triangles()), in the same order. Each vertex carries the colour the 2D
++// program would have written for it - vec4(rgb, a) * a * fade, premultiplied -
++// so the picture stays the same. On the CPU-drawn HUD (softgl) one big draw is
++// no faster, so there it stays off unless asked for (PANDORA_BATCH=1, to test
++// the path on a PC).
++void CanvasGles::begin_batch() {
++#if KESTREL_SOFT_HUD
++    static const bool on = getenv("PANDORA_BATCH") != nullptr;
++    if (!on) return;
++#endif
++    if (!gl_.flat) return;
++    flush_batch();
++    batch_ = true;
++}
++
++void CanvasGles::end_batch() {
++    flush_batch();
++    batch_ = false;
++}
++
++void CanvasGles::flush_batch() {
++    if (bv_.empty()) return;
++    std::vector<float> v;
++    v.swap(bv_);   // triangles() flushes first: nothing left to flush by then
++    triangles(v.data(), (int)(v.size() / 6), mvp_, false);
++    v.clear();
++    v.swap(bv_);   // keep the capacity for the next frame
++}
++
+ // ---- images -----------------------------------------------------------------------
+ 
+ // A GL texture, uploaded as RGBA: the 2D program's text path reads it .bgra.
+@@ -162,6 +200,7 @@ bool CanvasGles::import_video(ImageId tex, const VideoFrame& f, unsigned* error)
+ }
+ 
+ void CanvasGles::video_quad(ImageId tex, const float* verts, const float* mvp, float warp_t) {
++    flush_batch();
+     if (!gl_.ext_plain || !tex) return;
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
+@@ -177,6 +216,7 @@ void CanvasGles::video_quad(ImageId tex, const float* verts, const float* mvp, f
+ 
+ // The background's software frames: the warp program, or the 2D one's image path.
+ void CanvasGles::image_warp_quad(ImageId tex, const float* verts, const float* mvp, float warp_t) {
++    flush_batch();
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, tex);
+     const GLuint prog = (warp_t > 0.0f && gl_.warp) ? gl_.warp : gl_.program;
+@@ -210,6 +250,7 @@ void CanvasGles::submit_strip(const float* v, int n, GLint pos, GLint uv) {
+ // ---- copies of what is drawn ----------------------------------------------------
+ 
+ bool CanvasGles::snapshot(ImageId& image, int w, int h) {
++    flush_batch();
+     if (!image) glGenTextures(1, &image);
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, image);
+@@ -223,6 +264,7 @@ bool CanvasGles::snapshot(ImageId& image, int w, int h) {
+ 
+ // A framebuffer with the image as its colour.
+ bool CanvasGles::begin_layer(ImageId& image, int w, int h) {
++    flush_batch();
+     if (!layer_fbo_) glGenFramebuffers(1, &layer_fbo_);
+     if (!image) glGenTextures(1, &image);
+     glActiveTexture(GL_TEXTURE0);
+@@ -246,6 +288,7 @@ bool CanvasGles::begin_layer(ImageId& image, int w, int h) {
+ }
+ 
+ void CanvasGles::end_layer(int w, int h) {
++    flush_batch();
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+     glViewport(0, 0, w, h);
+     glUseProgram(gl_.program);
+@@ -253,6 +296,7 @@ void CanvasGles::end_layer(int w, int h) {
+ 
+ // The snapshot program: the texture as it is (the 2D one reads its textures .bgra).
+ void CanvasGles::copy_quad(ImageId tex, const float* verts, const float* mvp, float a) {
++    flush_batch();
+     if (!gl_.snap || !tex) return;
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, tex);
+@@ -266,6 +310,7 @@ void CanvasGles::copy_quad(ImageId tex, const float* verts, const float* mvp, fl
+ 
+ // In one draw, with the flat-colour program; the 2D program back after.
+ void CanvasGles::triangles(const float* v, int n, const float* mvp, bool strip) {
++    flush_batch();
+     if (!gl_.flat || n <= 0) return;
+     if (!gl_.flat_vbo) glGenBuffers(1, &gl_.flat_vbo);
+     glUseProgram(gl_.flat);
+@@ -283,6 +328,7 @@ void CanvasGles::triangles(const float* v, int n, const float* mvp, bool strip)
+ }
+ 
+ void CanvasGles::solid_quad(const float* v, float r, float g, float b, float a) {
++    flush_batch();
+     glUniform1i(gl_.u_is_text, 0);
+     glUniform1i(gl_.u_use_shading, 0);
+     glUniform4f(gl_.u_color, r, g, b, 1.0f);
+@@ -291,6 +337,7 @@ void CanvasGles::solid_quad(const float* v, float r, float g, float b, float a)
+ }
+ 
+ float CanvasGles::text_quad(const char* s, float x, float gy, float scale, int align, const float* c, float a) {
++    flush_batch();
+     const TextCache::Entry* it = cache_for(scale).get(s);
+     if (!it) return 0.0f;
+     const float tw = it->text_w / 64.0f * scale;
+@@ -338,6 +385,7 @@ void feathered_rect(std::vector<float>& v, float x0, float y0, float x1, float y
+ 
+ 
+ void CanvasGles::panel(float x, float y, float w, float h, float alpha, float r, float g, float b) {
++    flush_batch();
+     float verts[] = {
+         x,   y,   0,   0, 0,
+         x+w, y,   0,   1, 0,
+@@ -365,6 +413,7 @@ void CanvasGles::panel(float x, float y, float w, float h, float alpha, float r,
+ }
+ 
+ void CanvasGles::icon(ImageId tex, float x, float y, float w, float h, float r, float g, float b, float alpha) {
++    flush_batch();
+     if (tex == 0) return;
+     float verts[] = {
+         x,   y,   0,   0, 1,
+@@ -376,6 +425,7 @@ void CanvasGles::icon(ImageId tex, float x, float y, float w, float h, float r,
+ }
+ 
+ void CanvasGles::image_quad(ImageId tex, const float* verts, float r, float g, float b, float alpha) {
++    flush_batch();
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, tex);
+     glUniform1i(gl_.u_tex, 0);
+@@ -403,6 +453,7 @@ void CanvasGles::image_quad(ImageId tex, const float* verts, float r, float g, f
+ // bottom edge of a line ends up wider than its top edge, matching the panel.
+ void CanvasGles::icon_quad(ImageId tex, math::Vec2 bl, math::Vec2 br,
+                          math::Vec2 tr, math::Vec2 tl, float r, float g, float b) {
++    flush_batch();
+     if (tex == 0) return;
+     float verts[] = {
+         bl.x, bl.y, 0,   0, 1,
+@@ -434,6 +485,7 @@ void CanvasGles::icon_quad(ImageId tex, math::Vec2 bl, math::Vec2 br,
+ }
+ 
+ void CanvasGles::trapezoid(float x, float y, float w, float h, float top_scale, float slant, float alpha, float r, float g, float b) {
++    flush_batch();
+     float top_w = w * top_scale;
+     float inset = (w - top_w) / 2.0f;
+     
+@@ -466,8 +518,50 @@ void CanvasGles::trapezoid(float x, float y, float w, float h, float top_scale,
+     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+ }
+ 
++// The colour each vertex of a batched draw gets: the 2D program's
++// vec4(rgb, a) * a * fade, premultiplied as it blends.
++bool CanvasGles::mesh(const float* v, int n) {
++    if (!batch_ || n < 3) return false;
++    const size_t need = bv_.size() + (size_t)n * 6;
++    if (need > bv_.capacity()) bv_.reserve(std::max<size_t>(need, std::max<size_t>(bv_.capacity() * 2, 65536)));
++    for (int i = 0; i + 2 < n; i += 3)
++        for (int j = 0; j < 3; j++) {
++            const float* p = v + (size_t)(i + j) * 6;
++            const float k = p[5] * fade_;
++            const float q[6] = {p[0], p[1], p[2] * k, p[3] * k, p[4] * k, p[5] * k};
++            bv_.insert(bv_.end(), q, q + 6);
++        }
++    return true;
++}
++
+ void CanvasGles::poly(const std::vector<math::Vec2>& points, float alpha, float r, float g, float b) {
+     if (points.size() < 3) return;
++    // PandoraOS 1.9.1: nothing to see - not drawn (the start screen had a dozen
++    // large ones a frame, faded to nothing, each a pass over its area).
++    if (alpha * fade_ < 0.002f) return;
++    if (batch_) {   // the same fan as below, each vertex with its colour (see begin_batch)
++        math::Vec2 c = {0, 0};
++        for (const auto& p : points) { c.x += p.x; c.y += p.y; }
++        c.x /= points.size(); c.y /= points.size();
++        const size_t n = points.size();
++        // Grown by doubling: reserve() to the exact size copied the whole batch
++        // again for every polygon while it grew (1.9.1-t1 on the VRX Pro).
++        const size_t need = bv_.size() + n * 18;
++        if (need > bv_.capacity()) bv_.reserve(std::max<size_t>(need, std::max<size_t>(bv_.capacity() * 2, 65536)));
++        const float k = alpha * fade_;   // the 2D program: vec4(rgb, a) * a * fade
++        const float pr = r * k, pg = g * k, pb = b * k, pa = alpha * k;
++        auto put = [&](float x, float y) {
++            const float q[6] = {x, y, pr, pg, pb, pa};
++            bv_.insert(bv_.end(), q, q + 6);
++        };
++        for (size_t i = 0; i < n; ++i) {
++            const size_t next = (i + 1) % n;
++            put(c.x, c.y);
++            put(points[i].x, points[i].y);
++            put(points[next].x, points[next].y);
++        }
++        return;
++    }
+     
+     std::vector<float> verts;
+     verts.reserve(points.size() * 3 * 5); 
+@@ -509,6 +603,7 @@ void CanvasGles::poly(const std::vector<math::Vec2>& points, float alpha, float
+ // rather than stopping square, so it reads as light, not as a painted bar.
+ void CanvasGles::rail_glow(float fw, float fh, float depth, float alpha,
+                          float r, float g, float b) {
++    flush_batch();
+     if (depth <= 0.0f || alpha <= 0.0f) return;
+     // Down the rail, from the edge inboard: x depth, x alpha.
+     static const float kInset[] = { 0.0f, 0.04f, 0.12f, 0.45f, 1.0f };
+@@ -617,6 +712,7 @@ void CanvasGles::border_glow(float fw, float fh, float depth, float alpha,
+ 
+ // Helper to draw a glowing line by stacking transparent lines
+ void CanvasGles::glow_line(const std::vector<math::Vec2>& points, float width, float alpha, float r, float g, float b) {
++    flush_batch();
+     if (points.size() < 2) return;
+     
+     // Disable shading logic for lines
+@@ -697,6 +793,7 @@ void CanvasGles::glow_line(const std::vector<math::Vec2>& points, float width, f
+ }
+ 
+ void CanvasGles::hex_panel(float x, float y, float w, float h, float alpha, float r, float g, float b, bool outline, int num_h, int num_v, float grid_y, float grid_h, bool uniform_x) {
++    flush_batch();
+     if (!outline) return; // Background now handled inside the outline block for integration
+     
+     // side estimation: left wing x is negative, right wing x is positive
+@@ -924,6 +1021,7 @@ void CanvasGles::hex_panel(float x, float y, float w, float h, float alpha, floa
+ }
+ 
+ void CanvasGles::arc(float cx, float cy, float r_in, float r_out, float start_angle, float end_angle, float alpha, float r, float g, float b) {
++    flush_batch();
+     int segments = 24;
+     float step = (end_angle - start_angle) / segments;
+     
+@@ -971,6 +1069,7 @@ void CanvasGles::arc(float cx, float cy, float r_in, float r_out, float start_an
+ }
+ 
+ void CanvasGles::grid_arc(float cx, float cy, float r_inner, float r_outer, float start_angle, float end_angle, float alpha) {
++    flush_batch();
+     int num_h = 10;
+     int num_v = 24;
+     
+@@ -1010,6 +1109,7 @@ float CanvasGles::text_width(const char* text, float scale) {
+ }
+ 
+ void CanvasGles::text(const char* text, float x, float y, float scale, bool right_align, float r, float g, float b) {
++    flush_batch();
+     if (!text || !text[0]) return;
+     const TextCache::Entry* hit = cache_for(scale).get(text);
+     if (!hit) return;
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index ddcafc1..93c86a2 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -22,6 +22,9 @@ public:
+     void init() override;
+     void cache_text(const char* text) override { text_.ensure(text); }
+     void set_text_hires(bool on) override { hires_ = on; }
++    void begin_batch() override;
++    void end_batch() override;
++    bool mesh(const float* xyrgba, int n) override;
+ 
+     void set_feather(float width) override { feather_ = width; }
+ 
+@@ -91,6 +94,13 @@ private:
+     TextCache text_;
+     TextCache text_hi_{2, 48};   // text drawn while set_text_hires(true)
+     bool hires_ = false;
++    // PandoraOS 1.9.1: batched polygons for triangles() - x y, r g b a
++    // (premultiplied) a vertex; the transform they were drawn under.
++    bool batch_ = false;
++    float fade_ = 1.0f;
++    float mvp_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
++    std::vector<float> bv_;
++    void flush_batch();
+     TextCache& cache_for(float) { return hires_ ? text_hi_ : text_; }
+     float feather_ = 0.0f;
+     GLuint layer_fbo_ = 0;                          // begin_layer's
+diff --git a/tools/test/ascent_panel_test.cpp b/tools/test/ascent_panel_test.cpp
+index 5421d49..fcef949 100644
+--- a/tools/test/ascent_panel_test.cpp
++++ b/tools/test/ascent_panel_test.cpp
+@@ -123,4 +123,20 @@ int main() {
+     }
+     check(tap_hold == 1, "SteadyDigital has exactly one tap/hold key");
+     puts("panel debounce, recovery, repeats, LINK, OkBack and per-board key map tests passed");
++    // 1.9.1-t2: a key that reads held for 10 s on end is stuck: ignored, the
++    // others still work, read again after 0.5 s of real idle.
++    Samples st;
++    st.sample(K::None, 3);
++    st.sample(K::Down, 520);   // 10.4 s
++    const size_t n_stuck = st.events.size();
++    st.sample(K::Down, 200);
++    check(st.events.size() == n_stuck, "a stuck key stops repeating");
++    st.sample(K::Left, 3);
++    check(st.events.size() == n_stuck + 1 && st.events.back().key == K::Left, "another key works while one is stuck");
++    st.sample(K::Down, 10);
++    st.sample(K::Left, 3);
++    check(st.events.size() == n_stuck + 2 && st.events.back().key == K::Left, "back to the stuck reading counts as a release");
++    st.sample(K::None, 30);
++    st.sample(K::Down, 3);
++    check(st.events.size() == n_stuck + 3 && st.events.back().key == K::Down, "the stuck key let go is read again");
+ }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 1c498a7..9e71eb5 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -45,6 +45,7 @@
+ #include "display/drm.hpp"
+ #endif
+ #include "dvr/dvr_library.hpp"
++#include "dvr/highlights.hpp"
+ #include "kestrel_gnd_config.h"
+ #include "platform/platform.hpp"
+ #include "radio/ar8030_sky.hpp"
+@@ -497,6 +498,8 @@ int main(int argc, char** argv) {
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
+     if (getenv("HUD_DEMO")) osd.test_hud_demo(true);   // 1.8: every figure the styles show
+     if (getenv("HUD_FC_MENU")) osd.test_fc_menu(true);    // 1.8.1: Betaflight's own menu open
++    if (const char* ad = getenv("HUD_ARM_DIS")) osd.test_arm_dis((uint32_t)strtoul(ad, nullptr, 0));   // 1.9.1
++    if (const char* hl = getenv("HUD_HL")) dvr::highlights_test_progress(atoi(hl));   // 1.9.1-t2
+     if (getenv("HUD_BF_BLOCKED")) osd.test_bf_menu_blocked();   // 1.8.1: its gesture, kept shut
+     r.video(2500);
+     r.shot((style + "_live").c_str());
+@@ -671,7 +674,8 @@ int main(int argc, char** argv) {
+                 for (int i = 0; i < 5; i++) { osd.handle_key(kUp); step(4); }     // VIDEO
+                 for (int i = 0; i < 5; i++) { osd.handle_key(kDown); step(4); }   // SYSTEM
+                 osd.handle_key(kRight); step(10);
+-                for (int i = 0; i < 12; i++) { osd.handle_key(kDown); step(4); }
++                { const int nd = getenv("HUD_SYS_DOWN") ? atoi(getenv("HUD_SYS_DOWN")) : 12;
++                  for (int i = 0; i < nd; i++) { osd.handle_key(kDown); step(4); } }
+                 step(10); named("extras_a");
+                 for (int i = 0; i < 3; i++) { osd.handle_key(kDown); step(4); }
+                 step(10); named("extras_b");
+-- 
+2.43.0
+
