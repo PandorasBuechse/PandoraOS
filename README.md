@@ -4,7 +4,7 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.9** (VRX Pro), **PandoraOS Air 1.9** (Ascent Lite+) und **Patcher 1.9**.
+Aktuell: **PandoraOS 1.10** (VRX Pro), **PandoraOS Air 1.9** (Ascent Lite+) und **Patcher 1.10**.
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
@@ -13,23 +13,37 @@ Aktuell: **PandoraOS 1.9** (VRX Pro), **PandoraOS Air 1.9** (Ascent Lite+) und *
 <a id="uebersicht"></a>
 ## Was ändert sich gegenüber der Caddx-Firmware?
 
-1. [**Trick-Zähler**](#tricks) – der VRX erkennt Flips, Rolls, Power Loops und mehr, gibt Punkte und führt eine Highscore-Liste. In jedem HUD-Stil im eigenen Look. *(neu in 1.9)*
-2. [**Signal-Kompass und Crash-Assistent**](#assistenten) – ein Pfeil zurück zum guten Signal, und nach einem Bildverlust zeigt der VRX, was die Drohne danach gemacht hat. *(neu in 1.9)*
-3. [**HUD-Stile und Farbeffekte**](#hudstile) – 14 neue HUD-Stile vom Kampfjet bis zur Pixelschrift, dazu 20 bewegte Farben wie Regenbogen, Puls oder Feuer. *(neu in 1.8)*
-4. [**Kamera-Sync**](#kamerasync) – die Kamera der Air Unit läuft im Takt des Bildschirms: ca. 4 ms weniger Latenz, ohne am HDMI-Signal zu drehen. *(neu in 1.7.2)*
-5. [**Funke als Fernbedienung**](#funke) – Nachtmodus und Aufnahme per Schalter, das VRX-Menü mit den Sticks. Ohne Backpack. *(neu in 1.7)*
-6. [**Nachtmodus mit Rauschfilter**](#nacht) – die Kamera filtert das Rauschen, bevor das Bild komprimiert wird. S/W ist deutlich ruhiger. *(neu in 1.7)*
-7. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
-8. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
-9. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
-10. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
-11. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
-12. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
-13. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
-14. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen, jetzt mit Temperaturen von VRX, Air Unit und Flugcontroller. *(Temperaturen neu in 1.7)*
-15. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
+1. [**Sprachansagen und Highlight-Clips**](#sprache) – der VRX sagt Akku, Signal, Aufnahme und Tricks über den HDMI-Ton an, und nach dem Flug gibt es einen kurzen Clip nur mit den Tricks. *(neu in 1.10)*
+2. [**Trick-Zähler**](#tricks) – der VRX erkennt Flips, Rolls, Power Loops und mehr, gibt Punkte und führt eine Highscore-Liste. In jedem HUD-Stil im eigenen Look. *(neu in 1.9)*
+3. [**Signal-Kompass und Crash-Assistent**](#assistenten) – ein Pfeil zurück zum guten Signal, und nach einem Bildverlust zeigt der VRX, was die Drohne danach gemacht hat. *(neu in 1.9)*
+4. [**HUD-Stile und Farbeffekte**](#hudstile) – 14 neue HUD-Stile vom Kampfjet bis zur Pixelschrift, dazu 20 bewegte Farben wie Regenbogen, Puls oder Feuer. *(neu in 1.8)*
+5. [**Kamera-Sync**](#kamerasync) – die Kamera der Air Unit läuft im Takt des Bildschirms: ca. 4 ms weniger Latenz, ohne am HDMI-Signal zu drehen. *(neu in 1.7.2)*
+6. [**Funke als Fernbedienung**](#funke) – Nachtmodus und Aufnahme per Schalter, das VRX-Menü mit den Sticks. Ohne Backpack. *(neu in 1.7)*
+7. [**Nachtmodus mit Rauschfilter**](#nacht) – die Kamera filtert das Rauschen, bevor das Bild komprimiert wird. S/W ist deutlich ruhiger. *(neu in 1.7)*
+8. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
+9. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
+10. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
+11. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
+12. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
+13. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
+14. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
+15. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen, jetzt mit Temperaturen von VRX, Air Unit und Flugcontroller. *(Temperaturen neu in 1.7)*
+16. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
 
 ---
+
+<a id="sprache"></a>
+### Sprachansagen und Highlight-Clips
+
+**Sprachansagen** (SYSTEM › Sprachansagen, Standard AUS): Der VRX sagt Dinge über den HDMI-Ton der Brille an, auf Deutsch oder Englisch, je nach Menüsprache. **WICHTIGES** sagt Akku niedrig und kritisch, Signal schwach, Bild weg und wieder da, Aufnahme an und aus, keine Daten vom Flugcontroller und Armen gesperrt. **ERWEITERT** sagt dazu Armed und Disarmed, jeden Trick (einen einfachen Roll nur beim ersten Mal), Crash, neuen Highscore und jede Flugminute. Das geht nur, wenn deine Brille HDMI-Ton ausgibt.
+
+**Highlight-Clips** (SYSTEM › EXTRAS › Highlight-Clips, Standard AN): Nach einer Aufnahme mit Tricks entsteht daneben ein kurzer Clip nur mit den Tricks (`…_highlights.mp4`, auch in der Galerie): ein paar Sekunden vor jedem Trick bis kurz danach, höchstens eine Minute. Das Bild wird nur kopiert, nicht neu kodiert. Unten im Bild steht, wie weit er ist. Schaltest du den VRX vorher aus, macht er den Clip beim nächsten Start fertig. Braucht den Trick-Zähler.
+
+**Warum armt sie nicht?**: Sperrt Betaflight das Armen und du legst den Arm-Schalter um, zeigt eine Karte bis zu drei Gründe in Klartext und was zu tun ist, z. B. „Gas ganz runter“ oder „Prearm fehlt“.
+
+Außerdem neu in 1.10: TELEMETRIE ist der Standard-HUD-Stil bei einer neuen Installation, und eine Taste am VRX, die 10 Sekunden am Stück gedrückt erscheint (z. B. weil sie klemmt), wird ignoriert, bis sie losgelassen wird.
+
+[↑ Zurück zur Übersicht](#uebersicht)
 
 <a id="tricks"></a>
 ### Trick-Zähler
@@ -262,7 +276,7 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 
 ## Installation
 
-[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke, den Rauschfilter im Nachtmodus und den Kamera-Sync braucht sie PandoraOS Air 1.7.2, für bis zu 25 statt 20 Mbit Air 1.7.3, für Black Box, Sperre des Betaflight-Menüs, Air-Update über Funk und den Trick-Zähler mit vollem Tempo Air 1.9). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
+[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke, den Rauschfilter im Nachtmodus und den Kamera-Sync braucht sie PandoraOS Air 1.7.2, für bis zu 25 statt 20 Mbit Air 1.7.3, für Black Box, Sperre des Betaflight-Menüs, Air-Update über Funk und den Trick-Zähler mit vollem Tempo Air 1.9; VRX 1.10 braucht keine neue Air-Version). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technische Details
 

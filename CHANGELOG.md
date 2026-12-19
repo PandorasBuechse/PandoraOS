@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10 (VRX Pro) + Patcher 1.10, Air 1.9 (Ascent Lite+) unverändert
+Sprachansagen, Highlight-Clips und „Warum armt sie nicht?“. Dafür reicht es, die SD-Karte neu zu patchen.
+- **Sprachansagen** (SYSTEM › Sprachansagen, Standard AUS): Der VRX sagt Dinge über den HDMI-Ton der Brille an, auf Deutsch oder Englisch, je nach Menüsprache.
+  - **WICHTIGES**: Akku niedrig und kritisch, VRX-Akku niedrig, Signal schwach, Bild weg und wieder da, Aufnahme an und aus, keine Daten vom Flugcontroller, Armen gesperrt.
+  - **ERWEITERT**: dazu Armed und Disarmed, jeder Trick (ein einfacher Roll nur beim ersten Mal, „Neu!“ beim ersten Mal eines Tricks), Crash (ein harter Schlag über 6 g im Flug), neuer Highscore und jede Flugminute.
+  - Der Ton bleibt für mehrere Ansagen hintereinander offen, mit kurzer Stille davor und danach. Sonst verschluckt die Brille kurze Ansagen oder schneidet das Ende ab. Im Test kamen alle Ansagen vollständig, etwa 0,3 s nach dem Ereignis.
+  - Geht nur, wenn die Brille HDMI-Ton ausgibt. Die Ansagen sind vorab mit Piper erzeugt (Stimmen Thorsten, CC0, und LJ Speech, gemeinfrei) und liegen als WAV-Dateien auf dem VRX.
+- **Highlight-Clips** (SYSTEM › EXTRAS › Highlight-Clips, Standard AN, braucht den Trick-Zähler): Nach einer Aufnahme mit Tricks entsteht daneben ein kurzer Clip nur mit den Tricks (`…_highlights.mp4`, auch in der Galerie).
+  - Ab dem Schlüsselbild vor jedem Trick (2,5 s davor) bis 1,6 s danach, nahe Stücke zusammengelegt, höchstens eine Minute. Bild und Ton werden nur kopiert, nicht neu kodiert.
+  - Unten im Bild steht, wie weit der Clip ist, danach „fertig“. Bei einem langen Flug in 1080p dauert das rund 20 s. Läuft eine neue Aufnahme, wartet der Clip.
+  - Wird der VRX vorher ausgeschaltet, macht er den Clip beim nächsten Start fertig. Die Trick-Zeiten stehen dafür in `PandoraOS/highlights-pending.txt` auf der Karte.
+- **Warum armt sie nicht?**: Sperrt Betaflight das Armen und man legt den Arm-Schalter um, zeigt eine Karte bis zu drei Gründe in Klartext und was zu tun ist, z. B. „Gas ganz runter“ oder „Prearm fehlt“.
+- **TELEMETRIE** ist der Standard-HUD-Stil bei einer neuen Installation. Wer schon einen Stil gewählt hat, behält ihn.
+- **Klemmende Taste**: Eine Taste am VRX, die 10 Sekunden am Stück gedrückt erscheint (klemmt, das Gehäuse drückt drauf, Feuchtigkeit), wird ignoriert, bis sie losgelassen wird. Das Menü läuft dann nicht mehr von selbst, und Sticks oder Handyseite gehen weiter. Gilt für VRX Pro und Ascent VRX.
+- **Startbild**: Das Hintergrundvideo hinter dem Startbild wird nicht mehr dekodiert, das Leuchten hinter der Box ist eine statt sieben Flächen, und die Bilder kommen im Takt der Brille. Das Startbild sieht gleich aus.
+- **Patcher 1.10**: Auf der Einstellungsseite stehen die Sprachansagen (Gruppe HUD) und die Highlight-Clips (Gruppe Extras). Patcher 1.9 bietet das Update beim Start selbst an.
+
 ## 1.9 (VRX Pro) + Air 1.9 (Ascent Lite+) + Patcher 1.9
 Trick-Zähler, Signal-Kompass, Crash-Assistent und ein neues Startbild. Für alles Neue müssen SD-Karte und Air Unit neu gepatcht werden.
 - **Trick-Zähler** (SYSTEM › EXTRAS › Trick-Zähler, Standard AUS): Der VRX erkennt Tricks am Gyro des Flugcontrollers und gibt Punkte. Erkannt werden Front und Back Flip, Double und Triple Flip, Roll, Double und Triple Roll, Power Loop, Split-S, Matty Flip, Juicy Flip, Corkscrew, Rubik's Cube, Yaw Spin, Double Yaw Spin und Tornado. Folgt ein Trick innerhalb von 2,5 s auf den nächsten, ist es eine Combo: Jeder weitere Trick bringt 25 % mehr Punkte, bis zum Doppelten. Ein Absturz zählt nicht.
