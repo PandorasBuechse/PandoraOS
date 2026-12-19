@@ -1,0 +1,1359 @@
+From 88194fa6d7b752e38469db68ba4f57c9af924efd Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <pandorasbuechse@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:30:00 +0100
+Subject: [PATCH] PandoraOS Air 1.9: the air update over the link, the black
+ box, the FC's gyro 28 a second, Betaflight's stick lock
+
+- src/ground/ota.c: KA_CMD_OTA/KA_MSG_OTA - the program taken whole, SHA-256 read back, kept beside the running one, started once on trial (pandora-air/run-kestrel-air.sh), kept only on the VRX's confirm, the one before to go back to
+- src/unit/blackbox.c: the last 30 s of the FC's answers and the link, KA_CMD_BLACKBOX/KA_MSG_BLACKBOX, at most 1500 entry bytes a message
+- src/unit/fcpoll.c: in flight the gyro 28 a second (was 20) and the attitude 5 a second (the VRX's Signal Compass and crash assistant); the radio's channels, GPS and altitude a little less often
+- KA_CMD_FC_MSP: MSP_MODE_RANGES and MSP_SET_MODE_RANGE from the VRX to the flight controller (STICK COMMANDS DISABLE in its RAM while the VRX hides Betaflight's OSD)
+- built with KA_VERSION=pandora-1.9
+---
+ Makefile                       |   4 +
+ pandora-air/run-kestrel-air.sh | 110 +++++++++++
+ protocol/kestrel_air.h         |  37 ++++
+ src/app/app.c                  |   2 +
+ src/common/sha256.c            |  63 ++++++
+ src/common/sha256.h            |   9 +
+ src/ground/commands.c          |   6 +
+ src/ground/ota.c               | 339 +++++++++++++++++++++++++++++++++
+ src/ground/ota.h               |  18 ++
+ src/ground/reports.c           |  14 +-
+ src/unit/blackbox.c            | 163 ++++++++++++++++
+ src/unit/blackbox.h            |  26 +++
+ src/unit/fc.c                  |  36 ++++
+ src/unit/fc.h                  |   5 +
+ src/unit/fcpoll.c              |  24 +--
+ src/unit/fcpoll.h              |   3 +-
+ tests/ota/test_ota.c           | 162 ++++++++++++++++
+ tests/test_fcpoll.c            |  32 ++--
+ 18 files changed, 1024 insertions(+), 29 deletions(-)
+ create mode 100644 pandora-air/run-kestrel-air.sh
+ create mode 100644 src/common/sha256.c
+ create mode 100644 src/common/sha256.h
+ create mode 100644 src/ground/ota.c
+ create mode 100644 src/ground/ota.h
+ create mode 100644 src/unit/blackbox.c
+ create mode 100644 src/unit/blackbox.h
+ create mode 100644 tests/ota/test_ota.c
+
+diff --git a/Makefile b/Makefile
+index 1e07bd0..74d39e2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -127,6 +127,10 @@ test: tests/run
+ 	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -Isrc tests/storage/file.c \
+ 		src/common/file.c -Wl,--wrap=fsync -Wl,--wrap=rename -o .build/tests/storage
+ 	./.build/tests/storage
++	# PandoraOS Air 1.8.1-t3: the air update over the link and the black box
++	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -DOTA_TEST -DBB_NO_SEND -Isrc -Iprotocol tests/ota/test_ota.c \
++		src/ground/ota.c src/unit/blackbox.c src/common/sha256.c -o .build/tests/ota -lpthread
++	./.build/tests/ota
+ 
+ clean:
+ 	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) tests/run
+diff --git a/pandora-air/run-kestrel-air.sh b/pandora-air/run-kestrel-air.sh
+new file mode 100644
+index 0000000..68ab85d
+--- /dev/null
++++ b/pandora-air/run-kestrel-air.sh
+@@ -0,0 +1,110 @@
++#!/bin/sh
++# Runs kestrel-air, and gets the unit back to video if it dies.
++#
++# The camera pipeline cannot be started a second time until the unit reboots
++# (OT_MPI_ISP_MemInit fails), so a crashed kestrel-air cannot just be run again:
++# the unit reboots instead. At most 3 times in a row, so that a kestrel-air that
++# crashes at once cannot make the unit reboot forever, which would also keep the
++# Caddx PC tool from reflashing it. After that it stays up and idle, for ssh.
++# A minute of running well resets the count. Stopping it on purpose (exit 0,
++# SIGINT, SIGTERM, which is also how a reboot or a reflash ends it) does not
++# reboot. What happened is also kept in $air/crash.log, which a reboot does not
++# wipe, unlike /tmp/air.log.
++#
++# `run-kestrel-air.sh no-radio` (start.sh, when /dev/arlink0 did not appear
++# even after arlink.ko was loaded again): kestrel-air is not run, and the unit
++# reboots as if it had crashed, under the same count.
++air=/usrdata/fpv/air
++count=$air/crashes
++log=$air/crash.log
++max=3
++
++note() {
++	echo "air: $*" >> /tmp/air.log
++	echo "up $(cut -d. -f1 /proc/uptime) s: $*" >> $log
++}
++
++cd $air
++[ -f $log ] && [ "$(wc -c < $log)" -gt 20000 ] && tail -n 50 $log > $log.new && mv $log.new $log
++
++if [ "$1" = no-radio ]; then
++	note "no /dev/arlink0, even after loading arlink.ko again: no radio, so no kestrel-air"
++else
++	# PandoraOS Air 1.8.1-t3: an air update from the VRX (kestrel-air's
++	# ground/ota.c) waits in ota/: ota/pending and ota/trial/kestrel-air,
++	# written only once the new program was taken in whole and checked. It
++	# runs ONCE, on trial (ota/tried marks that): kestrel-air keeps it only
++	# when the VRX confirms it has its picture from it (kestrel-air.prev is
++	# then the one before). A trial that dies, or is not confirmed within
++	# 150 s, ends in a restart, and then the one that ran before starts again.
++	# The program that starts normally is never touched here. (The trial keeps
++	# the name kestrel-air, in its own folder: usb/radio-stop's pidof finds it.)
++	ota=$air/ota
++	bin=./kestrel-air
++	trial=0
++	if [ -e $ota/pending ]; then
++		if [ -x $ota/trial/kestrel-air ] && [ ! -e $ota/tried ]; then
++			: > $ota/tried
++			sync
++			bin=$ota/trial/kestrel-air
++			trial=1
++			note "air update: trying $(cat $ota/trial.version 2>/dev/null) once, on trial"
++		else
++			if [ -e $ota/tried ]; then
++				note "air update: $(cat $ota/trial.version 2>/dev/null) did not come up well - back to $(cat kestrel-air.version 2>/dev/null)"
++			fi
++			rm -f $ota/pending $ota/tried $ota/trial/kestrel-air $ota/trial.version
++			sync
++		fi
++	fi
++
++	# "Running well" is a minute without exiting; the timer is dropped when it
++	# exits.
++	( sleep 60; echo 0 > $count ) &
++	timer=$!
++
++	start=$(cut -d. -f1 /proc/uptime)
++	# --imu wakes the unit's IMU and carries its samples in the video as SEI
++	KA_OTA_TRIAL=$trial LD_LIBRARY_PATH=$air/lib $bin --imu &
++	kpid=$!
++	if [ $trial = 1 ]; then
++		( sleep 150
++		  if [ -e $ota/pending ]; then
++			note "air update: not confirmed by the VRX within 150 s - stopping it"
++			kill $kpid
++		  fi ) < /dev/null > /dev/null 2>&1 &
++		guard=$!
++	fi
++	wait $kpid
++	rc=$?
++	[ $trial = 1 ] && kill $guard 2>/dev/null
++	kill $timer 2>/dev/null
++	# A trial that ended unconfirmed: restart - the one before starts again.
++	if [ $trial = 1 ] && [ -e $ota/pending ]; then
++		note "air update: the trial ended (status $rc) unconfirmed - restarting into the one before"
++		sync
++		reboot
++		exit 0
++	fi
++	up=$(( $(cut -d. -f1 /proc/uptime) - start ))
++	note "kestrel-air exited, status $rc, after ${up} s"
++	# PandoraOS: what it said last, kept with the note (the goggle's log
++	# shows the crash log's last line as lastcrash= at the next link).
++	case $rc in 0|130|143) ;; *)
++		tail -n 8 /tmp/air.log 2>/dev/null | cut -c1-150 | sed 's/^/  last: /' >> $log
++		note "kestrel-air died (status $rc after ${up} s) - see the lines above" ;;
++	esac
++
++	case $rc in 0|130|143) exit 0 ;; esac
++fi
++
++n=$(cat $count 2>/dev/null || echo 0)
++if [ $n -ge $max ]; then
++	note "$n reboots in a row without a good run: staying up, not rebooting again"
++	sync
++	exit 1
++fi
++echo $((n + 1)) > $count
++note "rebooting ($((n + 1)) of $max)"
++sync
++reboot
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index d6024d4..c6064a2 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -63,6 +63,23 @@
+ // a ground that finds the same edges on its own radio reads the same clock.
+ #define KA_MSG_FRAME 0x51
+ 
++// PandoraOS Air 1.8.1-t3: the crash assistant's black box (unit/blackbox.h):
++// u8 version 1 | u8 snapshot id | u8 chunk | u8 chunks | u32 LE the air's now (ms,
++// CLOCK_MONOTONIC) | entries: u32 LE t (ms) | u8 kind (1 an MSP response, 2 the
++// link: payload u8 1 up / 0 down) | u8 MSP function | u8 n | n bytes. An air unit
++// that keeps one says bbox=1 in its info.
++#define KA_MSG_BLACKBOX 0x52
++// PandoraOS Air 1.8.1-t3: the air update over the link (ground/ota.h): u8 state
++// (KA_OTA_ST_*) | u8 error (KA_OTA_E_*) | u32 LE bytes in | u32 LE bytes in all |
++// u8 n | n bytes of text (the version being taken or tried). An air unit that
++// takes updates says ota=1 in its info; otatrial=1 while it runs one on trial,
++// otaprev=<version> when the one before can be gone back to.
++#define KA_MSG_OTA      0x53
++enum { KA_OTA_ST_IDLE = 0, KA_OTA_ST_RECEIVING = 1, KA_OTA_ST_READY = 2, KA_OTA_ST_TRIAL = 3,
++       KA_OTA_ST_ERROR = 4, KA_OTA_ST_DONE = 5, KA_OTA_ST_RESTARTING = 6 };
++enum { KA_OTA_E_NONE = 0, KA_OTA_E_ARMED = 1, KA_OTA_E_SIZE = 2, KA_OTA_E_WRITE = 3, KA_OTA_E_HASH = 4,
++       KA_OTA_E_NOT_ELF = 5, KA_OTA_E_STATE = 6, KA_OTA_E_NO_PREV = 7 };
++
+ // ---- ground -> air commands that are ours ------------------------------------
+ #define KA_CMD_MAX_KBPS 0x40   // u32 LE: video bitrate cap in kbps, 0 = none
+ #define KA_CMD_MAX_BW   0x41   // u8: video link bandwidth cap in MHz (20, or 40/0 = none)
+@@ -96,6 +113,26 @@
+                                // longer (-8..8, 0: its own), for the VRX's Camera Sync - it steers the
+                                // camera's frames onto its screen's refresh; an air unit that takes
+                                // it says camtrim=<lines now> in its info (KA_MSG_INFO)
++#define KA_CMD_FC_MSP   0x4F   // bytes (PandoraOS Air 1.8.1): an MSP v1 request for the flight
++                               // controller, its function then its payload; the air builds the
++                               // frame and sends it between its own polls. The answer comes back
++                               // as every response does. Only MSP_MODE_RANGES (34) and
++                               // MSP_SET_MODE_RANGE (35, 5 or 7 bytes) pass: the VRX's Betaflight
++                               // OSD off sets STICK COMMANDS DISABLE, so Betaflight's own menu
++                               // cannot open. An air unit that takes it says fcmsp=1 in its info
++#define KA_CMD_BLACKBOX 0x5B   // (PandoraOS Air 1.8.1-t3) no payload: send the black box
++                               // (KA_MSG_BLACKBOX), the last 30 s; bbox=1 in the info
++#define KA_CMD_OTA      0x5C   // (PandoraOS Air 1.8.1-t3) the air update, u8 step then:
++                               //  1 BEGIN   u32 size | 32 bytes SHA-256 | u8 n | n bytes version
++                               //  2 DATA    u32 offset | bytes (taken only at the end of what is in)
++                               //  3 END     check it (size, SHA-256, an ARM executable) and keep it
++                               //            to try at the next start, the one running kept too
++                               //  4 RESTART the unit restarts (disarmed only)
++                               //  5 CONFIRM the one on trial runs well: it is kept, the one
++                               //            before stays as kestrel-air.prev
++                               //  6 BACK    the one before (kestrel-air.prev) back, and restart
++                               //  7 STATUS  just say how it stands (KA_MSG_OTA)
++                               // Each answered with KA_MSG_OTA (DATA every 8 KiB and at the end).
+ #define KA_CMD_NIGHT    0x46   // u8: the goggle's Night Mode, 0 off, 1 normal, 2 strong: a
+                                // shadow-lifting gamma in the ISP, before the encoder (the
+                                // goggle then lifts nothing on its screen); an air unit that
+diff --git a/src/app/app.c b/src/app/app.c
+index 30236d6..9234b14 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -5,6 +5,7 @@
+ #include "audio/audio.h"
+ #include "radio/retx.h"
+ #include "app/app.h"
++#include "ground/ota.h"
+ #include "video/video.h"
+ #include "camera/image.h"
+ #include "imu/imu.h"
+@@ -148,6 +149,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
+     } else {
+         video_start();
+         audio_start();   // PandoraOS: the microphone (audio/audio.c), sent only when asked
++        ota_init();      // PandoraOS Air 1.8.1-t3: the air update (ground/ota.h)
+         ground_start();
+     }
+     if (platform_fc_device()) fc_start(platform_fc_device());
+diff --git a/src/common/sha256.c b/src/common/sha256.c
+new file mode 100644
+index 0000000..72d9d19
+--- /dev/null
++++ b/src/common/sha256.c
+@@ -0,0 +1,63 @@
++// SHA-256 (FIPS 180-4), plain and small.
++#include "common/sha256.h"
++#include <string.h>
++
++static const uint32_t K[64] = {
++    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
++
++#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
++
++static void block(sha256_t *s, const uint8_t *p) {
++    uint32_t w[64], a, b, c, d, e, f, g, h;
++    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
++    for (int i = 16; i < 64; i++) {
++        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
++        uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
++        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
++    }
++    a = s->h[0]; b = s->h[1]; c = s->h[2]; d = s->h[3]; e = s->h[4]; f = s->h[5]; g = s->h[6]; h = s->h[7];
++    for (int i = 0; i < 64; i++) {
++        uint32_t S1 = ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25), ch = (e & f) ^ (~e & g);
++        uint32_t t1 = h + S1 + ch + K[i] + w[i];
++        uint32_t S0 = ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22), mj = (a & b) ^ (a & c) ^ (b & c);
++        uint32_t t2 = S0 + mj;
++        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
++    }
++    s->h[0] += a; s->h[1] += b; s->h[2] += c; s->h[3] += d; s->h[4] += e; s->h[5] += f; s->h[6] += g; s->h[7] += h;
++}
++
++void sha256_init(sha256_t *s) {
++    static const uint32_t H0[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
++    memcpy(s->h, H0, sizeof(H0));
++    s->len = 0; s->n = 0;
++}
++
++void sha256_update(sha256_t *s, const void *data, size_t n) {
++    const uint8_t *p = data;
++    s->len += n;
++    while (n) {
++        size_t k = 64 - s->n < n ? 64 - s->n : n;
++        memcpy(s->buf + s->n, p, k);
++        s->n += k; p += k; n -= k;
++        if (s->n == 64) { block(s, s->buf); s->n = 0; }
++    }
++}
++
++void sha256_final(sha256_t *s, uint8_t out[32]) {
++    uint64_t bits = s->len * 8;
++    uint8_t pad = 0x80;
++    sha256_update(s, &pad, 1);
++    pad = 0;
++    while (s->n != 56) sha256_update(s, &pad, 1);
++    uint8_t L[8];
++    for (int i = 0; i < 8; i++) L[i] = (uint8_t)(bits >> (56 - 8 * i));
++    sha256_update(s, L, 8);
++    for (int i = 0; i < 8; i++) { out[4 * i] = (uint8_t)(s->h[i] >> 24); out[4 * i + 1] = (uint8_t)(s->h[i] >> 16); out[4 * i + 2] = (uint8_t)(s->h[i] >> 8); out[4 * i + 3] = (uint8_t)s->h[i]; }
++}
+diff --git a/src/common/sha256.h b/src/common/sha256.h
+new file mode 100644
+index 0000000..4ed617d
+--- /dev/null
++++ b/src/common/sha256.h
+@@ -0,0 +1,9 @@
++// SHA-256 (FIPS 180-4), for the air update's check (ground/ota.c).
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct { uint32_t h[8]; uint64_t len; uint8_t buf[64]; size_t n; } sha256_t;
++void sha256_init(sha256_t *s);
++void sha256_update(sha256_t *s, const void *data, size_t n);
++void sha256_final(sha256_t *s, uint8_t out[32]);
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index 765ae0d..ca6a0b8 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -5,6 +5,9 @@
+ #include "audio/audio.h"
+ #include "ka_audio.h"
+ #include "ground/internal.h"
++#include "unit/fc.h"
++#include "unit/blackbox.h"
++#include "ground/ota.h"
+ 
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -334,6 +337,9 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+     case KA_CMD_CAM_TRIM: if (len >= 2) camera_trim((int8_t)p[1]); break;   // PandoraOS Air 1.8
++    case KA_CMD_FC_MSP:   if (len >= 2) fc_msp_request(p[1], p + 2, len - 2); break;   // PandoraOS Air 1.8.1
++    case KA_CMD_BLACKBOX: blackbox_request(); break;                       // PandoraOS Air 1.8.1-t3
++    case KA_CMD_OTA:      if (len >= 2) ota_command(p + 1, len - 1); break;    // PandoraOS Air 1.8.1-t3
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
+     case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
+     case KA_CMD_AUDIO:    if (len >= 2) audio_set(p[1]); break;   // PandoraOS: the microphone
+diff --git a/src/ground/ota.c b/src/ground/ota.c
+new file mode 100644
+index 0000000..a7687e9
+--- /dev/null
++++ b/src/ground/ota.c
+@@ -0,0 +1,339 @@
++// PandoraOS Air 1.8.1-t3: the air update over the link (ota.h).
++#include "ground/ota.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "common/sha256.h"
++#include "kestrel_air.h"
++#ifndef OTA_TEST
++#include "ground/ground.h"
++#include "unit/fc.h"
++#else
++int ota_test_flying;
++static int fc_flying(void) { return ota_test_flying; }
++uint8_t ota_test_last[64]; int ota_test_last_len, ota_test_reboots;
++static int ground_send(const uint8_t *m, int n) { memcpy(ota_test_last, m, n < 64 ? n : 64); ota_test_last_len = n; return n; }
++#endif
++
++#define MAX_SIZE (4u << 20)
++#define MIN_SIZE (16u << 10)
++
++static char dir[256] = "/usrdata/fpv/air";   // KA_OTA_DIR for tests
++static char odir[300];
++static int trial;
++static char prev_ver[64], take_ver[64];
++static int state = KA_OTA_ST_IDLE, err;
++static uint32_t size, have;
++static uint8_t want_sha[32];
++static FILE *part;
++static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++
++static void path(char *out, size_t cap, const char *name) { snprintf(out, cap, "%s/%s", odir, name); }
++static void apath(char *out, size_t cap, const char *name) { snprintf(out, cap, "%s/%s", dir, name); }
++
++static int read_text(const char *p, char *out, size_t cap) {
++    FILE *f = fopen(p, "r");
++    if (!f) { out[0] = 0; return -1; }
++    size_t n = fread(out, 1, cap - 1, f);
++    fclose(f);
++    out[n] = 0;
++    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) out[--n] = 0;
++    return 0;
++}
++
++// Written whole or not at all: to a .tmp, synced, renamed over.
++static int write_text(const char *p, const char *text) {
++    char t[340];
++    snprintf(t, sizeof(t), "%s.tmp", p);
++    int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd < 0) return -1;
++    size_t n = strlen(text);
++    int ok = write(fd, text, n) == (ssize_t)n && fsync(fd) == 0;
++    close(fd);
++    if (!ok || rename(t, p)) { unlink(t); return -1; }
++    return 0;
++}
++
++static int copy_file(const char *from, const char *to, mode_t mode) {
++    int a = open(from, O_RDONLY);
++    if (a < 0) return -1;
++    char t[340];
++    snprintf(t, sizeof(t), "%s.tmp", to);
++    int b = open(t, O_WRONLY | O_CREAT | O_TRUNC, mode);
++    if (b < 0) { close(a); return -1; }
++    char buf[8192];
++    ssize_t n;
++    int ok = 1;
++    while ((n = read(a, buf, sizeof(buf))) > 0)
++        if (write(b, buf, (size_t)n) != n) { ok = 0; break; }
++    if (n < 0) ok = 0;
++    if (ok && fsync(b)) ok = 0;
++    close(a); close(b);
++    if (!ok || chmod(t, mode) || rename(t, to)) { unlink(t); return -1; }
++    return 0;
++}
++
++// ---- the answer, from a thread of its own (the caller is the receive thread) ----
++#ifndef OTA_TEST
++static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
++static int want_status;
++#endif
++static void build_status(uint8_t *m, int *n) {
++    const char *txt = take_ver;
++    m[0] = KA_MSG_OTA; m[1] = (uint8_t)state; m[2] = (uint8_t)err;
++    m[3] = (uint8_t)have; m[4] = (uint8_t)(have >> 8); m[5] = (uint8_t)(have >> 16); m[6] = (uint8_t)(have >> 24);
++    m[7] = (uint8_t)size; m[8] = (uint8_t)(size >> 8); m[9] = (uint8_t)(size >> 16); m[10] = (uint8_t)(size >> 24);
++    size_t l = strlen(txt);
++    if (l > 60) l = 60;
++    m[11] = (uint8_t)l;
++    memcpy(m + 12, txt, l);
++    *n = 12 + (int)l;
++}
++#ifndef OTA_TEST
++static void *status_thread(void *arg) {
++    (void)arg;
++    for (;;) {
++        pthread_mutex_lock(&mu);
++        while (!want_status) pthread_cond_wait(&cv, &mu);
++        want_status = 0;
++        uint8_t m[80]; int n;
++        build_status(m, &n);
++        pthread_mutex_unlock(&mu);
++        ground_send(m, n);
++    }
++    return NULL;
++}
++#endif
++static void status_locked(void) {   // mu held
++#ifdef OTA_TEST
++    uint8_t m[80]; int n; build_status(m, &n); ground_send(m, n);
++#else
++    want_status = 1;
++    pthread_cond_signal(&cv);
++#endif
++}
++
++void ota_init(void) {
++    const char *d = getenv("KA_OTA_DIR");
++    if (d && *d) snprintf(dir, sizeof(dir), "%s", d);
++    snprintf(odir, sizeof(odir), "%s/ota", dir);
++    mkdir(odir, 0755);
++    char td[340]; snprintf(td, sizeof(td), "%s/trial", odir);   // the trial program keeps its name: pidof kestrel-air finds it
++    mkdir(td, 0755);
++    const char *t = getenv("KA_OTA_TRIAL");
++    char p[340];
++    path(p, sizeof(p), "pending");
++    trial = t && !strcmp(t, "1") && access(p, F_OK) == 0;
++    apath(p, sizeof(p), "kestrel-air.prev.version");
++    char pv[340]; apath(pv, sizeof(pv), "kestrel-air.prev");
++    if (access(pv, X_OK) == 0) { read_text(p, prev_ver, sizeof(prev_ver)); if (!prev_ver[0]) strcpy(prev_ver, "?"); }
++    else prev_ver[0] = 0;
++    if (trial) {
++        path(p, sizeof(p), "trial.version");
++        read_text(p, take_ver, sizeof(take_ver));
++        state = KA_OTA_ST_TRIAL;
++        printf("ota: running %s on trial - the VRX confirms it, or the next start goes back\n", take_ver);
++    }
++    // A half-taken one from before is of no use.
++    path(p, sizeof(p), "kestrel-air.part");
++    unlink(p);
++#ifndef OTA_TEST
++    pthread_t th;
++    if (pthread_create(&th, NULL, status_thread, NULL) == 0) pthread_detach(th);
++#endif
++}
++
++int ota_trial(void) { return trial; }
++const char *ota_prev_version(void) { return prev_ver; }
++
++static void fail_locked(int e, const char *why) {
++    if (part) { fclose(part); part = NULL; }
++    char p[340]; path(p, sizeof(p), "kestrel-air.part"); unlink(p);
++    state = KA_OTA_ST_ERROR; err = e;
++    printf("ota: %s\n", why);
++    status_locked();
++}
++
++static uint32_t u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++
++// An executable for this CPU: the same ELF class and machine as the one running.
++static int elf_like_ours(const char *p) {
++    uint8_t a[20], b[20];
++    FILE *f = fopen(p, "rb");
++    if (!f) return 0;
++    int ok = fread(a, 1, 20, f) == 20;
++    fclose(f);
++    const char *self = getenv("KA_OTA_SELF");   // tests: the reference executable
++    f = fopen(self && *self ? self : "/proc/self/exe", "rb");
++    if (!f) return 0;
++    ok = ok && fread(b, 1, 20, f) == 20;
++    fclose(f);
++    return ok && !memcmp(a, "\x7f" "ELF", 4) && a[4] == b[4] && a[5] == b[5] && a[16] == 2 && a[18] == b[18] && a[19] == b[19];
++}
++
++#ifndef OTA_TEST
++static void *restart_thread(void *arg) {
++    (void)arg;
++    sleep(1);
++    sync();
++#ifdef OTA_TEST
++    ota_test_reboots++;
++#else
++    puts("ota: restarting the unit");
++    fflush(stdout);
++    if (system("reboot") != 0) puts("ota: reboot failed");
++#endif
++    return NULL;
++}
++#endif
++static void restart_locked(void) {
++    state = KA_OTA_ST_RESTARTING; err = 0;
++    status_locked();
++#ifdef OTA_TEST
++    ota_test_reboots++;
++#else
++    pthread_t t;
++    if (pthread_create(&t, NULL, restart_thread, NULL) == 0) pthread_detach(t);
++#endif
++}
++
++void ota_command(const uint8_t *p, int len) {
++    if (len < 1) return;
++    char a[340], b[340];
++    pthread_mutex_lock(&mu);
++    switch (p[0]) {
++    case 1: {   // BEGIN
++        if (len < 1 + 4 + 32 + 1) break;
++        if (fc_flying()) { fail_locked(KA_OTA_E_ARMED, "update refused: armed"); break; }
++        if (trial) { fail_locked(KA_OTA_E_STATE, "update refused: one is on trial"); break; }
++        uint32_t s = u32le(p + 1);
++        if (s < MIN_SIZE || s > MAX_SIZE) { fail_locked(KA_OTA_E_SIZE, "update refused: size"); break; }
++        if (part) { fclose(part); part = NULL; }
++        size = s; have = 0; err = 0;
++        memcpy(want_sha, p + 5, 32);
++        int vl = p[37];
++        if (vl > len - 38) vl = len - 38;
++        if (vl > (int)sizeof(take_ver) - 1) vl = sizeof(take_ver) - 1;
++        memcpy(take_ver, p + 38, (size_t)vl);
++        take_ver[vl] = 0;
++        // One waiting from before goes: this replaces it.
++        path(a, sizeof(a), "pending"); unlink(a);
++        path(a, sizeof(a), "trial/kestrel-air"); unlink(a);
++        path(a, sizeof(a), "kestrel-air.part");
++        part = fopen(a, "wb");
++        if (!part) { fail_locked(KA_OTA_E_WRITE, "update: cannot open the file"); break; }
++        state = KA_OTA_ST_RECEIVING;
++        printf("ota: taking %s, %u bytes\n", take_ver, size);
++        status_locked();
++        break;
++    }
++    case 2: {   // DATA
++        if (state != KA_OTA_ST_RECEIVING || !part || len < 5) break;
++        uint32_t off = u32le(p + 1), n = (uint32_t)(len - 5);
++        if (off != have || have + n > size) {   // a resend of what is in, or a gap: say where it stands
++            status_locked();
++            break;
++        }
++        if (fwrite(p + 5, 1, n, part) != n) { fail_locked(KA_OTA_E_WRITE, "update: write failed"); break; }
++        uint32_t before = have;
++        have += n;
++        if (have == size || (have >> 13) != (before >> 13)) status_locked();
++        break;
++    }
++    case 3: {   // END
++        if (state != KA_OTA_ST_RECEIVING || !part) { status_locked(); break; }
++        if (have != size) { status_locked(); break; }
++        int bad = fflush(part) != 0 || fsync(fileno(part)) != 0;
++        fclose(part); part = NULL;
++        if (bad) { fail_locked(KA_OTA_E_WRITE, "update: write failed"); break; }
++        path(a, sizeof(a), "kestrel-air.part");
++        // The hash of what is on the flash now, read back.
++        FILE *f = fopen(a, "rb");
++        sha256_t h; sha256_init(&h);
++        uint8_t buf[4096], got[32];
++        size_t n, total = 0;
++        while (f && (n = fread(buf, 1, sizeof(buf), f)) > 0) { sha256_update(&h, buf, n); total += n; }
++        if (f) fclose(f);
++        sha256_final(&h, got);
++        if (total != size || memcmp(got, want_sha, 32)) { fail_locked(KA_OTA_E_HASH, "update: SHA-256 does not match"); break; }
++        if (!elf_like_ours(a)) { fail_locked(KA_OTA_E_NOT_ELF, "update: not an executable for this unit"); break; }
++        path(b, sizeof(b), "trial/kestrel-air");
++        if (chmod(a, 0755) || rename(a, b)) { fail_locked(KA_OTA_E_WRITE, "update: cannot keep it"); break; }
++        path(a, sizeof(a), "trial.version");
++        path(b, sizeof(b), "pending");
++        if (write_text(a, take_ver) || write_text(b, take_ver)) { fail_locked(KA_OTA_E_WRITE, "update: cannot mark it"); break; }
++        path(a, sizeof(a), "tried"); unlink(a);
++        sync();
++        state = KA_OTA_ST_READY;
++        printf("ota: %s checked and kept - it runs on trial at the next start\n", take_ver);
++        status_locked();
++        break;
++    }
++    case 4:   // RESTART
++        if (fc_flying()) { fail_locked(KA_OTA_E_ARMED, "restart refused: armed"); break; }
++        restart_locked();
++        break;
++    case 5: {   // CONFIRM
++        path(a, sizeof(a), "pending");
++        if (!trial || access(a, F_OK) != 0) { status_locked(); break; }
++        // The one that started until now becomes .prev; the trial the one that starts.
++        apath(a, sizeof(a), "kestrel-air");
++        apath(b, sizeof(b), "kestrel-air.prev");
++        if (copy_file(a, b, 0755)) { fail_locked(KA_OTA_E_WRITE, "confirm: cannot keep the one before"); break; }
++        char v[64];
++        apath(a, sizeof(a), "kestrel-air.version");
++        read_text(a, v, sizeof(v));
++        apath(b, sizeof(b), "kestrel-air.prev.version");
++        write_text(b, v[0] ? v : "?");
++        path(a, sizeof(a), "trial/kestrel-air");
++        apath(b, sizeof(b), "kestrel-air");
++        if (rename(a, b)) { fail_locked(KA_OTA_E_WRITE, "confirm: cannot put it in place"); break; }
++        apath(b, sizeof(b), "kestrel-air.version");
++        write_text(b, take_ver);
++        path(a, sizeof(a), "trial.version"); unlink(a);
++        path(a, sizeof(a), "pending"); unlink(a);
++        path(a, sizeof(a), "tried"); unlink(a);
++        sync();
++        snprintf(prev_ver, sizeof(prev_ver), "%s", v[0] ? v : "?");
++        trial = 0;
++        state = KA_OTA_ST_DONE; err = 0;
++        printf("ota: %s confirmed - it starts from now on (%s kept to go back to)\n", take_ver, prev_ver);
++        status_locked();
++        break;
++    }
++    case 6: {   // BACK
++        apath(a, sizeof(a), "kestrel-air.prev");
++        if (access(a, X_OK) != 0) { fail_locked(KA_OTA_E_NO_PREV, "back: no version before"); break; }
++        if (fc_flying()) { fail_locked(KA_OTA_E_ARMED, "back refused: armed"); break; }
++        if (trial) { fail_locked(KA_OTA_E_STATE, "back refused: one is on trial"); break; }
++        char cur[340], tmp[340], v_cur[64], v_prev[64];
++        apath(cur, sizeof(cur), "kestrel-air");
++        path(tmp, sizeof(tmp), "cur.keep");
++        if (copy_file(cur, tmp, 0755)) { fail_locked(KA_OTA_E_WRITE, "back: cannot keep the one running"); break; }
++        apath(b, sizeof(b), "kestrel-air.version"); read_text(b, v_cur, sizeof(v_cur));
++        apath(b, sizeof(b), "kestrel-air.prev.version"); read_text(b, v_prev, sizeof(v_prev));
++        if (rename(a, cur)) { unlink(tmp); fail_locked(KA_OTA_E_WRITE, "back: cannot put it in place"); break; }
++        rename(tmp, a);
++        apath(b, sizeof(b), "kestrel-air.version"); write_text(b, v_prev[0] ? v_prev : "?");
++        apath(b, sizeof(b), "kestrel-air.prev.version"); write_text(b, v_cur[0] ? v_cur : "?");
++        sync();
++        snprintf(take_ver, sizeof(take_ver), "%s", v_prev);
++        snprintf(prev_ver, sizeof(prev_ver), "%s", v_cur[0] ? v_cur : "?");
++        printf("ota: back to %s (%s kept)\n", take_ver, prev_ver);
++        restart_locked();
++        break;
++    }
++    case 7:
++    default:
++        status_locked();
++        break;
++    }
++    pthread_mutex_unlock(&mu);
++}
+diff --git a/src/ground/ota.h b/src/ground/ota.h
+new file mode 100644
+index 0000000..bac5935
+--- /dev/null
++++ b/src/ground/ota.h
+@@ -0,0 +1,18 @@
++// PandoraOS Air 1.8.1-t3: the air update over the link (KA_CMD_OTA, KA_MSG_OTA).
++//
++// Only kestrel-air itself is updated, in the unit's writable app volume - never
++// the image, the start scripts or anything of stock's, so the Caddx PC tool and
++// the PandoraOS Patcher always get the unit back. The new program is taken in
++// whole, checked (size, SHA-256 read back from the flash, an executable for this
++// CPU) and kept beside the one running, which stays untouched. The unit then
++// starts it once on trial (run-kestrel-air.sh): only when the VRX has had its
++// picture from it for a while (CONFIRM) does it become the one that starts; the
++// one before is kept as kestrel-air.prev, to go back to from the VRX's menu. A
++// trial that dies, never links or is never confirmed is dropped at the next start.
++#pragma once
++#include <stdint.h>
++
++void        ota_init(void);                        // at start: trial or not, what is kept
++void        ota_command(const uint8_t *p, int len);   // KA_CMD_OTA, p[0] the step
++int         ota_trial(void);                       // this one runs on trial
++const char *ota_prev_version(void);                // the one to go back to ("" none)
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 14c9d3a..49dceab 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -1,6 +1,7 @@
+ // The air's reports to the ground: version, settings, the periodic telemetry,
+ // the channel information, and the tick loop that sends them.
+ #include "radio/retx.h"
++#include "ground/ota.h"
+ #include "audio/audio.h"
+ #include "ground/internal.h"
+ 
+@@ -143,6 +144,10 @@ static void send_info(void) {
+             dir[n] = '\0';
+             char *slash = strrchr(dir, '/');
+             if (slash) *slash = '\0';
++            // PandoraOS Air 1.8.1-t3: an air update on trial runs from ota/trial/: the
++            // unit's files are two folders up.
++            const size_t dl = strlen(dir);
++            if (dl > 10 && !strcmp(dir + dl - 10, "/ota/trial")) dir[dl - 10] = '\0';
+         }
+         snprintf(path, sizeof(path), "%s/VERSION", dir);
+         first_line(path, os, sizeof(os));
+@@ -211,12 +216,17 @@ static void send_info(void) {
+     snprintf(prof + strlen(prof), sizeof(prof) - strlen(prof), "basepk=%u\n", baselayer_sent());
+     // PandoraOS: the microphone (audio/audio.c): audio=1 and its rate while
+     // pandora-audio's blocks come in.
+-    char aud[224];
++    char aud[320];
+     if (!audio_info(aud, (int)sizeof(aud))) aud[0] = '\0';
+     // PandoraOS Air 1.8: Camera Sync taken (KA_CMD_CAM_TRIM), the lines it holds now.
+     {
+         const size_t l = strlen(aud);
+-        snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\n", camera_trim_now());
++        snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\nfcmsp=1\n", camera_trim_now());
++        // PandoraOS Air 1.8.1-t3: the crash assistant's black box, the air update over
++        // the link, and whether this one runs on trial / which one it can go back to.
++        const size_t l2 = strlen(aud);
++        snprintf(aud + l2, sizeof(aud) - l2, "bbox=1\nota=1\n%s%s%s%s", ota_trial() ? "otatrial=1\n" : "",
++                 ota_prev_version()[0] ? "otaprev=" : "", ota_prev_version(), ota_prev_version()[0] ? "\n" : "");
+     }
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+                                  "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+diff --git a/src/unit/blackbox.c b/src/unit/blackbox.c
+new file mode 100644
+index 0000000..c420b4d
+--- /dev/null
++++ b/src/unit/blackbox.c
+@@ -0,0 +1,163 @@
++// PandoraOS Air 1.8.1-t3: the crash assistant's black box (blackbox.h).
++#include "unit/blackbox.h"
++
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#ifndef BB_NO_SEND
++#include "common/clock.h"
++#include "ground/ground.h"
++#include "kestrel_air.h"
++#endif
++
++static uint8_t ring[BB_RING];
++static size_t  head, used;          // the oldest byte at (head - used), modulo
++static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++
++// Only what tells what the quad did: status (armed, modes), the IMU, the
++// sticks, GPS, attitude, altitude, battery. Their first bytes are enough.
++static int keep_len(int cmd, int n) {
++    int want;
++    switch (cmd) {
++        case 101: want = 11; break;   // MSP_STATUS: cycle time .. flight mode flags
++        case 102: want = 18; break;   // MSP_RAW_IMU: acc, gyro, mag
++        case 105: want = 16; break;   // MSP_RC: the first eight channels
++        case 106: want = 16; break;   // MSP_RAW_GPS
++        case 108: want = 6;  break;   // MSP_ATTITUDE
++        case 109: want = 6;  break;   // MSP_ALTITUDE
++        case 130: want = 9;  break;   // MSP_BATTERY_STATE
++        default:  return 0;
++    }
++    return n < want ? n : want;
++}
++
++static void put_byte(uint8_t b) {
++    ring[head] = b;
++    head = (head + 1) % BB_RING;
++    if (used < BB_RING) used++;
++}
++
++// The oldest entry's start, after the ring ran over: entries are found by
++// walking from a point known to be an entry's start. The ring keeps a start
++// marker: a whole entry is dropped from the old end before a new one goes in.
++static size_t entry_len_at(size_t pos) {   // pos: index of the entry's first byte
++    return 7 + ring[(pos + 6) % BB_RING];
++}
++
++static void drop_oldest(size_t need) {
++    while (used && BB_RING - used < need) {
++        size_t start = (head + BB_RING - used) % BB_RING;
++        size_t len = entry_len_at(start);
++        if (len > used) { used = 0; break; }
++        used -= len;
++    }
++}
++
++static void put(uint32_t t, int kind, int cmd, const uint8_t *pl, int n) {
++    if (n < 0) n = 0;
++    if (n > 255) n = 255;
++    pthread_mutex_lock(&mu);
++    drop_oldest((size_t)(7 + n));
++    put_byte((uint8_t)t); put_byte((uint8_t)(t >> 8)); put_byte((uint8_t)(t >> 16)); put_byte((uint8_t)(t >> 24));
++    put_byte((uint8_t)kind); put_byte((uint8_t)cmd); put_byte((uint8_t)n);
++    for (int i = 0; i < n; i++) put_byte(pl[i]);
++    pthread_mutex_unlock(&mu);
++}
++
++void blackbox_msp(uint32_t t_ms, int cmd, const uint8_t *pl, int n) {
++    const int k = keep_len(cmd, n);
++    if (k > 0) put(t_ms, BB_MSP, cmd, pl, k);
++}
++
++void blackbox_link(uint32_t t_ms, int up) {
++    const uint8_t b = up ? 1 : 0;
++    put(t_ms, BB_LINK, 0, &b, 1);
++}
++
++void blackbox_reset(void) {
++    pthread_mutex_lock(&mu);
++    head = used = 0;
++    pthread_mutex_unlock(&mu);
++}
++
++size_t blackbox_snapshot(uint32_t now_ms, uint8_t *out, size_t cap) {
++    pthread_mutex_lock(&mu);
++    // Walk the entries oldest first; keep the ones of the last BB_KEEP_MS.
++    size_t n = 0, first = 0, total = 0;
++    // First pass: from which entry on they are recent enough, and how many bytes.
++    size_t p = (head + BB_RING - used) % BB_RING, l = used;
++    int found_first = 0;
++    while (l >= 7) {
++        size_t len = entry_len_at(p);
++        if (len > l) break;
++        uint32_t t = (uint32_t)ring[p] | ((uint32_t)ring[(p + 1) % BB_RING] << 8) |
++                     ((uint32_t)ring[(p + 2) % BB_RING] << 16) | ((uint32_t)ring[(p + 3) % BB_RING] << 24);
++        if (!found_first && (uint32_t)(now_ms - t) <= BB_KEEP_MS) { found_first = 1; first = p; total = 0; }
++        if (found_first) total += len;
++        p = (p + len) % BB_RING;
++        l -= len;
++    }
++    if (!found_first) { pthread_mutex_unlock(&mu); return 0; }
++    // Too much for out: skip whole entries from the old end.
++    p = first;
++    while (total > cap) {
++        size_t len = entry_len_at(p);
++        p = (p + len) % BB_RING;
++        total -= len;
++    }
++    for (size_t i = 0; i < total; i++) out[n++] = ring[(p + i) % BB_RING];
++    pthread_mutex_unlock(&mu);
++    return n;
++}
++
++#ifndef BB_NO_SEND
++// Message: KA_MSG_BLACKBOX | u8 version 1 | u8 snapshot id | u8 chunk | u8 chunks |
++// u32 the air's now (ms) | entries (whole entries only).
++static void *send_thread(void *arg) {
++    (void)arg;
++    static uint8_t snap[BB_RING];
++    static uint8_t id;
++    const uint32_t now = mono_ms32();
++    const size_t n = blackbox_snapshot(now, snap, sizeof(snap));
++    // Cut into chunks at entry edges.
++    size_t cuts[64]; int chunks = 0;
++    size_t p = 0, start = 0;
++    cuts[0] = 0;
++    while (p < n && chunks < 62) {
++        size_t len = 7 + snap[p + 6];
++        if (p + len - start > BB_CHUNK) { cuts[++chunks] = p; start = p; }
++        p += len;
++    }
++    cuts[++chunks] = n;
++    if (n == 0) chunks = 1;
++    id++;
++    printf("blackbox: %zu bytes of the last %u s in %d messages for the ground\n", n, BB_KEEP_MS / 1000, chunks);
++    uint8_t m[BB_CHUNK + 16];
++    for (int c = 0; c < chunks; c++) {
++        size_t a = cuts[c], b = cuts[c + 1];
++        if (n == 0) a = b = 0;
++        m[0] = KA_MSG_BLACKBOX; m[1] = 1; m[2] = id; m[3] = (uint8_t)c; m[4] = (uint8_t)chunks;
++        m[5] = (uint8_t)now; m[6] = (uint8_t)(now >> 8); m[7] = (uint8_t)(now >> 16); m[8] = (uint8_t)(now >> 24);
++        memcpy(m + 9, snap + a, b - a);
++        ground_send(m, (int)(9 + b - a));
++    }
++    return NULL;
++}
++
++static volatile int sending;
++static void *send_run(void *arg) {
++    send_thread(arg);
++    __sync_lock_release(&sending);
++    return NULL;
++}
++// On a detached thread: the caller is the ground's receive thread, which
++// must go on acknowledging while the messages go out.
++void blackbox_request(void) {
++    if (__sync_lock_test_and_set(&sending, 1)) return;   // one at a time
++    pthread_t t;
++    if (pthread_create(&t, NULL, send_run, NULL) == 0) pthread_detach(t);
++    else __sync_lock_release(&sending);
++}
++#endif
+diff --git a/src/unit/blackbox.h b/src/unit/blackbox.h
+new file mode 100644
+index 0000000..b14c2d6
+--- /dev/null
++++ b/src/unit/blackbox.h
+@@ -0,0 +1,26 @@
++// PandoraOS Air 1.8.1-t3: the crash assistant's black box. The last 30 s of
++// what the flight controller answered (its gyro and accelerometer, attitude,
++// sticks, status, GPS, altitude, battery) and the radio link's ups and downs,
++// in RAM. After a link loss in flight the VRX asks for it once the link is
++// back (KA_CMD_BLACKBOX) and gets it as KA_MSG_BLACKBOX chunks: what the quad
++// did after the picture was gone.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++#define BB_KEEP_MS   30000u     // what is kept
++#define BB_RING      (96 * 1024)
++#define BB_CHUNK     1500       // entry bytes a message carries at most (one radio write)
++
++// Entry: u32 t (air ms, CLOCK_MONOTONIC) | u8 kind | u8 cmd | u8 n | n bytes.
++enum { BB_MSP = 1, BB_LINK = 2 };
++
++void   blackbox_msp(uint32_t t_ms, int cmd, const uint8_t *pl, int n);   // fc.c, every response
++void   blackbox_link(uint32_t t_ms, int up);                             // the radio link changed
++// The entries of the last BB_KEEP_MS before now_ms, oldest first, into out
++// (at most cap bytes, the newest kept when it is too small). Returns the bytes.
++size_t blackbox_snapshot(uint32_t now_ms, uint8_t *out, size_t cap);
++void   blackbox_reset(void);   // tests
++// The ground asked (KA_CMD_BLACKBOX): the snapshot goes out on a thread of
++// its own, in KA_MSG_BLACKBOX messages.
++void   blackbox_request(void);
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index c804e3e..42ba8b6 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -18,6 +18,7 @@
+ #include "ground/ground.h"
+ #include "unit/board.h"
+ #include "unit/fcpoll.h"
++#include "unit/blackbox.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -33,6 +34,7 @@
+ #include "radio/radio.h"
+ #include "video/video.h"
+ #include "common/crc.h"
++#include "common/clock.h"
+ 
+ static int fd = -1;
+ static char dev[64];
+@@ -125,6 +127,15 @@ static void displayport(const uint8_t *pl, int n) {
+ // ---- responses ------------------------------------------------------------
+ 
+ static void on_response(int cmd, const uint8_t *pl, int n, const uint8_t *raw, uint32_t raw_len) {
++    // PandoraOS Air 1.8.1-t3: the crash assistant's black box keeps what tells what the quad
++    // did, and the link's ups and downs (seen here, 50 times a second).
++    {
++        static int was_up = -1;
++        const uint32_t t = mono_ms32();
++        const int up = radio_connected() ? 1 : 0;
++        if (up != was_up) { blackbox_link(t, up); was_up = up; }
++        blackbox_msp(t, cmd, pl, n);
++    }
+     if ((cmd == 101 || cmd == 150) && n >= 10) {     // armed: flight mode flags bit 0
+         uint32_t modes;
+         memcpy(&modes, pl + 6, 4);
+@@ -228,6 +239,31 @@ static void *rx_thread(void *arg) {
+ 
+ int fc_imu;
+ 
++// PandoraOS Air 1.8.1: an MSP v1 request the ground asked for (KA_CMD_FC_MSP).
++// Reading the flight modes' ranges and setting one - nothing else gets through,
++// whatever the ground sends: the VRX's Betaflight OSD switch, and no more.
++int fc_msp_request(uint8_t fn, const uint8_t *payload, int n) {
++    if (fd < 0 || n < 0) return -1;
++    if (!(fn == 34 && n == 0) && !(fn == 35 && (n == 5 || n == 7))) {
++        printf("fc: MSP %u from the ground refused (%d bytes)\n", fn, n);
++        return -1;
++    }
++    if (flying) {   // never while armed
++        printf("fc: MSP %u from the ground refused: armed\n", fn);
++        return -1;
++    }
++    uint8_t req[6 + 7];
++    req[0] = '$'; req[1] = 'M'; req[2] = '<'; req[3] = (uint8_t)n; req[4] = fn;
++    uint8_t ck = (uint8_t)n ^ fn;
++    for (int i = 0; i < n; i++) { req[5 + i] = payload[i]; ck ^= payload[i]; }
++    req[5 + n] = ck;
++    pthread_mutex_lock(&uart_mtx);
++    const int w = (int)write(fd, req, (size_t)(6 + n));
++    pthread_mutex_unlock(&uart_mtx);
++    printf("fc: MSP %u from the ground (%d bytes)%s\n", fn, n, w == 6 + n ? "" : " - not written");
++    return w == 6 + n ? 0 : -1;
++}
++
+ static void *poll_thread(void *arg) {
+     (void)arg;
+     fcpoll_t poll;
+diff --git a/src/unit/fc.h b/src/unit/fc.h
+index 16075cb..4c230d4 100644
+--- a/src/unit/fc.h
++++ b/src/unit/fc.h
+@@ -1,9 +1,14 @@
+ // The flight controller link (see fc.c).
+ #pragma once
+ 
++#include <stdint.h>
++
+ // Set before fc_start: poll the flight controller's IMU (MSP_RAW_IMU) for the ground,
+ // the IMU data of a unit with none on its camera (KA_FEAT_FC_IMU: the Lite+, the P1).
+ extern int fc_imu;
+ 
+ int  fc_start(const char *dev);
+ int  fc_flying(void);
++// PandoraOS Air 1.8.1 (KA_CMD_FC_MSP): one MSP v1 request from the ground to the FC.
++// Only the whitelisted functions; 0 sent, -1 refused or not sent.
++int  fc_msp_request(uint8_t fn, const uint8_t *payload, int n);
+diff --git a/src/unit/fcpoll.c b/src/unit/fcpoll.c
+index 35c32ac..a435372 100644
+--- a/src/unit/fcpoll.c
++++ b/src/unit/fcpoll.c
+@@ -7,31 +7,33 @@
+ // everything here changes slowly.
+ typedef struct { uint8_t cmd, per_sec; } row_t;
+ static const row_t rows_cam_imu[] = {
+-    { FCP_MSP_STATUS,        12 },
++    { FCP_MSP_STATUS,         9 },
+     { FCP_MSP_RC,            10 },   // 1.7: the radio as the VRX's remote (a switch acts in 2 reports)
+     { FCP_MSP_BATTERY_STATE,  5 },
+     { FCP_MSP_ALTITUDE,       5 },
+     { FCP_MSP_RAW_GPS,        4 },
+     { FCP_MSP_COMP_GPS,       4 },
++    { FCP_MSP_ATTITUDE,       3 },   // 1.8.1-t3: the heading, for the VRX's Signal Compass
+     { FCP_MSP_ANALOG,         3 },
+     { FCP_MSP_BOXIDS,         3 },
+     { FCP_MSP_FC_VERSION,     2 },
+     { FCP_MSP_FC_VARIANT,     2 },
+ };
+ // Without one, the flight controller's gyro moves the HUD: asked often, the rest at the
+-// rates they had when attitude was polled.
++// rates they had when attitude was polled. 1.8.1-t3: the gyro 28 a second (was 20) for
++// the VRX's trick counter, and the attitude 5 a second (its heading: the Signal Compass,
++// the crash assistant); the versions and the mode names, which do not change in flight,
++// only on the ground.
+ static const row_t rows_fc_imu[] = {
+-    { FCP_MSP_RAW_IMU,       20 },
+-    { FCP_MSP_STATUS,         8 },
+-    { FCP_MSP_RC,             8 },   // 1.7: the radio as the VRX's remote
++    { FCP_MSP_RAW_IMU,       28 },
++    { FCP_MSP_ATTITUDE,       5 },
++    { FCP_MSP_STATUS,         5 },
++    { FCP_MSP_RC,             4 },   // 1.7: the radio as the VRX's remote
+     { FCP_MSP_BATTERY_STATE,  3 },
+-    { FCP_MSP_ALTITUDE,       3 },
+-    { FCP_MSP_RAW_GPS,        2 },
+-    { FCP_MSP_COMP_GPS,       2 },
++    { FCP_MSP_ALTITUDE,       2 },
++    { FCP_MSP_RAW_GPS,        1 },
++    { FCP_MSP_COMP_GPS,       1 },
+     { FCP_MSP_ANALOG,         1 },
+-    { FCP_MSP_BOXIDS,         1 },
+-    { FCP_MSP_FC_VERSION,     1 },
+-    { FCP_MSP_FC_VARIANT,     1 },
+ };
+ // 1.7: on the ground (disarmed) the channels often, for the Stick Menu; the
+ // HUD's motion and the rest a little less often, nothing left out.
+diff --git a/src/unit/fcpoll.h b/src/unit/fcpoll.h
+index feeea5a..7261a42 100644
+--- a/src/unit/fcpoll.h
++++ b/src/unit/fcpoll.h
+@@ -9,6 +9,7 @@ enum {
+     FCP_MSP_RAW_IMU = 102,          // the FC's accelerometer and gyro: the HUD's motion without a camera IMU
+     FCP_MSP_RC = 105,               // the pilot's radio channels: the VRX's switches and Stick Menu (1.7)
+     FCP_MSP_RAW_GPS = 106, FCP_MSP_COMP_GPS = 107,
++    FCP_MSP_ATTITUDE = 108,         // 1.8.1-t3: roll, pitch, heading (Signal Compass, crash assistant)
+     FCP_MSP_ALTITUDE = 109,
+     FCP_MSP_ANALOG = 110,           // RSSI
+     FCP_MSP_BOXIDS = 119,           // which modes the mode flags are, bit by bit
+@@ -22,7 +23,7 @@ enum {
+ typedef struct { int credit[16]; int fc_imu; int armed; } fcpoll_t;
+ 
+ // fc_imu: the IMU data comes from the flight controller (a unit with no IMU on its
+-// camera, the Lite+ and the P1): its IMU is asked for, 20 times a second in flight.
++// camera, the Lite+ and the P1): its IMU is asked for, 28 times a second in flight.
+ // 1.7: on the ground (disarmed, as it starts) the radio's channels are asked for
+ // about 20 times a second instead of 8-10: the VRX's Stick Menu works only then, and
+ // a short push on a stick has to land between two reports.
+diff --git a/tests/ota/test_ota.c b/tests/ota/test_ota.c
+new file mode 100644
+index 0000000..0a2ebf5
+--- /dev/null
++++ b/tests/ota/test_ota.c
+@@ -0,0 +1,162 @@
++// PandoraOS Air 1.8.1-t3: the air update (ground/ota.c) and the black box
++// (unit/blackbox.c) on a PC: a whole transfer, a resend, a gap, a damaged copy,
++// refusals while armed, confirm and going back.
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "common/sha256.h"
++#include "ground/ota.h"
++#include "unit/blackbox.h"
++#include "kestrel_air.h"
++
++extern int ota_test_flying, ota_test_last_len, ota_test_reboots;
++extern uint8_t ota_test_last[64];
++static int fails, checks;
++#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++static char dir[256];
++static void put(const char *name, const void *d, size_t n) {
++    char p[400]; snprintf(p, sizeof(p), "%s/%s", dir, name);
++    FILE *f = fopen(p, "wb"); fwrite(d, 1, n, f); fclose(f); chmod(p, 0755);
++}
++static size_t get(const char *name, void *d, size_t cap) {
++    char p[400]; snprintf(p, sizeof(p), "%s/%s", dir, name);
++    FILE *f = fopen(p, "rb"); if (!f) return (size_t)-1;
++    size_t n = fread(d, 1, cap, f); fclose(f); return n;
++}
++static int exists(const char *name) { char p[400]; snprintf(p, sizeof(p), "%s/%s", dir, name); return access(p, F_OK) == 0; }
++static int st(void) { return ota_test_last[0] == KA_MSG_OTA ? ota_test_last[1] : -1; }
++static uint32_t have(void) { return ota_test_last[3] | ota_test_last[4] << 8 | ota_test_last[5] << 16 | (uint32_t)ota_test_last[6] << 24; }
++
++static uint8_t img[200000], other[200000];
++
++static void begin(const uint8_t *data, uint32_t n, const char *ver) {
++    uint8_t m[128]; sha256_t h; sha256_init(&h); sha256_update(&h, data, n);
++    m[0] = 1; m[1] = n; m[2] = n >> 8; m[3] = n >> 16; m[4] = n >> 24;
++    sha256_final(&h, m + 5);
++    m[37] = (uint8_t)strlen(ver); memcpy(m + 38, ver, strlen(ver));
++    ota_command(m, 38 + (int)strlen(ver));
++}
++static void data(const uint8_t *d, uint32_t off, uint32_t n) {
++    static uint8_t m[2000]; m[0] = 2; m[1] = off; m[2] = off >> 8; m[3] = off >> 16; m[4] = off >> 24;
++    memcpy(m + 5, d + off, n); ota_command(m, 5 + (int)n);
++}
++static void send_all(const uint8_t *d, uint32_t n) { for (uint32_t o = 0; o < n; o += 1024) data(d, o, n - o < 1024 ? n - o : 1024); }
++static void step(uint8_t s) { ota_command(&s, 1); }
++
++int main(void) {
++    snprintf(dir, sizeof(dir), "/tmp/ota-test-%d", getpid());
++    mkdir(dir, 0755);
++    setenv("KA_OTA_DIR", dir, 1);
++    // A pretend executable "for this CPU": an ELF header as the reference.
++    for (size_t i = 0; i < sizeof(img); i++) { img[i] = (uint8_t)(i * 7 + 3); other[i] = (uint8_t)(i * 13 + 1); }
++    const uint8_t elf[20] = {0x7f, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 40, 0};
++    memcpy(img, elf, 20); memcpy(other, elf, 20);
++    put("self.elf", elf, 20);
++    char self[400]; snprintf(self, sizeof(self), "%s/self.elf", dir); setenv("KA_OTA_SELF", self, 1);
++    put("kestrel-air", other, 150000);
++    put("kestrel-air.version", "pandora-old", 11);
++
++    ota_init();
++    CHECK(!ota_trial() && ota_prev_version()[0] == 0);
++
++    // armed: refused
++    ota_test_flying = 1; begin(img, 180000, "pandora-new"); CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_ARMED);
++    ota_test_flying = 0;
++    // too small
++    begin(img, 1000, "x"); CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_SIZE);
++
++    // a whole transfer, with a resend and a gap on the way
++    begin(img, 180000, "pandora-new"); CHECK(st() == KA_OTA_ST_RECEIVING);
++    data(img, 0, 1024); data(img, 0, 1024);                 // the same again: ignored, says where it is
++    CHECK(have() == 1024);
++    data(img, 4096, 1024);                                  // a gap: ignored
++    CHECK(have() == 1024);
++    for (uint32_t o = 1024; o < 180000; o += 1024) data(img, o, 180000 - o < 1024 ? 180000 - o : 1024);
++    CHECK(have() == 180000);
++    step(3);
++    CHECK(st() == KA_OTA_ST_READY);
++    CHECK(exists("ota/pending") && exists("ota/trial/kestrel-air") && !exists("ota/kestrel-air.part"));
++    char v[64] = {0}; get("ota/trial.version", v, 63); CHECK(!strcmp(v, "pandora-new"));
++    // the running one untouched
++    static uint8_t buf[200000]; CHECK(get("kestrel-air", buf, sizeof(buf)) == 150000 && !memcmp(buf, other, 150000));
++    step(4); CHECK(st() == KA_OTA_ST_RESTARTING && ota_test_reboots == 1);
++
++    // a damaged copy: the SHA-256 does not match, nothing kept
++    begin(img, 180000, "pandora-bad");
++    uint8_t save = img[5000]; img[5000] ^= 0x55; send_all(img, 180000); img[5000] = save;
++    step(3); CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_HASH);
++    CHECK(!exists("ota/pending") && !exists("ota/trial/kestrel-air") && !exists("ota/kestrel-air.part"));
++    // not an executable for this unit
++    uint8_t save2 = img[18]; img[18] = 183;
++    begin(img, 180000, "pandora-arm64"); send_all(img, 180000); step(3);
++    CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_NOT_ELF);
++    img[18] = save2;
++
++    // again, good, then started on trial (as run-kestrel-air.sh would, after a restart)
++    begin(img, 180000, "pandora-new"); send_all(img, 180000); step(3); CHECK(st() == KA_OTA_ST_READY);
++    setenv("KA_OTA_TRIAL", "1", 1);
++    put("ota/tried", "", 0);
++    ota_init();
++    CHECK(ota_trial());
++    // a trial refuses another update and going back
++    begin(img, 180000, "x"); CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_STATE);
++    step(5);   // confirm
++    CHECK(st() == KA_OTA_ST_DONE && !ota_trial());
++    CHECK(!exists("ota/pending") && !exists("ota/tried") && !exists("ota/trial/kestrel-air"));
++    CHECK(get("kestrel-air", buf, sizeof(buf)) == 180000 && !memcmp(buf, img, 180000));
++    CHECK(get("kestrel-air.prev", buf, sizeof(buf)) == 150000 && !memcmp(buf, other, 150000));
++    memset(v, 0, sizeof(v)); get("kestrel-air.version", v, 63); CHECK(!strcmp(v, "pandora-new"));
++    memset(v, 0, sizeof(v)); get("kestrel-air.prev.version", v, 63); CHECK(!strcmp(v, "pandora-old"));
++    CHECK(!strcmp(ota_prev_version(), "pandora-old"));
++
++    // back to the one before: swapped, and a restart
++    unsetenv("KA_OTA_TRIAL");
++    ota_test_flying = 1; step(6); CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_ARMED);
++    ota_test_flying = 0; int r0 = ota_test_reboots; step(6);
++    CHECK(st() == KA_OTA_ST_RESTARTING && ota_test_reboots == r0 + 1);
++    CHECK(get("kestrel-air", buf, sizeof(buf)) == 150000 && !memcmp(buf, other, 150000));
++    CHECK(get("kestrel-air.prev", buf, sizeof(buf)) == 180000 && !memcmp(buf, img, 180000));
++    memset(v, 0, sizeof(v)); get("kestrel-air.version", v, 63); CHECK(!strcmp(v, "pandora-old"));
++
++    // ---- the black box ----
++    blackbox_reset();
++    uint8_t imu[18] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, big[64] = {0};
++    blackbox_link(1000, 1);
++    for (uint32_t t = 1000; t < 61000; t += 20) {   // a minute of 50 responses a second
++        blackbox_msp(t, 102, imu, 18);
++        blackbox_msp(t, 101, big, 22);              // kept to 11 bytes
++        blackbox_msp(t, 182, big, 40);              // DisplayPort: not kept
++        if (t == 60500) blackbox_link(t, 0);
++    }
++    static uint8_t snap[BB_RING];
++    size_t n = blackbox_snapshot(61000, snap, sizeof(snap));
++    // only the last 30 s, whole entries, oldest first
++    size_t p = 0; uint32_t first = 0, last = 0; int links = 0, entries = 0, bad = 0;
++    while (p + 7 <= n) {
++        uint32_t t = snap[p] | snap[p + 1] << 8 | snap[p + 2] << 16 | (uint32_t)snap[p + 3] << 24;
++        if (!entries) first = t;
++        if (t < last) bad++;
++        last = t;
++        if (snap[p + 4] == BB_LINK) links++;
++        if (snap[p + 4] == BB_MSP && snap[p + 5] == 101 && snap[p + 6] != 11) bad++;
++        if (snap[p + 4] == BB_MSP && snap[p + 5] == 182) bad++;
++        entries++;
++        p += 7 + snap[p + 6];
++    }
++    CHECK(p == n && bad == 0);
++    CHECK(first >= 31000 && first <= 31040 && last == 60980);
++    CHECK(links == 1);
++    // a small buffer: the newest kept
++    n = blackbox_snapshot(61000, snap, 1000);
++    CHECK(n <= 1000 && n > 900);
++    uint32_t t0 = snap[0] | snap[1] << 8 | snap[2] << 16 | (uint32_t)snap[3] << 24;
++    CHECK(t0 > 60000);
++
++    char cmd[300]; snprintf(cmd, sizeof(cmd), "rm -rf %s", dir); if (system(cmd)) {}
++    printf("%d checks, %d failed\n", checks, fails);
++    return fails ? 1 : 0;
++}
+diff --git a/tests/test_fcpoll.c b/tests/test_fcpoll.c
+index 7257dc3..5839cca 100644
+--- a/tests/test_fcpoll.c
++++ b/tests/test_fcpoll.c
+@@ -15,16 +15,18 @@ static void fc_imu_table(void) {
+         if (last[c] >= 0 && slot - last[c] > gap_max[c]) gap_max[c] = slot - last[c];
+         last[c] = slot;
+     }
+-    // Without a camera IMU: the FC's, 20 a second and evenly (never more than 3 slots, 60 ms, apart).
+-    CHECK(count[FCP_MSP_RAW_IMU] == 200);
+-    CHECK(gap_max[FCP_MSP_RAW_IMU] <= 3);
+-    CHECK(count[FCP_MSP_STATUS] == 80 && count[FCP_MSP_BATTERY_STATE] == 30);
+-    CHECK(count[FCP_MSP_FC_VERSION] == 10 && count[FCP_MSP_FC_VARIANT] == 10);
+-    // 1.7: the radio's channels, 8 a second, never more than 9 slots (180 ms) apart.
+-    CHECK(count[FCP_MSP_RC] == 80);
+-    CHECK(gap_max[FCP_MSP_RC] <= 9);
+-    CHECK(gap_max[FCP_MSP_STATUS] <= 9);
+-    CHECK(count[108] == 0);
++    // Without a camera IMU: the FC's, 28 a second and evenly (never more than 2 slots, 40 ms, apart).
++    CHECK(count[FCP_MSP_RAW_IMU] == 280);
++    CHECK(gap_max[FCP_MSP_RAW_IMU] <= 2);
++    // 1.8.1-t3: the attitude (heading) 5 a second, never more than 13 slots apart.
++    CHECK(count[FCP_MSP_ATTITUDE] == 50);
++    CHECK(gap_max[FCP_MSP_ATTITUDE] <= 13);
++    CHECK(count[FCP_MSP_STATUS] == 50 && count[FCP_MSP_BATTERY_STATE] == 30);
++    CHECK(count[FCP_MSP_FC_VERSION] == 0 && count[FCP_MSP_FC_VARIANT] == 0);
++    // 1.7: the radio's channels, now 4 a second, never more than 15 slots (300 ms) apart.
++    CHECK(count[FCP_MSP_RC] == 40);
++    CHECK(gap_max[FCP_MSP_RC] <= 15);
++    CHECK(gap_max[FCP_MSP_STATUS] <= 13);
+     int total = 0;
+     for (int i = 0; i < 256; i++) total += count[i];
+     CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
+@@ -56,7 +58,7 @@ static void ground_tables(void) {
+         fcpoll_set_armed(&p, 1);
+         memset(count, 0, sizeof(count));
+         for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
+-        CHECK(count[FCP_MSP_RC] == (fc_imu ? 8 : 10));
++        CHECK(count[FCP_MSP_RC] == (fc_imu ? 4 : 10));
+         fcpoll_set_armed(&p, 0);
+         memset(count, 0, sizeof(count));
+         for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
+@@ -80,17 +82,17 @@ void test_fcpoll(void) {
+         last[c] = slot;
+     }
+     // Each as often as its row says, over ten seconds.
+-    CHECK(count[FCP_MSP_STATUS] == 120);
++    CHECK(count[FCP_MSP_STATUS] == 90);
+     CHECK(count[FCP_MSP_RC] == 100);                // 1.7: the radio's channels
+     CHECK(count[FCP_MSP_BATTERY_STATE] == 50 && count[FCP_MSP_ALTITUDE] == 50);
+     CHECK(count[FCP_MSP_RAW_GPS] == 40 && count[FCP_MSP_COMP_GPS] == 40);
+     CHECK(count[FCP_MSP_ANALOG] == 30 && count[FCP_MSP_BOXIDS] == 30);
+     CHECK(count[FCP_MSP_FC_VERSION] == 20 && count[FCP_MSP_FC_VARIANT] == 20);
+-    CHECK(count[108] == 0);                         // attitude is not asked for
++    CHECK(count[108] == 30);                        // 1.8.1-t3: the attitude, 3 a second
+     CHECK(count[FCP_MSP_RAW_IMU] == 0);             // nor the FC's IMU: the camera has one
+-    // Spread: status (12 a second) is never more than 6 slots apart, the channels (10) not more than 7,
++    // Spread: status (9 a second) is never more than 7 slots apart, the channels (10) not more than 7,
+     // battery (5, every 10 slots on average) not more than 14.
+-    CHECK(gap_max[FCP_MSP_STATUS] <= 6);
++    CHECK(gap_max[FCP_MSP_STATUS] <= 7);
+     CHECK(gap_max[FCP_MSP_RC] <= 7);
+     CHECK(gap_max[FCP_MSP_BATTERY_STATE] <= 14);
+     // Nothing else is ever asked.
+-- 
+2.43.0
+
