@@ -1,0 +1,194 @@
+From f450fc8955feb15f32c4f5377923d58e10216765 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:23:46 +0100
+Subject: [PATCH 68/79] PandoraOS 1.10.1: RADIO > Radio Frame SYNC (mode 3, the
+ short frame padded to the camera; Open8030 with PandoraOS's frame mode 3 on
+ both ends) - asked only of an air unit whose info says fsync=1, else SHORT,
+ sent again when the info comes; the row shown under Profile CUSTOM; the mode
+ 3 frames in the frame table
+
+---
+ app/options.cpp           |  2 +-
+ hud/osd_detail.hpp        | 12 ++++++++----
+ hud/osd_menu_rows.cpp     |  6 +++++-
+ radio/ar8030_link.hpp     | 13 +++++++++++--
+ radio/ar8030_link_air.cpp |  7 ++++++-
+ radio/ar8030_link_rf.cpp  |  8 +++++---
+ radio/frame_edge.h        |  3 ++-
+ 7 files changed, 38 insertions(+), 13 deletions(-)
+
+diff --git a/app/options.cpp b/app/options.cpp
+index 689e2c9..47c930d 100644
+--- a/app/options.cpp
++++ b/app/options.cpp
+@@ -310,7 +310,7 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions&
+ 	                              settings.get(radio::setting::ar8030_firmware) != 0 ? 1 : 0;
+ 
+ 	// The radio's TDD frame mode (RADIO > Radio Frame): 2 short, 0 standard.
+-	ar_cfg.frame_mode    = settings.get(radio::setting::ar8030_frame_mode) == 0 ? 0 : 2;
++	{ const int fm = settings.get(radio::setting::ar8030_frame_mode); ar_cfg.frame_mode = fm == 0 ? 0 : fm == 3 ? 3 : 2; }   // 1.10.1: 3 SYNC
+ 	ar_cfg.replay_stock_rf = settings.get(radio::setting::replay_stock_rf);
+ 	decoder_name = settings.get(app::setting::decoder_name);
+ 	// VRR (FreeSync over HDMI): opt-in on Rockchip, where it needs fpvOS's
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index 4c68efb..8e3864f 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -124,10 +124,14 @@ static inline const char *ar_maxmcs_label(int i) {
+ // Radio Frame: the TDD frame mode asked of the radio (Ar8030Link::frame_mode).
+ // SHORT, mode 2, is 3.25 ms at 40 MHz and 4.65 at 20; STANDARD, stock's mode
+ // 0, is 4.23 and 5.63, with an uplink twice as long. For field tests.
+-static const int kArFrameVals[]     = { 2, 0 };
+-static const char* kArFrameLabels[] = { "SHORT", "STANDARD" };
+-static const int kArFrameCount = 2;
+-static inline int ar_frame_index(int mode) { return mode == 0 ? 1 : 0; }
++// PandoraOS 1.10.1: SYNC, mode 3 - the short frame padded so a whole number
++// fits a 100 fps camera's picture (3 at 40 MHz, 2 at 20), held in step with
++// the camera by the air unit (PandoraOS Air 1.10.1 with its radio firmware);
++// an older air unit gets SHORT.
++static const int kArFrameVals[]     = { 2, 0, 3 };
++static const char* kArFrameLabels[] = { "SHORT", "STANDARD", "SYNC" };
++static const int kArFrameCount = 3;
++static inline int ar_frame_index(int mode) { return mode == 0 ? 1 : mode == 3 ? 2 : 0; }
+ // VRX Radio Firmware: the baseband firmware the goggle's radio runs (bb_only.sh
+ // uploads it from ar8030_firmware): Open8030 when it is installed (the
+ // default), or stock's.
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index a69fcaa..2625e2d 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -62,6 +62,8 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+     v.push_back({"VRX Radio Firmware", 13});
+     // Open8030 on the goggle: which of its radio configs it runs.
+     if (custom && link_->radio_fw == 1) v.push_back({"Link Profile", 17});
++    // PandoraOS 1.10.1: Radio Frame shown again under CUSTOM, for SYNC (test builds).
++    if (custom) v.push_back({"Radio Frame", 12});
+     // MCS, Bandwidth and LNA Mode were removed rather than left visible.
+     // BB_SET_MCS has no direction field, so it can only set our own transmit -
+     // the video MCS is the air unit's choice, driven by the policy table in
+@@ -846,7 +848,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                 case 12: items.push_back({it.first, 1,
+                     "How long the radio's frame is. SHORT gets each slice out sooner; "
+                     "STANDARD is stock's, with a longer, sturdier uplink, and what a stock "
+-                    "air unit always gets. "
++                    "air unit always gets. SYNC (test): SHORT padded so a whole number of frames "
++                    "fits each picture, held in step with the camera by the air unit - needs "
++                    "PandoraOS Air 1.10.1 with its radio firmware, else SHORT. "
+                     "HUD > Debug Info shows the frame in use."}); break;
+                 case 13: items.push_back({it.first, 1,
+                     "This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when "
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index fab9598..1260774 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -200,7 +200,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // kestrel-air's capabilities, named for the INFO tab, by the feature bit
+         // (or AirInfo::said bit) that says the air unit has it on.
+         struct AirCap { uint16_t bit; const char *key; const char *name; };
+-        static const AirCap kAirCaps[15];
++        static const AirCap kAirCaps[16];
+         // What the air unit has on, by name: its feature bits and what it said.
+         static std::vector<std::string> cap_names(const AirInfo &a);
+         int air_floor_us;       // fastest capture -> first slice (air_floor_ms), see air_delay_for
+@@ -599,8 +599,17 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // ... and 720p90=1: it has 720p at 90 fps (the P1 Air), which the
+         // Video Mode row offers it (asked for at 90: sky::kFpvModes).
+         static constexpr uint16_t kAirFeat720p90 = 0x4000;
++        // PandoraOS 1.10.1: fsync=1 - its radio has frame mode 3 (the short
++        // frame padded to the camera) and the frame trim: Radio Frame SYNC
++        // may be asked of it; without it SYNC falls back to SHORT.
++        static constexpr uint16_t kAirFeatFsync = 0x8000;
+         static constexpr uint16_t kAirInfoFeats = kAirFeat864p144 | kAirFeatPwr400 | kAirFeatMaxExp |
+-                                                  kAirFeatStrips | kAirFeat720p90;
++                                                  kAirFeatStrips | kAirFeat720p90 | kAirFeatFsync;
++        // The frame mode to ask of the radio now: SYNC (3) only of an air unit that has it.
++        int effective_frame_mode() const {
++            const int m = frame_mode.load();
++            return m == 3 && !(air_info_feat_.load() & kAirFeatFsync) ? 2 : m;
++        }
+         // No feature bits, only AirInfo::said, for the INFO tab: its frame
+         // (KA_MSG_FRAME) came, and its info says the sensor's readout.
+         static constexpr uint16_t kAirSaidFrameClock = 0x200;
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 43a32e9..2a29e21 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -33,7 +33,7 @@ void Ar8030Link::publish_air_info() {
+     model_.air_info(a);
+ }
+ 
+-const Ar8030Link::AirCap Ar8030Link::kAirCaps[15] = {
++const Ar8030Link::AirCap Ar8030Link::kAirCaps[16] = {
+     { kAirFeatLatInfo,      "air-timing",    "Air Timing" },
+     { kAirFeatApClock,      "radio-clock",   "Radio Clock" },
+     { kAirSaidFrameClock,   "frame-clock",   "Frame Clock" },
+@@ -49,6 +49,7 @@ const Ar8030Link::AirCap Ar8030Link::kAirCaps[15] = {
+     { kAirFeatPwr400,       "power-400",     "TX Power 400mW" },
+     { kAirFeatMaxExp,       "exposure-cap",  "Exposure Cap" },
+     { kAirFeatStrips,       "strips",        "Strips" },
++    { kAirFeatFsync,        "frame-sync",    "Frame Sync" },
+ };
+ 
+ std::vector<std::string> Ar8030Link::cap_names(const AirInfo &a) {
+@@ -1251,6 +1252,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
+             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
+             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
++            if (e.first == "fsync" && e.second == "1") xf |= kAirFeatFsync;   // 1.10.1
+             if (e.first == "latq" && e.second == "1" && !air_latq_.exchange(true)) {
+                 printf("ar8030: the air unit bounds its own video queue (latq=1): Latency Limit sent to it\n");
+                 lat_sent_ = -1;
+@@ -1265,7 +1267,10 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+         if (first || xf != air_info_feat_) {
+             const bool pwr = (xf ^ air_info_feat_) & kAirFeatPwr400;
+             const bool new_maxexp = (xf & kAirFeatMaxExp) && (first || !(air_info_feat_ & kAirFeatMaxExp));
++            // 1.10.1: Radio Frame SYNC asked for and the air unit just said it has it: sent now.
++            const bool new_fsync = (xf & kAirFeatFsync) && !(air_info_feat_ & kAirFeatFsync) && frame_mode.load() == 3;
+             air_info_feat_ = xf;
++            if (new_fsync) frame_mode_due_ms_.store(now_ms());
+             const uint16_t f = air_kestrel_ ? (uint16_t)(air_feat_ | xf) : 0;
+             model_.update_unit([&](air::UnitState &a) { a.features = f; });
+             check_air_modes();
+diff --git a/radio/ar8030_link_rf.cpp b/radio/ar8030_link_rf.cpp
+index 27f0547..44c29b9 100644
+--- a/radio/ar8030_link_rf.cpp
++++ b/radio/ar8030_link_rf.cpp
+@@ -104,7 +104,7 @@ void Ar8030Link::replay_stock_rf_setup() {
+         uint8_t buf[16];
+         memset(buf, 0, sizeof(buf));
+         memcpy(buf, s.data, (size_t)s.len);
+-        if (s.order == 16) buf[0] = (uint8_t)frame_mode;   // RADIO > Radio Frame (set_frame_mode())
++        if (s.order == 16) buf[0] = (uint8_t)effective_frame_mode();   // RADIO > Radio Frame (set_frame_mode())
+         int req = (2 << 24) | s.order;          // BB_REQUEST(BB_REQ_SET, order)
+         int rc = ar_ioctl(dev, req, buf, NULL);
+         if (rc == 0) ok++; else fail++;
+@@ -135,8 +135,10 @@ void Ar8030Link::set_frame_mode() {
+     if (!replay_stock_rf) return;
+     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
+     if (!dev) return;
+-    uint8_t buf[16] = { (uint8_t)frame_mode };
+-    printf("ar8030: radio frame mode %d (%s) -> %d\n", frame_mode.load(), frame_mode == 2 ? "short" : "standard",
++    const int m = effective_frame_mode();
++    uint8_t buf[16] = { (uint8_t)m };
++    printf("ar8030: radio frame mode %d (%s)%s -> %d\n", m, m == 3 ? "sync: short, padded to the camera" : m == 2 ? "short" : "standard",
++           frame_mode.load() == 3 && m != 3 ? " (SYNC asked, the air unit's radio has no frame sync: SHORT)" : "",
+            ar_ioctl(dev, (2 << 24) | 16, buf, NULL));
+     frame_clock_.reframe();                   // another frame, if it was not on it
+ }
+diff --git a/radio/frame_edge.h b/radio/frame_edge.h
+index a75762e..77529b8 100644
+--- a/radio/frame_edge.h
++++ b/radio/frame_edge.h
+@@ -215,7 +215,8 @@ static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, dou
+ 
+ // The frames it can be, us: modes 0, 1, 2 (SET 16) at 5-20 MHz, then at 40
+ // (the table above).
+-static const double fe_frames[6] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56 };
++static const double fe_frames[8] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56,
++                                     5000.32, 3333.76 };   /* PandoraOS: mode 3 at 20 and 40 MHz */
+ 
+ // With the period known (T, on our clock - a frame of the table on a clock
+ // whose rate against the radio's is known): the edge near the newest read
+-- 
+2.43.0
+

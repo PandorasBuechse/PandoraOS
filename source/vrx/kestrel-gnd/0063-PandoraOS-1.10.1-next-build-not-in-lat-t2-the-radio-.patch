@@ -1,0 +1,96 @@
+From 13e42a208021489728c9cdb45319d2212de80d41 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:39:01 +0100
+Subject: [PATCH 63/79] PandoraOS 1.10.1 (next build, not in lat-t2): the radio
+ driver's reader kthread (arlink-sdio-rx) to SCHED_FIFO:25 at start and each
+ video socket open - it ran SCHED_OTHER under the HUD, decoder and screen
+ recorder
+
+---
+ radio/ar8030_link.cpp    | 36 ++++++++++++++++++++++++++++++++++++
+ radio/ar8030_link_bb.cpp |  3 +++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index d4624f7..9ee4eb9 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -7,6 +7,10 @@
+ #include "radio/native_pairing.hpp"
+ #include "radio/link_recovery.hpp"
+ #include <algorithm>
++#include <cstring>
++#include <cerrno>
++#include <sched.h>
++#include <dirent.h>
+ #include "base/shell.hpp"
+ 
+ using namespace radio;
+@@ -244,11 +248,43 @@ void Ar8030Link::request_setting(int field, int value) {
+     pending_settings.push_back({field, value});
+ }
+ 
++// PandoraOS 1.10.1: the radio driver's own reader (arlink.ko's kernel thread,
++// which takes what the SDIO interrupt announced off the chip) ran as an
++// ordinary thread: with the HUD, the decoder and the screen recorder busy it
++// could wait behind them for the CPU while a slice sat in the chip. Real-time
++// now, just above this source's own thread (FIFO 20), which it feeds.
++void boost_radio_kthread() {
++    DIR* d = opendir("/proc");
++    if (!d) return;
++    int found = 0;
++    while (struct dirent* e = readdir(d)) {
++        const int pid = atoi(e->d_name);
++        if (pid <= 0) continue;
++        char path[64], comm[32] = "";
++        snprintf(path, sizeof path, "/proc/%d/comm", pid);
++        FILE* f = fopen(path, "r");
++        if (!f) continue;
++        if (!fgets(comm, sizeof comm, f)) comm[0] = 0;
++        fclose(f);
++        comm[strcspn(comm, "\n")] = 0;
++        if (strcmp(comm, "arlink-sdio-rx") != 0) continue;
++        struct sched_param sp{};
++        sp.sched_priority = 25;
++        const int r = sched_setscheduler(pid, SCHED_FIFO, &sp);
++        printf("ar8030: the radio driver's reader (%s, pid %d) to SCHED_FIFO:25 -> %s\n", comm, pid,
++               r == 0 ? "ok" : strerror(errno));
++        found++;
++    }
++    closedir(d);
++    if (!found) printf("ar8030: no radio driver reader thread (arlink-sdio-rx) to raise\n");
++}
++
+ void Ar8030Link::run() {
+     // stdout is block-buffered when redirected to a file; line-buffer it so
+     // the connect/socket diagnostics below actually reach the log.
+     setvbuf(stdout, nullptr, _IOLBF, 0);
+     SchedulingHelper::set_thread_params_max_realtime("AR8030_RX", 20);
++    boost_radio_kthread();
+     printf("ar8030: source starting (host=%s:%d slot=%d port=%d) decode=%s\n",
+            host.c_str(), host_port, slot, video_port,
+            decode_enabled ? "ON" : "off (--ar8030-decode to enable)");
+diff --git a/radio/ar8030_link_bb.cpp b/radio/ar8030_link_bb.cpp
+index 628ecc2..f089e4f 100644
+--- a/radio/ar8030_link_bb.cpp
++++ b/radio/ar8030_link_bb.cpp
+@@ -3,6 +3,8 @@
+ // probes.
+ #include "radio/ar8030_link_detail.hpp"
+ 
++void boost_radio_kthread();   // ar8030_link.cpp
++
+ using namespace radio;
+ 
+ // One request at a time: the stats thread and this one both talk to the
+@@ -645,6 +647,7 @@ bool Ar8030Link::connect_bb() {
+     }
+ 
+     printf("ar8030: video socket open (slot=%d port=%d fd=%d)\n", slot, video_port, sockfd);
++    boost_radio_kthread();   // 1.10.1: a reloaded radio driver has a new reader thread
+     // Arm the resync on every socket we open, not only on an RF state change.
+     //
+     // The transition to link state 2 is one way a stream begins and not the
+-- 
+2.43.0
+

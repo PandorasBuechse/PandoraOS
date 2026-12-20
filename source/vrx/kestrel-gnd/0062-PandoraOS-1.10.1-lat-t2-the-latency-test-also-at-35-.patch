@@ -1,0 +1,99 @@
+From eb81b42051f58f5156b429a6d96e073de577a2a4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:36:51 +0100
+Subject: [PATCH 62/79] PandoraOS 1.10.1-lat-t2: the latency test also at 35%
+ video (D), LATENCY's share settable for a test (g_lat_share_test_pct)
+
+---
+ app/lat_test.cpp            | 21 ++++++++++++---------
+ base/frame_mode.cpp         |  1 +
+ base/frame_mode.hpp         |  1 +
+ radio/ar8030_link_stats.cpp |  3 ++-
+ 4 files changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index 0dba932..2a37f27 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -28,14 +28,15 @@ namespace {
+ // itself: the refresh's aim (a picture past it weighed as 40 ms of wait, the
+ // arrivals aimed at the best place, not 0.3 ms before it),
+ // the video's share of the link, the air unit's queue guard, the exposure cap.
+-// smooth: 0 off, 1 on; lf: latency first 0/1; drop_ms: the weight (0: the build's).
+-struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int lf; int drop_ms; };
++// smooth: 0 off, 1 on; lf: latency first 0/1; drop_ms: the weight, share: the video's % of
++// the link under it (0: the build's).
++struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int lf; int drop_ms; int share; };
+ const Section kSections[] = {
+-    { "A", "A: BALANCED wie bisher (Gl\xC3\xA4ttung an)", "BALANCED as before: smoothing on, latency first off", 3, 1, 0, 0 },
+-    { "B", "B: LATENZ wie in 1.10",                       "LATENCY as in 1.10: smoothing off, latency first off", 3, 0, 0, 0 },
+-    { "C", "C: LATENZ NEU",                               "LATENCY new: smoothing off, latency first on", 3, 0, 1, 0 },
+-    { "D", "D: LATENZ wie in 1.10 (nochmal)",             "LATENCY as in 1.10 again", 3, 0, 0, 0 },
+-    { "E", "E: LATENZ NEU (nochmal)",                     "LATENCY new again", 3, 0, 1, 0 },
++    { "A", "A: BALANCED wie bisher (Gl\xC3\xA4ttung an)", "BALANCED as before: smoothing on, latency first off", 3, 1, 0, 0, 0 },
++    { "B", "B: LATENZ wie in 1.10",                       "LATENCY as in 1.10: smoothing off, latency first off", 3, 0, 0, 0, 0 },
++    { "C", "C: LATENZ NEU",                               "LATENCY new: smoothing off, latency first on, video 50%", 3, 0, 1, 0, 50 },
++    { "D", "D: LATENZ NEU, Video 35 %",                   "LATENCY new, video at 35% of the link", 3, 0, 1, 0, 35 },
++    { "E", "E: LATENZ NEU (nochmal)",                     "LATENCY new again, video 50%", 3, 0, 1, 0, 50 },
+ };
+ const int kSecs = 36;
+ 
+@@ -80,9 +81,10 @@ void run(OSD* osd) {
+         g_video_smooth = s.smooth < 0 ? smooth0 : s.smooth;
+         g_smooth_catchup_test_ms = 0;
+         g_lat_dropped_test_us = s.drop_ms * 1000;
++        g_lat_share_test_pct = s.share;
+         g_latency_first_test = s.lf;
+-        printf("lat test: section %s (%s) start - smoothing %d, latency first %d, weight %d ms\n", s.id, s.log,
+-               g_video_smooth.load(), s.lf, s.drop_ms);
++        printf("lat test: section %s (%s) start - smoothing %d, latency first %d, weight %d ms, share %d%%\n", s.id, s.log,
++               g_video_smooth.load(), s.lf, s.drop_ms, s.share);
+         fflush(stdout);
+         for (int left = kSecs; left > 0; left--) {
+             char title[48], line[96];
+@@ -101,6 +103,7 @@ void run(OSD* osd) {
+     g_smooth_catchup_test_ms = 0;
+     g_latency_first_test = -1;
+     g_lat_dropped_test_us = 0;
++    g_lat_share_test_pct = 0;
+     printf("lat test: done - the settings back (sync %d, frame mode %d, smoothing %d)\n", lock0, frame0, smooth0);
+     fflush(stdout);
+     // The card log is synced every 2 s: "Fertig" only once this is on it.
+diff --git a/base/frame_mode.cpp b/base/frame_mode.cpp
+index cfef069..aabdb84 100644
+--- a/base/frame_mode.cpp
++++ b/base/frame_mode.cpp
+@@ -8,3 +8,4 @@ std::atomic<int> g_camera_lines{0};
+ std::atomic<bool> g_latency_first{false};
+ std::atomic<int> g_latency_first_test{-1};
+ std::atomic<int> g_lat_dropped_test_us{0};
++std::atomic<int> g_lat_share_test_pct{0};
+diff --git a/base/frame_mode.hpp b/base/frame_mode.hpp
+index c1f468b..3c74b1b 100644
+--- a/base/frame_mode.hpp
++++ b/base/frame_mode.hpp
+@@ -43,6 +43,7 @@ extern std::atomic<bool> g_latency_first;
+ // (<= 0: kLatFirstDroppedUs).
+ extern std::atomic<int> g_latency_first_test;
+ extern std::atomic<int> g_lat_dropped_test_us;
++extern std::atomic<int> g_lat_share_test_pct;   // the video's share of the link under LATENCY (<= 0: kLatFirstSharePct)
+ constexpr int kLatFirstDroppedUs = 40000;
+ constexpr int kLatFirstSharePct = 50;        // SOFT 65, GLITCH 85 -> 70
+ constexpr int kLatFirstGuardMs = 100;        // the air unit's queue budget is half: 50 ms (else 160 -> 80)
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index aa9ea24..f093d51 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -549,7 +549,8 @@ void Ar8030Link::stats_run() {
+                 // 70%): each picture shorter on the air, room for a dip
+                 // before the queue grows.
+                 const bool lf = latency_first();
+-                const int pct = glitch ? (lf ? 70 : 85) : (lf ? kLatFirstSharePct : 65);
++                const int lt = g_lat_share_test_pct.load(std::memory_order_relaxed);
++                const int pct = glitch ? (lf ? 70 : 85) : (lf ? (lt > 0 ? lt : kLatFirstSharePct) : 65);
+                 int sh = lk > 0 ? lk * pct / 100 / 250 * 250 : 0;
+                 if (sh > 0 && sh < 1000) sh = 1000;
+                 const uint64_t t = now_ms();
+-- 
+2.43.0
+

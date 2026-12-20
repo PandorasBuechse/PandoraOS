@@ -1,0 +1,434 @@
+From ffa21490b9aa601e4f5dbdf7a2dffbe758dd5ce9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:58:13 +0100
+Subject: [PATCH 71/79] PandoraOS 1.10.1: the test interface on the VRX's web
+ server, for an independent check over its WiFi - GET /test (live picture,
+ status, keys, log), /api/test (the list), /api/test/status (versions, link,
+ menu, air readout/win97/fsync, armed, rec, SD log),
+ /api/test/log?src=run|prev|sd&bytes=, /api/test/settings, POST
+ /api/test/key?k=..&n=, /api/test/restart (keys and restart refused while
+ armed; the keys pressed by the button thread as the front buttons);
+ web_test_api (default on)
+
+---
+ CMakeLists.txt      |   2 +-
+ app/input.cpp       |  16 ++++
+ app/main.cpp        |   4 +
+ base/web_link.hpp   |  24 ++++++
+ hud/hud_pandora.cpp |  11 +++
+ web/settings.hpp    |   4 +
+ web/test_api.cpp    | 203 ++++++++++++++++++++++++++++++++++++++++++++
+ web/test_api.hpp    |  16 ++++
+ web/webstream.cpp   |   5 ++
+ 9 files changed, 284 insertions(+), 1 deletion(-)
+ create mode 100644 web/test_api.cpp
+ create mode 100644 web/test_api.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f4a7fa3..d57648b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -214,7 +214,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+-    SOURCES web/webstream.cpp)
++    SOURCES web/webstream.cpp web/test_api.cpp)
+ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+diff --git a/app/input.cpp b/app/input.cpp
+index 4401a66..1d83a8a 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -1,5 +1,7 @@
+ #include "app/input.hpp"
+ 
++#include <csignal>
++
+ #include <errno.h>
+ #include <poll.h>
+ #include <unistd.h>
+@@ -200,6 +202,20 @@ static void web_service(OSD* osd) {
+ 	}
+ 	const int preset = w.want_preset.exchange(-1);
+ 	if (preset >= 0) osd->web_preset(preset);
++	// PandoraOS 1.10.1: the test interface's keys (web/test_api.cpp), as the
++	// front buttons press them; a few a pass, so the menu draws in between.
++	int key = 0;
++	for (int i = 0; i < 4 && w.pop_key(&key); i++) {
++		printf("web test: key %s\n", key == 'w' ? "UP" : key == 's' ? "DOWN" : key == 'a' ? "LEFT" :
++		       key == 'd' ? "RIGHT" : key == 13 ? "OK" : key == OSD::kKeyBack ? "BACK" : "?");
++		osd->handle_key(key);
++		osd->signal_render(prof::kWakeInput);
++	}
++	if (w.want_restart.exchange(false)) {
++		printf("web test: restart asked - kestrel-gnd ends, its supervisor starts it again\n");
++		fflush(stdout);
++		raise(SIGTERM);
++	}
+ }
+ 
+ // The VRX Pro's own front buttons are a SARADC resistor ladder, not an input
+diff --git a/app/main.cpp b/app/main.cpp
+index 5f20081..6f7c77d 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -23,6 +23,7 @@
+ #include "hal/wifi_ap.hpp"
+ #include "hud/osd.hpp"
+ #include "app/lat_test.hpp"
++#include "base/web_link.hpp"
+ #include "base/sys_load.hpp"
+ #include "hud/settings.hpp"
+ #include "motion/tricks.hpp"
+@@ -270,6 +271,9 @@ int main(int argc, char **argv)
+     // Live video in a browser: http://<goggle>/ on the USB link or WiFi.
+     WebStream::instance().set_radio(&radio_model.radio());
+     wifi_ap_set_page_port(g_settings.get(web::setting::web_port));
++    // PandoraOS 1.10.1: the test interface (web/test_api.cpp) on the same server.
++    kg::web_link().test_api = g_settings.get(web::setting::web_test_api);
++    printf("web: test interface %s (web_test_api)\n", kg::web_link().test_api.load() ? "on: /test, /api/test" : "off");
+     if (g_settings.get(web::setting::web_stream))
+         WebStream::instance().start(g_settings.get(web::setting::web_port));
+     // PandoraOS 1.5: DISPLAY > Object Warning - only with npu/ on the card.
+diff --git a/base/web_link.hpp b/base/web_link.hpp
+index 54c51f3..011fa44 100644
+--- a/base/web_link.hpp
++++ b/base/web_link.hpp
+@@ -10,6 +10,7 @@
+ // OSD, the DVR or the radio.
+ #include <atomic>
+ #include <cstdint>
++#include <deque>
+ #include <mutex>
+ #include <string>
+ 
+@@ -32,6 +33,15 @@ struct WebStatus {
+     int preset = 0;                       // RADIO > Profile (kLinkPresets)
+     std::string vrx_ver, air_ver;
+     uint64_t t_ms = 0;                    // when it was published (0: never)
++    // PandoraOS 1.10.1: for the test interface (/api/test/status) - the menu,
++    // the link's figures and what the air unit's info says of its camera.
++    bool menu_open = false;
++    int menu_index = 0;
++    float snr = 0;
++    int mcs = 0, tx_freq = 0, bw_step = -1, frame_mode = 0;
++    float frame_us = 0;
++    unsigned kbps = 0;
++    std::string air_readout, air_win97, air_fsync;
+ };
+ 
+ struct WebLink {
+@@ -40,6 +50,20 @@ struct WebLink {
+     // The page's wishes; -1 none. Taken (exchanged back to -1) by the button thread.
+     std::atomic<int> want_night{-1}, want_rec{-1}, want_preset{-1};
+ 
++    // PandoraOS 1.10.1: the test interface (/api/test, web/test_api.cpp) -
++    // on (WEB > web_test_api), the keys it presses, taken by the button
++    // thread as its own (OSD::handle_key), and a restart of kestrel-gnd.
++    std::atomic<bool> test_api{false};
++    std::mutex kq_mu;
++    std::deque<int> keys;
++    std::atomic<bool> want_restart{false};
++    void push_key(int k) { std::lock_guard<std::mutex> g(kq_mu); if (keys.size() < 64) keys.push_back(k); }
++    bool pop_key(int* k) {
++        std::lock_guard<std::mutex> g(kq_mu);
++        if (keys.empty()) return false;
++        *k = keys.front(); keys.pop_front(); return true;
++    }
++
+     void publish(const WebStatus& s) { std::lock_guard<std::mutex> g(mu); st = s; }
+     WebStatus get() { std::lock_guard<std::mutex> g(mu); return st; }
+ };
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 8b3da9e..38d634a 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -100,6 +100,17 @@ void OSD::web_status_publish(const CanopyIn& in) {
+     w.preset = settings_.get(radio::setting::link_preset);
+     w.vrx_ver = kestrel_gnd_version;
+     if (w.linked) w.air_ver = air_unit_.info.get("ver");
++    // 1.10.1: the test interface's (/api/test/status)
++    w.menu_open = menu_open;
++    w.menu_index = menu_index;
++    const auto& rl = osd_vars.radio_link;
++    w.snr = rl.snr; w.mcs = rl.mcs; w.tx_freq = rl.tx_freq; w.bw_step = rl.bw_step;
++    w.frame_us = rl.frame_us; w.frame_mode = rl.frame_mode_asked; w.kbps = rl.data_rate_kbps;
++    if (w.linked) {
++        w.air_readout = air_unit_.info.get("readout");
++        w.air_win97 = air_unit_.info.get("win97");
++        w.air_fsync = air_unit_.info.get("fsync");
++    }
+     w.t_ms = now / 1000;
+     kg::web_link().publish(w);
+ }
+diff --git a/web/settings.hpp b/web/settings.hpp
+index b4a4b98..671465a 100644
+--- a/web/settings.hpp
++++ b/web/settings.hpp
+@@ -7,5 +7,9 @@ namespace web::setting {
+ 
+ inline constexpr Setting<bool> web_stream{"web_stream", true};   // the web view runs
+ inline constexpr Setting<int> web_port{"web_port", 80};
++// PandoraOS 1.10.1: the test interface for an independent check over the
++// VRX's WiFi (/test, /api/test/...: status, logs, settings, the menu's keys,
++// a restart) - keys and restart refused while armed.
++inline constexpr Setting<bool> web_test_api{"web_test_api", true};
+ 
+ }  // namespace web::setting
+diff --git a/web/test_api.cpp b/web/test_api.cpp
+new file mode 100644
+index 0000000..ba76e97
+--- /dev/null
++++ b/web/test_api.cpp
+@@ -0,0 +1,203 @@
++// PandoraOS 1.10.1: the test interface - an independent check of a build over
++// the VRX's WiFi (a PC joined to it, http://192.168.4.1). See test_api.hpp.
++#include "web/test_api.hpp"
++
++#include "base/frame_mode.hpp"
++#include "base/lat_test.hpp"
++#include "base/sd_log.hpp"
++#include "base/web_link.hpp"
++#include "kestrel_gnd_config.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <sys/stat.h>
++#include <time.h>
++
++namespace web {
++
++namespace {
++
++std::string arg(const std::string& query, const char* key) {
++    const std::string k = std::string(key) + "=";
++    size_t p = 0;
++    while (p < query.size()) {
++        size_t e = query.find('&', p);
++        if (e == std::string::npos) e = query.size();
++        if (query.compare(p, k.size(), k) == 0) return query.substr(p + k.size(), e - p - k.size());
++        p = e + 1;
++    }
++    return "";
++}
++
++std::string jstr(const std::string& t) {
++    std::string o = "\"";
++    for (char ch : t) {
++        if (ch == '"' || ch == '\\') o += '\\';
++        if ((unsigned char)ch >= 32) o += ch;
++    }
++    return o + "\"";
++}
++
++// The last `bytes` of a file (at most 1 MiB); "" if it cannot be read.
++bool tail(const std::string& path, long bytes, std::string* out) {
++    FILE* f = fopen(path.c_str(), "rb");
++    if (!f) return false;
++    if (bytes <= 0) bytes = 65536;
++    if (bytes > (1L << 20)) bytes = 1L << 20;
++    fseek(f, 0, SEEK_END);
++    const long size = ftell(f);
++    const long from = size > bytes ? size - bytes : 0;
++    fseek(f, from, SEEK_SET);
++    out->resize((size_t)(size - from));
++    const size_t got = out->empty() ? 0 : fread(&(*out)[0], 1, out->size(), f);
++    out->resize(got);
++    fclose(f);
++    return true;
++}
++
++double uptime_s() {
++    struct timespec ts{};
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
++}
++
++const char kHelp[] = R"JSON({
++ "about": "PandoraOS test interface (1.10.1): an independent check over the VRX's WiFi. Keys and restart are refused while armed.",
++ "endpoints": {
++  "GET /test": "a page: live picture (the goggle's screen), status, the menu's keys, the log",
++  "GET /api/test/status": "versions, link, menu, air info (readout, win97, fsync), armed, recording, SD",
++  "GET /api/test/log?src=run|prev|sd&bytes=N": "the end of a log: run = this run of kestrel-gnd (RAM), prev = the run before, sd = the card's log; bytes default 65536, at most 1048576",
++  "GET /api/test/settings": "the saved settings (/etc/kestrel/kestrel-gnd.yaml)",
++  "POST /api/test/key?k=up|down|left|right|ok|back&n=1..20": "press a front button n times, as the VRX's own buttons do",
++  "POST /api/test/restart": "kestrel-gnd ends and its supervisor starts it again (~5 s without a picture)",
++  "GET /stream.mp4": "the screen as H.264 (fragmented MP4) - e.g. ffmpeg -i http://192.168.4.1/stream.mp4 -frames:v 1 shot.png",
++  "POST /api/control?rec=0|1": "recording on/off (the phone page's)"
++ }
++}
++)JSON";
++
++const char kPage[] = R"HTML(<!doctype html><html lang="de"><head><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1"><title>PandoraOS - Test</title>
++<style>
++body{margin:0;background:#0b0d12;color:#e8f4f4;font:14px system-ui,sans-serif}
++header{padding:10px 14px;border-bottom:1px solid #f0f3;font-weight:600;letter-spacing:.05em}
++main{display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:12px;padding:12px}
++iframe{width:100%;aspect-ratio:16/10;border:1px solid #2ee3;background:#000}
++.keys{display:grid;grid-template-columns:repeat(3,64px);gap:6px;margin:10px 0}
++button{background:#18303a;color:#e8f4f4;border:1px solid #2ee6;padding:10px 0;font-weight:600;cursor:pointer}
++button:active{background:#2ee;color:#000}
++pre{background:#05070a;border:1px solid #2ee3;padding:8px;overflow:auto;font:12px ui-monospace,monospace;white-space:pre-wrap}
++#st{max-height:300px}#log{max-height:420px}
++#msg{color:#fc6;min-height:1.2em}
++</style></head><body>
++<header>PANDORA//OS &middot; TEST <span id="ver"></span></header>
++<main><section>
++<iframe src="/?buffer=250" title="live"></iframe>
++<div class="keys">
++<span></span><button data-k="up">&#9650;</button><span></span>
++<button data-k="left">&#9664;</button><button data-k="ok">OK</button><button data-k="right">&#9654;</button>
++<button data-k="back">BACK</button><button data-k="down">&#9660;</button><button id="rs">RESTART</button>
++</div><div id="msg"></div>
++<pre id="log">...</pre>
++</section><section><pre id="st">...</pre></section></main>
++<script>
++const $=id=>document.getElementById(id);
++async function key(k){const r=await fetch('/api/test/key?k='+k,{method:'POST'});$('msg').textContent=r.ok?'':'key '+k+': '+(await r.text());}
++document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>key(b.dataset.k));
++$('rs').onclick=async()=>{if(!confirm('kestrel-gnd neu starten?'))return;const r=await fetch('/api/test/restart',{method:'POST'});$('msg').textContent=await r.text();};
++async function poll(){
++ try{const s=await (await fetch('/api/test/status')).json();$('st').textContent=JSON.stringify(s,null,1);$('ver').textContent=s.vrx_ver||'';}catch(e){$('st').textContent='keine Antwort';}
++ try{$('log').textContent=await (await fetch('/api/test/log?src=run&bytes=6000')).text();$('log').scrollTop=1e9;}catch(e){}
++}
++poll();setInterval(poll,2000);
++</script></body></html>
++)HTML";
++
++}  // namespace
++
++bool test_api_handle(const std::string& method, const std::string& path, const std::string& query,
++                     std::string* status, std::string* type, std::string* body) {
++    if (path != "/test" && path.rfind("/api/test", 0) != 0) return false;
++    kg::WebLink& wl = kg::web_link();
++    *status = "200 OK";
++    *type = "application/json";
++    if (!wl.test_api.load()) {
++        *status = "403 Forbidden";
++        *body = "{\"error\":\"the test interface is off (web_test_api)\"}";
++        return true;
++    }
++    const kg::WebStatus st = wl.get();
++    if (path == "/test") {
++        *type = "text/html; charset=utf-8";
++        *body = kPage;
++    } else if (path == "/api/test" || path == "/api/test/") {
++        *body = kHelp;
++    } else if (path == "/api/test/status") {
++        auto& lt = kg::lat_test();
++        char b[1536];
++        snprintf(b, sizeof(b),
++                 "{\"vrx_ver\":%s,\"vrx_build\":%s,\"air_ver\":%s,\"uptime_s\":%.1f,\"fresh\":%s,"
++                 "\"linked\":%s,\"armed\":%d,\"rec\":%s,\"rec_secs\":%u,\"menu_open\":%s,\"menu_index\":%d,"
++                 "\"preset\":%d,\"night\":%d,\"lang\":%d,\"camera_fps\":%d,"
++                 "\"link\":{\"snr\":%.1f,\"mcs\":%d,\"freq_mhz\":%d,\"bw_step\":%d,\"frame_us\":%.2f,\"frame_mode\":%d,\"kbps\":%u},"
++                 "\"air\":{\"readout_us\":%s,\"win97\":%s,\"fsync\":%s},"
++                 "\"temps\":{\"vrx\":%.0f,\"air\":%.0f},\"sd_log\":%s,"
++                 "\"test\":{\"on\":%s,\"frame_test\":%d}}",
++                 jstr(st.vrx_ver).c_str(), jstr(kestrel_gnd_version).c_str(), jstr(st.air_ver).c_str(), uptime_s(),
++                 st.t_ms ? "true" : "false", st.linked ? "true" : "false", st.armed, st.rec ? "true" : "false",
++                 st.rec_secs, st.menu_open ? "true" : "false", st.menu_index, st.preset, st.night, st.lang,
++                 g_camera_fps.load(), st.snr, st.mcs, st.tx_freq, st.bw_step, st.frame_us, st.frame_mode, st.kbps,
++                 jstr(st.air_readout).c_str(), jstr(st.air_win97).c_str(), jstr(st.air_fsync).c_str(),
++                 st.vrx_temp > 0 ? st.vrx_temp : -1.0f, st.have_air_temp ? st.air_temp : -1.0f,
++                 jstr(sd_log::current_path()).c_str(), lt.on.load() ? "true" : "false", lt.frame_test.load());
++        *body = b;
++    } else if (path == "/api/test/log") {
++        const std::string src = arg(query, "src");
++        const long bytes = atol(arg(query, "bytes").c_str());
++        const std::string file = src == "sd" ? sd_log::current_path()
++                                 : src == "prev" ? "/var/log/kestrel-gnd.log.prev" : "/var/log/kestrel-gnd.log";
++        std::string t;
++        if (file.empty() || !tail(file, bytes, &t)) {
++            *status = "404 Not Found";
++            *body = "{\"error\":\"no such log\",\"file\":" + jstr(file) + "}";
++        } else {
++            *type = "text/plain; charset=utf-8";
++            *body = t;
++        }
++    } else if (path == "/api/test/settings") {
++        std::string t;
++        if (!tail("/etc/kestrel/kestrel-gnd.yaml", 1L << 20, &t)) {
++            *status = "404 Not Found";
++            *body = "{\"error\":\"no settings file\"}";
++        } else {
++            *type = "text/plain; charset=utf-8";
++            *body = t;
++        }
++    } else if (path == "/api/test/key" || path == "/api/test/restart") {
++        if (method != "POST") { *status = "405 Method Not Allowed"; *body = "{\"error\":\"POST\"}"; return true; }
++        if (st.armed == 1) { *status = "409 Conflict"; *body = "{\"error\":\"armed\"}"; return true; }
++        if (path == "/api/test/restart") {
++            printf("web test: restart asked over WiFi\n");
++            wl.want_restart = true;
++            *body = "{\"ok\":true,\"note\":\"kestrel-gnd restarts; the picture is back in about 5 s\"}";
++            return true;
++        }
++        const std::string k = arg(query, "k");
++        const int key = k == "up" ? 'w' : k == "down" ? 's' : k == "left" ? 'a' : k == "right" ? 'd'
++                      : k == "ok" ? 13 : k == "back" ? 0x105 : 0;   // 0x105: OSD::kKeyBack
++        int n = atoi(arg(query, "n").c_str());
++        if (n <= 0) n = 1;
++        if (n > 20) n = 20;
++        if (!key) { *status = "400 Bad Request"; *body = "{\"error\":\"k=up|down|left|right|ok|back\"}"; return true; }
++        for (int i = 0; i < n; i++) wl.push_key(key);
++        *body = "{\"ok\":true,\"key\":" + jstr(k) + ",\"n\":" + std::to_string(n) + "}";
++    } else {
++        *status = "404 Not Found";
++        *body = "{\"error\":\"unknown - GET /api/test lists them\"}";
++    }
++    return true;
++}
++
++}  // namespace web
+diff --git a/web/test_api.hpp b/web/test_api.hpp
+new file mode 100644
+index 0000000..fcc2c2f
+--- /dev/null
++++ b/web/test_api.hpp
+@@ -0,0 +1,16 @@
++#pragma once
++// PandoraOS 1.10.1: the test interface on the web server (web/webstream.cpp) -
++// for an independent check of a build over the VRX's WiFi: GET /test (a page),
++// /api/test (the list), /api/test/status, /api/test/log, /api/test/settings,
++// POST /api/test/key, /api/test/restart. On with web_test_api (web/settings.hpp,
++// kg::web_link().test_api); the keys go through the button thread
++// (app/input.cpp web_service), nothing here touches the OSD or the radio.
++#include <string>
++
++namespace web {
++
++// True if path is the test interface's (then *status, *type, *body are its answer).
++bool test_api_handle(const std::string& method, const std::string& path, const std::string& query,
++                     std::string* status, std::string* type, std::string* body);
++
++}  // namespace web
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index af75ddc..a02d51c 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -1,4 +1,5 @@
+ #include "web/webstream.hpp"
++#include "web/test_api.hpp"
+ #include "base/web_link.hpp"
+ #include <sys/statvfs.h>
+ #include <chrono>
+@@ -1277,6 +1278,10 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+         c->close_after = true;
+     };
+ 
++    {   // PandoraOS 1.10.1: the test interface (web/test_api.cpp)
++        std::string st, ty, body;
++        if (web::test_api_handle(method, path, query, &st, &ty, &body)) { reply(st.c_str(), ty.c_str(), body); return; }
++    }
+     if (path == "/" || path == "/index.html") {
+         // The codec string MSE is given: H.264 Main as the VEPU encodes it,
+         // level 4.2 (1080p60), covering both the web view's encoder and a
+-- 
+2.43.0
+

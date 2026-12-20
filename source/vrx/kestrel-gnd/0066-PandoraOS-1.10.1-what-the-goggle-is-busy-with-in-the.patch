@@ -1,0 +1,344 @@
+From 2268f7bc879db476d8780097cbca114831b54fd2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:53:53 +0100
+Subject: [PATCH 66/79] PandoraOS 1.10.1: what the goggle is busy with in the
+ log every 5 s - each core, the busiest threads of kestrel-gnd and of the
+ system (the radio driver's reader, the decoder's, interrupts), CPU clock, GPU
+ and DDR load by devfreq, RGA where its driver says, temperatures, free memory
+ (base/sys_load, a thread at nice 10)
+
+---
+ CMakeLists.txt    |   2 +-
+ app/main.cpp      |   2 +
+ base/sys_load.cpp | 247 ++++++++++++++++++++++++++++++++++++++++++++++
+ base/sys_load.hpp |  31 ++++++
+ 4 files changed, 281 insertions(+), 1 deletion(-)
+ create mode 100644 base/sys_load.cpp
+ create mode 100644 base/sys_load.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b555ff5..87e9729 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -153,7 +153,7 @@ kestrel_module(utils FOLDERS utils DEPS third_party
+ kestrel_module(base FOLDERS base DEPS utils
+     SOURCES base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/frame_log.cpp
+             base/ltrace.cpp base/video_pool.cpp base/restart.cpp base/settings.cpp base/shell.cpp
+-            base/frame_mode.cpp base/detect.cpp base/latency_guard.cpp base/band_repair.cpp base/crash_analysis.cpp base/assist.cpp
++            base/frame_mode.cpp base/sys_load.cpp base/detect.cpp base/latency_guard.cpp base/band_repair.cpp base/crash_analysis.cpp base/assist.cpp
+     LIBS pthread m)
+ set(_hal_srcs hal/ffmpeg/vdec_ffmpeg.cpp hal/frame_length.cpp hal/plane_rules.cpp hal/wifi_ap.cpp
+               hal/rockchip/vop2_frame_length.cpp hal/hdmi_beep.cpp)
+diff --git a/app/main.cpp b/app/main.cpp
+index 30428e6..5f20081 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -23,6 +23,7 @@
+ #include "hal/wifi_ap.hpp"
+ #include "hud/osd.hpp"
+ #include "app/lat_test.hpp"
++#include "base/sys_load.hpp"
+ #include "hud/settings.hpp"
+ #include "motion/tricks.hpp"
+ #include "kestrel_gnd_config.h"
+@@ -235,6 +236,7 @@ int main(int argc, char **argv)
+ 	}
+ 	// The front buttons, with or without an OSD: SIGUSR1's REC is done there.
+ 	lat_test_start(osd.get());   // PandoraOS 1.8-lat test builds only
++	kg::sys_load_start();        // PandoraOS 1.10.1: cores, threads, GPU, temperatures in the log every 5 s
+ 	ret = pthread_create(&tid_btn, NULL, vrx_button_thread_func, osd.get());
+ 	assert(!ret);
+     
+diff --git a/base/sys_load.cpp b/base/sys_load.cpp
+new file mode 100644
+index 0000000..ce9091d
+--- /dev/null
++++ b/base/sys_load.cpp
+@@ -0,0 +1,247 @@
++#include "base/sys_load.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <glob.h>
++#include <sys/resource.h>
++#include <thread>
++#include <time.h>
++#include <unistd.h>
++
++namespace kg {
++
++namespace {
++
++uint64_t mono_us() {
++    timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000;
++}
++
++bool read_small(const char* path, char* buf, size_t n) {
++    FILE* f = fopen(path, "r");
++    if (!f) return false;
++    const size_t k = fread(buf, 1, n - 1, f);
++    fclose(f);
++    buf[k] = 0;
++    return k > 0;
++}
++
++// /proc/<pid>/task/<tid>/stat: "tid (comm) state ..." - comm may hold spaces
++// and parentheses, so the fields count from the last ')'. utime and stime are
++// fields 14 and 15, i.e. the 12th and 13th after the state.
++bool task_ticks(const char* path, std::string& comm, uint64_t& ticks) {
++    char b[1024];
++    if (!read_small(path, b, sizeof b)) return false;
++    char* l = strchr(b, '(');
++    char* r = strrchr(b, ')');
++    if (!l || !r || r < l) return false;
++    comm.assign(l + 1, r - l - 1);
++    char* p = r + 2;   // the state
++    uint64_t ut = 0, st = 0;
++    for (int field = 3; p && *p; field++) {
++        if (field == 14) ut = strtoull(p, nullptr, 10);
++        if (field == 15) { st = strtoull(p, nullptr, 10); break; }
++        p = strchr(p, ' ');
++        if (p) p++;
++    }
++    ticks = ut + st;
++    return true;
++}
++
++}  // namespace
++
++LoadSample load_sample(int self_pid) {
++    LoadSample s;
++    s.t_us = mono_us();
++    {
++        FILE* f = fopen("/proc/stat", "r");
++        char line[512];
++        while (f && fgets(line, sizeof line, f)) {
++            if (strncmp(line, "cpu", 3) != 0) break;
++            if (line[3] < '0' || line[3] > '9') continue;   // the "cpu " total
++            std::vector<uint64_t> v;
++            char* p = strchr(line, ' ');
++            while (p && v.size() < 8) {
++                while (*p == ' ') p++;
++                if (!*p || *p == '\n') break;
++                v.push_back(strtoull(p, &p, 10));
++            }
++            while (v.size() < 8) v.push_back(0);
++            s.cores.push_back(v);
++        }
++        if (f) fclose(f);
++    }
++    DIR* d = opendir("/proc");
++    while (d) {
++        struct dirent* e = readdir(d);
++        if (!e) break;
++        const int pid = atoi(e->d_name);
++        if (pid <= 0) continue;
++        char tdir[64];
++        snprintf(tdir, sizeof tdir, "/proc/%d/task", pid);
++        DIR* td = opendir(tdir);
++        while (td) {
++            struct dirent* te = readdir(td);
++            if (!te) break;
++            const int tid = atoi(te->d_name);
++            if (tid <= 0) continue;
++            char path[96];
++            snprintf(path, sizeof path, "/proc/%d/task/%d/stat", pid, tid);
++            LoadSample::Task t{pid, tid, "", 0, pid == self_pid};
++            if (task_ticks(path, t.comm, t.ticks)) s.tasks.push_back(std::move(t));
++        }
++        if (td) closedir(td);
++    }
++    if (d) closedir(d);
++    return s;
++}
++
++std::string load_line(const LoadSample& a, const LoadSample& b, int top_ours, int top_others) {
++    if (b.t_us <= a.t_us || a.cores.size() != b.cores.size()) return "";
++    const double secs = (b.t_us - a.t_us) / 1e6;
++    const double hz = (double)sysconf(_SC_CLK_TCK);
++    std::string out = "load: cores";
++    char buf[160];
++    double sum_busy = 0;
++    for (size_t i = 0; i < b.cores.size(); i++) {
++        uint64_t tot = 0, idle = 0;
++        for (int k = 0; k < 8; k++) tot += b.cores[i][k] - a.cores[i][k];
++        idle = (b.cores[i][3] - a.cores[i][3]) + (b.cores[i][4] - a.cores[i][4]);
++        const double busy = tot ? 100.0 * (double)(tot - idle) / (double)tot : 0;
++        sum_busy += busy;
++        snprintf(buf, sizeof buf, " %.0f%%", busy);
++        out += buf;
++    }
++    // Threads: the ticks each used in the interval, as % of one core.
++    struct Use { const LoadSample::Task* t; double pct; };
++    std::vector<Use> ours, others;
++    double ours_total = 0;
++    size_t j = 0;
++    std::vector<const LoadSample::Task*> before;
++    before.reserve(a.tasks.size());
++    for (auto& t : a.tasks) before.push_back(&t);
++    std::sort(before.begin(), before.end(), [](auto x, auto y) { return x->tid < y->tid; });
++    std::vector<const LoadSample::Task*> now;
++    now.reserve(b.tasks.size());
++    for (auto& t : b.tasks) now.push_back(&t);
++    std::sort(now.begin(), now.end(), [](auto x, auto y) { return x->tid < y->tid; });
++    for (auto* t : now) {
++        while (j < before.size() && before[j]->tid < t->tid) j++;
++        if (j >= before.size() || before[j]->tid != t->tid || before[j]->comm != t->comm) continue;   // new, or the tid reused
++        const uint64_t d = t->ticks >= before[j]->ticks ? t->ticks - before[j]->ticks : 0;
++        if (!d) continue;
++        const double pct = 100.0 * (double)d / hz / secs;
++        if (t->ours) { ours.push_back({t, pct}); ours_total += pct; }
++        else others.push_back({t, pct});
++    }
++    auto by = [](const Use& x, const Use& y) { return x.pct > y.pct; };
++    std::sort(ours.begin(), ours.end(), by);
++    std::sort(others.begin(), others.end(), by);
++    snprintf(buf, sizeof buf, " (%.0f%% of %zu) | kestrel-gnd %.0f%% of a core:", sum_busy / std::max<size_t>(1, b.cores.size()),
++             b.cores.size(), ours_total);
++    out += buf;
++    for (int i = 0; i < (int)ours.size() && i < top_ours; i++) {
++        snprintf(buf, sizeof buf, " %s %.0f%%", ours[i].t->comm.c_str(), ours[i].pct);
++        out += buf;
++    }
++    out += " | others:";
++    for (int i = 0; i < (int)others.size() && i < top_others; i++) {
++        snprintf(buf, sizeof buf, " %s %.0f%%", others[i].t->comm.c_str(), others[i].pct);
++        out += buf;
++    }
++    return out;
++}
++
++std::string load_extras() {
++    std::string out;
++    char b[256], buf[160];
++    // CPU clock (the first core: the RK3568's four share one).
++    if (read_small("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", b, sizeof b)) {
++        snprintf(buf, sizeof buf, "cpu %ld MHz", atol(b) / 1000);
++        out += buf;
++    }
++    // GPU and DDR load by devfreq ("load@freq", e.g. "45@800000000Hz").
++    glob_t g{};
++    if (glob("/sys/class/devfreq/*/load", 0, nullptr, &g) == 0) {
++        for (size_t i = 0; i < g.gl_pathc; i++) {
++            if (!read_small(g.gl_pathv[i], b, sizeof b)) continue;
++            std::string name = g.gl_pathv[i];
++            name = name.substr(strlen("/sys/class/devfreq/"));
++            name = name.substr(0, name.find('/'));
++            const char* kind = name.find("gpu") != std::string::npos ? "gpu" :
++                               name.find("dmc") != std::string::npos ? "ddr" : name.c_str();
++            const long pct = atol(b);
++            const char* at = strchr(b, '@');
++            const long mhz = at ? atol(at + 1) / 1000000 : 0;
++            snprintf(buf, sizeof buf, "%s%s %ld%%@%ld MHz", out.empty() ? "" : ", ", kind, pct, mhz);
++            out += buf;
++        }
++    }
++    globfree(&g);
++    // RGA (the screen recorder's compositor), where its driver says.
++    for (const char* p : {"/proc/rkrga/load", "/sys/kernel/debug/rkrga/load"}) {
++        if (!read_small(p, b, sizeof b)) continue;
++        std::string s = b;
++        for (auto& c : s) if (c == '\n' || c == '\t') c = ' ';
++        while (s.find("  ") != std::string::npos) s.erase(s.find("  "), 1);
++        if (s.size() > 120) s.resize(120);
++        out += (out.empty() ? "" : ", ") + std::string("rga ") + s;
++        break;
++    }
++    // Temperatures.
++    glob_t t{};
++    if (glob("/sys/class/thermal/thermal_zone*/temp", 0, nullptr, &t) == 0) {
++        for (size_t i = 0; i < t.gl_pathc; i++) {
++            char tp[128];
++            snprintf(tp, sizeof tp, "%s", t.gl_pathv[i]);
++            char* slash = strrchr(tp, '/');
++            if (!slash) continue;
++            strcpy(slash + 1, "type");
++            char type[64] = "zone";
++            if (read_small(tp, type, sizeof type)) type[strcspn(type, "\n")] = 0;
++            if (!read_small(t.gl_pathv[i], b, sizeof b)) continue;
++            snprintf(buf, sizeof buf, "%s%s %.1f C", out.empty() ? "" : ", ", type, atol(b) / 1000.0);
++            out += buf;
++        }
++    }
++    globfree(&t);
++    // Free memory.
++    FILE* f = fopen("/proc/meminfo", "r");
++    char line[128];
++    while (f && fgets(line, sizeof line, f)) {
++        if (strncmp(line, "MemAvailable:", 13) == 0) {
++            snprintf(buf, sizeof buf, "%smemory free %ld MB", out.empty() ? "" : ", ", atol(line + 13) / 1024);
++            out += buf;
++            break;
++        }
++    }
++    if (f) fclose(f);
++    return out;
++}
++
++void sys_load_start() {
++    static std::atomic<bool> started{false};
++    if (started.exchange(true)) return;
++    std::thread([] {
++        setpriority(PRIO_PROCESS, 0, 10);   // this thread only, on Linux
++        const int self = getpid();
++        LoadSample prev = load_sample(self);
++        for (;;) {
++            sleep(5);
++            LoadSample now = load_sample(self);
++            const std::string l = load_line(prev, now);
++            if (!l.empty()) printf("%s\n", l.c_str());
++            const std::string x = load_extras();
++            if (!x.empty()) printf("load: %s\n", x.c_str());
++            fflush(stdout);
++            prev = std::move(now);
++        }
++    }).detach();
++}
++
++}  // namespace kg
+diff --git a/base/sys_load.hpp b/base/sys_load.hpp
+new file mode 100644
+index 0000000..71a0072
+--- /dev/null
++++ b/base/sys_load.hpp
+@@ -0,0 +1,31 @@
++#pragma once
++// PandoraOS 1.10.1: what the goggle is busy with, in the log every 5 s - the
++// cores, the threads (ours and the system's: the radio driver's reader, the
++// decoder's, interrupts), the GPU, temperatures and free memory. Read from
++// /proc and /sys only; a thread of its own at nice 10, a few hundred small
++// reads every 5 s. Before this the logs said nothing about load, so a
++// stutter could not be put down to the CPU or ruled out.
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace kg {
++
++// One look at the system: its counters at this moment.
++struct LoadSample {
++    uint64_t t_us = 0;
++    std::vector<std::vector<uint64_t>> cores;   // /proc/stat cpuN: user nice system idle iowait irq softirq steal
++    struct Task { int pid, tid; std::string comm; uint64_t ticks; bool ours; };
++    std::vector<Task> tasks;
++};
++
++LoadSample load_sample(int self_pid);
++// The line for the interval between a and b ("" if they cannot be compared).
++// top: threads listed of ours, of others.
++std::string load_line(const LoadSample& a, const LoadSample& b, int top_ours = 8, int top_others = 5);
++// The GPU, temperatures and memory now (each part only where the file is there).
++std::string load_extras();
++
++void sys_load_start();   // the 5 s log thread (once)
++
++}  // namespace kg
+-- 
+2.43.0
+

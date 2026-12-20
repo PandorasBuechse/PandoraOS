@@ -1,0 +1,116 @@
+From 8e297e23a34fe8f555efadf1790bcdd549caa8a8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:07:03 +0100
+Subject: [PATCH 73/79] PandoraOS 1.10.1-fs3: the test interface's keys and
+ restart only disarmed for sure (unknown counts as armed, unless no link for a
+ minute or since the start); Highlight Clips leave out a trick whose keyframe
+ lies more than 10 s before it (a recording of the FPV stream has one
+ keyframe: the clip was its first 60 s, without the trick) - both from the
+ referee's rulings on t2
+
+---
+ base/web_link.hpp   |  1 +
+ dvr/highlights.cpp  | 12 +++++++++++-
+ hud/hud_pandora.cpp |  1 +
+ web/test_api.cpp    | 17 +++++++++++++++--
+ 4 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/base/web_link.hpp b/base/web_link.hpp
+index 011fa44..7c21632 100644
+--- a/base/web_link.hpp
++++ b/base/web_link.hpp
+@@ -57,6 +57,7 @@ struct WebLink {
+     std::mutex kq_mu;
+     std::deque<int> keys;
+     std::atomic<bool> want_restart{false};
++    std::atomic<uint64_t> last_linked_ms{0};   // CLOCK_MONOTONIC ms when the link was last up (0: not in this run)
+     void push_key(int k) { std::lock_guard<std::mutex> g(kq_mu); if (keys.size() < 64) keys.push_back(k); }
+     bool pop_key(int* k) {
+         std::lock_guard<std::mutex> g(kq_mu);
+diff --git a/dvr/highlights.cpp b/dvr/highlights.cpp
+index 80fd181..8b170ff 100644
+--- a/dvr/highlights.cpp
++++ b/dvr/highlights.cpp
+@@ -185,21 +185,31 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+     // The pieces: [trick - pre, trick + post], started at the keyframe at or
+     // before, merged where they meet; the clip at most max_s long.
+     struct Piece { unsigned a, b; };   // samples [a, b)
++    const double kKeyBackS = 10.0;     // a piece starts at most this long before its trick's own start
+     std::vector<Piece> pieces;
+     double total = 0;
++    unsigned far = 0;
+     for (double t : t_s) {
+         const double t0 = t - opt.pre_s, t1 = t + opt.post_s;
+         unsigned a = 0;
+         while (a + 1 < vs.size() && vs[a + 1].t <= t0) a++;
++        const unsigned want = a;
+         while (a > 0 && !vs[a].key) a--;
+         if (!vs[a].key) continue;
++        // 1.10.1: a keyframe far before the trick (a recording of the FPV
++        // stream has one at its start only: the Lite+ sends none after it,
++        // Intra Refresh) would start the piece there - the 60 s then end
++        // before the trick, a clip without it. Such a trick is left out.
++        if (vs[want].t - vs[a].t > kKeyBackS) { far++; continue; }
+         unsigned b = a;
+         while (b < vs.size() && vs[b].t < t1) b++;
+         if (b <= a) continue;
+         if (!pieces.empty() && a <= pieces.back().b) { pieces.back().b = std::max(pieces.back().b, b); continue; }
+         pieces.push_back(Piece{a, b});
+     }
+-    if (pieces.empty()) return fail("no keyframe before the tricks");
++    if (pieces.empty())
++        return fail(far ? "no keyframe near the tricks (the recording has too few: a recording of the FPV stream)"
++                        : "no keyframe before the tricks");
+     // The length cap: the piece that would go over it cut at its end to what
+     // is left, the pieces after it dropped. 1.10.1: the first piece was always
+     // kept whole - tricks close together merge into one, so a trick every 3 s
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 38d634a..90d384b 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -112,6 +112,7 @@ void OSD::web_status_publish(const CanopyIn& in) {
+         w.air_fsync = air_unit_.info.get("fsync");
+     }
+     w.t_ms = now / 1000;
++    if (w.linked) kg::web_link().last_linked_ms = now / 1000;
+     kg::web_link().publish(w);
+ }
+ 
+diff --git a/web/test_api.cpp b/web/test_api.cpp
+index ba76e97..a0aee5b 100644
+--- a/web/test_api.cpp
++++ b/web/test_api.cpp
+@@ -64,7 +64,7 @@ double uptime_s() {
+ }
+ 
+ const char kHelp[] = R"JSON({
+- "about": "PandoraOS test interface (1.10.1): an independent check over the VRX's WiFi. Keys and restart are refused while armed.",
++ "about": "PandoraOS test interface (1.10.1): an independent check over the VRX's WiFi. Keys and restart only while disarmed (an unknown arm state counts as armed, unless there has been no link for a minute).",
+  "endpoints": {
+   "GET /test": "a page: live picture (the goggle's screen), status, the menu's keys, the log",
+   "GET /api/test/status": "versions, link, menu, air info (readout, win97, fsync), armed, recording, SD",
+@@ -177,7 +177,20 @@ bool test_api_handle(const std::string& method, const std::string& path, const s
+         }
+     } else if (path == "/api/test/key" || path == "/api/test/restart") {
+         if (method != "POST") { *status = "405 Method Not Allowed"; *body = "{\"error\":\"POST\"}"; return true; }
+-        if (st.armed == 1) { *status = "409 Conflict"; *body = "{\"error\":\"armed\"}"; return true; }
++        // Only disarmed for sure (1.10.1-fs3; t2 took them with the arm state
++        // unknown too - a quad can fly armed while the FC's data is missing).
++        // Unknown counts as armed, except with no link for a minute or since
++        // the start: a VRX on the bench without a quad.
++        {
++            const uint64_t ll = wl.last_linked_ms.load();
++            // by the status's own clock (the HUD's, published every frame)
++            const bool bench = st.t_ms && !st.linked && (ll == 0 || st.t_ms > ll + 60000);
++            if (st.armed != 0 && !bench) {
++                *status = "409 Conflict";
++                *body = st.armed == 1 ? "{\"error\":\"armed\"}" : "{\"error\":\"arm state unknown - counted as armed\"}";
++                return true;
++            }
++        }
+         if (path == "/api/test/restart") {
+             printf("web test: restart asked over WiFi\n");
+             wl.want_restart = true;
+-- 
+2.43.0
+

@@ -1,0 +1,368 @@
+From 5416fe372c2eba7e2f83ad38439708328fcb9eac Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:57:54 +0100
+Subject: [PATCH 67/79] PandoraOS 1.10.1: DVR > Screen Size - SCREEN or 720P: a
+ screen wider than 1280 recorded at 1280 wide (the plane's rectangle scaled to
+ it, the OSD scaled into a BGRA buffer of that size before the blend; a 720p
+ picture filling the screen goes 1:1, no staging copy or 1080p scale); the
+ patcher's catalogue entry (w1102/catalog1101.json)
+
+---
+ dvr/dvr.cpp                     | 12 ++++-
+ dvr/dvr.hpp                     |  3 ++
+ dvr/settings.hpp                |  6 +++
+ hal/rockchip/rga_compositor.cpp | 90 ++++++++++++++++++++++++++++-----
+ hal/rockchip/rga_compositor.hpp |  8 +++
+ hal/screen_out.hpp              |  4 ++
+ hud/lang_de.inc                 |  2 +
+ hud/osd.cpp                     |  1 +
+ hud/osd.hpp                     |  1 +
+ hud/osd_menu_rows.cpp           | 14 +++++
+ 10 files changed, 128 insertions(+), 13 deletions(-)
+
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index c1e6930..b742e27 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -184,6 +184,7 @@ int DVR::init(int frm_width, int frm_height) {
+ 	if (!leader) {
+ 		std::vector<int> fds;
+ 		for (int i = 0; i < screen_enc->input_count(); i++) fds.push_back(screen_enc->input_dmabuf_fd(i));
++		rga->set_source_size(src_w, src_h);   // 1.10.1: DVR > Screen Size 720p
+ 		if (!rga->init(frm_width, frm_height, fds)) {
+ 			printf("DVR: RGA unusable - screen recording unavailable\n");
+ 			screen_enc->deinit();
+@@ -1252,7 +1253,16 @@ bool DvrRecorder::start_recording() {
+     // encode into - a null display dereferenced in screen mode, else an empty
+     // file, REC on the HUD and a web view following a leader that never
+     // composites until REC is pressed again.
+-    const int inited = (screen && sw > 0 && sh > 0) ? dvr->init(sw, sh) : dvr->init(fw, fh);
++    // PandoraOS 1.10.1: DVR > Screen Size 720p - a screen wider than 1280
++    // recorded at 1280 wide, its height in step (even).
++    int rw = sw, rh = sh;
++    if (screen && sw > 1280 && sh > 0 && settings_->get(dvr::setting::dvr_screen_size) == 1) {
++        rw = 1280;
++        rh = (int)((int64_t)sh * 1280 / sw) & ~1;
++        dvr->set_screen_source(sw, sh);
++        printf("DVR: screen %dx%d recorded at %dx%d (DVR > Screen Size 720p)\n", sw, sh, rw, rh);
++    }
++    const int inited = (screen && sw > 0 && sh > 0) ? dvr->init(rw, rh) : dvr->init(fw, fh);
+     if (inited < 0) {
+         printf("DVR: not recording - the %s could not be set up (see above)\n",
+                screen ? "screen encoder" : "muxer");
+diff --git a/dvr/dvr.hpp b/dvr/dvr.hpp
+index ee43005..8f0e836 100644
+--- a/dvr/dvr.hpp
++++ b/dvr/dvr.hpp
+@@ -120,6 +120,7 @@ class DVR {
+         std::vector<uint8_t> pkt_copy_;   // encoder output, copied to cached memory
+         int     screen_fps = 60;
+         display::Display* disp_dev = nullptr;
++        int src_w = 0, src_h = 0;   // 1.10.1: the screen's size, recorded smaller (0: as recorded)
+         // The screen rebuilt by the HAL's compositor (RGA on the VRX Pro) from
+         // what the display scanned out, every rga_div-th refresh.
+         int  rga_div = 2;
+@@ -289,6 +290,8 @@ class DVR {
+         void enqueueDvrPacket(const bus::PictureRef& pic, uint64_t us);
+         // The display a screen recording samples (vblanks, the screen tap).
+         void set_display_dev(display::Display* d) { disp_dev = d; }
++        // 1.10.1: the screen's size when the recording is smaller (DVR > Screen Size).
++        void set_screen_source(int w, int h) { src_w = w; src_h = h; }
+         // Before init(): text for the file's metadata (its comment, which
+         // ffprobe shows as "comment") - what it was recorded with.
+         void set_comment(std::string c) { comment_ = std::move(c); }
+diff --git a/dvr/settings.hpp b/dvr/settings.hpp
+index 02c1dac..aa6a115 100644
+--- a/dvr/settings.hpp
++++ b/dvr/settings.hpp
+@@ -20,6 +20,12 @@ inline constexpr Setting<bool> dvr_screen{"dvr_screen", kDvrScreenDefault};
+ inline constexpr Setting<std::string> dvr_screen_codec{"dvr_screen_codec", "h265"};
+ inline constexpr Setting<int> dvr_screen_fps{"dvr_screen_fps", 100};
+ inline constexpr Setting<int> dvr_screen_kbps{"dvr_screen_kbps", 30000};
++// PandoraOS 1.10.1: DVR > Screen Size - 0 SCREEN (the screen's own size,
++// 1080p on the BoxPro+), 1 720p: the screen scaled to 1280 wide before it is
++// encoded. The video is 720p anyway; the HUD is a little softer, the RGA
++// does about half the work (no 1080p scale of the picture) and the encoder
++// a little under half.
++inline constexpr Setting<int> dvr_screen_size{"dvr_screen_size", 0};
+ // The --dvr recording (a file from the start, not the REC button's): its
+ // file, format ("mp4", "fmp4", "raw") and frame rate (0: the stream's).
+ inline constexpr Setting<std::string> dvr{"dvr", ""};
+diff --git a/hal/rockchip/rga_compositor.cpp b/hal/rockchip/rga_compositor.cpp
+index 686fa34..8a41cc9 100644
+--- a/hal/rockchip/rga_compositor.cpp
++++ b/hal/rockchip/rga_compositor.cpp
+@@ -33,6 +33,8 @@ bool RgaCompositor::init(int screen_w, int screen_h, const std::vector<int>& enc
+     }
+     printf("RGA: compositing %dx%d into %zu encoder buffers (%s)\n", w_, h_, enc_.size(),
+            querystring(RGA_VERSION));
++    if (src_w_ > 0 && src_h_ > 0 && (src_w_ != w_ || src_h_ != h_))
++        printf("RGA: the %dx%d screen scaled down to the recording\n", src_w_, src_h_);
+     return true;
+ }
+ 
+@@ -49,6 +51,8 @@ void RgaCompositor::deinit() {
+     if (stage_) { releasebuffer_handle(stage_); stage_ = 0; }
+     if (stage_fd_ >= 0) { close(stage_fd_); stage_fd_ = -1; }
+     stage_size_ = 0;
++    if (osd_small_) { releasebuffer_handle(osd_small_); osd_small_ = 0; }
++    if (osd_small_fd_ >= 0) { close(osd_small_fd_); osd_small_fd_ = -1; }
+     sx_ = sy_ = sw_ = sh_ = -1;
+ }
+ 
+@@ -84,6 +88,35 @@ bool RgaCompositor::ensure_stage(size_t size) {
+     return false;
+ }
+ 
++// PandoraOS 1.10.1: the recording smaller than the screen (DVR > Screen Size
++// 720p): the OSD scaled into this first, BGRA at the recording's size - the
++// blend takes its OSD at the size of what it writes. Contiguous memory, as the
++// stage and the scratch.
++bool RgaCompositor::ensure_osd_small() {
++    if (osd_small_) return true;
++    const size_t size = (size_t)w_ * h_ * 4;
++    const char* heaps[] = { "/dev/dma_heap/linux,cma", "/dev/dma_heap/reserved", "/dev/dma_heap/cma",
++                            "/dev/dma_heap/system-uncached-dma32", "/dev/dma_heap/system-dma32",
++                            "/dev/dma_heap/system" };
++    for (const char* heap : heaps) {
++        int hfd = open(heap, O_RDWR | O_CLOEXEC);
++        if (hfd < 0) continue;
++        struct dma_heap_allocation_data d = {};
++        d.len = size;
++        d.fd_flags = O_RDWR | O_CLOEXEC;
++        int r = ioctl(hfd, DMA_HEAP_IOCTL_ALLOC, &d);
++        close(hfd);
++        if (r < 0) continue;
++        osd_small_ = importbuffer_fd((int)d.fd, (int)size);
++        if (!osd_small_) { close((int)d.fd); continue; }
++        osd_small_fd_ = (int)d.fd;
++        printf("RGA: the HUD scaled to %dx%d in %s before the blend (%zu KB)\n", w_, h_, heap, size / 1024);
++        return true;
++    }
++    printf("RGA: no buffer for the scaled HUD - recorded without it\n");
++    return false;
++}
++
+ // Decoder buffers are imported once each. A new epoch means the decoder
+ // replaced its buffers (a resolution change) and fd numbers may have been
+ // reused for different memory, so everything imported before goes.
+@@ -154,13 +187,26 @@ bool RgaCompositor::compose(const ScreenPair& pair, int osd_fd, uint32_t osd_str
+     // The video layer, as the plane showed it.
+     rga_buffer_t src;
+     const DecodedUnit* du = pair.video.get();
++    // PandoraOS 1.10.1: a recording smaller than the screen - the plane's
++    // rectangle in the recording's pixels (even, as NV12 wants).
++    const bool down = src_w_ > 0 && src_h_ > 0 && (src_w_ != w_ || src_h_ != h_);
++    ScreenPair scaled;
++    if (down) {
++        scaled = pair;
++        auto sc = [](int v, int to, int from) { return (int)(((int64_t)v * to / from) & ~1); };
++        scaled.vx = sc(pair.vx, w_, src_w_); scaled.vw = sc(pair.vw, w_, src_w_);
++        scaled.vy = sc(pair.vy, h_, src_h_); scaled.vh = sc(pair.vh, h_, src_h_);
++        if (scaled.vx + scaled.vw > w_) scaled.vw = w_ - scaled.vx;
++        if (scaled.vy + scaled.vh > h_) scaled.vh = h_ - scaled.vy;
++    }
++    const ScreenPair& pr = down ? scaled : pair;
+     // The part of the picture the plane showed: all of it, unless a gallery
+     // tile partly off screen showed only part (scaled whole into the cut
+     // rectangle, it was recorded squeezed).
+-    const bool part = du && pair.sw > 0 && pair.sh > 0 && pair.sx >= 0 && pair.sy >= 0 &&
+-                      pair.sx + pair.sw <= (int)du->width && pair.sy + pair.sh <= (int)du->height &&
+-                      (pair.sw != (int)du->width || pair.sh != (int)du->height);
+-    const bool one_to_one = du && !part && pair.vx == 0 && pair.vy == 0 && pair.vw == w_ && pair.vh == h_ &&
++    const bool part = du && pr.sw > 0 && pr.sh > 0 && pr.sx >= 0 && pr.sy >= 0 &&
++                      pr.sx + pr.sw <= (int)du->width && pr.sy + pr.sh <= (int)du->height &&
++                      (pr.sw != (int)du->width || pr.sh != (int)du->height);
++    const bool one_to_one = du && !part && pr.vx == 0 && pr.vy == 0 && pr.vw == w_ && pr.vh == h_ &&
+                             (int)du->width == w_ && (int)du->height == h_;
+     if (du && one_to_one) {
+         uint32_t h = import_decoded(*du);
+@@ -170,11 +216,11 @@ bool RgaCompositor::compose(const ScreenPair& pair, int osd_fd, uint32_t osd_str
+                                 (int)du->pitches[0], ver_stride);
+     } else {
+         if (!ensure_scratch()) return false;
+-        const bool rect_ok = du && pair.vw > 0 && pair.vh > 0;
+-        if (!rect_ok || pair.vx != sx_ || pair.vy != sy_ || pair.vw != sw_ || pair.vh != sh_) {
++        const bool rect_ok = du && pr.vw > 0 && pr.vh > 0;
++        if (!rect_ok || pr.vx != sx_ || pr.vy != sy_ || pr.vw != sw_ || pr.vh != sh_) {
+             clear_scratch();
+-            sx_ = rect_ok ? pair.vx : -1; sy_ = rect_ok ? pair.vy : -1;
+-            sw_ = rect_ok ? pair.vw : -1; sh_ = rect_ok ? pair.vh : -1;
++            sx_ = rect_ok ? pr.vx : -1; sy_ = rect_ok ? pr.vy : -1;
++            sw_ = rect_ok ? pr.vw : -1; sh_ = rect_ok ? pr.vh : -1;
+         }
+         rga_buffer_t scratch = wrapbuffer_handle(scratch_, w_, h_, RK_FORMAT_YCbCr_420_SP, w_, h_);
+         if (rect_ok) {
+@@ -183,9 +229,9 @@ bool RgaCompositor::compose(const ScreenPair& pair, int osd_fd, uint32_t osd_str
+             const int ver_stride = du->pitches[0] ? (int)(du->offsets[1] / du->pitches[0]) : (int)du->height;
+             rga_buffer_t pic = wrapbuffer_handle(h, (int)du->width, (int)du->height, RK_FORMAT_YCbCr_420_SP,
+                                                  (int)du->pitches[0], ver_stride);
+-            im_rect sr = part ? im_rect{pair.sx, pair.sy, pair.sw, pair.sh}
++            im_rect sr = part ? im_rect{pr.sx, pr.sy, pr.sw, pr.sh}
+                               : im_rect{0, 0, (int)du->width, (int)du->height};
+-            im_rect dr = {pair.vx, pair.vy, pair.vw, pair.vh};
++            im_rect dr = {pr.vx, pr.vy, pr.vw, pr.vh};
+             rga_buffer_t none = {};
+             im_rect nr = {};
+             // 1:1 into the staging buffer first (see stage_), then scaled from there.
+@@ -217,18 +263,38 @@ bool RgaCompositor::compose(const ScreenPair& pair, int osd_fd, uint32_t osd_str
+         uint32_t oh;
+         if (it != osd_.end()) oh = it->second;
+         else {
+-            oh = importbuffer_fd(osd_fd, (int)(osd_stride * h_));
++            oh = importbuffer_fd(osd_fd, (int)(osd_stride * (down ? src_h_ : h_)));
+             if (!oh) { printf("RGA: cannot import OSD buffer fd %d\n", osd_fd); return false; }
+             osd_[osd_fd] = oh;
+         }
+         rga_buffer_t pat = wrapbuffer_handle(oh, w_, h_, RK_FORMAT_BGRA_8888, (int)(osd_stride / 4), h_);
++        bool hud = true;
++        if (down) {
++            // The screen's OSD, scaled to the recording first.
++            if (!ensure_osd_small()) hud = false;
++            else {
++                rga_buffer_t big = wrapbuffer_handle(oh, src_w_, src_h_, RK_FORMAT_BGRA_8888, (int)(osd_stride / 4), src_h_);
++                rga_buffer_t small = wrapbuffer_handle(osd_small_, w_, h_, RK_FORMAT_BGRA_8888, w_, h_);
++                rga_buffer_t none = {};
++                im_rect nr = {}, bigr = {0, 0, src_w_, src_h_};
++                const uint64_t to = get_time_us();
++                IM_STATUS os = improcess(big, small, none, bigr, full, nr, IM_SYNC);
++                last_scale_us += (uint32_t)(get_time_us() - to);
++                if (os != IM_STATUS_SUCCESS && os != IM_STATUS_NOERROR) {
++                    printf("RGA: scaling the HUD failed: %s\n", imStrError(os));
++                    return false;
++                }
++                pat = small;
++            }
++        }
+         // The picture is blended as it is (YUV, its 0..255: full-range
+         // BT.601, the air unit's VUI), and the recording says full range.
+         // Only the OSD is converted, into limited range: RGA takes no
+         // conversion mode with a YUV source ("Not rgb to yuv"), so the HUD
+         // plays back a little softer (white at 235) - the picture, which
+         // was clipped at 16..235 under the old limited label, is right.
+-        st = improcess(src, dst, pat, full, full, full, IM_ALPHA_BLEND_DST_OVER | IM_SYNC);
++        if (hud) st = improcess(src, dst, pat, full, full, full, IM_ALPHA_BLEND_DST_OVER | IM_SYNC);
++        else { rga_buffer_t none = {}; im_rect nr = {}; st = improcess(src, dst, none, full, full, nr, IM_SYNC); }
+     } else {
+         rga_buffer_t none = {};
+         im_rect nr = {};
+diff --git a/hal/rockchip/rga_compositor.hpp b/hal/rockchip/rga_compositor.hpp
+index 8c2819b..58a5483 100644
+--- a/hal/rockchip/rga_compositor.hpp
++++ b/hal/rockchip/rga_compositor.hpp
+@@ -39,6 +39,7 @@ public:
+     // screen_w x screen_h: the size of the recording, the screen's.
+     // enc_fds: the encoder's NV12 input buffers, screen-sized, stride = width.
+     bool init(int screen_w, int screen_h, const std::vector<int>& enc_fds) override;
++    void set_source_size(int w, int h) override { src_w_ = w; src_h_ = h; }
+     void deinit() override;
+ 
+     // Composite pair into encoder buffer enc_idx. osd_fd/osd_stride: the OSD
+@@ -52,6 +53,13 @@ public:
+ 
+ private:
+     int w_ = 0, h_ = 0;
++    // PandoraOS 1.10.1: the screen's size, when the recording is smaller
++    // (0: the same). The OSD is then scaled into osd_small_ (BGRA, w_ x h_)
++    // before the blend, and the video's rectangle scaled to the recording.
++    int src_w_ = 0, src_h_ = 0;
++    int osd_small_fd_ = -1;
++    uint32_t osd_small_ = 0;
++    bool ensure_osd_small();
+     std::vector<uint32_t> enc_;                     // rga handles of the encoder inputs
+     std::map<int, uint32_t> osd_;                   // OSD dma-buf fd -> handle
+     std::map<std::pair<uint32_t, int>, uint32_t> dec_;   // (decoder epoch, fd) -> handle
+diff --git a/hal/screen_out.hpp b/hal/screen_out.hpp
+index 300d6f3..1985ce8 100644
+--- a/hal/screen_out.hpp
++++ b/hal/screen_out.hpp
+@@ -72,6 +72,10 @@ public:
+     // screen_w x screen_h: the recording's size. enc_fds: the encoder's NV12
+     // input buffers, screen-sized, stride = width.
+     virtual bool init(int screen_w, int screen_h, const std::vector<int> &enc_fds) = 0;
++    // PandoraOS 1.10.1: the screen's size where the recording is smaller
++    // (DVR > Screen Size 720p): the planes' rectangles and the OSD are scaled
++    // down to the recording. 0: the recording's own size. Before init.
++    virtual void set_source_size(int w, int h) { (void)w; (void)h; }
+     virtual void deinit() = 0;
+     // pair into encoder buffer enc_idx. osd_fd/osd_stride: the OSD fb's
+     // DMA-BUF and pitch (-1: no OSD). us: the time it took.
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index d6fd9aa..a72f00d 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -109,6 +109,8 @@
+     // PandoraOS 1.3
+     {"Auto Record", "Auto-Aufnahme"},
+     {"Sound", "Ton"},
++    {"Screen Size", "Aufnahmegröße"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "Größe einer Bildschirmaufnahme. SCREEN: so groß wie der Bildschirm (bei den meisten Brillen 1080p). 720P: auf 1280 Pixel Breite verkleinert – das Video ist sowieso 720p, das HUD etwas weniger scharf, für den VRX etwa halb so viel Arbeit und kleinere Dateien. Gilt ab der nächsten Aufnahme."},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "AN: Das Mikrofon der Air Unit wird mit dem Bild aufgenommen, synchron dazu. Braucht PandoraOS Air 1.6 oder neuer auf der Air Unit. Gilt ab der nächsten Aufnahme."},
+     {"ON ARM", "BEI ARM"},
+     {"ON ARM: REC starts when the craft arms and stops 5 s after it disarms. A recording you started yourself is never stopped by it.", "BEI ARM: REC startet beim Scharfschalten und stoppt 5 s nach dem Entschärfen. Eine selbst gestartete Aufnahme stoppt sie nie."},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 3d0f9a7..3cd20d5 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -91,6 +91,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     menu_dvr_source = dvr_source_now();
+     menu_dvr_auto = settings_.get(dvr::setting::dvr_auto) == 1 ? 1 : 0;
+     menu_dvr_audio = settings_.get(dvr::setting::dvr_audio) ? 1 : 0;
++    menu_dvr_size = settings_.get(dvr::setting::dvr_screen_size) == 1 ? 1 : 0;
+     assist_init();   // PandoraOS 1.8.1-t3: tricks, Signal Compass, crash assistant
+     kg::audio_link().enabled = menu_dvr_audio != 0;
+     gps_load();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 61e4d0c..58919ac 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -889,6 +889,7 @@ class OSD : public display::VideoListener {
+         int  menu_dvr_source = 0;
+         int  menu_dvr_auto = 0;          // PandoraOS 1.3: DVR > Auto Record (dvr_auto)
+         int  menu_dvr_audio = 1;         // PandoraOS 1.6: DVR > Sound (dvr_audio)
++        int  menu_dvr_size = 0;          // PandoraOS 1.10.1: DVR > Screen Size (dvr_screen_size)
+         bool auto_rec_started_ = false;  // the recording running is Auto Record's
+         uint64_t auto_rec_disarm_us_ = 0;   // disarmed since, while auto_rec_started_
+         int  dvr_source_now() const;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 9e6ad79..a69fcaa 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -951,6 +951,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Sound", 1, "ON: the air unit's microphone is recorded with the picture, in step with it. "
+                          "Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording."}
+         };
++        // PandoraOS 1.10.1: row 6, the screen recording's size.
++        if (platform::caps().screen_enc)
++            items.push_back({"Screen Size", 1, "A screen recording's size. SCREEN: as the screen shows it (1080p on "
++                                               "most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, "
++                                               "the HUD a little softer, about half the work for the VRX and smaller "
++                                               "files. Takes effect with the next recording."});
+     } else if (tab == kTabAirInfo) { // AIR UNIT > INFO - what the linked air unit says it is
+         // The first rows are stock's Device Info for the air unit (TX HW / SN / SW
+         // Version), worked out as stock does, so they read the same for either air
+@@ -1724,6 +1730,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 kg::audio_link().enabled = menu_dvr_audio != 0;
+                 printf("menu: dvr sound %s\n", menu_dvr_audio ? "on" : "off");
+             }
++        } else if (menu_index == 6) {
++            menu_dvr_size = menu_step(menu_dvr_size, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(dvr::setting::dvr_screen_size, menu_dvr_size);
++                printf("menu: screen recording size %s\n", menu_dvr_size ? "720p" : "as the screen");
++            }
+         }
+     } else if (menu_tab == kTabSystem) {
+         if (menu_index == kSysWifi && platform::caps().wifi_ap) {
+@@ -2101,6 +2113,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", menu_dvr_auto ? "ON ARM" : "OFF");
+             } else if (i == 5) {
+                 snprintf(val_buf, cap, "%s", menu_dvr_audio ? "< ON >" : "< OFF >");
++            } else if (i == 6) {
++                snprintf(val_buf, cap, "%s", menu_dvr_size ? "< 720P >" : "< SCREEN >");
+             }
+         } else if (menu_tab == kTabAirInfo) {
+             // Stock's placeholders until the air unit has said ("-.-", "--------",
+-- 
+2.43.0
+

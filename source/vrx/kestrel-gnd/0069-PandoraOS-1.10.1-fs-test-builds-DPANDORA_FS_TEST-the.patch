@@ -1,0 +1,225 @@
+From e2d59f53f1c48e513e32a2f17c5b36d2b0d55ed4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:45:34 +0100
+Subject: [PATCH 69/79] PandoraOS 1.10.1-fs test builds (-DPANDORA_FS_TEST):
+ the radio frame test on its own after link-up - SHORT 40 s, SYNC 160 s (the
+ air unit's scan, 8 steps), SHORT 30 s - the frame mode the test's, not saved
+ (lat_test frame_test); its window with the section, the scan step and the
+ seconds left; fsstep/win97 from the air info; hud_shot HUD_FSTEST
+
+---
+ CMakeLists.txt            |  5 +++
+ app/lat_test.cpp          | 76 ++++++++++++++++++++++++++++++++++++++-
+ base/lat_test.hpp         |  7 ++++
+ radio/ar8030_link.cpp     |  1 +
+ radio/ar8030_link.hpp     |  4 ++-
+ radio/ar8030_link_air.cpp |  4 +++
+ tools/test/hud_shot.cpp   | 12 +++++++
+ 7 files changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 87e9729..f4a7fa3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -36,6 +36,11 @@ endif()
+ include(cmake/version.cmake)
+ 
+ # PandoraOS: the PandoraOS HUD on the CPU (Ascent VRX, and its PC check).
++# PandoraOS 1.10.1-fs test builds only (app/lat_test.cpp): never a release.
++option(PANDORA_FS_TEST "Radio frame test: SHORT / SYNC scan / SHORT on its own after link-up" OFF)
++if(PANDORA_FS_TEST)
++    add_definitions(-DPANDORA_FS_TEST)
++endif()
+ option(KESTREL_SOFT_HUD "PandoraOS HUD drawn on the CPU (cmake/pandora_soft.cmake)" OFF)
+ if(KESTREL_SOFT_HUD)
+     if(KESTREL_BOARD STREQUAL "pc")
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index 25f00a9..57eb938 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -95,10 +95,84 @@ void run(OSD* osd) {
+     for (;;) { if (osd) osd->signal_render(); sleep_s(1); }
+ }
+ 
++// PandoraOS 1.10.1-fs test builds (-DPANDORA_FS_TEST): the radio frame in
++// step with the camera, on its own once the link is up - nothing set by hand.
++// The frame mode is the test's (base/lat_test.hpp frame_test), not saved: the
++// setting stays as it was. Sections:
++//   1/3 SHORT (the frame as before), for comparison
++//   2/3 SYNC (mode 3): the air unit (KA_FSYNC=scan) walks the pictures' place
++//       in the frame through 8 steps of 20 s, starting when it sees mode 3 -
++//       the radio latency per step from the renderer's medians (every 5 s)
++//   3/3 SHORT again (drift over the test)
++// The log marks each ("fs test: section ..."); the window shows the section,
++// the scan step and the seconds left, then "Fertig".
++struct FsSection { const char* id; const char* name; int frame; int secs; };
++const FsSection kFs[] = {
++    { "1", "SHORT (wie bisher)",            2, 40 },
++    { "2", "SYNC",                          3, 160 },
++    { "3", "SHORT (wie bisher)",            2, 30 },
++};
++
++void run_fs(OSD* osd) {
++    auto& t = kg::lat_test();
++    const char* kTitle = "FUNKTAKT-TEST";
++    int ok = 0;
++    while (ok < 10) {
++        const bool video = g_camera_fps.load() > 0, fs = t.air_fsync.load() == 1;
++        ok = video && fs ? ok + 1 : 0;
++        if (!video) t.set(kTitle, "Warte auf Bild von der Drohne ...");
++        else if (!fs) t.set(kTitle, "Air Unit hat nicht PandoraOS Air 1.10.1-fs2 - erst die Air Unit flashen");
++        else t.set(kTitle, "Startet gleich - Drohne in die Hand nehmen");
++        if (osd) osd->signal_render();
++        sleep_s(1);
++    }
++    const int n = sizeof(kFs) / sizeof(kFs[0]);
++    printf("fs test: start - %d sections (camera %d fps, air win97 %d)\n", n, g_camera_fps.load(), t.air_win97.load());
++    fflush(stdout);
++    for (int i = 0; i < n; i++) {
++        const FsSection& s = kFs[i];
++        t.frame_test = s.frame;
++        t.frame_test_changed = true;
++        printf("fs test: section %s (%s, frame mode %d) start\n", s.id, s.name, s.frame);
++        fflush(stdout);
++        for (int left = s.secs; left > 0; left--) {
++            char title[64], line[112];
++            snprintf(title, sizeof(title), "%s %d/%d \xC2\xB7 DROHNE IN DER HAND", kTitle, i + 1, n);
++            if (s.frame == 3) {
++                const int el = s.secs - left, st = t.air_fsstep.load();
++                const int step = st >= 0 ? st + 1 : el / 20 + 1;
++                snprintf(line, sizeof(line), "%s - Schritt %d/8 - noch %d s", s.name, step > 8 ? 8 : step, left);
++            } else {
++                snprintf(line, sizeof(line), "%s - noch %d s", s.name, left);
++            }
++            t.set(title, line);
++            if (osd) osd->signal_render();
++            sleep_s(1);
++        }
++        printf("fs test: section %s end\n", s.id);
++        fflush(stdout);
++    }
++    t.frame_test = -1;   // the setting's again
++    t.frame_test_changed = true;
++    printf("fs test: done - the radio frame back to the setting\n");
++    fflush(stdout);
++    for (int i = 5; i > 0; i--) {
++        char line[64];
++        snprintf(line, sizeof(line), "Log wird gespeichert ... %d s", i);
++        t.set(kTitle, line);
++        if (osd) osd->signal_render();
++        sleep_s(1);
++    }
++    t.set(kTitle, "Fertig \xE2\x80\x93 VRX kann ausgeschaltet werden");
++    for (;;) { if (osd) osd->signal_render(); sleep_s(1); }
++}
++
+ }  // namespace
+ 
+ void lat_test_start(OSD* osd) {
+-#ifdef PANDORA_LAT_TEST
++#if defined(PANDORA_FS_TEST)
++    std::thread(run_fs, osd).detach();
++#elif defined(PANDORA_LAT_TEST)
+     std::thread(run, osd).detach();
+ #else
+     (void)osd;
+diff --git a/base/lat_test.hpp b/base/lat_test.hpp
+index 2436bb3..cc89e21 100644
+--- a/base/lat_test.hpp
++++ b/base/lat_test.hpp
+@@ -14,6 +14,13 @@ struct LatTestState {
+     std::string title;    // "LATENZTEST 2/4", "" while it shows nothing
+     std::string line;     // the section, or the end
+     std::atomic<bool> on{false};
++    // PandoraOS 1.10.1-fs test builds (-DPANDORA_FS_TEST): the radio frame
++    // mode the test asks for instead of the setting - not saved, so a VRX
++    // switched off mid-test starts with the user's own (-1: the setting's) -
++    // and what the air unit's info says of the frame steering.
++    std::atomic<int> frame_test{-1};
++    std::atomic<bool> frame_test_changed{false};
++    std::atomic<int> air_fsync{0}, air_fsstep{-1}, air_win97{0};
+     void set(const std::string& t, const std::string& l) {
+         std::lock_guard<std::mutex> lk(m);
+         title = t; line = l; on = true;
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 48f447c..d5632fe 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -462,6 +462,7 @@ void Ar8030Link::run() {
+                     last_link_state = ls;
+                 }
+                 if (frame_mode_changed.exchange(false)) frame_mode_due_ms_.store(tl);   // the menu
++                if (kg::lat_test().frame_test_changed.exchange(false)) frame_mode_due_ms_.store(tl);   // 1.10.1-fs test builds
+                 const uint64_t fm_due = frame_mode_due_ms_.load();
+                 // Once the air unit has said what it runs (kestrel-air's first
+                 // tagged header, or the stock app's 200 untagged): a stock air
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 1260774..c95fbfa 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -3,6 +3,7 @@
+ 
+ #include <atomic>
+ #include <functional>
++#include "base/lat_test.hpp"
+ #include <condition_variable>
+ #include <deque>
+ #include <mutex>
+@@ -607,7 +608,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+                                                   kAirFeatStrips | kAirFeat720p90 | kAirFeatFsync;
+         // The frame mode to ask of the radio now: SYNC (3) only of an air unit that has it.
+         int effective_frame_mode() const {
+-            const int m = frame_mode.load();
++            const int t = kg::lat_test().frame_test.load();   // 1.10.1-fs test builds: the test's, not saved
++            const int m = t >= 0 ? t : frame_mode.load();
+             return m == 3 && !(air_info_feat_.load() & kAirFeatFsync) ? 2 : m;
+         }
+         // No feature bits, only AirInfo::said, for the INFO tab: its frame
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 2a29e21..248071a 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1253,6 +1253,9 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
+             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
+             if (e.first == "fsync" && e.second == "1") xf |= kAirFeatFsync;   // 1.10.1
++            // 1.10.1-fs test builds: the frame steering's scan step and the 97% window, for the test's window.
++            if (e.first == "fsstep") kg::lat_test().air_fsstep = atoi(e.second.c_str());
++            if (e.first == "win97") kg::lat_test().air_win97 = e.second == "1";
+             if (e.first == "latq" && e.second == "1" && !air_latq_.exchange(true)) {
+                 printf("ar8030: the air unit bounds its own video queue (latq=1): Latency Limit sent to it\n");
+                 lat_sent_ = -1;
+@@ -1270,6 +1273,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             // 1.10.1: Radio Frame SYNC asked for and the air unit just said it has it: sent now.
+             const bool new_fsync = (xf & kAirFeatFsync) && !(air_info_feat_ & kAirFeatFsync) && frame_mode.load() == 3;
+             air_info_feat_ = xf;
++            kg::lat_test().air_fsync = (xf & kAirFeatFsync) ? 1 : 0;
+             if (new_fsync) frame_mode_due_ms_.store(now_ms());
+             const uint16_t f = air_kestrel_ ? (uint16_t)(air_feat_ | xf) : 0;
+             model_.update_unit([&](air::UnitState &a) { a.features = f; });
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 75a85eb..a3df7b8 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -520,6 +520,18 @@ int main(int argc, char** argv) {
+         r.shot((style + "_lattest_end").c_str());
+         return 0;
+     }
++    // HUD_FSTEST: the 1.10.1-fs test's window (its longest texts).
++    if (getenv("HUD_FSTEST")) {
++        kg::lat_test().set("FUNKTAKT-TEST 2/3 \xC2\xB7 DROHNE IN DER HAND", "SYNC - Schritt 3/8 - noch 118 s");
++        r.shot((style + "_fstest_sync").c_str());
++        kg::lat_test().set("FUNKTAKT-TEST 1/3 \xC2\xB7 DROHNE IN DER HAND", "SHORT (wie bisher) - noch 40 s");
++        r.shot((style + "_fstest_short").c_str());
++        kg::lat_test().set("FUNKTAKT-TEST", "Air Unit hat nicht PandoraOS Air 1.10.1-fs2 - erst die Air Unit flashen");
++        r.shot((style + "_fstest_air").c_str());
++        kg::lat_test().set("FUNKTAKT-TEST", "Fertig \xE2\x80\x93 VRX kann ausgeschaltet werden");
++        r.shot((style + "_fstest_end").c_str());
++        return 0;
++    }
+     if (getenv("HUD_ONLY_LIVE")) return 0;
+     // HUD_CLIP=dir:kind - one animation as frames at 25 fps on a stepped clock,
+     // then stop. kinds: menu, report, finder, antenna, name, lang.
+-- 
+2.43.0
+

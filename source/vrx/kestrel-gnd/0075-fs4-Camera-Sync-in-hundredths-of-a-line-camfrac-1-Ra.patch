@@ -1,0 +1,1281 @@
+From ac0cccbc8154327f94c2fd4b763ee6fa2c24f15d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 13:00:21 +0100
+Subject: [PATCH 75/79] fs4: Camera Sync in hundredths of a line (camfrac=1);
+ Radio Frame SYNC steered by the VRX - the radio's frames onto the screen by
+ the pictures' arrival, the camera held to the learned burst point
+ (display/sync_pll.hpp, tools/test/sync_sim.cpp); frame clock rate hint; fs4
+ test sections
+
+---
+ app/lat_test.cpp            |  55 +++--
+ base/cam_sync.hpp           |   3 +
+ base/radio_sync.hpp         |  85 ++++++++
+ display/display_lock.cpp    | 132 ++++++++++++
+ display/display_lock.hpp    |  10 +
+ display/sync_pll.hpp        | 152 ++++++++++++++
+ radio/ar8030_link.cpp       |   2 +-
+ radio/ar8030_link.hpp       |   4 +-
+ radio/ar8030_link_air.cpp   |  28 ++-
+ radio/ar8030_link_stats.cpp |  32 ++-
+ radio/ar8030_sky.hpp        |   1 +
+ radio/frame_clock.hpp       |  16 +-
+ radio/radio.hpp             |   4 +-
+ tools/test/sync_sim.cpp     | 403 ++++++++++++++++++++++++++++++++++++
+ 14 files changed, 895 insertions(+), 32 deletions(-)
+ create mode 100644 base/radio_sync.hpp
+ create mode 100644 display/sync_pll.hpp
+ create mode 100644 tools/test/sync_sim.cpp
+
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index b27cab5..33a29f2 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -14,6 +14,7 @@
+ #include <thread>
+ 
+ #include "base/cam_sync.hpp"
++#include "base/radio_sync.hpp"
+ #include "base/frame_mode.hpp"
+ #include "base/lat_test.hpp"
+ #include "display/display_lock.hpp"
+@@ -95,22 +96,24 @@ void run(OSD* osd) {
+     for (;;) { if (osd) osd->signal_render(); sleep_s(1); }
+ }
+ 
+-// PandoraOS 1.10.1-fs test builds (-DPANDORA_FS_TEST): the radio frame in
+-// step with the camera, on its own once the link is up - nothing set by hand.
+-// The frame mode is the test's (base/lat_test.hpp frame_test), not saved: the
+-// setting stays as it was. Sections:
+-//   1/3 SHORT (the frame as before), for comparison
+-//   2/3 SYNC (mode 3): the air unit (KA_FSYNC=scan) walks the pictures' place
+-//       in the frame through 6 steps of 30 s (fs3), starting when it sees mode 3 -
+-//       the radio latency per step from the renderer's medians (every 5 s)
+-//   3/3 SHORT again (drift over the test)
++// PandoraOS 1.10.1-fs test builds (-DPANDORA_FS_TEST): Camera Sync in
++// fractions of a line, and in Radio Frame SYNC the radio's frames steered
++// onto the screen by the VRX, the camera held to their burst point (fs4) -
++// on its own once the link is up, nothing set by hand: DISPLAY > Refresh
++// Sync is CAMERA for the test, the frame mode the test's (frame_test), both
++// back to the settings at the end (neither saved). Sections:
++//   1/4 SHORT (the frame as before): Camera Sync in fractions only
++//   2/4 SYNC, the camera's last slice 0.5 ms before the burst point
++//   3/4 SYNC, 1.5 ms before it (fewer pictures miss their burst, a little later)
++//   4/4 SHORT again (drift over the test)
+ // The log marks each ("fs test: section ..."); the window shows the section,
+-// the scan step and the seconds left, then "Fertig".
+-struct FsSection { const char* id; const char* name; int frame; int secs; };
++// whether it holds, and the seconds left, then "Fertig".
++struct FsSection { const char* id; const char* name; int frame; int margin_us; int secs; };
+ const FsSection kFs[] = {
+-    { "1", "SHORT (wie bisher)",            2, 40 },
+-    { "2", "SYNC",                          3, 190 },
+-    { "3", "SHORT (wie bisher)",            2, 20 },
++    { "1", "SHORT (wie bisher)",          2,    0, 40 },
++    { "2", "SYNC, Abstand 0,5 ms",        3,  500, 70 },
++    { "3", "SYNC, Abstand 1,5 ms",        3, 1500, 40 },
++    { "4", "SHORT (wie bisher)",          2,    0, 20 },
+ };
+ 
+ void run_fs(OSD* osd) {
+@@ -119,30 +122,34 @@ void run_fs(OSD* osd) {
+     int ok = 0;
+     while (ok < 10) {
+         const bool video = g_camera_fps.load() > 0, fs = t.air_fsync.load() == 1;
+-        ok = video && fs ? ok + 1 : 0;
++        const bool fs4 = kg::radio_sync().air.load() && kg::cam_sync().frac.load();
++        ok = video && fs && fs4 ? ok + 1 : 0;
+         if (!video) t.set(kTitle, "Warte auf Bild von der Drohne ...");
+-        else if (!fs) t.set(kTitle, "Air Unit hat nicht PandoraOS Air 1.10.1-fs3 - erst die Air Unit flashen");
++        else if (!fs || !fs4) t.set(kTitle, "Air Unit hat nicht PandoraOS Air 1.10.1-fs4 - erst die Air Unit flashen");
+         else t.set(kTitle, "Startet gleich - Drohne in die Hand nehmen");
+         if (osd) osd->signal_render();
+         sleep_s(1);
+     }
++    const int lock0 = g_display_lock.load();
++    g_display_lock = 3;   // CAMERA for the test
+     const int n = sizeof(kFs) / sizeof(kFs[0]);
+-    printf("fs test: start - %d sections (camera %d fps, air win97 %d)\n", n, g_camera_fps.load(), t.air_win97.load());
++    printf("fs test: start - %d sections (camera %d fps, air win97 %d, Refresh Sync %d -> CAMERA for the test)\n", n,
++           g_camera_fps.load(), t.air_win97.load(), lock0);
+     fflush(stdout);
+     for (int i = 0; i < n; i++) {
+         const FsSection& s = kFs[i];
+         t.frame_test = s.frame;
+         t.frame_test_changed = true;
+-        printf("fs test: section %s (%s, frame mode %d) start\n", s.id, s.name, s.frame);
++        if (s.margin_us) kg::radio_sync().margin_us = s.margin_us;
++        printf("fs test: section %s (%s, frame mode %d, margin %d us) start\n", s.id, s.name, s.frame, s.margin_us);
+         fflush(stdout);
+         for (int left = s.secs; left > 0; left--) {
+             char title[64], line[112];
+             snprintf(title, sizeof(title), "%s %d/%d \xC2\xB7 DROHNE IN DER HAND", kTitle, i + 1, n);
+             if (s.frame == 3) {
+-                const int el = s.secs - left, st = t.air_fsstep.load();
+-                const int step = st >= 0 ? st + 1 : el / 30 + 1;
+-                snprintf(line, sizeof(line), "%s - Schritt %d/6%s - noch %d s", s.name, step > 6 ? 6 : step,
+-                         t.air_fslock.load() ? " - eingerastet" : "", left);
++                const int st = kg::radio_sync().state.load();
++                const char* how = st == 3 ? "eingerastet" : st == 2 ? "regelt nach" : st == 1 ? "lernt den Funktakt" : "wartet auf Modus 3";
++                snprintf(line, sizeof(line), "%s - %s - noch %d s", s.name, how, left);
+             } else {
+                 snprintf(line, sizeof(line), "%s - noch %d s", s.name, left);
+             }
+@@ -155,7 +162,9 @@ void run_fs(OSD* osd) {
+     }
+     t.frame_test = -1;   // the setting's again
+     t.frame_test_changed = true;
+-    printf("fs test: done - the radio frame back to the setting\n");
++    g_display_lock = lock0;
++    kg::radio_sync().margin_us = 800;
++    printf("fs test: done - the radio frame and Refresh Sync back to the settings (%d)\n", lock0);
+     fflush(stdout);
+     for (int i = 5; i > 0; i--) {
+         char line[64];
+diff --git a/base/cam_sync.hpp b/base/cam_sync.hpp
+index f8799d8..be8c2ba 100644
+--- a/base/cam_sync.hpp
++++ b/base/cam_sync.hpp
+@@ -17,6 +17,9 @@ struct CamSyncLink {
+     // window at 100 fps is the sensor's 120 fps mode slowed, and runs ~0.05%
+     // slower than the screen at its own frame - nothing held it, fs2 2026-12-20).
+     std::atomic<bool> neg{false};
++    // fs4: it takes hundredths of a line (camfrac=1): want_h is sent then.
++    std::atomic<bool> frac{false};
++    std::atomic<int> want_h{0};
+ };
+ 
+ inline CamSyncLink& cam_sync() {
+diff --git a/base/radio_sync.hpp b/base/radio_sync.hpp
+new file mode 100644
+index 0000000..76ed089
+--- /dev/null
++++ b/base/radio_sync.hpp
+@@ -0,0 +1,85 @@
++#pragma once
++// PandoraOS 1.10.1-fs4: the radio's TDD frames steered onto the screen by the
++// VRX (display/display_lock.cpp, in Radio Frame SYNC) and what it needs from
++// the radio link (radio/ar8030_link*.cpp): where our radio's frame edges fall
++// on our clock (the frame clock), each slice's place in the frame against
++// its time from the air radio to here (the burst point, display/sync_pll.hpp),
++// the pictures' time from capture to their last slice out of the encoder.
++// The air unit takes the rate (its info says rfgnd=1), 1/256 ticks a frame.
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <deque>
++#include <mutex>
++#include <vector>
++#include "display/sync_pll.hpp"
++
++namespace kg {
++
++struct RadioSync {
++    std::atomic<bool> air{false};       // the air unit takes KA_CMD_RF_RATE
++    std::atomic<int> air_rate{0};       // what it says the radio holds
++    std::atomic<bool> mode3{false};     // our radio runs frame mode 3 now
++    std::atomic<int> want{0};           // the rate to send, 1/256 ticks a frame
++    std::atomic<bool> steer{false};     // the display lock steers (else 0 is sent once)
++    std::atomic<int> margin_us{800};    // the camera's last slice this far before the burst point (the test sets it)
++    std::atomic<int> state{0};          // for the test's window: 0 off, 1 learning, 2 moving, 3 held
++
++    // Our radio's frame edge (CLOCK_MONOTONIC us) and frame there, from the
++    // frame clock; the rate the air unit was told (us a frame) is in it.
++    void set_edge(double E, double T, uint64_t now) {
++        std::lock_guard<std::mutex> lk(m_);
++        E_ = E; T_ = T; at_ = now; ok_ = T > 0;
++    }
++    void lose_edge() { std::lock_guard<std::mutex> lk(m_); ok_ = false; }
++    bool edge(double *E, double *T, uint64_t now) {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!ok_ || now - at_ > 3000000) return false;
++        *E = E_; *T = T_;
++        return true;
++    }
++    // A slice handed to the air radio at h (our clock), here lat_us later.
++    void add_slice(double h, double lat_us) {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!ok_ || T_ <= 0) return;
++        const double k = std::floor((h - E_) / T_);
++        bp_.add(h - (E_ + k * T_), lat_us, T_);
++        slices_++;
++    }
++    bool burst(double *K, double *rise, double *lo) {
++        std::lock_guard<std::mutex> lk(m_);
++        return bp_.find(K, rise, lo);
++    }
++    void reset_burst() { std::lock_guard<std::mutex> lk(m_); bp_.reset(T_); }
++    unsigned slices() { std::lock_guard<std::mutex> lk(m_); return slices_; }
++    // A picture's capture -> last slice out of the encoder, us.
++    void add_enc(uint32_t us) {
++        std::lock_guard<std::mutex> lk(m_);
++        enc_.push_back(us);
++        if (enc_.size() > 600) enc_.pop_front();
++    }
++    double enc_pct(double p) {
++        std::lock_guard<std::mutex> lk(m_);
++        if (enc_.size() < 50) return -1;
++        std::vector<uint32_t> v(enc_.begin(), enc_.end());
++        const size_t k = std::min(v.size() - 1, (size_t)(p / 100.0 * (double)v.size()));
++        std::nth_element(v.begin(), v.begin() + k, v.end());
++        return v[k];
++    }
++
++private:
++    std::mutex m_;
++    double E_ = 0, T_ = 0;
++    uint64_t at_ = 0;
++    bool ok_ = false;
++    display::BurstPoint bp_;
++    unsigned slices_ = 0;
++    std::deque<uint32_t> enc_;
++};
++
++inline RadioSync& radio_sync() {
++    static RadioSync r;
++    return r;
++}
++
++}  // namespace kg
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 3ca7ee9..462c9a3 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -3,6 +3,7 @@
+ #include "display/settings.hpp"
+ #include "display/drm.hpp"
+ #include "base/cam_sync.hpp"
++#include "base/radio_sync.hpp"
+ #include "display/cam_step.hpp"
+ #include "hal/frame_length.hpp"
+ #include "base/frame_mode.hpp"
+@@ -237,6 +238,9 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     cs_.frames = 0;
+     double w = 0, l = 0;
+     const double e = wrap(target_offset(Pm, 0, &w, &l), Pm);   // > 0: the pictures should come e earlier
++    // 1.10.1-fs4: an air unit that takes hundredths of a line (camfrac=1)
++    if (kg::cam_sync().frac.load()) { camera_frac(vb, now, Pm, e, w, l); return; }
++    kg::radio_sync().steer = false;
+     const int was = cs_.step.n;
+     const int n = display::cam_step(cs_.step, e, now, Pm, 8, 150, 300, kg::cam_sync().neg.load() ? -8 : 0);
+     if (n != was) kg::cam_sync().want = n;
+@@ -252,6 +256,132 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     }
+ }
+ 
++// PandoraOS 1.10.1-fs4: Camera Sync in hundredths of a line, and in Radio
++// Frame SYNC the radio's frames steered onto the screen (display/sync_pll.hpp
++// says why; tools/test/sync_sim.cpp runs it against a modelled camera, radio
++// and screen). Every 10 vblanks; e: where the pictures should come (> 0:
++// earlier) by target_offset, w and l its expected wait and share late.
++void DisplayLock::camera_frac(uint64_t vb, uint64_t now, double Pm, double e, double w, double l) {
++    kg::CamSyncLink &cam = kg::cam_sync();
++    kg::RadioSync &rs = kg::radio_sync();
++    const double fps = 1e6 / Pm;
++    const double gain = fps * 7.5;                 // us a second a line (the OS02K10's rows ~7.4-7.7 us)
++    const double lo = cam.neg.load() ? -8 : 0;
++    double Er = 0, Tr = 0;
++    const bool sync = rs.air.load() && rs.mode3.load() && rs.edge(&Er, &Tr, now) && Tr > 0.25 * Pm && Tr < 0.6 * Pm;
++    if (!sync) {
++        if (cs_.sync) {
++            cs_.sync = false;
++            printf("display lock: Radio Frame SYNC steering off (%s) - Camera Sync on the pictures' arrival again\n",
++                   !rs.air.load() ? "the air unit does not take the radio's rate" : !rs.mode3.load() ? "not frame mode 3" : "no frame edge");
++            fflush(stdout);
++        }
++        rs.steer = false;
++        rs.state = 0;
++        // Free radio frames: the arrivals move with the camera on average - a
++        // PI on where they should come, 300 us before the best place.
++        cs_.pll.set(0.5, 0.9, gain, lo, 8);
++        cs_.pll.step(wrap(e + 300, Pm), 0.1);
++        cs_.err_abs += std::fabs(e + 300); cs_.n_err++;
++    } else {
++        if (!cs_.sync) {
++            cs_.sync = true; cs_.theta_have = false; cs_.cam_hold = false; cs_.K = -1; cs_.hop = 0; cs_.hop_votes = 0;
++            cs_.er_n = 0; cs_.frames5 = 0; cs_.hops = 0; cs_.sync_t0 = now; cs_.hop_quiet = now + 3000000;
++            cs_.rad.reset(0);
++            rs.reset_burst();
++            printf("display lock: Radio Frame SYNC: the radio's frames steered onto the screen (frame %.2f us), the camera held to their burst point\n", Tr);
++            fflush(stdout);
++        }
++        // The radio's edge after this vblank, unwrapped.
++        const double th = std::fmod(std::fmod(Er - (double)vb, Tr) + Tr, Tr);
++        if (!cs_.theta_have) { cs_.theta_unw = th; cs_.theta_have = true; }
++        else cs_.theta_unw += wrap(th - cs_.theta_prev, Tr);
++        cs_.theta_prev = th;
++        // Where the captures are after the vblank: the median of the last ten.
++        std::vector<double> ph;
++        {
++            std::lock_guard<std::mutex> lk(m_);
++            for (auto it = caps_.rbegin(); it != caps_.rend() && ph.size() < 10; ++it) ph.push_back(wrap((double)*it - (double)vb, Pm));
++        }
++        for (size_t i = 1; i < ph.size(); i++) ph[i] = ph[0] + wrap(ph[i] - ph[0], Pm);   // around the newest, not split at the wrap
++        double phi = 0;
++        if (!ph.empty()) { std::sort(ph.begin(), ph.end()); phi = ph[ph.size() / 2]; }
++        double K, rise, lo_us;
++        if (rs.burst(&K, &rise, &lo_us)) {
++            if (cs_.K < 0) {
++                printf("display lock: SYNC: burst point %.0f us after the frame edge (the wait jumps %.0f us there, the fastest place %.2f ms)\n", K, rise, lo_us / 1000);
++                fflush(stdout);
++            }
++            cs_.K = K; cs_.rise = rise;
++        }
++        const double ep = rs.enc_pct(95);
++        if (ep > 0) cs_.ep = ep;
++        const double margin = rs.margin_us.load();
++        if (cs_.K >= 0 && cs_.ep > 0 && ph.size() >= 5) {
++            const double base = cs_.theta_unw + cs_.K - margin - cs_.ep;
++            if (!cs_.cam_hold) {   // the burst nearest where the camera is
++                cs_.hop = (int)std::lround((phi - base) / Tr);
++                cs_.cam_hold = true;
++            }
++            cs_.err = wrap(phi - (base + cs_.hop * Tr), Pm);
++            cs_.pll.set(1.5, 0.8, gain, lo, 8);
++            cs_.pll.step(cs_.err, 0.1);
++            cs_.err_abs += std::fabs(cs_.err); cs_.n_err++;
++        }
++        // The radio, every 5th: by where the pictures that made their burst arrive.
++        if (++cs_.frames5 >= 5) {
++            cs_.frames5 = 0;
++            std::vector<double> uu;
++            uu.reserve(win_.size());
++            for (const Sample &s : win_) uu.push_back(s.u);
++            cs_.er = display::arrival_late(uu, Pm, Tr, cutoff_us_, 200, 97, &cs_.missed);
++            if (cs_.K >= 0 && now >= cs_.hop_quiet && cs_.cam_hold) {
++                // a whole radio frame off: the camera takes another burst
++                if (std::fabs(cs_.er) > 0.6 * Tr && std::fabs(cs_.err) < 400) {
++                    if (++cs_.hop_votes >= 3) {
++                        cs_.hop -= (int)std::lround(cs_.er / Tr);
++                        cs_.hop_votes = 0; cs_.hop_quiet = now + 1500000; cs_.hops++;
++                        printf("display lock: SYNC: the pictures %+.0f us from their place - the camera onto another burst (%d)\n", cs_.er, cs_.hop);
++                        fflush(stdout);
++                    }
++                } else cs_.hop_votes = 0;
++            }
++            const double er = std::max(-Tr / 2, std::min(Tr / 2, cs_.er));
++            cs_.er_f = cs_.er_n ? cs_.er_f + 0.35 * (er - cs_.er_f) : er;
++            cs_.er_n++;
++            cs_.er_abs += std::fabs(cs_.er_f); cs_.n_er++;
++            cs_.rad.set(0.15, 1.0, 1e6 / Tr, -0.9, 0.9);
++            const double was = cs_.rad.out;
++            double rr = cs_.K >= 0 ? cs_.rad.step(cs_.er_f, 0.5) : cs_.rad.out;
++            rr = std::max(was - 0.12, std::min(was + 0.12, rr));
++            cs_.rad.out = rr;
++            rs.want = (int)std::lround(rr / 0.64 * 256);
++            rs.steer = true;
++            rs.state = cs_.K < 0 || cs_.ep <= 0 ? 1 : (std::fabs(cs_.er_f) > 300 || std::fabs(cs_.err) > 250) ? 2 : 3;
++        }
++    }
++    cam.want_h = (int)std::lround(cs_.pll.out * 100);
++    cam.want = (int)std::lround(cs_.pll.out);
++    in_step_.store(std::fabs(e) < 1000, std::memory_order_relaxed);
++    if (now >= cs_.log_t + 5000000) {
++        cs_.log_t = now;
++        if (cs_.sync)
++            printf("display lock: SYNC: camera %+.2f lines (air unit %+d), %+.0f us from its place (mean %.0f), burst point %.0f us "
++                   "(rise %.0f), last slice out p95 %.2f ms, margin %d us | radio %+d/256 ticks a frame (air unit %+d), the pictures "
++                   "%+.0f us late (mean %.0f), %.1f%% missed their burst, burst hops %d | expected wait %.2f ms, %.1f%% past the "
++                   "deadline (%zu pictures)\n",
++                   cs_.pll.out, cam.air_now.load(), cs_.err, cs_.n_err ? cs_.err_abs / cs_.n_err : 0.0, cs_.K, cs_.rise, cs_.ep / 1000,
++                   rs.margin_us.load(), rs.want.load(), rs.air_rate.load(), cs_.er_f, cs_.n_er ? cs_.er_abs / cs_.n_er : 0.0,
++                   cs_.missed * 100, cs_.hops, w / 1000, l * 100, win_.size());
++        else
++            printf("display lock: Camera Sync %+.2f lines (air unit %+d), pictures %+.0f us from the best (mean %.0f), "
++                   "expected wait %.2f ms, %.1f%% past the deadline (%zu pictures)\n",
++                   cs_.pll.out, cam.air_now.load(), -e, cs_.n_err ? cs_.err_abs / cs_.n_err : 0.0, w / 1000, l * 100, win_.size());
++        fflush(stdout);
++        cs_.err_abs = cs_.er_abs = 0; cs_.n_err = cs_.n_er = 0;
++    }
++}
++
+ void DisplayLock::run() {
+     SchedulingHelper::configure_thread(SchedulingHelper::ThreadRole::DrmEvent);
+     // Without the display controller's frame length only Camera Sync (3) can run.
+@@ -388,6 +518,7 @@ void DisplayLock::run() {
+         g_dl_holding.store(on, std::memory_order_relaxed);
+         if (!on) {
+             if (kg::cam_sync().want.load() != 0) kg::cam_sync().want = 0;   // the camera's own frame again
++            kg::cam_sync().want_h = 0; kg::radio_sync().steer = false;
+             if (d_ != 0) {
+                 write_lines(0, vb, Pm);
+             } else if (!released_) {
+@@ -425,6 +556,7 @@ void DisplayLock::run() {
+             continue;
+         }
+         if (kg::cam_sync().want.load() != 0) kg::cam_sync().want = 0;
++        kg::cam_sync().want_h = 0; kg::radio_sync().steer = false;
+         const bool free = lock == 2;
+         if (why_said) {
+             why_said = nullptr;
+diff --git a/display/display_lock.hpp b/display/display_lock.hpp
+index 390e4d4..1fd5185 100644
+--- a/display/display_lock.hpp
++++ b/display/display_lock.hpp
+@@ -7,6 +7,7 @@
+ #include <thread>
+ #include <vector>
+ #include "display/cam_step.hpp"
++#include "display/sync_pll.hpp"
+ 
+ #include "base/settings.hpp"
+ 
+@@ -93,8 +94,17 @@ private:
+         uint64_t vb_prev = 0, log_t = 0;
+         int frames = 0;
+         display::CamStep step;
++        // 1.10.1-fs4: in hundredths of a line (camfrac=1), and in Radio Frame
++        // SYNC the radio's frames steered onto the screen (display/sync_pll.hpp)
++        display::PiRate pll, rad;
++        bool sync = false, theta_have = false, cam_hold = false;
++        double theta_prev = 0, theta_unw = 0, K = -1, rise = 0, er_f = 0, err = 0, er = 0, missed = 0, ep = -1;
++        int hop = 0, hop_votes = 0, er_n = 0, frames5 = 0, hops = 0;
++        uint64_t hop_quiet = 0, sync_t0 = 0;
++        double err_abs = 0, er_abs = 0; int n_err = 0, n_er = 0;   // over the log's 5 s
+         void reset(uint64_t now) { *this = CamSync(); log_t = now; }
+     } cs_;
++    void camera_frac(uint64_t vb, uint64_t now, double Pm, double e, double w, double l);
+     std::vector<uint64_t> in_cam_;
+     int on_lock_ = 0;   // the way it held on the last vblank, 0: off
+ 
+diff --git a/display/sync_pll.hpp b/display/sync_pll.hpp
+new file mode 100644
+index 0000000..86e1f28
+--- /dev/null
++++ b/display/sync_pll.hpp
+@@ -0,0 +1,152 @@
++#pragma once
++// PandoraOS 1.10.1-fs4: the camera, the radio's frames and the screen held in
++// step - the controllers, header only, so a host simulation runs them against
++// a modelled camera, radio and screen (tools/test/sync_sim.cpp).
++//
++// Three clocks: the screen's refresh (the VRX's, untouched - the goggles see
++// an ordinary HDMI signal), the camera's frame (the air unit's sensor: a
++// fraction of a sensor line longer or shorter, Camera Sync) and the radio's
++// TDD frame (the air radio's, Open8030 frame mode 3: a fraction of a tick a
++// frame longer or shorter). A picture's last slice leaves the encoder some
++// 9-10 ms after its capture, waits in the air radio for the next downlink
++// burst (the radio sends a frame's data from a point in the frame: a slice a
++// little later waits a whole frame more), crosses, and goes up at the first
++// refresh at least the renderer's cutoff after it is here.
++//
++// Free radio frames (frame mode 2, SHORT): their bursts fall anywhere against
++// the camera, so a picture's arrival moves with the camera on average; the
++// camera is steered onto the screen by where the pictures arrive (CamPll on
++// the arrivals' error, as Camera Sync did in whole lines before).
++//
++// Frame mode 3 (SYNC): the arrival then moves with the camera in whole radio
++// frames only (a picture makes a burst or the next one), so the camera is not
++// steered by the arrivals but held to the radio's frame - its last slice
++// a margin before the burst point (BurstPoint: learned from the slices' own
++// radio latency against where in the frame they were handed in) - and the
++// RADIO is steered onto the screen by the arrivals (RadioPll), the camera
++// following it. A radio frame is 1/2 (20 MHz) or 1/3 (40 MHz) of a picture:
++// which burst the picture takes is the camera's (hop), the rest the radio's.
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace display {
++
++inline double pll_wrap(double x, double P) {
++    x = std::fmod(x, P);
++    if (x >= P / 2) x -= P;
++    if (x < -P / 2) x += P;
++    return x;
++}
++inline double pll_mod(double x, double P) { x = std::fmod(x, P); return x < 0 ? x + P : x; }
++
++// A phase-locked loop's filter: PI from a phase error to a rate, limited, the
++// integral (the clocks' own difference, learned) held while at a limit.
++// gain: how fast the phase moves for one unit of output (us a second a unit).
++struct PiRate {
++    double kp = 0, ki = 0, lo = 0, hi = 0;
++    double i = 0, out = 0;
++    void set(double wn, double zeta, double gain, double lo_, double hi_) {
++        kp = 2 * zeta * wn / gain;
++        ki = wn * wn / gain;
++        lo = lo_; hi = hi_;
++    }
++    // err > 0: the phase is ahead of where it should be (later) - the output
++    // goes down. dt in seconds.
++    double step(double err, double dt) {
++        const double di = -ki * err * dt;
++        double u = i + di - kp * err;
++        if (u > hi) { u = hi; if (di < 0) i += di; }
++        else if (u < lo) { u = lo; if (di > 0) i += di; }
++        else i += di;
++        i = std::max(lo, std::min(hi, i));
++        out = u;
++        return u;
++    }
++    void reset(double i0 = 0) { i = i0; out = i0; }
++};
++
++// Where in the radio frame a slice handed to the air radio gets out fastest:
++// each slice's place in the frame (us after the frame edge the ground's frame
++// clock follows, 0..T) and its time from the air radio to here. The wait for
++// the next burst falls as the place nears the burst point and jumps a whole
++// frame past it: per place (kBins of the frame) the 20th percentile of the
++// latest kKeep slices, the burst point at the largest rise between
++// neighbouring places, which must be most of a frame.
++struct BurstPoint {
++    static constexpr int kBins = 40, kKeep = 48;
++    std::vector<float> l[kBins];
++    int head[kBins] = {};
++    double T_ = 0;
++    void reset(double T) { for (auto &v : l) v.clear(); std::fill(head, head + kBins, 0); T_ = T; }
++    void add(double q, double lat_us, double T) {
++        if (T <= 0) return;
++        if (std::fabs(T - T_) > 1.0) reset(T);
++        const int b = std::min(kBins - 1, std::max(0, (int)(pll_mod(q, T) / T * kBins)));
++        if ((int)l[b].size() < kKeep) l[b].push_back((float)lat_us);
++        else { l[b][head[b]] = (float)lat_us; head[b] = (head[b] + 1) % kKeep; }
++    }
++    // K: the burst point, us after the frame edge (a slice handed in just
++    // before it is out fastest); rise: the jump there (most of a frame if
++    // real); lo: the fastest place's latency. False: not enough slices yet.
++    bool find(double *K, double *rise, double *lo) const {
++        if (T_ <= 0) return false;
++        float p[kBins];
++        int have = 0;
++        for (int b = 0; b < kBins; b++) {
++            if ((int)l[b].size() < 8) { p[b] = -1; continue; }
++            std::vector<float> v = l[b];
++            std::nth_element(v.begin(), v.begin() + v.size() / 5, v.end());
++            p[b] = v[v.size() / 5];
++            have++;
++        }
++        if (have < kBins * 3 / 4) return false;
++        double best = -1e18; int bb = -1;
++        for (int b = 0; b < kBins; b++) {
++            const int n = (b + 1) % kBins;
++            if (p[b] < 0 || p[n] < 0) continue;
++            const double r = p[n] - p[b];
++            if (r > best) { best = r; bb = b; }
++        }
++        if (bb < 0) return false;
++        *K = (bb + 1) * T_ / kBins;
++        *rise = best;
++        *lo = p[bb];
++        return best > 0.5 * T_;
++    }
++};
++
++// SYNC's arrival error for the radio: how much later than wanted the
++// pictures arrive (us; < 0 earlier), the wanted place the deadline (the
++// refresh less the cutoff) less a margin, by the pct-th percentile of the
++// pictures that made their burst: the ones within half a radio frame (Tr) of
++// the median. A picture that missed its burst (its last slice late out of
++// the encoder, a burst lost or full) comes a whole radio frame later; a few
++// of those in the window moved a percentile over all of them by a frame back
++// and forth (sync_sim: the radio's rate hunting end to end).
++inline double arrival_late(const std::vector<double> &u, double P, double Tr, double cutoff, double margin, double pct,
++                           double *missed = nullptr) {
++    if (missed) *missed = 0;
++    if (u.empty()) return 0;
++    const double want = P - cutoff - margin;
++    std::vector<double> x;
++    x.reserve(u.size());
++    for (double v : u) x.push_back(pll_wrap(v - want, P));
++    std::vector<double> m = x;
++    std::nth_element(m.begin(), m.begin() + m.size() / 2, m.end());
++    const double med = m[m.size() / 2];
++    std::vector<double> in;
++    int out = 0;
++    for (double v : x) {
++        const double d = pll_wrap(v - med, P);
++        if (std::fabs(d) < 0.45 * Tr) in.push_back(med + d);
++        else out++;
++    }
++    if (missed) *missed = (double)out / (double)x.size();
++    if (in.empty()) return med;
++    std::sort(in.begin(), in.end());
++    return in[std::min(in.size() - 1, (size_t)(pct / 100.0 * (double)in.size()))];
++}
++
++}  // namespace display
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index d5632fe..c5044a7 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -231,7 +231,7 @@ void Ar8030Link::request_setting(int field, int value) {
+     // bitrate jump about (2026-12-07).
+     if (field == CAM_MAX_KBPS || field == CAM_LAT_MS || field == CAM_NIGHT || field == CAM_BREAKUP || field == CAM_RETX ||
+         field == CAM_GREY || field == CAM_TLAYER || field == CAM_ENCPROF || field == CAM_BASELAYER || field == CAM_AUDIO ||
+-        field == CAM_CAMTRIM)
++        field == CAM_CAMTRIM || field == CAM_RFRATE)
+         for (auto& p : pending_settings)
+             if (p.first == field) { p.second = value; return; }
+     pending_settings.push_back({field, value});
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index c95fbfa..40330e2 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -639,7 +639,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         std::vector<uint8_t> base_au_;
+         void base_flush();        // PandoraOS 1.4: the Encoder Profile (packed) it was told, -1: not this run
+         std::atomic<int> tlayer_sent_{-1};         // PandoraOS 1.3: the Temporal Layers it was told, -1: not this run
+-        std::atomic<int> camtrim_sent_{-1000};     // PandoraOS 1.8: Camera Sync lines it was told, -1000: not this run
++        std::atomic<int> camtrim_sent_{-1000};
++        std::atomic<int> rfrate_sent_{-100000};          // fs4: the radio's rate it was told, -100000: not this run
++        uint64_t camtrim_sent_ms_ = 0, rfrate_sent_ms_ = 0;     // PandoraOS 1.8: Camera Sync lines it was told, -1000: not this run
+         std::atomic<int> grey_sent_{-1};           // the Missing Slices GREY it was told, -1: not this run
+         std::atomic<int> breakup_sent_{-1};        // the Breakup Style it was told, -1: not this run
+         // PandoraOS 1.1.2: the video at 65% of the link this end measures
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 0e09cb2..c0a36f2 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -5,6 +5,7 @@
+ #include "base/assist.hpp"
+ #include "base/night_link.hpp"
+ #include "base/cam_sync.hpp"
++#include "base/radio_sync.hpp"
+ #include <cstdlib>
+ #include "base/breakup_link.hpp"
+ #include "base/retx_link.hpp"
+@@ -899,6 +900,7 @@ void Ar8030Link::apply_pending_settings() {
+             case CAM_RETX:      cmd = sky::CMD_KA_RETX;        name = "air radio retries level"; break;
+             case CAM_GREY:      cmd = sky::CMD_KA_GREY;        name = "air small strips for grey"; break;
+             case CAM_CAMTRIM:   cmd = sky::CMD_KA_CAM_TRIM;    name = "air camera sync lines"; break;
++            case CAM_RFRATE:    cmd = sky::CMD_KA_RF_RATE;     name = "air radio frame rate /256 ticks"; break;
+             case CAM_FC_MSP:    cmd = sky::CMD_KA_FC_MSP;      name = "FC MSP request, function"; break;
+             case CAM_TLAYER:    cmd = sky::CMD_KA_TLAYER;      name = "air temporal layers"; break;
+             case CAM_ENCPROF:   cmd = sky::CMD_KA_ENC_PROFILE; name = "air encoder profile+heal"; break;
+@@ -933,6 +935,7 @@ void Ar8030Link::apply_pending_settings() {
+         if (item.first == CAM_RETX && !kg::retx_link().air.load()) { retx_sent_ = -1; continue; }
+         if (item.first == CAM_GREY && !kg::grey_slices().air.load()) { grey_sent_ = -1; continue; }
+         if (item.first == CAM_CAMTRIM && !kg::cam_sync().air.load()) { camtrim_sent_ = -1000; continue; }
++        if (item.first == CAM_RFRATE && !kg::radio_sync().air.load()) { rfrate_sent_ = -100000; continue; }
+         // 1.8.1: the request's bytes, in order with the queue; to an air unit that takes them only.
+         if (item.first == CAM_FC_MSP) {
+             {
+@@ -977,6 +980,15 @@ void Ar8030Link::apply_pending_settings() {
+             f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_FC_MSP) {
+             f = sky_proto.build(cmd, fcmsp.data(), fcmsp.size());
++        } else if (item.first == CAM_CAMTRIM && kg::cam_sync().frac.load()) {
++            // fs4: the lines rounded (an older air unit reads that byte only), then hundredths
++            const int h = item.second;
++            const int l = h >= 0 ? (h + 50) / 100 : -((-h + 50) / 100);
++            uint8_t v[3] = { (uint8_t)(int8_t)l, (uint8_t)(h & 0xFF), (uint8_t)((h >> 8) & 0xFF) };
++            f = sky_proto.build(cmd, v, sizeof(v));
++        } else if (item.first == CAM_RFRATE) {
++            uint8_t v[2] = { (uint8_t)(item.second & 0xFF), (uint8_t)((item.second >> 8) & 0xFF) };
++            f = sky_proto.build(cmd, v, sizeof(v));
+         } else if (item.first == CAM_ENCPROF) {
+             uint8_t v[5];
+             kg::EncProfLink::bytes(item.second, v);
+@@ -991,7 +1003,9 @@ void Ar8030Link::apply_pending_settings() {
+             f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+         }
+         int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+-        if (sent.second != item.second)
++        // fs4: Camera Sync's hundredths and the radio's rate change often - counted, said every 5 s by the display lock
++        if ((item.first == CAM_CAMTRIM && kg::cam_sync().frac.load()) || item.first == CAM_RFRATE) { if (w <= 0) printf("ar8030: set %s = %d -> %d\n", name, item.second, w); }
++        else if (sent.second != item.second)
+             printf("ar8030: set %s = %d (asked %d) (cmd 0x%02X) -> %d\n", name, sent.second, item.second, cmd, w);
+         else
+             printf("ar8030: set %s = %d (cmd 0x%02X) -> %d\n", name, item.second, cmd, w);
+@@ -1165,12 +1179,22 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (kg::grey_slices().air.exchange(gry) != gry) grey_sent_ = -1;
+             // PandoraOS 1.8: Camera Sync (camtrim=<lines now>).
+             {
+-                bool ct = false, neg = false;
++                bool ct = false, neg = false, frac = false, rg = false;
++                int rr = 0;
+                 for (const auto &e : kv) {
+                     if (e.first == "camtrim") { ct = true; kg::cam_sync().air_now = atoi(e.second.c_str()); }
+                     if (e.first == "camneg" && e.second == "1") neg = true;   // 1.10.1: shorter frames too
++                    if (e.first == "camfrac" && e.second == "1") frac = true;   // fs4: in hundredths of a line
++                    if (e.first == "rfgnd" && e.second == "1") rg = true;      // fs4: it takes the VRX's radio rate
++                    if (e.first == "rfrate") rr = atoi(e.second.c_str());
+                 }
+                 kg::cam_sync().neg = neg;
++                if (kg::cam_sync().frac.exchange(frac) != frac) camtrim_sent_ = -1000;
++                if (kg::radio_sync().air.exchange(rg) != rg) {
++                    rfrate_sent_ = -100000;
++                    printf("ar8030: the air unit %s the VRX's radio frame rate\n", rg ? "takes" : "does not take");
++                }
++                if (rg) kg::radio_sync().air_rate = rr;
+                 if (kg::cam_sync().air.exchange(ct) != ct) camtrim_sent_ = -1000;
+             }
+             // PandoraOS Air 1.8.1: it passes MSP requests to the FC (fcmsp=1).
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index e0b4bd7..60c042d 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -3,6 +3,7 @@
+ #include "base/fc_stick_lock.hpp"
+ #include "base/rc_control.hpp"
+ #include "base/cam_sync.hpp"
++#include "base/radio_sync.hpp"
+ #include "base/audio_link.hpp"
+ #include "base/flight_stats.hpp"
+ #include "base/latency_guard.hpp"
+@@ -468,8 +469,30 @@ void Ar8030Link::stats_run() {
+             }
+             // PandoraOS 1.8: Camera Sync to an air unit that takes it (camtrim=).
+             if (kg::cam_sync().air.load() && link_state_.load() == 2) {
+-                const int c = kg::cam_sync().want.load();
+-                if (c != camtrim_sent_.load()) { camtrim_sent_ = c; request_setting(CAM_CAMTRIM, c); }
++                if (kg::cam_sync().frac.load()) {
++                    // fs4: hundredths of a line - when it moved by 2 or more, at most 10 times a second
++                    const int c = kg::cam_sync().want_h.load();
++                    if (std::abs(c - camtrim_sent_.load()) >= 2 && t - camtrim_sent_ms_ >= 100) {
++                        camtrim_sent_ = c; camtrim_sent_ms_ = t; request_setting(CAM_CAMTRIM, c);
++                    }
++                } else {
++                    const int c = kg::cam_sync().want.load();
++                    if (c != camtrim_sent_.load()) { camtrim_sent_ = c; request_setting(CAM_CAMTRIM, c); }
++                }
++            }
++            // PandoraOS 1.10.1-fs4: the radio's frames steered onto the screen
++            // (display lock, SYNC): its rate to an air unit that takes it
++            // (rfgnd=1) - as it changes, at most 4 times a second, and every
++            // 2 s while it steers (the air unit lets go after 5 s without one).
++            if (kg::radio_sync().air.load() && link_state_.load() == 2) {
++                const bool steer = kg::radio_sync().steer.load();
++                const int r = steer ? kg::radio_sync().want.load() : 0;
++                const bool due = steer ? (r != rfrate_sent_.load() && t - rfrate_sent_ms_ >= 250) || t - rfrate_sent_ms_ >= 2000
++                                       : rfrate_sent_.load() != 0 && rfrate_sent_.load() != -100000;
++                if (due) {
++                    rfrate_sent_ = r; rfrate_sent_ms_ = t; request_setting(CAM_RFRATE, r);
++                    frame_clock_.rate_hint(r / 256.0 * 0.64);   // our frame clock follows the edges on it
++                }
+             }
+             // PandoraOS 1.8.1: HUD > Betaflight OSD off keeps Betaflight's own menu shut
+             // (base/fc_stick_lock.hpp): its mode ranges read and one set through the air unit.
+@@ -875,7 +898,7 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
+         ap_enc_last_.clear();
+         for (auto &v : ap_link_pos_) v.clear();
+     }
+-    if (ka && (hdr[32] & 0x40)) ap_enc_last_.push_back((uint32_t)enc);
++    if (ka && (hdr[32] & 0x40)) { ap_enc_last_.push_back((uint32_t)enc); if (enc > 0) kg::radio_sync().add_enc((uint32_t)enc); }
+     // Not while a link-up's resync drops the pictures: those slices sat in
+     // the air radio while the link formed and are never shown, and the
+     // per-picture figures leave them out too. Counted, they made the first
+@@ -886,6 +909,9 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
+     if (!resync_ && d >= 0) kg::latency_guard().radio_delay(now_us(), (float)d / 1000.0f);
+     if (!resync_ && d - queue >= 0) {
+         ap_link_.push_back((uint32_t)(d - queue));
++        // fs4: where in our radio's frame it was handed to the air radio, and
++        // how long it took from there (display/sync_pll.hpp's burst point)
++        if (kg::radio_sync().mode3.load() && d - queue < 30000) kg::radio_sync().add_slice((double)here - (double)(d - queue), (double)(d - queue));
+         if (len >= 33) {   // byte 32: slice index | 0x20 more follow | 0x40 last
+             const int pos = (hdr[32] & 0x40) ? 2 : (hdr[32] & 0x1f) == 0 ? 0 : 1;
+             ap_link_pos_[pos].push_back((uint32_t)(d - queue));
+diff --git a/radio/ar8030_sky.hpp b/radio/ar8030_sky.hpp
+index 1e86861..e2aad48 100644
+--- a/radio/ar8030_sky.hpp
++++ b/radio/ar8030_sky.hpp
+@@ -100,6 +100,7 @@ enum Cmd : uint8_t {
+     CMD_KA_BREAKUP        = 0x47,  // u8: Breakup Style 0 SOFT / 1 GLITCH - PandoraOS air (breakup=1)
+     CMD_KA_FC_MSP         = 0x4F,  // bytes: an MSP request for the FC, function then payload (PandoraOS Air 1.8.1, fcmsp=1;
+                                    // the air unit passes MSP_MODE_RANGES and MSP_SET_MODE_RANGE only)
++    CMD_KA_RF_RATE        = 0x50,  // s16: the radio's frames 1/256 ticks a frame longer, frame mode 3 (PandoraOS Air 1.10.1-fs4, rfgnd=1)
+     CMD_KA_CAM_TRIM       = 0x4E,  // s8: Camera Sync - the camera's frame this many sensor lines longer (PandoraOS Air 1.8, camtrim=)
+     CMD_KA_NIGHT          = 0x46,  // u8: DISPLAY > Night Mode 0/1/2 - kestrel-air that says night=1 lifts
+                                    // the shadows in its ISP, before the encoder (ours)
+diff --git a/radio/frame_clock.hpp b/radio/frame_clock.hpp
+index c7802e5..907b1f3 100644
+--- a/radio/frame_clock.hpp
++++ b/radio/frame_clock.hpp
+@@ -42,6 +42,7 @@
+ // the edge is found (each search, after a link forms or a frame changes) the
+ // stamps alone set it, to the request's round trip (stamps_only()).
+ #include "radio/frame_edge.h"
++#include "base/radio_sync.hpp"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -229,6 +230,10 @@ public:
+         std::lock_guard<std::mutex> lk(mu_);
+         return air_nf_;
+     }
++    // PandoraOS 1.10.1-fs4: the air radio's frames are this much longer than
++    // the mode's now (us a frame: the rate the VRX told it, as it says it
++    // holds it) - the edges followed on it, the frame counted without it.
++    void rate_hint(double us_per_frame) { hint_nus_.store((int)std::lround(us_per_frame * 1000)); }
+     // Our count of edges is k frames short (negative: ahead); applied by the loop.
+     void shift(int64_t k) { shift_.fetch_add(k); }
+     // Shifts taken by the loop (applied, or dropped while not counted).
+@@ -463,7 +468,12 @@ private:
+             double s = 0, w = 0;
+             buf.clear();
+             std::uniform_int_distribution<int> aim(-800, 199);
++            int hint_in = hint_nus_.load();   // what the found period already holds of the rate
+             while (run_) {
++                {
++                    const int h = hint_nus_.load();
++                    if (h != hint_in) { Tm += (h - hint_in) / 1000.0; hint_in = h; }
++                }
+                 if (reframe_.exchange(false)) {
+                     printf("frameclock: the radio's frame may have changed, finding it again\n");
+                     quick = true;
+@@ -489,6 +499,7 @@ private:
+                 }
+                 if (!buf.empty() && fe_measure(buf.data(), (int)buf.size(), E, Tm, &s, &w) == 0 && std::fabs(s) < 400) {
+                     E += 0.3 * s;
++                    kg::radio_sync().set_edge(E + 0.7 * s, Tm, mono_us());   // the edge as measured, for the display lock
+                     Tm += 0.05 * s / N;
+                     good++;
+                     misses = 0;
+@@ -498,10 +509,11 @@ private:
+                 buf.clear();
+                 if (misses >= 2) {
+                     printf("frameclock: lost the frame, finding it again\n");
++                    kg::radio_sync().lose_edge();
+                     quick = true;
+                     break;
+                 }
+-                const double Tt = std::round(Tm / FE_TICK_US) * FE_TICK_US;
++                const double Tt = std::round((Tm - hint_in / 1000.0) / FE_TICK_US) * FE_TICK_US;
+                 // Which edge is which: the air's phase, our coarse clock at the edge.
+                 double ac = 0;
+                 bool air;
+@@ -533,6 +545,7 @@ private:
+                     const uint64_t r0 = mono_us();
+                     const int rc = info_(&si);
+                     const uint64_t r1 = mono_us();
++                    if (rc == 0) kg::radio_sync().mode3 = si.frame_mode == 3;
+                     if (rc == 0 && (si.flags & 2) && si.frame_ticks && r1 - r0 < 3000 && stamp_fresh(si, r1)) {
+                         const double irq5 = (double)(r0 + r1) / 2 - (double)si.since_us;
+                         const double k = std::round((irq5 - E) / Tm);
+@@ -656,6 +669,7 @@ private:
+     std::atomic<bool> run_{false}, reframe_{false}, linked_{false};
+     std::atomic<unsigned> linkups_{0};   // false -> true of linked_
+     std::atomic<int64_t> shift_{0};
++    std::atomic<int> hint_nus_{0};
+     std::atomic<unsigned> count_gen_{0}, shifts_taken_{0};
+     std::mutex mu_;
+     bool valid_ = false, air_known_ = false, air_said_ = false, recount_ = false, following_ = false;
+diff --git a/radio/radio.hpp b/radio/radio.hpp
+index b22c4ff..a910838 100644
+--- a/radio/radio.hpp
++++ b/radio/radio.hpp
+@@ -106,7 +106,9 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
+                 CAM_BASELAYER,
+                 // PandoraOS: the microphone, sky cmd 0x4D (audio=1): bit 0 send
+                 // now, bit 1 recordings take sound (base/audio_link.hpp).
+-                CAM_AUDIO };
++                CAM_AUDIO,
++                // PandoraOS 1.10.1-fs4: the air radio's frame rate in frame mode 3, sky cmd 0x50 (rfgnd=1).
++                CAM_RFRATE };
+ 
+ // RF controls on our own radio: rf_control(field, value).
+ enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
+diff --git a/tools/test/sync_sim.cpp b/tools/test/sync_sim.cpp
+new file mode 100644
+index 0000000..a3fa5eb
+--- /dev/null
++++ b/tools/test/sync_sim.cpp
+@@ -0,0 +1,403 @@
++// Host simulation of display/sync_pll.hpp (PandoraOS 1.10.1-fs4): a camera, a
++// TDD radio and a screen, with the ground's controllers as display_lock.cpp
++// runs them - Camera Sync in fractions of a line (the air unit dithering
++// between whole lines every 5 frames), the radio's frames steered onto the
++// screen in SYNC, the camera held to the radio's burst point there.
++//   g++ -O2 -std=c++17 -I. -o /tmp/sync_sim tools/test/sync_sim.cpp && /tmp/sync_sim
++//
++// The model (fs3 logs, 2026-12-20): capture -> last slice out of the encoder
++// p50 ~9.6 ms, p99 12-19 (a tail); first slice ~2 ms after capture; a slice
++// handed to the air radio goes out in the next downlink burst whose point it
++// was in time for (bursts a frame apart; what does not fit waits a frame
++// more), and is here ~2.2 ms after its bits went out - the fastest slice
++// 2.4 ms after its hand-in (fs logs: 2.4 ms to 2.4 ms and a frame). The
++// screen shows a picture at the first refresh at least the cutoff after it
++// is here.
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <deque>
++#include <random>
++#include <string>
++#include <vector>
++#include "display/sync_pll.hpp"
++#include "display/cam_step.hpp"
++
++using display::pll_mod;
++using display::pll_wrap;
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
++
++struct Section { double secs; int sync; double margin; const char *name; };
++
++struct Cfg {
++    int bw = 20;
++    double Pm = 10000.0;            // the screen's refresh
++    double cam_P0 = 10004.6;        // the 97% window at 100 fps, its own frame
++    double cam_ppm = 0, radio_ppm = 0;
++    double rho = 7.43;              // a sensor line
++    double link_mbps = 18, video_mbps = 8;
++    double cutoff = 2100;
++    double delta_g = 2200;          // a burst's bits out -> here
++    double lead = 150;              // in the radio this long before the burst point
++    double burst_off = 1700;        // the burst point after the frame edge the ground follows (unknown to it)
++    double enc_last = 9300;
++    double frame_loss = 0.003;
++    unsigned seed = 1;
++    bool verbose = false;
++    std::vector<Section> plan;
++};
++
++struct SecStat {
++    double lat_sum = 0; int n = 0; std::vector<double> lats; double wait_sum = 0; int dropped = 0, shown = 0;
++    double cam_err_abs = 0; int cam_n = 0; double rlo = 1e9, rhi = -1e9; int hops = 0;
++};
++
++static double pct(std::vector<double> v, double p) {
++    if (v.empty()) return 0;
++    std::sort(v.begin(), v.end());
++    return v[std::min(v.size() - 1, (size_t)(p / 100 * v.size()))];
++}
++
++// display_lock.cpp's target_offset, G = 0: where the vblank should be for the
++// window's arrivals (> 0: the pictures should come that much earlier).
++struct Sample { double t, u; };
++static double target_offset(const std::deque<Sample> &win, double P, double cutoff, double *wait, double *late) {
++    const double C = P - cutoff, kDropped = 100000, kStay = 30;
++    auto cost = [&](double g, double *w_, double *l_) {
++        double w = 0; int nl = 0;
++        for (const Sample &s : win) {
++            const double x = pll_mod(s.u - g, P);
++            if (x <= C + 0.01) w += P - x; else { w += 2 * P - x; nl++; }
++        }
++        if (w_) *w_ = w / win.size();
++        if (l_) *l_ = (double)nl / win.size();
++        return (w + nl * kDropped) / win.size();
++    };
++    const double now = cost(0, wait, late);
++    std::vector<double> gs, ws; double best = 1e18;
++    for (const Sample &s : win) { const double g = pll_mod(s.u + cutoff, P); const double w = cost(g, nullptr, nullptr); gs.push_back(g); ws.push_back(w); best = std::min(best, w); }
++    if (now <= best + kStay) return 0;
++    double pick = 0, dist = 1e18;
++    for (size_t i = 0; i < gs.size(); i++) {
++        if (ws[i] > best + kStay) continue;
++        const double d = std::fabs(pll_wrap(gs[i], P));
++        if (d < dist) { dist = d; pick = gs[i]; }
++    }
++    return pick;
++}
++
++struct Slice { double ready, bits; int pic; bool last; };
++struct Pic { double cap, enc_last; int slices_left; double ready; bool done; double last_ready = 0; int lost = 0, over = 0; };
++
++static std::vector<SecStat> run(const Cfg &cfg) {
++    std::mt19937 rng(cfg.seed);
++    std::normal_distribution<double> N01(0, 1);
++    std::uniform_real_distribution<double> U01(0, 1);
++    std::exponential_distribution<double> Exp1(1.0);
++    const double Tshort = cfg.bw == 20 ? 4650.88 : 3250.56, Tsync = cfg.bw == 20 ? 4999.68 : 3333.12;
++    const double Uslot = cfg.bw == 20 ? 1251 + 349 : 1251 + 83;
++    const int per_pic = cfg.bw == 20 ? 2 : 3;
++    // ---- the world ----
++    double c_next = 1234.5;                 // next capture
++    int n_cam = 0;                          // whole lines the ISP holds
++    double f_air = 0, f_pending = 0, f_at = -1, acc_cam = 0, tick_next = 0;
++    double r_edge = 777.0;                  // next radio frame edge
++    int mode_sync = 0;                      // the radio's frame mode now
++    int r256 = 0, r256_pending = 0; double r_at = -1; int ap_acc = 0;
++    std::deque<Slice> q;                    // the air radio's queue
++    std::vector<Pic> pics;
++    int pic_n = 0;
++    size_t pic_lo = 0;
++    // ---- the ground ----
++    double Eg = r_edge, Tg = Tshort, hint = 0, hint_pending = 0; double fc_next = 1e6;
++    std::deque<Sample> win;
++    std::deque<std::pair<double,double>> caps;   // (capture stamp, enc_last)
++    std::vector<double> enc_hist;
++    display::PiRate cam, rad;
++    display::CamStep old_step;
++    display::BurstPoint bp;
++    double theta_prev = 0, theta_unw = 0; bool theta_have = false;
++    double cam_target = 0; bool cam_hold = false;   // SYNC: the capture's place after the refresh, us
++    int hop = 0, hop_votes = 0; double hop_quiet = 0;
++    double K = -1, Kriser = 0;
++    double f_sent = 0, f_sent_t = -1e9; int r_sent = 0;
++    int last_mode = -1;
++    double phi_dbg = 0, er_f = 0; int er_n = 0;
++    // ---- the plan ----
++    std::vector<SecStat> st(cfg.plan.size());
++    std::vector<double> sec_end;
++    { double t = 0; for (auto &s : cfg.plan) { t += s.secs * 1e6; sec_end.push_back(t); } }
++    auto section_at = [&](double t) { for (size_t i = 0; i < sec_end.size(); i++) if (t < sec_end[i]) return (int)i; return -1; };
++    const double end = sec_end.back();
++    double vb = cfg.Pm, vb_prev = 0;
++    int frames10 = 0, frames50 = 0;
++    std::deque<std::pair<double,int>> shown_at;   // (vblank, pic) for drops
++    double log_t = 0;
++    while (vb < end) {
++        const int si = section_at(vb);
++        const Section &sec = cfg.plan[si];
++        const double fps_r = 1e6 / (mode_sync ? Tsync : Tshort);
++        // The ground asks for a frame mode; the radio takes it at once here.
++        if (sec.sync != last_mode) {
++            mode_sync = sec.sync;
++            r256 = r256_pending = 0; ap_acc = 0; hint = hint_pending = 0;
++            rad.reset(0); er_n = 0;
++            Tg = mode_sync ? Tsync : Tshort;
++            bp.reset(Tg);
++            theta_have = false; cam_hold = false; K = -1; hop = 0; hop_votes = 0;
++            if (!mode_sync) cam.reset(cam.out);   // on from where the camera is
++            last_mode = sec.sync;
++        }
++        // ---- captures up to this refresh ----
++        while (c_next <= vb) {
++            const double c = c_next;
++            // the air unit's dither, every 5 frames (50 ms): whole lines averaging f
++            if (f_at >= 0 && c >= f_at) { f_air = f_pending; f_at = -1; }
++            if (c >= tick_next) {
++                acc_cam += f_air;
++                const int n = (int)std::floor(acc_cam + 0.5);
++                n_cam = std::max(-8, std::min(8, n));
++                acc_cam -= n_cam;
++                tick_next = c + 49000;
++            }
++            double el = cfg.enc_last + 250 * N01(rng);
++            if (U01(rng) < 0.10) el += 1500 * Exp1(rng);
++            el = std::max(el, cfg.enc_last - 800);
++            double bits = cfg.video_mbps * 1e6 / 100 * std::exp(0.35 * N01(rng) - 0.06);
++            if (pic_n % 200 == 0) bits *= 3;
++            const int ns = 10;
++            const double first = c + 2000;
++            for (int i = 0; i < ns; i++)
++                q.push_back({ first + (el - 2000) * (i + 1) / ns, bits / ns, pic_n, i == ns - 1 });
++            pics.push_back({ c, el, ns, 0, false });
++            pic_n++;
++            c_next = c + cfg.cam_P0 * (1 + cfg.cam_ppm * 1e-6) + n_cam * cfg.rho;
++        }
++        // ---- radio frames up to this refresh ----
++        while (r_edge <= vb) {
++            const double T0 = mode_sync ? Tsync : Tshort;
++            int d = 0;
++            if (mode_sync) {
++                if (r_at >= 0 && r_edge >= r_at) {
++                    // the ground's frame clock told the rate as the air unit says it took it
++                    const double Tp_old = Tg + hint;
++                    const double kk = std::floor((r_edge - Eg) / Tp_old);
++                    Eg += kk * Tp_old;                       // carried to this edge on the old rate
++                    r256 = r256_pending; r_at = -1; hint = r256 / 256.0 * 0.64;
++                }
++                ap_acc += r256;
++                d = (int)std::floor(ap_acc / 256.0);
++                d = std::max(-2, std::min(2, d));
++                ap_acc -= d * 256;
++                if (std::abs(ap_acc) > 512) ap_acc = 0;
++            }
++            const double T = (T0 + d * 0.64) * (1 + cfg.radio_ppm * 1e-6);
++            const double B = r_edge + cfg.burst_off;     // the burst point
++            const double D = T - Uslot;
++            const double R = cfg.link_mbps * T / D;      // bits a us while sending
++            const bool lost = U01(rng) < cfg.frame_loss;
++            for (auto &s : q) if (s.last && s.ready + cfg.lead <= B) { if (lost) pics[s.pic].lost++; }
++            if (!lost) {
++                double t = B, left = D;
++                while (!q.empty() && q.front().ready + cfg.lead <= B && left > 0) {
++                    Slice &s = q.front();
++                    const double need = s.bits / R;
++                    if (need <= left) {
++                        t += need; left -= need;
++                        const double here = t + cfg.delta_g + 120 * std::fabs(N01(rng));
++                        Pic &p = pics[s.pic];
++                        p.ready = std::max(p.ready, here);
++                        if (--p.slices_left == 0) p.done = true;
++                        // the ground: this slice's hand-in place in the frame and its latency
++                        if (mode_sync) {
++                            const double hq = s.ready + 15 * N01(rng);
++                            const double k = std::round((hq - Eg) / (Tg + hint));
++                            bp.add(hq - (Eg + k * (Tg + hint)), here - hq, Tg);
++                        }
++                        q.pop_front();
++                    } else {
++                        s.bits -= left * R; left = 0;
++                    }
++                }
++                for (auto &s : q) if (s.last && s.ready + cfg.lead <= B) pics[s.pic].over++;
++            }
++            r_edge += T;
++        }
++        // ---- the ground's frame clock, once a second ----
++        if (vb >= fc_next) {
++            fc_next += 1e6;
++            if (f_at < 0) {}
++            // the true edge nearest the prediction
++            const double Tp = Tg + hint;
++            const double kk = std::ceil((vb - Eg) / Tp);
++            const double pred = Eg + kk * Tp;
++            // the radio's actual edges: walk back from r_edge
++            double re = r_edge; const double Tn = (mode_sync ? Tsync : Tshort);
++            while (re - pred > Tn / 2) re -= Tn + (mode_sync ? r256 / 256.0 * 0.64 : 0);
++            const double s = (re + 10 * N01(rng)) - pred;
++            if (std::fabs(s) < 400) { Eg = pred + 0.3 * s; Tg += 0.05 * s / (1e6 / Tp); }
++            else { Eg = re; }   // lost and found again
++        }
++        // ---- pictures here by this refresh ----
++        while (pic_lo < pics.size() && pics[pic_lo].done && pics[pic_lo].ready <= vb_prev) pic_lo++;
++        for (size_t pi = pic_lo; pi < pics.size(); pi++) {
++            Pic &p = pics[pi];
++            if (!p.done || p.ready > vb || p.ready <= vb_prev) continue;
++            if (vb_prev) win.push_back({ p.ready, pll_mod(p.ready - vb_prev, cfg.Pm) });
++            caps.push_back({ p.cap + 15 * N01(rng), p.enc_last });
++            enc_hist.push_back(p.enc_last);
++            // shown at the first refresh at least the cutoff after it
++            double v = vb_prev ? vb_prev : vb;
++            while (v < p.ready + cfg.cutoff) v += cfg.Pm;
++            const int s2 = section_at(p.cap);
++            if (getenv("SIM_DUMP") && s2 == atoi(getenv("SIM_DUMP")) && p.cap > (s2 ? sec_end[s2 - 1] : 0) + 12e6)
++                std::printf("D %.0f %.0f %.0f %.0f %d %d %.0f\n", p.enc_last, p.ready - p.cap - p.enc_last, pll_mod(p.ready - vb_prev, cfg.Pm), v - p.ready, p.lost, p.over, pll_mod(p.cap + p.enc_last - (Eg + cfg.burst_off), Tg + hint));
++            if (s2 >= 0 && p.cap > (s2 ? sec_end[s2 - 1] : 0) + 12e6) {   // after 12 s of each section
++                st[s2].lats.push_back(v - p.cap);
++                st[s2].lat_sum += v - p.cap; st[s2].n++;
++                st[s2].wait_sum += v - p.ready;
++                shown_at.push_back({ v, s2 });
++            }
++        }
++        while (!win.empty() && win.front().t + 600000 < vb) win.pop_front();
++        while (caps.size() > 10) caps.pop_front();
++        if (enc_hist.size() > 500) enc_hist.erase(enc_hist.begin(), enc_hist.begin() + 100);
++        // drops: two pictures up at one refresh
++        std::sort(shown_at.begin(), shown_at.end());
++        while (shown_at.size() >= 2 && shown_at[1].first < vb) {
++            if (shown_at[0].first == shown_at[1].first) st[shown_at[0].second].dropped++;
++            st[shown_at[0].second].shown++;
++            shown_at.pop_front();
++        }
++        // ---- Camera Sync, every 10 refreshes ----
++        if (++frames10 >= 10 && win.size() >= 40) {
++            frames10 = 0;
++            double w = 0, l = 0;
++            const double e = pll_wrap(target_offset(win, cfg.Pm, cfg.cutoff, &w, &l), cfg.Pm);
++            const double gain = 100 * cfg.rho;   // us a second a line
++            if (!mode_sync && getenv("SIM_OLD")) {
++                const int n = display::cam_step(old_step, e, (uint64_t)vb, cfg.Pm, 8, 150, 300, -8);
++                cam.out = n;
++                st[si].cam_err_abs += std::fabs(e + 300); st[si].cam_n++;
++            } else if (!mode_sync) {
++                cam.set(0.5, 0.9, gain, -8, 8);
++                cam.step(pll_wrap(e + 300, cfg.Pm), 0.1);
++                st[si].cam_err_abs += std::fabs(e + 300); st[si].cam_n++;
++            } else {
++                // the radio's edge after the refresh, unwrapped
++                const double Tp = Tg + hint;
++                const double th = pll_mod(Eg - vb, Tp);
++                if (!theta_have) { theta_unw = th; theta_have = true; }
++                else theta_unw += pll_wrap(th - theta_prev, Tp);
++                theta_prev = th;
++                // the capture's place after the refresh: median of the last pictures
++                std::vector<double> ph;
++                for (auto &c : caps) ph.push_back(pll_wrap(c.first - vb, cfg.Pm));
++                std::sort(ph.begin(), ph.end());
++                const double phi = ph.empty() ? 0 : ph[ph.size() / 2];
++                phi_dbg = phi;
++                double Kn, rise, lo;
++                if (bp.find(&Kn, &rise, &lo)) { K = Kn; Kriser = rise; }
++                if (K >= 0) {
++                    const double ep = pct(enc_hist, 95);
++                    // where the capture should be: its last slice margin before the burst point
++                    const double want = theta_unw + K - sec.margin - ep + hop * Tp;
++                    if (!cam_hold) {   // the burst nearest where the camera is
++                        hop = (int)std::lround((phi - (want - hop * Tp)) / Tp);
++                        cam_hold = true;
++                    }
++                    const double tgt = theta_unw + K - sec.margin - ep + hop * Tp;
++                    const double err = pll_wrap(phi - tgt, cfg.Pm);
++                    cam.set(1.5, 0.8, gain, -8, 8);
++                    cam.step(err, 0.1);
++                    st[si].cam_err_abs += std::fabs(err); st[si].cam_n++;
++                    cam_target = tgt;
++                } else {
++                    cam.step(0, 0.1);   // held where it is
++                }
++                // ---- the radio, every 5th ----
++                if (++frames50 >= 5) {
++                    frames50 = 0;
++                    std::vector<double> uu;
++                    for (auto &x : win) uu.push_back(x.u);
++                    const double er = display::arrival_late(uu, cfg.Pm, Tp, cfg.cutoff, 200, getenv("SIM_PCT") ? atof(getenv("SIM_PCT")) : 97);
++                    if (K >= 0 && vb >= hop_quiet) {
++                        if (std::fabs(er) > 0.6 * Tp) { if (++hop_votes >= 3) {
++                            hop -= (int)std::lround(er / Tp);
++                            hop_votes = 0; hop_quiet = vb + 1.5e6; st[si].hops++;
++                        } } else hop_votes = 0;
++                    }
++                    er_f = er_n ? er_f + 0.35 * (std::max(-Tp / 2, std::min(Tp / 2, er)) - er_f) : er; er_n++;
++                    rad.set(0.15, 1.0, fps_r, -0.9, 0.9);
++                    const double was = rad.out;
++                    double rr = K >= 0 ? rad.step(er_f, 0.5) : rad.out;
++                    rr = std::max(was - 0.12, std::min(was + 0.12, rr));
++                    rad.out = rr;
++                    if (getenv("SIM_RAD") && vb > 45e6 && vb < 75e6) std::printf("R %.1f er %+.0f rr %+.2f i %+.2f theta %.0f phi-tgt %+.0f\n", vb / 1e6, er, rr, rad.i, theta_unw, pll_wrap(phi_dbg - cam_target, cfg.Pm));
++                    const int r = (int)std::lround(rr / 0.64 * 256);
++                    if (r != r_sent) { r_sent = r; r256_pending = r; r_at = vb + 40000 + 40000 * U01(rng); hint_pending = r / 256.0 * 0.64; }
++                    st[si].rlo = std::min(st[si].rlo, rr); st[si].rhi = std::max(st[si].rhi, rr);
++                }
++            }
++            // to the air unit: when it changed by 0.02 lines, at most every 100 ms
++            if (std::fabs(cam.out - f_sent) >= 0.02 && vb - f_sent_t >= 100000) {
++                f_sent = std::round(cam.out * 100) / 100; f_sent_t = vb;
++                f_pending = f_sent; f_at = vb + 30000 + 50000 * U01(rng);
++            }
++            if (cfg.verbose && vb - log_t >= 5e6) {
++                log_t = vb;
++                std::printf("  %6.1f s %-5s e %+6.0f wait %.2f late %4.1f%% | cam %+5.2f lines | K %5.0f rise %5.0f | radio %+5.2f us/f hop %d theta %.0f\n",
++                            vb / 1e6, sec.name, e, w / 1000, l * 100, cam.out, K, Kriser, rad.out, hop, theta_unw);
++            }
++        }
++        vb_prev = vb;
++        vb += cfg.Pm;
++    }
++    return st;
++}
++
++static void report(const Cfg &cfg, const std::vector<SecStat> &st) {
++    for (size_t i = 0; i < st.size(); i++) {
++        const SecStat &s = st[i];
++        if (!s.n) { std::printf("  %-10s no pictures\n", cfg.plan[i].name); continue; }
++        std::printf("  %-12s capture->screen mean %.2f p50 %.2f p95 %.2f ms | wait %.2f ms | dropped %.1f%% | cam err %.0f us | radio %+.2f..%+.2f | hops %d\n",
++                    cfg.plan[i].name, s.lat_sum / s.n / 1000, pct(s.lats, 50) / 1000, pct(s.lats, 95) / 1000, s.wait_sum / s.n / 1000,
++                    s.shown ? 100.0 * s.dropped / s.shown : 0, s.cam_n ? s.cam_err_abs / s.cam_n : 0, s.rlo > 1e8 ? 0 : s.rlo, s.rhi < -1e8 ? 0 : s.rhi, s.hops);
++    }
++}
++
++int main(int argc, char **argv) {
++    const bool verbose = argc > 1 && std::string(argv[1]) == "-v";
++    const int only_bw = argc > 2 ? atoi(argv[2]) : 0; const double only_b = argc > 3 ? atof(argv[3]) : -1;
++    for (int bw : { 20, 40 }) {
++        if (only_bw && bw != only_bw) continue;
++        for (double boff : { 300.0, 1700.0, 3000.0 }) {
++            if (only_b >= 0 && boff != only_b) continue;
++            Cfg c;
++            c.bw = bw; c.burst_off = bw == 40 ? std::fmod(boff, 3333.12) : boff;
++            c.link_mbps = bw == 20 ? 18 : 30;
++            c.radio_ppm = 12; c.cam_ppm = -8;
++            c.verbose = verbose;
++            // as the fs4 test build runs it (app/lat_test.cpp)
++            c.plan = { { 40, 0, 0, "SHORT" }, { 70, 1, 500, "SYNC m500" }, { 40, 1, 1500, "SYNC m1500" }, { 20, 0, 0, "SHORT" } };
++            if (getenv("SIM_SWEEP")) c.plan = { { 30, 0, 0, "SHORT" }, { 50, 1, 300, "SYNC m300" }, { 40, 1, 800, "SYNC m800" }, { 40, 1, 1500, "SYNC m1500" }, { 40, 1, 2500, "SYNC m2500" } };
++            std::printf("%d MHz, burst point %.0f us after the edge:\n", bw, c.burst_off);
++            const auto st = run(c);
++            report(c, st);
++            if (getenv("SIM_SWEEP")) continue;
++            const double short_ms = st[0].lat_sum / st[0].n / 1000;
++            for (int k : { 1, 2 }) {
++                const double m = st[k].lat_sum / st[k].n / 1000;
++                CHECK(m < short_ms - 1.0);                                  // SYNC at least 1 ms less on average
++                CHECK(st[k].shown && 100.0 * st[k].dropped / st[k].shown < 8);
++                CHECK(st[k].cam_n && st[k].cam_err_abs / st[k].cam_n < 300);  // the camera held to its place
++            }
++            CHECK(st[0].wait_sum / st[0].n < 6000);                         // SHORT, fractional Camera Sync
++        }
++    }
++    std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
++    return fails ? 1 : 0;
++}
+-- 
+2.43.0
+

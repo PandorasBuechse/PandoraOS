@@ -1,0 +1,298 @@
+From 846201a07fc84f2a572eb7da3a5c62466f6375de Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:05:39 +0100
+Subject: [PATCH 72/79] PandoraOS 1.10.1-fs3: Camera Sync asks shorter frames
+ too where the air unit takes them (camneg=1: the 97% window at 100 fps runs
+ slower than the screen at its own frame - longer-only never held it, fs2
+ 2026-12-20; host test: 7.2 -> 3.4 ms); Radio Frame SYNC only with fsync=2
+ (pads 129/545, the rate trim), asked again after a new link in the test too;
+ the frame clock's stamp check within the rate trim; the air unit's frame
+ steering logged; the test's SYNC section 190 s (6 steps of 30 s)
+
+---
+ app/lat_test.cpp             | 13 +++++++------
+ base/cam_sync.hpp            |  4 ++++
+ base/lat_test.hpp            |  1 +
+ display/cam_step.hpp         |  7 ++++---
+ display/display_lock.cpp     |  2 +-
+ radio/ar8030_link_air.cpp    | 34 ++++++++++++++++++++++++++++++----
+ radio/frame_clock.hpp        |  2 +-
+ radio/frame_edge.h           |  2 +-
+ tools/test/cam_sync_test.cpp | 29 ++++++++++++++++++++++++++---
+ 9 files changed, 75 insertions(+), 19 deletions(-)
+
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index 57eb938..b27cab5 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -101,7 +101,7 @@ void run(OSD* osd) {
+ // setting stays as it was. Sections:
+ //   1/3 SHORT (the frame as before), for comparison
+ //   2/3 SYNC (mode 3): the air unit (KA_FSYNC=scan) walks the pictures' place
+-//       in the frame through 8 steps of 20 s, starting when it sees mode 3 -
++//       in the frame through 6 steps of 30 s (fs3), starting when it sees mode 3 -
+ //       the radio latency per step from the renderer's medians (every 5 s)
+ //   3/3 SHORT again (drift over the test)
+ // The log marks each ("fs test: section ..."); the window shows the section,
+@@ -109,8 +109,8 @@ void run(OSD* osd) {
+ struct FsSection { const char* id; const char* name; int frame; int secs; };
+ const FsSection kFs[] = {
+     { "1", "SHORT (wie bisher)",            2, 40 },
+-    { "2", "SYNC",                          3, 160 },
+-    { "3", "SHORT (wie bisher)",            2, 30 },
++    { "2", "SYNC",                          3, 190 },
++    { "3", "SHORT (wie bisher)",            2, 20 },
+ };
+ 
+ void run_fs(OSD* osd) {
+@@ -121,7 +121,7 @@ void run_fs(OSD* osd) {
+         const bool video = g_camera_fps.load() > 0, fs = t.air_fsync.load() == 1;
+         ok = video && fs ? ok + 1 : 0;
+         if (!video) t.set(kTitle, "Warte auf Bild von der Drohne ...");
+-        else if (!fs) t.set(kTitle, "Air Unit hat nicht PandoraOS Air 1.10.1-fs2 - erst die Air Unit flashen");
++        else if (!fs) t.set(kTitle, "Air Unit hat nicht PandoraOS Air 1.10.1-fs3 - erst die Air Unit flashen");
+         else t.set(kTitle, "Startet gleich - Drohne in die Hand nehmen");
+         if (osd) osd->signal_render();
+         sleep_s(1);
+@@ -140,8 +140,9 @@ void run_fs(OSD* osd) {
+             snprintf(title, sizeof(title), "%s %d/%d \xC2\xB7 DROHNE IN DER HAND", kTitle, i + 1, n);
+             if (s.frame == 3) {
+                 const int el = s.secs - left, st = t.air_fsstep.load();
+-                const int step = st >= 0 ? st + 1 : el / 20 + 1;
+-                snprintf(line, sizeof(line), "%s - Schritt %d/8 - noch %d s", s.name, step > 8 ? 8 : step, left);
++                const int step = st >= 0 ? st + 1 : el / 30 + 1;
++                snprintf(line, sizeof(line), "%s - Schritt %d/6%s - noch %d s", s.name, step > 6 ? 6 : step,
++                         t.air_fslock.load() ? " - eingerastet" : "", left);
+             } else {
+                 snprintf(line, sizeof(line), "%s - noch %d s", s.name, left);
+             }
+diff --git a/base/cam_sync.hpp b/base/cam_sync.hpp
+index 1c266e8..f8799d8 100644
+--- a/base/cam_sync.hpp
++++ b/base/cam_sync.hpp
+@@ -13,6 +13,10 @@ struct CamSyncLink {
+     std::atomic<int> want{0};        // sensor lines asked for, 0: the camera's own frame
+     std::atomic<bool> air{false};    // the air unit takes it (camtrim= in its info)
+     std::atomic<int> air_now{0};     // the lines it says it holds
++    // 1.10.1: it takes fewer lines than its own frame too (camneg=1: the 97%
++    // window at 100 fps is the sensor's 120 fps mode slowed, and runs ~0.05%
++    // slower than the screen at its own frame - nothing held it, fs2 2026-12-20).
++    std::atomic<bool> neg{false};
+ };
+ 
+ inline CamSyncLink& cam_sync() {
+diff --git a/base/lat_test.hpp b/base/lat_test.hpp
+index cc89e21..69daec0 100644
+--- a/base/lat_test.hpp
++++ b/base/lat_test.hpp
+@@ -21,6 +21,7 @@ struct LatTestState {
+     std::atomic<int> frame_test{-1};
+     std::atomic<bool> frame_test_changed{false};
+     std::atomic<int> air_fsync{0}, air_fsstep{-1}, air_win97{0};
++    std::atomic<int> air_fslock{0}, air_fsrate{0}, air_fserr{0};   // fs3: held, its rate, us from the target
+     void set(const std::string& t, const std::string& l) {
+         std::lock_guard<std::mutex> lk(m);
+         title = t; line = l; on = true;
+diff --git a/display/cam_step.hpp b/display/cam_step.hpp
+index 202cbb0..b99baad 100644
+--- a/display/cam_step.hpp
++++ b/display/cam_step.hpp
+@@ -40,8 +40,9 @@ inline double cam_wrap(double x, double P) {
+ // microsecond early waits a microsecond: so it aims the arrivals margin_us
+ // before the best place, not at it, and where they will be in half a second
+ // (the drift) counts as much as where they are.
++// min_n < 0 (1.10.1): a camera that takes shorter frames than its own too.
+ inline int cam_step(CamStep &s, double e, uint64_t now_us, double Pm, int max_n = 8,
+-                    double dead_us = 150, double margin_us = 300) {
++                    double dead_us = 150, double margin_us = 300, int min_n = 0) {
+     if (!s.have_ref) { s.have_ref = true; s.e_last = e; s.e_unw = 0; s.e_ref = 0; s.t_ref = now_us; }
+     s.e_unw += cam_wrap(e - s.e_last, Pm);
+     s.e_last = e;
+@@ -55,9 +56,9 @@ inline int cam_step(CamStep &s, double e, uint64_t now_us, double Pm, int max_n
+         if ((err > dead_us || ahead > dead_us) && s.slope > -0.5) n--;          // earlier: shorter frames
+         // At its own frame and still later and later: the screen is the
+         // faster, nothing holds it - longer frames would only make it worse.
+-        else if ((err < -dead_us || ahead < -dead_us) && s.slope < 0.5 && !(s.n == 0 && s.slope > 0.1)) n++;    // later: longer frames
++        else if ((err < -dead_us || ahead < -dead_us) && s.slope < 0.5 && !(s.n == min_n && s.slope > 0.1)) n++;    // later: longer frames
+     }
+-    n = std::max(0, std::min(max_n, n));
++    n = std::max(min_n, std::min(max_n, n));
+     if (n != s.n) {
+         s.n = n;
+         s.e_ref = s.e_unw;
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 0350c59..3ca7ee9 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -238,7 +238,7 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     double w = 0, l = 0;
+     const double e = wrap(target_offset(Pm, 0, &w, &l), Pm);   // > 0: the pictures should come e earlier
+     const int was = cs_.step.n;
+-    const int n = display::cam_step(cs_.step, e, now, Pm);
++    const int n = display::cam_step(cs_.step, e, now, Pm, 8, 150, 300, kg::cam_sync().neg.load() ? -8 : 0);
+     if (n != was) kg::cam_sync().want = n;
+     const int air_now = kg::cam_sync().air_now.load();
+     const bool step = std::fabs(e) < 1000;
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 248071a..0e09cb2 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1165,9 +1165,12 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (kg::grey_slices().air.exchange(gry) != gry) grey_sent_ = -1;
+             // PandoraOS 1.8: Camera Sync (camtrim=<lines now>).
+             {
+-                bool ct = false;
+-                for (const auto &e : kv)
++                bool ct = false, neg = false;
++                for (const auto &e : kv) {
+                     if (e.first == "camtrim") { ct = true; kg::cam_sync().air_now = atoi(e.second.c_str()); }
++                    if (e.first == "camneg" && e.second == "1") neg = true;   // 1.10.1: shorter frames too
++                }
++                kg::cam_sync().neg = neg;
+                 if (kg::cam_sync().air.exchange(ct) != ct) camtrim_sent_ = -1000;
+             }
+             // PandoraOS Air 1.8.1: it passes MSP requests to the FC (fcmsp=1).
+@@ -1247,14 +1250,23 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 night_sent_ = -1;
+             }
+         }
++        int fs_pos = 0, fs_target = 0, fs_rate = 0, fs_drift = 0, fs_lock = 0;
++        bool fs_seen = false;
+         for (const auto &e : kv) {
+             if (e.first == "864p144" && e.second == "1") xf |= kAirFeat864p144;
+             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
+             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
+             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
+-            if (e.first == "fsync" && e.second == "1") xf |= kAirFeatFsync;   // 1.10.1
++            // 1.10.1: fsync=2 - mode 3 with the pads 129/545 and the rate trim (fs3).
++            // fsync=1 was fs2's (pads 130/546, single-frame trims: it lost the link) - not taken.
++            if (e.first == "fsync" && atoi(e.second.c_str()) >= 2) xf |= kAirFeatFsync;
+             // 1.10.1-fs test builds: the frame steering's scan step and the 97% window, for the test's window.
+             if (e.first == "fsstep") kg::lat_test().air_fsstep = atoi(e.second.c_str());
++            if (e.first == "fspos") fs_pos = atoi(e.second.c_str());
++            if (e.first == "fstarget") fs_target = atoi(e.second.c_str());
++            if (e.first == "fsrate") { fs_rate = atoi(e.second.c_str()); fs_seen = true; }
++            if (e.first == "fsdrift") fs_drift = atoi(e.second.c_str());
++            if (e.first == "fslock") fs_lock = atoi(e.second.c_str());
+             if (e.first == "win97") kg::lat_test().air_win97 = e.second == "1";
+             if (e.first == "latq" && e.second == "1" && !air_latq_.exchange(true)) {
+                 printf("ar8030: the air unit bounds its own video queue (latq=1): Latency Limit sent to it\n");
+@@ -1265,13 +1277,27 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+                 strips_supported())
+                 xf |= kAirFeatStrips;
+         }
++        // 1.10.1-fs3: the air unit's frame steering (radio/fsync.c there), as
++        // its info says it every 2 s - logged while it steers or as it changes.
++        if (fs_seen) {
++            auto &lt = kg::lat_test();
++            static int was_rate = 0, was_lock = -1, was_step = -2;
++            const int st = lt.air_fsstep.load();
++            if (fs_rate || was_rate || fs_lock != was_lock || st != was_step)
++                printf("ar8030: air unit's frame steering: step %d, last slices at %d us of the frame, target %d (%+d), "
++                       "rate %+d/256 ticks a frame, the frames' own drift %+d us/s, %s\n",
++                       st, fs_pos, fs_target, fs_pos - fs_target, fs_rate, fs_drift, fs_lock ? "held" : "not held");
++            was_rate = fs_rate; was_lock = fs_lock; was_step = st;
++            lt.air_fslock = fs_lock; lt.air_fsrate = fs_rate; lt.air_fserr = fs_pos - fs_target;
++        }
+         const bool first = !air_info_seen_;
+         air_info_seen_ = true;
+         if (first || xf != air_info_feat_) {
+             const bool pwr = (xf ^ air_info_feat_) & kAirFeatPwr400;
+             const bool new_maxexp = (xf & kAirFeatMaxExp) && (first || !(air_info_feat_ & kAirFeatMaxExp));
+             // 1.10.1: Radio Frame SYNC asked for and the air unit just said it has it: sent now.
+-            const bool new_fsync = (xf & kAirFeatFsync) && !(air_info_feat_ & kAirFeatFsync) && frame_mode.load() == 3;
++            const bool new_fsync = (xf & kAirFeatFsync) && !(air_info_feat_ & kAirFeatFsync) &&
++                                   (kg::lat_test().frame_test.load() >= 0 ? kg::lat_test().frame_test.load() : frame_mode.load()) == 3;
+             air_info_feat_ = xf;
+             kg::lat_test().air_fsync = (xf & kAirFeatFsync) ? 1 : 0;
+             if (new_fsync) frame_mode_due_ms_.store(now_ms());
+diff --git a/radio/frame_clock.hpp b/radio/frame_clock.hpp
+index 96dd89f..c7802e5 100644
+--- a/radio/frame_clock.hpp
++++ b/radio/frame_clock.hpp
+@@ -538,7 +538,7 @@ private:
+                         const double k = std::round((irq5 - E) / Tm);
+                         const double g = irq5 - (E + k * Tm);
+                         const double sTt = si.frame_ticks * FE_TICK_US;
+-                        if (std::fabs(sTt - Tt) < 0.5 && std::fabs(g) < Tm / 2 - 300) {
++                        if (std::fabs(sTt - Tt) < 2.0 && std::fabs(g) < Tm / 2 - 300) {   // 1.10.1: within the air unit's rate trim (2 ticks)
+                             // The air radio's clock: 32 bits of us (71.6 min), unwrapped.
+                             take_air_clock(si.ap_us_lo, (r0 + r1) / 2);
+                             const double vE = (double)s64_ - k * sTt;   // at our edge E
+diff --git a/radio/frame_edge.h b/radio/frame_edge.h
+index 77529b8..737becd 100644
+--- a/radio/frame_edge.h
++++ b/radio/frame_edge.h
+@@ -216,7 +216,7 @@ static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, dou
+ // The frames it can be, us: modes 0, 1, 2 (SET 16) at 5-20 MHz, then at 40
+ // (the table above).
+ static const double fe_frames[8] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56,
+-                                     5000.32, 3333.76 };   /* PandoraOS: mode 3 at 20 and 40 MHz */
++                                     4999.68, 3333.12 };   /* PandoraOS: mode 3 at 20 and 40 MHz (pads 545, 129) */
+ 
+ // With the period known (T, on our clock - a frame of the table on a clock
+ // whose rate against the radio's is known): the edge near the newest read
+diff --git a/tools/test/cam_sync_test.cpp b/tools/test/cam_sync_test.cpp
+index cb8ba52..0e1a304 100644
+--- a/tools/test/cam_sync_test.cpp
++++ b/tools/test/cam_sync_test.cpp
+@@ -14,7 +14,8 @@
+ #include "display/cam_step.hpp"
+ 
+ static int fails;
+-static double g_dead = 150, g_margin = 300;
++static double g_dead = 150, g_margin = 300, g_lines = 2250;   // the CV2004 at 100 fps (its driver table: 2250 lines of ~4.4 us)
++static int g_min_n = 0;
+ #define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+ 
+ static double mod(double x, double P) { x = std::fmod(x, P); return x < 0 ? x + P : x; }
+@@ -51,7 +52,7 @@ struct Result { double wait_ms, late_pct; int changes; double worst_e_us; int mi
+ static Result run(double secs, bool sync, double jitter_us, double Pc0, double Pm, unsigned seed, double lat_us = 8000) {
+     std::mt19937 rng(seed);
+     std::normal_distribution<double> jit(0, jitter_us);
+-    const double cutoff = 2100, lines = 2250;   // the CV2004 at 100 fps (its driver table: 2250 lines of ~4.4 us)
++    const double cutoff = 2100, lines = g_lines;
+     display::CamStep st;
+     int n_air = 0, n_want = 0; double apply_at = -1;   // the air unit's lines, and when a new ask lands
+     double cap = 1234.5;                                 // next capture time
+@@ -86,7 +87,7 @@ static Result run(double secs, bool sync, double jitter_us, double Pc0, double P
+             frames = 0;
+             const double e = display::cam_wrap(target_offset(win, Pm, cutoff), Pm);
+             const int was = st.n;
+-            const int n = display::cam_step(st, e, (uint64_t)vb, Pm, 8, g_dead, g_margin);
++            const int n = display::cam_step(st, e, (uint64_t)vb, Pm, 8, g_dead, g_margin, g_min_n);
+             if (n != was) { changes++; n_want = n; apply_at = vb + 30000; }   // the link and a frame or two
+             if (vb > 5e6) { worst = std::max(worst, std::fabs(e)); min_n = std::min(min_n, n); max_n = std::max(max_n, n); }
+         }
+@@ -125,6 +126,28 @@ int main(int argc, char **argv) {
+         std::printf("screen 99.9 Hz: own %.2f ms, CAMERA %.2f ms (lines %d..%d)\n", o.wait_ms, s.wait_ms, s.min_n, s.max_n);
+         CHECK(s.wait_ms < o.wait_ms - 1.5);
+     }
++    // 1.10.1: the OS02K10's 97% window at 100 fps (its 120 fps mode slowed:
++    // 1335 lines of ~7.5 us, 10004.6 us - SLOWER than the screen at its own
++    // frame; fs2, 2026-12-20: nothing held it). Longer frames only: as off.
++    // With shorter frames allowed (camneg=1): held, between -1 and 0 lines.
++    {
++        g_lines = 1335;
++        for (double jit : { 100.0, 300.0, 800.0 }) {
++            const Result o = run(120, false, jit, 10004.6, Pm, 11);
++            g_min_n = 0;
++            const Result p = run(120, true, jit, 10004.6, Pm, 11);
++            g_min_n = -8;
++            const Result s = run(120, true, jit, 10004.6, Pm, 11);
++            std::printf("97%% window, jitter %3.0f us: own frame %.2f ms (%.2f%% late) | CAMERA longer only %.2f ms (%.2f%% late) | "
++                        "CAMERA with shorter %.2f ms (%.2f%% late), lines %d..%d, %d changes, worst error %.0f us\n",
++                        jit, o.wait_ms, o.late_pct, p.wait_ms, p.late_pct, s.wait_ms, s.late_pct, s.min_n, s.max_n, s.changes, s.worst_e_us);
++            CHECK(s.wait_ms < o.wait_ms - 1.5);
++            CHECK(s.min_n >= -6 && s.max_n <= 3);
++            CHECK(p.wait_ms > o.wait_ms - 0.5);   // longer only: no better than off (what fs2 did)
++            CHECK(s.changes < 400);
++        }
++        g_lines = 2250; g_min_n = 0;
++    }
+     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
+     return fails ? 1 : 0;
+ }
+-- 
+2.43.0
+

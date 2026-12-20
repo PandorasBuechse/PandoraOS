@@ -1,0 +1,1360 @@
+From 62232c3c89e04a4dcecd62e9543158862f2be2b9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:50:19 +0100
+Subject: [PATCH 65/79] Back out the LATENCY rework (1.10.1-lat-t1..t3: latency
+ first, its radio profile, the latency test sections) - the user chose the
+ fpvOS groundwork instead; the radio driver reader's real-time priority
+ (13e42a2) stays
+
+---
+ CMakeLists.txt                      |   6 -
+ app/lat_test.cpp                    |  61 +--
+ base/frame_mode.cpp                 |   5 -
+ base/frame_mode.hpp                 |  22 -
+ display/display_lock.cpp            |  23 +-
+ hud/lang_de.inc                     |   2 +-
+ hud/osd_menu_rows.cpp               |   5 +-
+ radio/ar8030_link.cpp               |  19 +-
+ radio/ar8030_link.hpp               |   2 -
+ radio/ar8030_link_air.cpp           |   6 +-
+ radio/ar8030_link_stats.cpp         |  29 +-
+ tools/radio/open8030.json           | 733 ----------------------------
+ tools/radio/width_sim.c             |  28 --
+ tools/test/display_lock_lat_sim.cpp | 105 ----
+ tools/test/hud_shot.cpp             |   9 +-
+ 15 files changed, 34 insertions(+), 1021 deletions(-)
+ delete mode 100644 tools/radio/open8030.json
+ delete mode 100644 tools/radio/width_sim.c
+ delete mode 100644 tools/test/display_lock_lat_sim.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7b63346..b555ff5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,9 +6,6 @@ project(kestrel-gnd VERSION 1.0)
+ # A release build (fpvOS's release.sh) passes its own, so the menu always
+ # shows the release it came from.
+ set(KESTREL_GND_VERSION_LABEL "2026.10.beta2" CACHE STRING "Version shown in the menu and logs")
+-# PandoraOS test builds: the latency test's sections run on their own after the
+-# link comes up (app/lat_test.cpp). Never in a release.
+-option(PANDORA_LAT_TEST "Latency test build" OFF)
+ 
+ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -217,9 +214,6 @@ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+-if(PANDORA_LAT_TEST)
+-    set_source_files_properties(app/lat_test.cpp PROPERTIES COMPILE_DEFINITIONS PANDORA_LAT_TEST)
+-endif()
+ add_executable(${TARGET} app/main.cpp app/lat_test.cpp app/npu_detect.cpp app/options.cpp app/signals.cpp app/input.cpp app/game_runner.cpp app/wiring.cpp
+                          radio/bb_sdk_shim.cpp)
+ target_link_libraries(${TARGET} kg_app kg_version ${GFX_LIBRARIES} ${_ar8030_libs})
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index 05f6e0b..25f00a9 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -21,25 +21,21 @@
+ 
+ namespace {
+ 
+-// PandoraOS 1.10.1-lat: RADIO > Profile LATENCY made its own (latency first,
+-// base/frame_mode.hpp) against what there was, all with Camera Sync and FULL
+-// FRAME, the drone moved by hand. The radio's link profile goes with each
+-// section (LATENCY's low latency profile: 40 MHz down to a weaker signal);
+-// latency first is switched by itself too: the refresh's aim (a picture past it weighed as 40 ms of wait, the
+-// arrivals aimed at the best place, not 0.3 ms before it),
+-// the video's share of the link, the air unit's queue guard, the exposure cap.
+-// smooth: 0 off, 1 on; lf: latency first 0/1; drop_ms: the weight, share: the video's % of
+-// the link under it (0: the build's); profile: the radio's link profile (0 low latency,
+-// whose 40 MHz comes sooner in this build's radio config, 1 balanced).
+-struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int lf; int drop_ms; int share; int profile; };
++// lat4: with the drone moved by hand. lat3 (still): CAMERA with Smoothing
++// short or off 27.2 ms against 31-32, 1-1.5 more pictures dropped a second -
++// not seen standing still. Now whether that shows in motion, and the same
++// Smoothing off without Camera Sync for comparison.
++// smooth: -1 as set, 0 off, 1 on; catchup_ms: 0 as the build does it (30 ms
++// while Camera Sync holds, else the setting's).
++struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int catchup_ms; };
+ const Section kSections[] = {
+-    { "A", "A: BALANCED wie bisher (Gl\xC3\xA4ttung an)", "BALANCED as before: smoothing on, latency first off, link profile balanced", 3, 1, 0, 0, 0, 1 },
+-    { "B", "B: bisher, nur ohne Gl\xC3\xA4ttung",      "as before without smoothing: latency first off, link profile balanced", 3, 0, 0, 0, 0, 1 },
+-    { "C", "C: LATENZ NEU",                               "LATENCY new: smoothing off, latency first on, video 50%, link profile low latency (40 MHz sooner)", 3, 0, 1, 0, 50, 0 },
+-    { "D", "D: LATENZ NEU, Video 35 %",                   "LATENCY new, video at 35% of the link", 3, 0, 1, 0, 35, 0 },
+-    { "E", "E: LATENZ NEU (nochmal)",                     "LATENCY new again, video 50%", 3, 0, 1, 0, 50, 0 },
++    { "A", "A: bisher (Sync AUS, Glättung normal)",  "OFF, smoothing on, 250 ms",      0, 1, 250 },
++    { "B", "B: Sync AUS, Glättung AUS",              "OFF, smoothing off",             0, 0, 0 },
++    { "C", "C: KAMERA, Glättung kurz (neu)",         "CAMERA, smoothing on (30 ms)",   3, 1, 0 },
++    { "D", "D: KAMERA, Glättung AUS",                "CAMERA, smoothing off",          3, 0, 0 },
++    { "E", "E: bisher (Sync AUS, Glättung normal)",  "OFF, smoothing on, 250 ms",      0, 1, 250 },
+ };
+-const int kSecs = 36;
++const int kSecs = 40;
+ 
+ void sleep_s(int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }
+ 
+@@ -52,7 +48,7 @@ void run(OSD* osd) {
+         const bool air = kg::cam_sync().air.load(), video = g_camera_fps.load() > 0;
+         ok = air && video ? ok + 1 : 0;
+         if (!video) t.set("LATENZTEST", "Warte auf Bild von der Drohne ...");
+-        else if (!air) t.set("LATENZTEST", "Air Unit braucht PandoraOS Air 1.8 oder neuer");
++        else if (!air) t.set("LATENZTEST", "Air Unit hat nicht PandoraOS Air 1.8-lat1 - erst die Air Unit flashen");
+         else t.set("LATENZTEST", "Startet gleich - Drohne in die Hand nehmen");
+         if (osd) osd->signal_render();
+         sleep_s(1);
+@@ -61,33 +57,14 @@ void run(OSD* osd) {
+            (int)(sizeof(kSections) / sizeof(kSections[0])), kSecs, g_camera_fps.load(), lock0, frame0);
+     fflush(stdout);
+     const int n = sizeof(kSections) / sizeof(kSections[0]);
+-    // Camera Sync settles first, with the first section's settings (not counted).
+-    g_frame_mode = kFrameWhole;
+-    g_display_lock = kSections[0].lock;
+-    g_video_smooth = kSections[0].smooth;
+-    g_latency_first_test = kSections[0].lf;
+-    g_link_profile_test = kSections[0].profile;
+-    printf("lat test: settling 12 s\n");
+-    fflush(stdout);
+-    for (int left = 12; left > 0; left--) {
+-        char line[96];
+-        snprintf(line, sizeof(line), "Einschwingen - Drohne in die Hand nehmen - noch %d s", left);
+-        t.set("LATENZTEST", line);
+-        if (osd) osd->signal_render();
+-        sleep_s(1);
+-    }
+     for (int i = 0; i < n; i++) {
+         const Section& s = kSections[i];
+         g_frame_mode = kFrameWhole;
+         g_display_lock = s.lock;
+         g_video_smooth = s.smooth < 0 ? smooth0 : s.smooth;
+-        g_smooth_catchup_test_ms = 0;
+-        g_lat_dropped_test_us = s.drop_ms * 1000;
+-        g_lat_share_test_pct = s.share;
+-        g_link_profile_test = s.profile;
+-        g_latency_first_test = s.lf;
+-        printf("lat test: section %s (%s) start - smoothing %d, latency first %d, weight %d ms, share %d%%, link profile %d\n",
+-               s.id, s.log, g_video_smooth.load(), s.lf, s.drop_ms, s.share, s.profile);
++        g_smooth_catchup_test_ms = s.catchup_ms;
++        printf("lat test: section %s (%s) start - smoothing %d, catch-up %d ms\n", s.id, s.log,
++               g_video_smooth.load(), s.catchup_ms);
+         fflush(stdout);
+         for (int left = kSecs; left > 0; left--) {
+             char title[48], line[96];
+@@ -104,10 +81,6 @@ void run(OSD* osd) {
+     g_frame_mode = frame0;
+     g_video_smooth = smooth0;
+     g_smooth_catchup_test_ms = 0;
+-    g_latency_first_test = -1;
+-    g_lat_dropped_test_us = 0;
+-    g_lat_share_test_pct = 0;
+-    g_link_profile_test = -1;
+     printf("lat test: done - the settings back (sync %d, frame mode %d, smoothing %d)\n", lock0, frame0, smooth0);
+     fflush(stdout);
+     // The card log is synced every 2 s: "Fertig" only once this is on it.
+diff --git a/base/frame_mode.cpp b/base/frame_mode.cpp
+index 8d7a154..c6a0569 100644
+--- a/base/frame_mode.cpp
++++ b/base/frame_mode.cpp
+@@ -5,8 +5,3 @@ std::atomic<int> g_camera_fps{0};
+ std::atomic<int> g_video_smooth{1};
+ std::atomic<int> g_smooth_catchup_test_ms{0};
+ std::atomic<int> g_camera_lines{0};
+-std::atomic<bool> g_latency_first{false};
+-std::atomic<int> g_latency_first_test{-1};
+-std::atomic<int> g_lat_dropped_test_us{0};
+-std::atomic<int> g_lat_share_test_pct{0};
+-std::atomic<int> g_link_profile_test{-1};
+diff --git a/base/frame_mode.hpp b/base/frame_mode.hpp
+index 7237285..315fb7a 100644
+--- a/base/frame_mode.hpp
++++ b/base/frame_mode.hpp
+@@ -31,28 +31,6 @@ extern std::atomic<int> g_video_smooth;
+ extern std::atomic<int> g_smooth_catchup_test_ms;
+ // ... and its lines (the picture's height), written before the rate.
+ extern std::atomic<int> g_camera_lines;
+-// PandoraOS 1.10.1: latency first - RADIO > Profile LATENCY (its Link Profile,
+-// LOW LATENCY). Set by the radio as the profile changes; read by the display
+-// lock (Camera Sync aims the refresh tighter: a picture past its refresh is
+-// weighed as kLatFirstDroppedUs of wait, not 100 ms, and the arrivals are
+-// steered onto the best place, not 0.3 ms before it), the radio's video share
+-// (kLatFirstSharePct of the link) and the air unit's queue guard
+-// (kLatFirstGuardMs), and the exposure cap (kLatFirstMaxExpUs at most).
+-extern std::atomic<bool> g_latency_first;
+-// Test builds: -1 as the profile says, 0 off, 1 on; and the lock's weight, us
+-// (<= 0: kLatFirstDroppedUs).
+-extern std::atomic<int> g_latency_first_test;
+-extern std::atomic<int> g_lat_dropped_test_us;
+-extern std::atomic<int> g_link_profile_test;    // test builds: the radio's link profile (-1: the setting's)
+-extern std::atomic<int> g_lat_share_test_pct;   // the video's share of the link under LATENCY (<= 0: kLatFirstSharePct)
+-constexpr int kLatFirstDroppedUs = 40000;
+-constexpr int kLatFirstSharePct = 50;        // SOFT 65, GLITCH 85 -> 70
+-constexpr int kLatFirstGuardMs = 100;        // the air unit's queue budget is half: 50 ms (else 160 -> 80)
+-constexpr int kLatFirstMaxExpUs = 2000;
+-static inline bool latency_first() {
+-    const int t = g_latency_first_test.load(std::memory_order_relaxed);
+-    return t >= 0 ? t != 0 : g_latency_first.load(std::memory_order_relaxed);
+-}
+ 
+ static inline const char *frame_mode_label(int m) {
+     switch (m) {
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 2f1fee1..0350c59 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -33,13 +33,6 @@ const double kFreeShorter = display::kFollowShorter;   // FOLLOW: frames at most
+ // wait, a position with 1 fewer of 200 dropped is worth 0.5 ms more wait for
+ // the rest (minimizing the wait alone kept ~5% past it, 20 MHz worse).
+ const double kDroppedUs = 100000;
+-// PandoraOS 1.10.1: LATENCY (latency_first) weighs one as less wait: the
+-// refresh comes closer behind the pictures, a few more are skipped.
+-double dropped_us() {
+-    if (!latency_first()) return kDroppedUs;
+-    const int t = g_lat_dropped_test_us.load(std::memory_order_relaxed);
+-    return t > 0 ? (double)t : (double)kLatFirstDroppedUs;
+-}
+ 
+ double wrap(double x, double P) {         // into [-P/2, P/2)
+     x = std::fmod(x, P);
+@@ -185,7 +178,6 @@ void DisplayLock::release() {
+ // past the deadline where the vblank is now.
+ double DisplayLock::target_offset(double P, double G, double *wait_now, double *late_now) {
+     const double C = P - cutoff_us_;
+-    const double drop_us = dropped_us();
+     auto cost = [&](double g, double *wait, double *late) {
+         double w = 0;
+         int n_late = 0;
+@@ -196,7 +188,7 @@ double DisplayLock::target_offset(double P, double G, double *wait_now, double *
+         }
+         if (wait) *wait = w / win_.size();
+         if (late) *late = (double)n_late / win_.size();
+-        return (w + n_late * drop_us) / win_.size();
++        return (w + n_late * kDroppedUs) / win_.size();
+     };
+     const double now = cost(G, wait_now, late_now);
+     std::vector<double> gs, ws;
+@@ -246,23 +238,16 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     double w = 0, l = 0;
+     const double e = wrap(target_offset(Pm, 0, &w, &l), Pm);   // > 0: the pictures should come e earlier
+     const int was = cs_.step.n;
+-        // PandoraOS 1.10.1: LATENCY aims the arrivals at the best place itself,
+-    // not 0.3 ms before it, in a narrower dead band (host sim with the radio
+-    // frame in the arrivals: 5.3 -> 4.6 ms wait with its weight, 1.6 -> 3.1%
+-    // of the pictures skipped).
+-    const int n = latency_first() ? display::cam_step(cs_.step, e, now, Pm, 8, 100, 0)
+-                                  : display::cam_step(cs_.step, e, now, Pm);
++    const int n = display::cam_step(cs_.step, e, now, Pm);
+     if (n != was) kg::cam_sync().want = n;
+     const int air_now = kg::cam_sync().air_now.load();
+     const bool step = std::fabs(e) < 1000;
+     in_step_.store(step, std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
+-        char lf[64] = "";
+-        if (latency_first()) snprintf(lf, sizeof lf, " - LATENCY: one past it weighed as %.0f ms of wait", dropped_us() / 1000);
+         printf("display lock: Camera Sync %+d lines (air unit %+d), pictures %+.0f us from the best, drifting %+.2f us a frame, "
+-               "expected wait %.2f ms, %.1f%% past the deadline (%zu pictures)%s\n",
+-               cs_.step.n, air_now, -e, cs_.step.slope, w / 1000, l * 100, win_.size(), lf);
++               "expected wait %.2f ms, %.1f%% past the deadline (%zu pictures)\n",
++               cs_.step.n, air_now, -e, cs_.step.slope, w / 1000, l * 100, win_.size());
+         fflush(stdout);
+     }
+ }
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 3e54e88..d6fd9aa 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -135,7 +135,7 @@
+     {"QUALITY", "QUALITÄT"},
+     {"CADDX ORIGINAL", "CADDX ORIGINAL"},
+     {"CUSTOM", "EIGENE"},
+-    {"Sets everything for the picture at once. LATENCY: the least lag - no resends or smoothing, tighter timing (a picture skipped now and then), video at half the link's rate, exposure 2 ms at most, video older than 50 ms dropped. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Stellt alles fürs Bild auf einmal ein. LATENZ: am wenigsten Verzögerung – ohne Wiederholungen und Glättung, knapper getaktet (selten fällt ein Bild aus), halbe Funkrate, Belichtung max. 2 ms, Video über 50 ms alt wird verworfen. BALANCED: für jeden Tag. QUALITÄT: das beste Bild in der Nähe. REICHWEITE: am weitesten, weniger Bitrate. CADDX ORIGINAL: wie die Werks-Firmware – ohne Heilung, Werks-Wiederholungen. EIGENE: alle Zeilen von Hand. OK übernimmt (Funk startet neu; geänderte Wiederholungen erst nach Neustart der Air Unit)."},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Stellt alles fürs Bild auf einmal ein. LATENZ: am wenigsten Verzögerung – keine Funk-Wiederholungen, keine Glättung. BALANCED: für jeden Tag. QUALITÄT: das beste Bild in der Nähe. REICHWEITE: am weitesten, weniger Bitrate. CADDX ORIGINAL: wie die Werks-Firmware – ohne Heilung, Werks-Wiederholungen. EIGENE: zeigt alle Zeilen zum Einstellen von Hand. OK übernimmt (der Funk startet für den Frame neu; geänderte Wiederholungen erst nach Neustart der Air Unit)."},
+     {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Zwei Bilder, die in einem Refresh ankommen (eins kam über Funk etwas spät), werden nacheinander gezeigt statt nur das neuere: kein Wiederholen und Überspringen, für höchstens einen Refresh mehr Latenz, die nach einer Viertelsekunde zurückgeholt wird. Nur wenn die Bildwiederholrate des Bildschirms der der Kamera entspricht. Live."},
+     {"Sets the link rows together. STANDARD: Link Profile BALANCED, 40 MHz, frame SHORT, encoder STANDARD. RANGE: profile RANGE, 10 MHz, frame STANDARD, encoder RANGE - furthest, less bitrate. DETAIL: profile QUALITY, 40 MHz, frame SHORT, encoder DETAIL - the best picture close in. Enter applies it (the radio restarts for the frame).", "Stellt die Link-Zeilen zusammen ein. STANDARD: Link-Profil BALANCED, 40 MHz, Frame SHORT, Encoder STANDARD. REICHWEITE: Profil REICHWEITE, 10 MHz, Frame STANDARD, Encoder REICHWEITE – am weitesten, weniger Bitrate. DETAIL: Profil QUALITY, 40 MHz, Frame SHORT, Encoder DETAIL – das beste Bild in der Nähe. OK übernimmt (der Funk startet für den Frame neu)."},
+     {"ENTER: APPLY", "OK: ÜBERNEHMEN"},
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index da50f8b..9e6ad79 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -822,9 +822,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                         "Enter applies it (one keyframe)."}
+                     : MenuItem{it.first, 0, "Needs PandoraOS Air 1.4 or newer.", nullptr, true}); break;
+                 case 23: items.push_back({it.first, 1,
+-                    "Sets everything for the picture at once. LATENCY: the least lag - no resends or smoothing, "
+-                    "tighter timing (a picture skipped now and then), video at half the link's rate, exposure "
+-                    "2 ms at most, video older than 50 ms dropped. BALANCED: the everyday choice. QUALITY: the best picture close in. "
++                    "Sets everything for the picture at once. LATENCY: the least lag - no radio resends, "
++                    "no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. "
+                     "RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, "
+                     "stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio "
+                     "restarts for the frame; a resend change needs the air unit powered up again).",
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 9ee4eb9..48f447c 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -2,7 +2,6 @@
+ // commands carried out between its steps, what it holds), and its loop.
+ #include "base/latency_guard.hpp"
+ #include "base/night_link.hpp"
+-#include "base/frame_mode.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "radio/native_pairing.hpp"
+ #include "radio/link_recovery.hpp"
+@@ -39,7 +38,6 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
+       video_dump_path(cfg.video_dump_path), decode_enabled(cfg.decode_enabled),
+       mode_w(cfg.mode_w), mode_h(cfg.mode_h), mode_fps(cfg.mode_fps), mode_chn(cfg.mode_chn),
+       probe_modes(cfg.probe_modes), probe_rf(cfg.probe_rf) {
+-    g_latency_first.store(cfg.link_profile == 0, std::memory_order_relaxed);   // 1.10.1: RADIO > Profile LATENCY
+     if (cfg.peer) {
+         peers_ = {*cfg.peer};
+         session_peer_ = true;
+@@ -128,7 +126,6 @@ void Ar8030Link::apply(const radio::Command& c) {
+         // Which of the Open8030 config's link profiles our radio uses: sent
+         // live (request 0x0c5a0038, send_caps), at once and at every link-up.
+         link_profile = a->profile;
+-        g_latency_first.store(a->profile == 0, std::memory_order_relaxed);   // 1.10.1: LOW LATENCY
+         caps_now(true);
+     } else if (const auto* a = std::get_if<cmd::FrameMode>(&c)) {
+         frame_mode = a->mode;
+@@ -219,18 +216,10 @@ int Ar8030Link::eff_kbps(int raw) const {
+ // past the frame; motion blur and ~2 ms latency are the price, at night.
+ int Ar8030Link::eff_exp_us(int raw) const {
+     static const int kNightExp[4] = { 0, 6000, 8000, 8000 };
+-    int night = 0;
+-    if (raw > 0 && kg::night_link().air.load()) {
+-        int n = kg::night_link().want.load();
+-        n = n < 0 ? 0 : n > 3 ? 3 : n;
+-        night = kNightExp[n];
+-    }
+-    if (night > 0) return night > raw ? night : raw;
+-    // PandoraOS 1.10.1: RADIO > Profile LATENCY - at most 2 ms (a shorter
+-    // exposure is a fresher picture: its light is half the exposure old on
+-    // average), the gain making up the rest. Night Mode still lifts it.
+-    if (latency_first() && (raw <= 0 || raw > kLatFirstMaxExpUs)) return kLatFirstMaxExpUs;
+-    return raw;
++    if (raw <= 0 || !kg::night_link().air.load()) return raw;
++    int n = kg::night_link().want.load();
++    n = n < 0 ? 0 : n > 3 ? 3 : n;
++    return kNightExp[n] > raw ? kNightExp[n] : raw;
+ }
+ 
+ void Ar8030Link::request_setting(int field, int value) {
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 57a2575..fab9598 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -642,8 +642,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         int night_exp_sent_ = -1;                  // the Night Mode the exposure cap last went for
+         int eff_kbps(int raw) const;
+         int eff_exp_us(int raw) const;
+-        int lp_test_sent_ = -1;     // test builds: g_link_profile_test as last sent
+-        int lf_exp_sent_ = -1;      // 1.10.1: LATENCY as the exposure cap was last sent for it
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index b9cc6f3..43a32e9 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1,7 +1,6 @@
+ // The AR8030 link and the air unit: the handshake and its config frame, the
+ // air unit's status, version, info and announcements, its camera's settings
+ // and the settings sent to it.
+-#include "base/frame_mode.hpp"
+ #include "base/latency_guard.hpp"
+ #include "base/assist.hpp"
+ #include "base/night_link.hpp"
+@@ -1514,8 +1513,7 @@ void Ar8030Link::send_caps() {
+             // reply is the one in use and how many the config has.
+             uint8_t lp_reply[2] = {0, 0};
+             {
+-                const int lpt = g_link_profile_test.load(std::memory_order_relaxed);   // test builds
+-                const uint8_t lp = (uint8_t)(lpt >= 0 ? lpt : link_profile.load());
++                const uint8_t lp = (uint8_t)link_profile.load();
+                 rc_lp = arlink_request(0x0c5a0038, &lp, 1, lp_reply, sizeof lp_reply, &got, 500);
+             }
+             if (steady || live) {
+@@ -1528,7 +1526,7 @@ void Ar8030Link::send_caps() {
+             printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use)\n",
+                    mhz ? ("up to " + std::to_string(mhz) + " MHz").c_str() : "AUTO", rc(rc_bw).c_str(),
+                    max_mcs < 0 ? "AUTO" : std::to_string(max_mcs).c_str(), rc(rc_mcs).c_str(),
+-                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[(g_link_profile_test.load() >= 0 ? g_link_profile_test.load() : link_profile.load()) % 4], rc(rc_lp).c_str(),
++                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[link_profile.load() % 4], rc(rc_lp).c_str(),
+                    (unsigned)lp_reply[0], (unsigned)lp_reply[1]);
+             auto taken = [](int r) { return r == 0 || r == 1 || r == -95; };
+             // Taken as of req: a change made meanwhile is still due (the count
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index cdd3ec0..e0b4bd7 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -1,6 +1,5 @@
+ // The AR8030 link's figures: the link's stats (its own thread), the channel
+ // scan, and the air delay by the radio clock.
+-#include "base/frame_mode.hpp"
+ #include "base/fc_stick_lock.hpp"
+ #include "base/rc_control.hpp"
+ #include "base/cam_sync.hpp"
+@@ -526,22 +525,6 @@ void Ar8030Link::stats_run() {
+                     request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+                 }
+             }
+-            // Test builds: a link profile set for a test section goes out at once.
+-            {
+-                const int lpt = g_link_profile_test.load(std::memory_order_relaxed);
+-                if (lpt != lp_test_sent_) { lp_test_sent_ = lpt; caps_now(true); }
+-            }
+-            // PandoraOS 1.10.1: the exposure cap again when LATENCY comes or
+-            // goes (eff_exp_us caps it at 2 ms then).
+-            if (link_state_.load() == 2 && (air_info_feat_.load() & kAirFeatMaxExp)) {
+-                const int lf = latency_first() ? 1 : 0;
+-                if (lf != lf_exp_sent_) {
+-                    if (lf_exp_sent_ >= 0 || lf) printf("ar8030: profile LATENCY %s - exposure cap %d us\n",
+-                                                         lf ? "on" : "off", eff_exp_us(max_exp_us.load()));
+-                    lf_exp_sent_ = lf;
+-                    request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+-                }
+-            }
+             // PandoraOS 1.1.2: the video at 65% of the link we measure. A drop
+             // goes at once; a raise once the link has held a second.
+             // PandoraOS 1.2.2: 85% with Breakup Style GLITCH on an air unit that
+@@ -549,13 +532,7 @@ void Ar8030Link::stats_run() {
+             // cap used to hold at SOFT's 65% (GLITCH looked like SOFT).
+             if (air_kestrel_.load() && link_state_.load() == 2) {
+                 const int lk = last_link_kbps.load();
+-                const bool glitch = kg::breakup_link().air.load() && kg::breakup_link().want.load() == 1;
+-                // PandoraOS 1.10.1: LATENCY - 15 points less (SOFT 50%, GLITCH
+-                // 70%): each picture shorter on the air, room for a dip
+-                // before the queue grows.
+-                const bool lf = latency_first();
+-                const int lt = g_lat_share_test_pct.load(std::memory_order_relaxed);
+-                const int pct = glitch ? (lf ? 70 : 85) : (lf ? (lt > 0 ? lt : kLatFirstSharePct) : 65);
++                const int pct = (kg::breakup_link().air.load() && kg::breakup_link().want.load() == 1) ? 85 : 65;
+                 int sh = lk > 0 ? lk * pct / 100 / 250 * 250 : 0;
+                 if (sh > 0 && sh < 1000) sh = 1000;
+                 const uint64_t t = now_ms();
+@@ -579,9 +556,7 @@ void Ar8030Link::stats_run() {
+             if (air_latq_.load() && link_state_.load() == 2) {
+                 // v6: the air unit's edge guard, always: 160 ms -> its queue
+                 // budget 80 ms (target / 2), whatever the menu says.
+-                // PandoraOS 1.10.1: LATENCY 100 -> 50 ms: video older than
+-                // that is dropped on the air instead of sent late.
+-                const int t = latency_first() ? kLatFirstGuardMs : 160;
++                const int t = 160;
+                 if (t != lat_sent_.load()) {
+                     lat_sent_ = t;
+                     request_setting(CAM_LAT_MS, t);
+diff --git a/tools/radio/open8030.json b/tools/radio/open8030.json
+deleted file mode 100644
+index ab9344b..0000000
+--- a/tools/radio/open8030.json
++++ /dev/null
+@@ -1,733 +0,0 @@
+-{
+- "system": {},
+- "baseband": {
+-  "basic": {
+-   "role": "dev",
+-   "ap": {
+-    "mac": "66000000",
+-    "clock": "100MHz",
+-    "init_mcs": -1,
+-    "sq_report": true,
+-    "ant_num": 2,
+-    "user_mode": {
+-     "mode": "1V1",
+-     "slot_bmp": "0x01",
+-     "slot_mode": "fixed",
+-     "compact_br": true
+-    },
+-    "candidate": {
+-     "slot": [],
+-     "help": "user name: slot0..slot7 and slot match all"
+-    },
+-    "mcs": {
+-     "slot": {
+-      "enable": false,
+-      "init": 0,
+-      "mode": "auto",
+-      "hold_time": 1000,
+-      "max_wait_time": 5000,
+-      "mcs_tab": [
+-       {
+-        "mcs": -1,
+-        "snr_up": 58,
+-        "snr_dw": 37,
+-        "ldpc_up_num": 2,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       },
+-       {
+-        "mcs": 0,
+-        "snr_up": 111,
+-        "snr_dw": 70,
+-        "ldpc_up_num": 2,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       },
+-       {
+-        "mcs": 3,
+-        "snr_up": 116,
+-        "snr_dw": 82,
+-        "ldpc_up_num": 2,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       },
+-       {
+-        "mcs": 4,
+-        "snr_up": 202,
+-        "snr_dw": 128,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       },
+-       {
+-        "mcs": 6,
+-        "snr_up": 686,
+-        "snr_dw": 433,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       },
+-       {
+-        "mcs": 7,
+-        "snr_up": 1038,
+-        "snr_dw": 655,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 4,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 500
+-       }
+-      ]
+-     }
+-    }
+-   },
+-   "dev": {
+-    "mac": "66000001",
+-    "clock": "200MHz",
+-    "ap_mac": "66000000",
+-    "init_mcs": -1,
+-    "sq_report": false,
+-    "ant_num": 2,
+-    "relay": false,
+-    "mcs": {
+-     "slot": {
+-      "enable": true,
+-      "init": 0,
+-      "mode": "auto",
+-      "hold_time": 100,
+-      "max_wait_time": 5000,
+-      "bw_auto": {
+-       "enable": true,
+-       "range": {
+-        "low": "20",
+-        "high": "40"
+-       },
+-       "threshold": {
+-        "low": 0,
+-        "high": 0
+-       }
+-      },
+-      "mcs_tab": [
+-       {
+-        "mcs": -1,
+-        "snr_up": 36,
+-        "snr_dw": 29,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 15
+-       },
+-       {
+-        "mcs": 0,
+-        "snr_up": 92,
+-        "snr_dw": 65,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1500,
+-        "dw_keep_time": 15
+-       },
+-       {
+-        "mcs": 3,
+-        "snr_up": 168,
+-        "snr_dw": 119,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1500,
+-        "dw_keep_time": 15
+-       },
+-       {
+-        "mcs": 5,
+-        "snr_up": 303,
+-        "snr_dw": 241,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 800,
+-        "dw_keep_time": 15
+-       },
+-       {
+-        "mcs": 6,
+-        "snr_up": 598,
+-        "snr_dw": 475,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 800,
+-        "dw_keep_time": 15
+-       },
+-       {
+-        "mcs": 8,
+-        "snr_up": 1192,
+-        "snr_dw": 947,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 12
+-       },
+-       {
+-        "mcs": 10,
+-        "snr_up": 1846,
+-        "snr_dw": 1466,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 1
+-       },
+-       {
+-        "mcs": 11,
+-        "snr_up": 3682,
+-        "snr_dw": 2925,
+-        "ldpc_up_num": 3,
+-        "ldpc_dw_num": 6,
+-        "ldpc_dw_conti_num": 6,
+-        "up_keep_time": 1000,
+-        "dw_keep_time": 12
+-       }
+-      ],
+-      "open8030": {
+-       "profile": 1,
+-       "profiles": [
+-        {
+-         "name": "lowlatency",
+-         "error_rule": {
+-          "enable": true,
+-          "frames": 256,
+-          "errors": 2,
+-          "hold_ms": 2500,
+-          "hold_max_ms": 15000
+-         },
+-         "wide": {
+-          "max_mcs": 8,
+-          "narrow_snr": 453,
+-          "widen_snr": 1433,
+-          "narrow_snr_hold": 286,
+-          "hold_ms": 6000
+-         }
+-        },
+-        {
+-         "name": "balanced",
+-         "error_rule": {
+-          "enable": false
+-         },
+-         "wide": {
+-          "max_mcs": 8
+-         }
+-        },
+-        {
+-         "name": "quality",
+-         "error_rule": {
+-          "enable": false
+-         },
+-         "wide": {
+-          "max_mcs": 10
+-         }
+-        },
+-        {
+-         "name": "range",
+-         "error_rule": {
+-          "enable": true,
+-          "frames": 256,
+-          "errors": 12,
+-          "hold_ms": 2500,
+-          "hold_max_ms": 15000
+-         },
+-         "wide": {
+-          "max_mcs": 6,
+-          "narrow_snr": 4000,
+-          "widen_snr": 6000,
+-          "narrow_snr_hold": 3200,
+-          "hold_ms": 6000
+-         }
+-        }
+-       ]
+-      }
+-     }
+-    }
+-   },
+-   "power": {
+-    "mode": "closeloop",
+-    "auto_init": 25,
+-    "auto_reset": 25,
+-    "manu_init": 25,
+-    "manu_reset": 25,
+-    "pwr_auto": "manu",
+-    "link_auto": "manu",
+-    "pwr_range": [
+-     25,
+-     28
+-    ]
+-   },
+-   "lna": {
+-    "inner": {
+-     "mode": "manu",
+-     "manu": "on",
+-     "auto": {
+-      "on_thred": 90,
+-      "off_thred": 87,
+-      "keep": 60
+-     }
+-    },
+-    "fem": {
+-     "mode": "manu",
+-     "manu": "on",
+-     "auto": {
+-      "on_must_thred": 87,
+-      "on_thred": 70,
+-      "off_thred": 62,
+-      "on_fs_thred": -85,
+-      "off_fs_thred": -75,
+-      "keep": 60
+-     }
+-    }
+-   },
+-   "para": {
+-    "br": {
+-     "tx": {
+-      "payload": true,
+-      "bandwidth": "5",
+-      "enable_tintlv": true,
+-      "tintlv_num": 2,
+-      "tintlv_len": 12,
+-      "fch_info_len": 96,
+-      "tx_mode": "2TX",
+-      "retx_count": 100,
+-      "pre_encode": "0@6"
+-     },
+-     "rx": {
+-      "payload": true,
+-      "bandwidth": "5",
+-      "enable_tintlv": true,
+-      "tintlv_num": 2,
+-      "tintlv_len": 12,
+-      "fch_info_len": 96,
+-      "rx_mode": "2T2R_STBC"
+-     }
+-    },
+-    "slot": {
+-     "tx": {
+-      "payload": true,
+-      "bandwidth": "2.5",
+-      "enable_tintlv": true,
+-      "tintlv_num": 1,
+-      "tintlv_len": 12,
+-      "fch_info_len": 96,
+-      "tx_mode": "2TX_STBC",
+-      "retx_count": 6
+-     },
+-     "rx": {
+-      "payload": true,
+-      "bandwidth": "2.5",
+-      "enable_tintlv": true,
+-      "tintlv_num": 1,
+-      "tintlv_len": 12,
+-      "fch_info_len": 96,
+-      "rx_mode": "2T2R_STBC"
+-     }
+-    },
+-    "help": "user name: br, slot0..slot7"
+-   },
+-   "channel": {
+-    "compliance_mode": false,
+-    "band_mode": "band_single",
+-    "init_chan": -1,
+-    "init_band": "5G",
+-    "mode": "manu",
+-    "band_hop": "manu",
+-    "fs_bw": "5",
+-    "freq": [
+-     4915000,
+-     4945000,
+-     4975000,
+-     5005000,
+-     5035000,
+-     5065000,
+-     5120000,
+-     5160000,
+-     5200000,
+-     5240000,
+-     5275000,
+-     5320000,
+-     5360000,
+-     5400000,
+-     5440000,
+-     5839000,
+-     5475000,
+-     5510000,
+-     5545000,
+-     5580000,
+-     5620000,
+-     5660000,
+-     5695000,
+-     5740000,
+-     5770000,
+-     5805000,
+-     5878000,
+-     5914000,
+-     5955000,
+-     5985000,
+-     6015000,
+-     6045000,
+-     6075000,
+-     6110000,
+-     6145000,
+-     6180000,
+-     6220000,
+-     6255000,
+-     6290000,
+-     6325000,
+-     6360000,
+-     6395000
+-    ],
+-    "subchan": {
+-     "enable": true,
+-     "main_bw": "20",
+-     "sub_bw": "2.5",
+-     "chan_num": 4,
+-     "offset": 0
+-    },
+-    "hop_para": [
+-     {
+-      "retx_cnt": 3,
+-      "power_diff": 20
+-     },
+-     {
+-      "retx_cnt": 6,
+-      "power_diff": 10
+-     },
+-     {
+-      "retx_cnt": 9,
+-      "power_diff": 5
+-     },
+-     {
+-      "retx_cnt": 16,
+-      "power_diff": 1
+-     }
+-    ],
+-    "auto_band": {
+-     "snr_thred": 3880,
+-     "scan_count": 3,
+-     "scan_inr": 0,
+-     "round_inr": 0,
+-     "gain_thred": 150,
+-     "down": {
+-      "snr_diff": 910,
+-      "rssi_diff": 12
+-     },
+-     "up": {
+-      "snr_diff": 1024,
+-      "rssi_diff": 11
+-     }
+-    },
+-    "br_hop": {
+-     "policy": "hop_on_idle",
+-     "hop_on_idle": {
+-      "hop_duration": 100,
+-      "direction": "both",
+-      "policy": "fs"
+-     },
+-     "help": "support fixed/follow_up_chan/hop_on_idle, detail in doxygen"
+-    },
+-    "rc_hop": {
+-     "enable": false,
+-     "rc_rx": "ap",
+-     "max_freq_num": 4,
+-     "stat_period": 5,
+-     "remove_percent": 15,
+-     "help": "if rc hop enable, it will overwrite the commopn hop poilicy"
+-    },
+-    "multi_mode": {
+-     "enable": false,
+-     "hop_para": {
+-      "retx_cnt": 30,
+-      "chan_inr": 1,
+-      "power_diff": 20
+-     }
+-    },
+-    "help": "band_mode support 'band_single' 'band_1g_2g 'band_1g_5g' 'band_2g_5g'"
+-   },
+-   "dist_calc": {
+-    "enable": true,
+-    "window": 3,
+-    "timeout": 63,
+-    "offset": 20
+-   },
+-   "power_save": {
+-    "mode": "manu",
+-    "manu": {
+-     "period_fix": 1
+-    },
+-    "auto": {
+-     "up_thred": 75,
+-     "dw_thred": 25,
+-     "keep": 6,
+-     "period_max": 10
+-    }
+-   },
+-   "pwr_auto2": {
+-    "step": 1,
+-    "policys": [
+-     {
+-      "up_interval": 30,
+-      "down_interval": 2000,
+-      "factors": [
+-       {
+-        "max": 3,
+-        "min": 0
+-       },
+-       {
+-        "max": 2,
+-        "min": 0
+-       },
+-       {
+-        "max": 111,
+-        "min": 56
+-       },
+-       {
+-        "max": 85,
+-        "min": 70
+-       }
+-      ]
+-     }
+-    ]
+-   }
+-  },
+-  "power_calibration": {
+-   "default": {
+-    "closeloop": {
+-     "9dbm": [
+-      "26,",
+-      "19,",
+-      "27,",
+-      "19"
+-     ],
+-     "10dbm": [
+-      "25,",
+-      "1C,",
+-      "26,",
+-      "1C"
+-     ],
+-     "11dbm": [
+-      "25,",
+-      "1E,",
+-      "25,",
+-      "1E"
+-     ],
+-     "12dbm": [
+-      "24,",
+-      "21,",
+-      "24,",
+-      "21"
+-     ],
+-     "13dbm": [
+-      "23,",
+-      "24,",
+-      "23,",
+-      "24"
+-     ],
+-     "14dbm": [
+-      "22,",
+-      "27,",
+-      "22,",
+-      "27"
+-     ],
+-     "15dbm": [
+-      "21,",
+-      "2A,",
+-      "20,",
+-      "2A"
+-     ],
+-     "16dbm": [
+-      "20,",
+-      "2D,",
+-      "1F,",
+-      "2D"
+-     ],
+-     "17dbm": [
+-      "1F,",
+-      "31,",
+-      "1E,",
+-      "31"
+-     ],
+-     "18dbm": [
+-      "1D,",
+-      "35,",
+-      "1D,",
+-      "35"
+-     ],
+-     "19dbm": [
+-      "1C,",
+-      "38,",
+-      "1C,",
+-      "38"
+-     ],
+-     "20dbm": [
+-      "1C,",
+-      "3B,",
+-      "1B,",
+-      "3B"
+-     ],
+-     "21dbm": [
+-      "1B,",
+-      "3E,",
+-      "1A,",
+-      "3E"
+-     ],
+-     "22dbm": [
+-      "1A,",
+-      "41,",
+-      "19,",
+-      "41"
+-     ],
+-     "23dbm": [
+-      "19,",
+-      "46,",
+-      "18,",
+-      "46"
+-     ],
+-     "24dbm": [
+-      "18,",
+-      "4A,",
+-      "17,",
+-      "4A"
+-     ],
+-     "25dbm": [
+-      "17,",
+-      "4E,",
+-      "16,",
+-      "4E"
+-     ],
+-     "26dbm": [
+-      "15,",
+-      "52,",
+-      "14,",
+-      "52"
+-     ],
+-     "27dbm": [
+-      "14,",
+-      "57,",
+-      "13,",
+-      "57"
+-     ],
+-     "28dbm": [
+-      "13,",
+-      "5A,",
+-      "12,",
+-      "5A"
+-     ],
+-     "29dbm": [
+-      "11,",
+-      "5F,",
+-      "11,",
+-      "5D"
+-     ],
+-     "30dbm": [
+-      "10,",
+-      "64,",
+-      "10,",
+-      "62"
+-     ],
+-     "31dbm": [
+-      "10,",
+-      "69,",
+-      "10,",
+-      "66"
+-     ],
+-     "32dbm": [
+-      "10,",
+-      "6B,",
+-      "10,",
+-      "6A"
+-     ],
+-     "33dbm": [
+-      "10,",
+-      "6D,",
+-      "10,",
+-      "6C"
+-     ],
+-     "34dbm": [
+-      "10,",
+-      "6D,",
+-      "10,",
+-      "6C"
+-     ],
+-     "35dbm": [
+-      "10,",
+-      "6D,",
+-      "10,",
+-      "6C"
+-     ],
+-     "36dbm": [
+-      "10,",
+-      "6D,",
+-      "10,",
+-      "6C"
+-     ]
+-    }
+-   }
+-  }
+- },
+- "uart1_config": {
+-  "baudrate": 100000,
+-  "data_bit": 8,
+-  "parity": 1,
+-  "stop_bit": 3,
+-  "bypass_en": 0,
+-  "bb_port_cfg": 0,
+-  "at_mode": 0,
+-  "user_id": 0
+- },
+- "uart2_config": {
+-  "baudrate": 115200,
+-  "data_bit": 8,
+-  "parity": 0,
+-  "stop_bit": 1,
+-  "bypass_en": 0,
+-  "bb_port_cfg": 1,
+-  "at_mode": 0,
+-  "user_id": 0
+- },
+- "uart3_config": {
+-  "baudrate": 115200,
+-  "data_bit": 8,
+-  "parity": 0,
+-  "stop_bit": 1,
+-  "bypass_en": 0,
+-  "bb_port_cfg": 0,
+-  "at_mode": 0,
+-  "user_id": 0
+- },
+- "work_mode_config": {
+-  "//mode": "0:mode0;1:mode1;2:mode2;3:p401-d",
+-  "mode": 3
+- },
+- "eth_config": {
+-  "bypass_en": 0,
+-  "bb_port_cfg": 3,
+-  "total_bd_num": 64,
+-  "rx_bd_num": 32,
+-  "sock_tx_size": 40,
+-  "sock_rx_size": 30
+- },
+- "sync_config": {
+-  "//group": "0:GPIO_A;1:GPIO_B;2:GPIO_C;3:GPIO_D",
+-  "group": 0,
+-  "num": 1,
+-  "delay": 2,
+-  "high_time": 2,
+-  "enable": 0
+- },
+- "repeater_config": {
+-  "sync_en": 0,
+-  "sync_slot": 0,
+-  "sync_port": 2
+- }
+-}
+diff --git a/tools/radio/width_sim.c b/tools/radio/width_sim.c
+deleted file mode 100644
+index 559d3fc..0000000
+--- a/tools/radio/width_sim.c
++++ /dev/null
+@@ -1,28 +0,0 @@
+-// How often the 40 MHz width policy switches and how long it holds 40, on an
+-// apartment-like SNR (20 MHz 13..20 dB, 40 MHz ~4 dB less, as the 1.10 log).
+-#include <math.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include "ar_dev_width.h"
+-static double gauss(void){double u=(rand()+1.0)/(RAND_MAX+2.0),v=(rand()+1.0)/(RAND_MAX+2.0);return sqrt(-2*log(u))*cos(6.2831853*v);}
+-static unsigned raw(double db){return (unsigned)lround(36*pow(10,db/10));}
+-static unsigned mcs_for(double db){int m=db>=20?10:db>=17?8:db>=14?6:db>=11?4:db>=8?2:0;return (unsigned)(m+2);}
+-static void run(const char*name,unsigned nar,unsigned wid,unsigned hold,unsigned hold_ms,double base){
+-  struct ar_width_config c={.min=2,.max=5,.narrow_mcs=2,.climb_mcs=8,.narrow_snr=119,.widen_snr=92,
+-    .narrow_snr_40=nar,.widen_snr_40=wid,.narrow_snr_40_hold=hold,.hold_40_ms=hold_ms,.narrow_ms=200,.widen_ms=1000,.settle_ms=500};
+-  struct ar_width_state s; ar_width_reset(&s); srand(7);
+-  unsigned w=4,sw=0,at40=0,n=0; double slow=0;
+-  for(unsigned t=0;t<600000;t+=50,n++){
+-    slow+=0.02*gauss(); if(slow>2.5)slow=2.5; if(slow<-2.5)slow=-2.5;
+-    double s20=base+slow+0.7*gauss(), db=w==5?s20-4.0:s20;
+-    unsigned nw=ar_width_decide(&c,&s,w,mcs_for(db),raw(db),t);
+-    if(nw!=w){sw++;w=nw;} if(w==5)at40++;
+-  }
+-  printf("%-32s SNR20 around %.0f dB: %5.1f%% of the time at 40 MHz, %3u switches in 10 min\n",name,base,100.0*at40/n,sw);
+-}
+-int main(void){
+-  for(double b=14;b<=20;b+=2){
+-    run("default (21 up / 19 down / 16 4s)",2859,4532,1433,4000,b);
+-    run("LATENCY (16 up / 11 down / 9 6s)",453,1433,286,6000,b);
+-  }
+-}
+diff --git a/tools/test/display_lock_lat_sim.cpp b/tools/test/display_lock_lat_sim.cpp
+deleted file mode 100644
+index 1ffda11..0000000
+--- a/tools/test/display_lock_lat_sim.cpp
++++ /dev/null
+@@ -1,105 +0,0 @@
+-// PandoraOS 1.10.1: LATENCY's tighter aim (latency_first) against BALANCED's,
+-// with the radio's TDD frame in the arrivals (each picture's last slice goes
+-// out at the next radio frame, 3250.56 us at 40 MHz SHORT, one frame later
+-// 5% of the time, and the host's read jitter): wait and pictures skipped.
+-// Built from display_lock_sim.cpp:
+-//   g++ -O2 -std=c++17 -pthread -I tools/test/fake_drm -I . -o /tmp/display_lock_lat_sim \
+-//     tools/test/display_lock_lat_sim.cpp display/display_lock.cpp base/frame_mode.cpp base/settings.cpp \
+-//     base/scheduling_helper.cpp tools/test/fake_drm/frame_length_none.cpp && /tmp/display_lock_lat_sim
+-// Host test of DISPLAY > Refresh Sync CAMERA through the real DisplayLock
+-// (display/display_lock.cpp), in real time: a fake 100.000 Hz screen
+-// (tools/test/fake_drm), a camera at 100.127 fps whose frame the lock makes
+-// longer through kg::cam_sync() - as the air unit does, a little later -
+-// and pictures arriving a latency after their capture with jitter. Measures
+-// the wait from arrival to the refresh that shows each picture, off and on.
+-//   g++ -O2 -std=c++17 -pthread -I tools/test/fake_drm -I . -o /tmp/display_lock_sim \
+-//     tools/test/display_lock_sim.cpp display/display_lock.cpp base/frame_mode.cpp base/settings.cpp \
+-//     base/scheduling_helper.cpp tools/test/fake_drm/frame_length_none.cpp && /tmp/display_lock_sim
+-#include <cmath>
+-#include <cstdio>
+-#include <random>
+-#include <thread>
+-#include "display/display_lock.hpp"
+-#include "display/drm.hpp"
+-#include "base/cam_sync.hpp"
+-#include "base/frame_mode.hpp"
+-#include "base/settings.hpp"
+-
+-static std::atomic<bool> g_run{true};
+-static std::atomic<long> g_waits_us{0}, g_shown{0}, g_late{0}, g_skipped{0};
+-static std::atomic<int> g_air_n{0};
+-
+-int main(int argc, char** argv) {
+-    const int secs = argc > 1 ? atoi(argv[1]) : 20;
+-    const double jitter = argc > 2 ? atof(argv[2]) : 400;
+-    const double T = argc > 3 ? atof(argv[3]) : 3250.56;
+-    const double Pm = 10000.0, Pc0 = 9987.5, lines = 1303;   // the OS02K10's 100 fps frame
+-    const double cutoff = 1300;                                // the renderer's 1.2 ms + 0.1
+-    auto dev = std::make_shared<DrmDevice>(Pm);
+-    Settings settings;
+-    g_camera_fps = 100;
+-    g_camera_lines = 1080;
+-    kg::cam_sync().air = true;
+-    DisplayLock lock(dev, settings, cutoff);
+-    lock.start();
+-
+-    // The air unit: takes what the lock asks for 30 ms later.
+-    std::thread air([&] {
+-        while (g_run) {
+-            const int w = kg::cam_sync().want.load();
+-            if (w != g_air_n.load()) {
+-                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+-                g_air_n = w;
+-                kg::cam_sync().air_now = w;
+-            }
+-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+-        }
+-    });
+-    // The camera and the link: a picture every frame, here after 8 ms + jitter.
+-    std::thread cam([&] {
+-        std::mt19937 rng(1);
+-        std::normal_distribution<double> j(0, jitter), enc(0, 800);
+-        std::uniform_real_distribution<double> u(0, 1);
+-        uint64_t cap = get_time_us() + 20000, pts = 0, prev_vb = 0;
+-        const double t0 = (double)get_time_us();
+-        while (g_run) {
+-            // out of the encoder ~10.3 ms after the capture, into the radio 1 ms on,
+-            // the next radio frame (a frame later 5%), through it, read by the host
+-            const double w = (double)cap + 11300 + std::max(-1500.0, enc(rng)) - t0;
+-            double a = std::ceil(w / T) * T + (u(rng) < 0.05 ? T : 0) + T + 1000 + std::fabs(j(rng));
+-            const uint64_t arr = (uint64_t)(a + t0) - 8000 + 8000;
+-            while (get_time_us() < arr) std::this_thread::sleep_for(std::chrono::microseconds(100));
+-            const uint64_t now = get_time_us();
+-            lock.note_unit(++pts, false, now, 0, false, cap);
+-            // shown at the first vblank at least the cutoff after it
+-            const uint64_t vb = dev->vblank_at(now + (uint64_t)cutoff);
+-            g_waits_us += (long)(vb - now);
+-            g_shown++;
+-            if (prev_vb && vb <= prev_vb + 1000) g_skipped++;   // the one before it never shown
+-            prev_vb = vb;
+-            cap += (uint64_t)(Pc0 * (lines + g_air_n.load()) / lines);
+-        }
+-    });
+-
+-    auto phase = [&](int lf, int drop_ms, const char* name) {
+-        g_display_lock = 3;
+-        g_latency_first_test = lf;
+-        g_lat_dropped_test_us = drop_ms * 1000;
+-        std::this_thread::sleep_for(std::chrono::seconds(4));   // settle
+-        g_waits_us = 0; g_shown = 0; g_skipped = 0;
+-        std::this_thread::sleep_for(std::chrono::seconds(secs));
+-        const double w = g_shown ? (double)g_waits_us / g_shown / 1000 : 0;
+-        printf("SIM %-22s wait %.2f ms, %.1f%% skipped, over %ld pictures (air unit %+d lines)\n", name, w,
+-               g_shown ? 100.0 * g_skipped / g_shown : 0.0, (long)g_shown, g_air_n.load());
+-        fflush(stdout);
+-        return w;
+-    };
+-    const double bal = phase(0, 0, "CAMERA (100 ms)");
+-    const double l40 = phase(1, 40, "CAMERA LATENCY 40 ms");
+-    const double l15 = phase(1, 15, "CAMERA LATENCY 15 ms");
+-    g_run = false;
+-    cam.join(); air.join();
+-    lock.stop();
+-    printf("SIM: %.2f -> %.2f / %.2f ms\n", bal, l40, l15);
+-    return 0;
+-}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 5543fc9..75a85eb 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -512,11 +512,9 @@ int main(int argc, char** argv) {
+     }
+     // HUD_LATTEST: the 1.8-lat test's window over the live screen (its texts).
+     if (getenv("HUD_LATTEST")) {
+-        kg::lat_test().set("LATENZTEST 4/5 \xC2\xB7 DROHNE SCHWENKEN", "D: LATENZ wie in 1.10 (nochmal) - noch 36 s");
++        kg::lat_test().set("LATENZTEST 1/5 \xC2\xB7 DROHNE SCHWENKEN", "A: bisher (Sync AUS, Glättung normal) - noch 40 s");
+         r.shot((style + "_lattest_b").c_str());
+-        kg::lat_test().set("LATENZTEST", "Einschwingen - Drohne in die Hand nehmen - noch 12 s");
+-        r.shot((style + "_lattest_settle").c_str());
+-        kg::lat_test().set("LATENZTEST", "Air Unit braucht PandoraOS Air 1.8 oder neuer");
++        kg::lat_test().set("LATENZTEST", "Air Unit hat nicht PandoraOS Air 1.8-lat1 - erst die Air Unit flashen");
+         r.shot((style + "_lattest_air").c_str());
+         kg::lat_test().set("LATENZTEST", "Fertig \xE2\x80\x93 VRX kann ausgeschaltet werden");
+         r.shot((style + "_lattest_end").c_str());
+@@ -902,9 +900,6 @@ int main(int argc, char** argv) {
+     r.key(kDown);                               // LINK
+     r.key(kRight);
+     r.shot("menu_link_rows");
+-    r.key(kDown);                               // 1.10.1: Profile and its help
+-    r.shot("menu_link_profile");
+-    r.key(kUp);
+     // LINK > Channel: the channel page, over a scan of the band.
+     {
+         gnd::ScanSample sc;
+-- 
+2.43.0
+

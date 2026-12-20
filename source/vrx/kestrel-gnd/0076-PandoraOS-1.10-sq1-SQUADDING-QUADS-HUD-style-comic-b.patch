@@ -1,0 +1,721 @@
+From 3cd647ac46d752ca614e68a5c6b2c1334ecc4621 Mon Sep 17 00:00:00 2001
+From: PandoraOS <pandoraos@local>
+Date: Sun, 20 Dec 2026 15:36:50 +0100
+Subject: [PATCH 76/79] PandoraOS 1.10-sq1: SQUADDING QUADS HUD style (comic
+ bursts: SEND IT! on the arm, HEAD HOME?! / LAND NOW! for the battery in place
+ of the banner, the tricks as sound words, PTS and COMBO), its own English
+ voice pack (voice/sq, in front of the language; Send it! and That's a wrap!
+ IMPORTANT with this style, Combo!), hud_shot: sq clip, say_observe,
+ HUD_OVERLAY
+
+---
+ hal/hdmi_beep.cpp       |  21 ++-
+ hal/hdmi_beep.hpp       |   8 +
+ hud/hud_pandora.cpp     |   5 +-
+ hud/hud_styles.cpp      | 352 ++++++++++++++++++++++++++++++++++++++++
+ hud/osd.hpp             |  10 ++
+ hud/osd_assist.cpp      |   7 +-
+ hud/osd_assist_hud.inc  |   2 +-
+ hud/osd_menu_rows.cpp   |   4 +-
+ tools/test/hud_shot.cpp |  52 +++++-
+ 9 files changed, 451 insertions(+), 10 deletions(-)
+
+diff --git a/hal/hdmi_beep.cpp b/hal/hdmi_beep.cpp
+index 2985e4d..26e00b7 100644
+--- a/hal/hdmi_beep.cpp
++++ b/hal/hdmi_beep.cpp
+@@ -112,6 +112,7 @@ struct Player {
+     std::thread t;
+     std::atomic<int> voice{0};
+     std::string lang = "en";            // under mu
++    std::string pack;                   // under mu; 1.10-sq: "sq" or empty
+     std::map<std::string, Clip> clips;  // the player's thread only
+     struct pcm* pcm = nullptr;          // the player's thread only
+     uint64_t t0_us = now_us();
+@@ -166,11 +167,11 @@ struct Player {
+     }
+ 
+     // A prompt as 48 kHz stereo frames (linear interpolation).
+-    bool render_voice(const std::string& path, std::vector<int16_t>& buf) {
++    bool render_voice(const std::string& path, std::vector<int16_t>& buf, bool quiet = false) {
+         auto it = clips.find(path);
+         if (it == clips.end()) {
+             it = clips.emplace(path, load_wav(path)).first;
+-            if (!it->second.ok) printf("voice: %s not found or not 16-bit mono\n", path.c_str());
++            if (!it->second.ok && !quiet) printf("voice: %s not found or not 16-bit mono\n", path.c_str());
+         }
+         const Clip& c = it->second;
+         if (!c.ok) return false;
+@@ -213,7 +214,7 @@ struct Player {
+         for (;;) {
+             Item it;
+             bool have = false;
+-            std::string path;
++            std::string path, pack_path;
+             {
+                 std::unique_lock<std::mutex> l(mu);
+                 if (!pcm) wake.wait(l, [&] { return !q.empty(); });
+@@ -222,6 +223,7 @@ struct Player {
+                     q.pop_front();
+                     have = true;
+                     if (it.voice) path = "/usr/share/pandora/voice/" + lang + "/" + it.name + ".wav";
++                    if (it.voice && !pack.empty()) pack_path = "/usr/share/pandora/voice/" + pack + "/" + it.name + ".wav";
+                 }
+             }
+             if (!have) {   // open, nothing waiting: silence, until the linger runs out
+@@ -232,7 +234,7 @@ struct Player {
+             std::vector<int16_t> buf;
+             if (it.voice) {
+                 if (voice.load() < it.level) continue;
+-                if (!render_voice(path, buf)) continue;
++                if ((pack_path.empty() || !render_voice(pack_path, buf, true)) && !render_voice(path, buf)) continue;
+             } else {
+                 if (!on.load()) continue;
+                 render_beep(it.b, buf);
+@@ -298,8 +300,19 @@ void voice_lang(const char* lang) {
+     p.lang = (lang && !strcmp(lang, "de")) ? "de" : "en";
+ }
+ 
++namespace { void (*g_say_observer)(const char*, int) = nullptr; }
++
++void voice_pack(const char* pack) {
++    Player& p = player();
++    std::lock_guard<std::mutex> l(p.mu);
++    p.pack = (pack && !strcmp(pack, "sq")) ? "sq" : "";
++}
++
++void say_observe(void (*fn)(const char* name, int level)) { g_say_observer = fn; }
++
+ void say(const char* name, int level, bool first) {
+     Player& p = player();
++    if (g_say_observer && name && name[0]) g_say_observer(name, level);
+     if (!name || !name[0] || p.voice.load() < level) return;
+     {
+         std::lock_guard<std::mutex> l(p.mu);
+diff --git a/hal/hdmi_beep.hpp b/hal/hdmi_beep.hpp
+index bb12eac..d4a8582 100644
+--- a/hal/hdmi_beep.hpp
++++ b/hal/hdmi_beep.hpp
+@@ -33,4 +33,12 @@ void voice_lang(const char* lang);
+ // first: an extended one that goes before the tricks waiting (the crash).
+ void say(const char* name, int level, bool first = false);
+ 
++// PandoraOS 1.10-sq: a voice pack in front of the language - SQUADDING QUADS'
++// own prompts, /usr/share/pandora/voice/<pack>/<name>.wav; a prompt the pack
++// hasn't comes from the language's. nullptr or "": none.
++void voice_pack(const char* pack);
++// For the tests: each prompt as it is asked for, whatever the level and
++// whether a sound card is there. nullptr: none.
++void say_observe(void (*fn)(const char* name, int level));
++
+ }  // namespace hal
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 943218c..28ea6c6 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -402,6 +402,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             demo_in.lat_med_ms = 21.3f + 1.5f * std::sin(t * 1.7f);
+             demo_in.dist_m = 120 + (int)(20.0f * std::sin(t * 0.3f));
+         }
++        if (hud_demo_ && hud_demo_cell_ > 0) { demo_in.bf.cell_v = hud_demo_cell_; demo_in.bf.pack_v = hud_demo_cell_ * 4.0f; }
+         // hud_shot: Betaflight's own menu open (its banner, 1.8.1).
+         if (hud_demo_ && hud_demo_fc_menu_) {
+             demo_in.bf.arm = 0;
+@@ -919,7 +920,9 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     // PandoraOS 1.7: the VRX's supply warns here too, when the aircraft's does not.
+     const bool vrx_banner = !stage && vrx_stage;
+     const int bstage = stage ? stage : vrx_stage;
+-    if ((bstage || banner_demo) && !report_up && L.shown(hudlayout::kBanner)) {
++    // 1.10-sq: SQUADDING QUADS calls the aircraft's stages itself (HEAD HOME?!, LAND NOW!)
++    const bool sq_calls = hud_style == kHudSquad && !vrx_banner && !banner_demo;
++    if ((bstage || banner_demo) && !report_up && !sq_calls && L.shown(hudlayout::kBanner)) {
+         const char* msg = vrx_banner ? (vrx_stage == 2 ? "VRX-AKKU NIEDRIG \xE2\x80\x93 BALD LANDEN"
+                                                        : "VRX-AKKU 3,6 V \xE2\x80\x93 BALD WECHSELN")
+                         : stage == 2 ? "AKKU NIEDRIG \xE2\x80\x93 LANDEN"
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 55a2d77..565b1d8 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -1678,10 +1678,339 @@ void tricks_telem(Kit& k, const TrickV& v) {
+     }
+ }
+ 
++
++// ============================================================================
++// 1.10-sq: SQUADDING QUADS - in the look of the Squadding Quads channel's
++// thumbnails (asked for by the channel, 2026-12-20): heavy slanted comic
++// letters in yellow and white with a thick black rim, red and green accents,
++// short loud calls - SEND IT! at the arm, LAND NOW! at the battery's red line,
++// the tricks as bursts. The calls slam in and shake, like a cut in a video.
++// Three looks while drafting (g_sq_variant): 0 THUMBNAIL (the letters on the
++// picture), 1 COMIC (panels and speech balloons), 2 BANNER (slanted bars).
++// ============================================================================
++int g_sq_variant = 0;
++struct SqAnim {
++    float t = 0;            // seconds, for the steady wobble
++    float arm_age = -1;     // since the arm (-1: none to show)
++    float disarm_age = -1;  // since the disarm
++    float low_age = -1;     // since the battery's red line
++    float warn_age = -1;    // since its amber line
++    bool calls = true;      // false: the calls not drawn (the flight report is up)
++    float trick_age = -1;   // (the tricks come through TrickV)
++};
++constexpr C3 kSqYellow{1.0f, 0.86f, 0.05f};
++constexpr C3 kSqRed{1.0f, 0.17f, 0.15f};
++constexpr C3 kSqGreen{0.40f, 1.0f, 0.22f};
++constexpr C3 kSqInk{0.05f, 0.05f, 0.06f};
++
++// A comic call's size over its age: slammed in from big, a small rebound,
++// then still; away from `out` on, gone `fade` later. 0 before it.
++float sq_slam(float age) {
++    if (age < 0) return 0;
++    return 1.0f + 1.35f * std::exp(-9.0f * age) * std::cos(14.0f * age);
++}
++float sq_fade(float age, float out, float fade) {
++    if (age < 0) return 0;
++    const float in = std::min(1.0f, age / 0.05f);
++    return age < out ? in : std::max(0.0f, 1.0f - (age - out) / fade);
++}
++float sq_shake(float age) { return age < 0 ? 0 : std::exp(-8.0f * age) * std::sin(70.0f * age); }
++
++// Letters with a thick black rim and a hard shadow, slanted like the channel's.
++float sq_text(Kit& k, const char* s, float x, float base, float em, int align, C3 fill, float a = 1.0f,
++              float shear = 0.16f, float rim = 0.085f) {
++    if (a <= 0.01f) return 0;
++    const float r = k.S(em * rim);
++    k.text(kBang, s, x + k.S(em * 0.07f), base - k.S(em * 0.09f), em, align, kBlackC, 0.7f * a, kNoShade, shear);
++    for (int i = 0; i < 16; ++i) {
++        const float q = i * kPi / 8;
++        k.text(kBang, s, x + r * std::cos(q), base + r * std::sin(q), em, align, kBlackC, a, kNoShade, shear);
++    }
++    return k.text(kBang, s, x, base, em, align, fill, a, kNoShade, shear);
++}
++float sq_w(Kit& k, const char* s, float em) { return k.width(kBang, s, em); }
++
++// A comic burst (n points), a rim and a shadow under it.
++void sq_burst(Kit& k, float cx, float cy, float ro, float ri, int n, float spin, C3 fill, C3 rimc, float rim_w, float a,
++              float jag = 0.14f) {
++    auto pts = [&](float dx, float dy, float grow) {
++        std::vector<V2> p{{cx + dx, cy + dy}};
++        for (int i = 0; i <= 2 * n; ++i) {
++            const int j = i % (2 * n);
++            float r = ((j % 2) == 0 ? ro : ri) + grow;
++            r *= 1.0f + jag * std::sin(j * 2.39f + 0.7f);
++            const float q = kPi * j / n + rad(spin);
++            p.push_back({cx + dx + r * std::cos(q), cy + dy + r * std::sin(q)});
++        }
++        return p;
++    };
++    k.fan(pts(k.S(5), -k.S(6), rim_w), kBlackC, 0.5f * a);
++    k.fan(pts(0, 0, rim_w), rimc, a);
++    k.fan(pts(0, 0, 0), fill, a);
++}
++// Speed lines round a point, out from r0 to r1, turning slowly.
++void sq_speed(Kit& k, float cx, float cy, float r0, float r1, int n, float t, C3 c, float a) {
++    if (a <= 0.01f) return;
++    for (int i = 0; i < n; ++i) {
++        const float h = std::sin(i * 12.9898f) * 43758.5453f;
++        const float fr = h - std::floor(h);
++        const float q = 2 * kPi * i / n + 0.25f * fr + 0.15f * t;
++        const float ra = r0 * (1.0f + 0.25f * fr), rb = r1 * (0.8f + 0.3f * fr);
++        k.line(cx + ra * std::cos(q), cy + ra * std::sin(q), cx + rb * std::cos(q), cy + rb * std::sin(q),
++               k.S(2.0f + 3.0f * fr), c, a * (0.5f + 0.5f * fr));
++    }
++}
++// A slanted bar (x, y its lower left; skew: how far its top leans right), a rim and a shadow.
++void sq_bar(Kit& k, float x, float y, float w, float h, float skew, C3 fill, C3 rimc, float rim_w, float a) {
++    auto P = [&](float dx, float dy, float g) {
++        return std::vector<V2>{{x + dx - g - skew * g / h, y + dy - g}, {x + w + dx + g - skew * g / h, y + dy - g},
++                               {x + w + skew + dx + g + skew * g / h, y + h + dy + g}, {x + skew + dx - g + skew * g / h, y + h + dy + g}};
++    };
++    k.fill(P(k.S(5), -k.S(6), rim_w), kBlackC, 0.5f * a);
++    if (rim_w > 0) k.fill(P(0, 0, rim_w), rimc, a);
++    k.fill(P(0, 0, 0), fill, a);
++}
++// Hazard stripes at a bar's end (inside x0..x1 of a bar from y to y+h with its skew).
++void sq_stripes(Kit& k, float x0, float x1, float y, float h, float skew, float a) {
++    const float sw = h * 0.55f;
++    for (float x = x0; x + sw <= x1 + 0.5f; x += 2 * sw)
++        k.fill({{x, y}, {x + sw, y}, {x + sw + skew, y + h}, {x + skew, y + h}}, kSqInk, a);
++}
++// A comic panel: white, a thick black frame, halftone dots in its lower corner.
++void sq_panel(Kit& k, float cx, float cy, float w, float h, float deg, C3 bg, float a) {
++    k.rot(cx, cy, deg);
++    const float x = cx - w * 0.5f, y = cy - h * 0.5f, b = k.S(4);
++    k.rect(x - b + k.S(5), y - b - k.S(6), w + 2 * b, h + 2 * b, kBlackC, 0.45f * a);
++    k.rect(x - b, y - b, w + 2 * b, h + 2 * b, kSqInk, a);
++    k.rect(x, y, w, h, bg, a);
++    const float st = k.S(7);
++    for (float yy = y + st * 0.6f; yy < y + h * 0.55f; yy += st)
++        for (float xx = x + w - st * 0.6f; xx > x + w * 0.45f; xx -= st) {
++            const float f = ((x + w - xx) / (w * 0.55f) + (yy - y) / (h * 0.55f)) * 0.5f;
++            const float r = k.S(2.2f) * std::max(0.0f, 1.0f - f);
++            if (r > k.px * 0.4f) k.disc(xx, yy, r, kBlackC, 0.18f * a);
++        }
++}
++
++// A loud call in the middle: SEND IT!, LAND NOW!, the tricks. lines: 1 or 2
++// (the second, its own colour, below); kind: 0 burst, 1 balloon, 2 banner.
++void sq_call(Kit& k, const char* l1, C3 c1, const char* l2, C3 c2, float cy, float em, float age, float out, float fade,
++             int kind, C3 back, float t, bool speed) {
++    const float a = sq_fade(age, out, fade);
++    if (a <= 0.01f) return;
++    const float sc = kind == 2 ? 1.0f : sq_slam(age) * (age > out ? 1.0f + 0.25f * (age - out) / fade : 1.0f);
++    const float shake = k.S(7) * sq_shake(age);
++    const float e = em * sc;
++    const float w = std::max(sq_w(k, l1, e), l2 ? sq_w(k, l2, e) : 0.0f);
++    const float hh = k.S(e) * (l2 ? 1.9f : 1.0f);
++    float cx = shake;
++    const float tilt = -5.0f + 2.0f * std::sin(t * 2.1f) * std::min(1.0f, age);
++    if (kind == 2) {   // a banner swept in from the left, out to the right
++        const float span = k.fw * 2;
++        const float sl = 1.0f - ease_out(age / 0.22f);
++        const float away = age > out ? ease_out((age - out) / fade) : 0.0f;
++        cx = -span * 0.6f * sl + span * 0.6f * away;
++        const float bw = w + k.S(60), bh = hh + k.S(26), sk = k.S(22);
++        sq_bar(k, cx - bw * 0.5f - sk * 0.5f, cy - bh * 0.5f, bw, bh, sk, back, kSqInk, k.S(4), a);
++    } else {
++        if (speed) sq_speed(k, cx, cy, w * 0.55f + k.S(40), w * 0.55f + k.S(260), 20, t, kWhiteC, 0.6f * a * std::max(0.0f, 1.0f - age / 1.2f));
++        k.rot(cx, cy, tilt);
++        if (kind == 0) sq_burst(k, cx, cy, w * 0.5f + k.S(36), w * 0.5f + k.S(12), 13, t * 6, back, kSqInk, k.S(5), a, 0.10f);
++        else {
++            const float R = w * 0.5f + k.S(30);
++            // the tail first, under the balloon: down and to the left, out of its rim
++            const V2 t0{cx - R * 0.42f, cy - R * 0.70f}, t1{cx - R * 0.80f, cy - R * 1.22f}, t2{cx - R * 0.12f, cy - R * 0.80f};
++            k.fill({{t0.x - k.S(5), t0.y}, {t1.x - k.S(6), t1.y - k.S(6)}, {t2.x + k.S(5), t2.y}}, kSqInk, a);
++            k.fill({t0, t1, t2}, back, a);
++            sq_burst(k, cx, cy, R + k.S(4), R - k.S(4), 22, 0, back, kSqInk, k.S(5), a, 0.05f);
++        }
++        k.rot_off();
++        k.rot(cx, cy, tilt);
++    }
++    const float b1 = l2 ? cy + k.S(e) * 0.05f : cy - k.S(e) * 0.32f;
++    if (kind == 2 && c1.r == back.r && c1.g == back.g && c1.b == back.b) c1 = kWhiteC;   // on its own colour: white
++    sq_text(k, l1, cx, b1, e, 1, c1, a);
++    if (l2) sq_text(k, l2, cx + k.S(e) * 0.15f, b1 - k.S(e) * 0.95f, e, 1, c2, a);
++    k.rot_off();
++}
++
++void style_squad(Kit& k, const Dat& d, const SqAnim& an) {
++    const int v = g_sq_variant;
++    const bool armed = d.arm != 0;
++    // ---- the flight mode, top left ------------------------------------------
++    {
++        const std::string m = armed ? d.mode : std::string("DISARMED");
++        const C3 back = armed ? kSqYellow : kSqRed, fore = armed ? kSqInk : kWhiteC;
++        const float em = 26, w = sq_w(k, m.c_str(), em);
++        if (v == 0) {
++            const float h = k.S(38), sk = k.S(12), x = k.xL(26), y = k.yT(64);
++            sq_bar(k, x, y, w + k.S(34), h, sk, back, kSqInk, k.S(4), 1.0f);
++            k.text(kBang, m.c_str(), x + sk * 0.5f + k.S(17), y + k.S(10), em, 0, fore, 1.0f, kNoShade, 0.16f);
++        } else if (v == 1) {
++            const float pw = w + k.S(34), ph = k.S(44);
++            sq_panel(k, k.xL(28) + pw * 0.5f, k.yT(28) - ph * 0.5f, pw, ph, 3, armed ? kWhiteC : kSqRed, 1.0f);
++            k.text(kBang, m.c_str(), k.xL(28) + pw * 0.5f, k.yT(28) - ph * 0.5f - k.S(10), em, 1, armed ? kSqInk : kWhiteC, 1.0f, kNoShade, 0.16f);
++            k.rot_off();
++        } else {
++            const float h = k.S(38), sk = k.S(14), x = k.xL(20), y = k.yT(64), bw = w + k.S(72);
++            sq_bar(k, x, y, bw, h, sk, kSqInk, kSqYellow, k.S(3), 1.0f);
++            sq_stripes(k, x + k.S(6), x + k.S(26), y, h, sk, 1.0f);
++            for (float xx = x + k.S(6); xx < x + k.S(26); xx += 2 * h * 0.55f)
++                k.fill({{xx + h * 0.55f, y}, {xx + 2 * h * 0.55f, y}, {xx + 2 * h * 0.55f + sk, y + h}, {xx + h * 0.55f + sk, y + h}}, kSqYellow, 1.0f);
++            k.text(kBang, m.c_str(), x + k.S(46) + sk * 0.5f, y + k.S(10), em, 0, armed ? kSqYellow : kSqRed, 1.0f, kNoShade, 0.16f);
++        }
++    }
++    // ---- the flight time, top centre ----------------------------------------
++    {
++        const std::string tm = d.timer ? clock_str(d.ts) : std::string("--:--");
++        if (v == 1) {
++            const float w = sq_w(k, tm.c_str(), 34);
++            sq_burst(k, 0, k.yT(58), w * 0.5f + k.S(30), w * 0.5f + k.S(24), 18, 0, kSqYellow, kSqInk, k.S(4), 1.0f, 0.04f);
++            k.text(kBang, tm.c_str(), 0, k.yT(58) - k.S(12), 34, 1, kSqInk, 1.0f, kNoShade, 0.16f);
++        } else {
++            sq_text(k, tm.c_str(), 0, k.yT(70), 40, 1, kWhiteC);
++        }
++    }
++    // ---- recording, top right ------------------------------------------------
++    if (d.rec) {
++        const float cx = k.xR(870), cy = k.yT(52);
++        k.disc(cx + k.S(3), cy - k.S(4), k.S(13), kBlackC, 0.5f);
++        k.disc(cx, cy, k.S(13), kSqInk);
++        k.disc(cx, cy, k.S(10), kSqRed, d.rec_lit ? 1.0f : 0.35f);
++        sq_text(k, "REC", cx + k.S(22), cy - k.S(10), 26, 0, kWhiteC);
++    }
++    // ---- the battery, bottom left --------------------------------------------
++    {
++        std::string val = d.cell ? fmt("%.2fV", d.cell_v) : std::string("-.--V");
++        const char* lbl = d.stage == 2 ? "LAND NOW!" : d.stage == 1 ? "BATTERY?!" : "BATTERY";
++        const C3 vc = d.stage == 2 ? kSqRed : d.stage == 1 ? kAmberW : kSqYellow;
++        const float va = d.flash ? 0.5f : 1.0f;
++        if (v == 0) {
++            sq_text(k, lbl, k.xL(30), k.yB(452), 20, 0, d.stage ? vc : kWhiteC);
++            sq_text(k, val.c_str(), k.xL(28), k.yB(508), 56, 0, vc, va);
++        } else if (v == 1) {
++            const float pw = std::max(sq_w(k, val.c_str(), 50), sq_w(k, lbl, 18)) + k.S(36), ph = k.S(84);
++            const float cx = k.xL(30) + pw * 0.5f, cy = k.yB(506) + ph * 0.5f;
++            sq_panel(k, cx, cy, pw, ph, -2, d.stage == 2 ? kSqRed : kWhiteC, 1.0f);
++            const float x0 = cx - pw * 0.5f + k.S(16);
++            k.rect(x0 - k.S(6), cy + ph * 0.5f - k.S(26), sq_w(k, lbl, 18) + k.S(12), k.S(22), d.stage ? kSqInk : kSqRed);
++            k.text(kBang, lbl, x0, cy + ph * 0.5f - k.S(21), 18, 0, d.stage ? vc : kWhiteC, 1.0f, kNoShade, 0.16f);
++            k.text(kBang, val.c_str(), x0, cy - ph * 0.5f + k.S(12), 50, 0, d.stage == 2 ? kWhiteC : kSqInk, va, kNoShade, 0.16f);
++            k.rot_off();
++        } else {
++            const float bw = sq_w(k, val.c_str(), 50) + k.S(50), bh = k.S(58), sk = k.S(18), x = k.xL(18), y = k.yB(508);
++            sq_bar(k, x, y, bw, bh, sk, d.stage == 2 ? kSqRed : kSqYellow, kSqInk, k.S(4), 1.0f);
++            const float tw = sq_w(k, lbl, 17) + k.S(18);
++            sq_bar(k, x + k.S(10), y + bh + k.S(6), tw, k.S(24), k.S(8), kSqInk, kSqInk, 0, 1.0f);
++            k.text(kBang, lbl, x + k.S(22), y + bh + k.S(11), 17, 0, d.stage ? vc : kSqYellow, 1.0f, kNoShade, 0.16f);
++            k.text(kBang, val.c_str(), x + k.S(24), y + k.S(12), 50, 0, d.stage == 2 ? kWhiteC : kSqInk, va, kNoShade, 0.16f);
++        }
++    }
++    // ---- the link, bottom right ----------------------------------------------
++    {
++        const std::string val = d.frozen ? std::string("NO VIDEO!") : (d.video && d.mbps > 0 ? fmt("%.0f MBIT!", d.mbps) : std::string("--"));
++        const char* lbl = (d.lw == 2 || d.frozen) ? "SIGNAL!!" : d.lw == 1 ? "SIGNAL?!" : "SIGNAL";
++        const C3 lc = link_col(d, kSqGreen);
++        if (v == 0) {
++            sq_text(k, lbl, k.xR(930), k.yB(452), 20, 2, (d.lw || d.frozen) ? lc : kWhiteC);
++            sq_text(k, val.c_str(), k.xR(932), k.yB(508), 56, 2, d.frozen ? kSqRed : kWhiteC);
++        } else if (v == 1) {
++            const float pw = std::max(sq_w(k, val.c_str(), 50), sq_w(k, lbl, 18)) + k.S(36), ph = k.S(84);
++            const float cx = k.xR(930) - pw * 0.5f, cy = k.yB(506) + ph * 0.5f;
++            sq_panel(k, cx, cy, pw, ph, 2, d.frozen ? kSqRed : kWhiteC, 1.0f);
++            const float x0 = cx - pw * 0.5f + k.S(16);
++            k.rect(x0 - k.S(6), cy + ph * 0.5f - k.S(26), sq_w(k, lbl, 18) + k.S(12), k.S(22), (d.lw || d.frozen) ? lc : kSqInk);
++            k.text(kBang, lbl, x0, cy + ph * 0.5f - k.S(21), 18, 0, (d.lw || d.frozen) ? kSqInk : kSqGreen, 1.0f, kNoShade, 0.16f);
++            k.text(kBang, val.c_str(), x0, cy - ph * 0.5f + k.S(12), 50, 0, d.frozen ? kWhiteC : kSqInk, 1.0f, kNoShade, 0.16f);
++            k.rot_off();
++        } else {
++            const float bw = sq_w(k, val.c_str(), 50) + k.S(50), bh = k.S(58), sk = k.S(18);
++            const float x = k.xR(942) - bw - sk, y = k.yB(508);
++            sq_bar(k, x, y, bw, bh, sk, d.frozen ? kSqRed : kWhiteC, kSqInk, k.S(4), 1.0f);
++            const float tw = sq_w(k, lbl, 17) + k.S(18);
++            sq_bar(k, x + bw - tw - k.S(4), y + bh + k.S(6), tw, k.S(24), k.S(8), kSqInk, kSqInk, 0, 1.0f);
++            k.text(kBang, lbl, x + bw - tw + k.S(8), y + bh + k.S(11), 17, 0, (d.lw || d.frozen) ? lc : kSqGreen, 1.0f, kNoShade, 0.16f);
++            k.text(kBang, val.c_str(), x + k.S(24), y + k.S(12), 50, 0, d.frozen ? kWhiteC : kSqInk, 1.0f, kNoShade, 0.16f);
++        }
++    }
++    // ---- too hot ---------------------------------------------------------------
++    if (d.hot >= 0 && d.t[d.hot].lvl >= 1) {
++        const std::string t = fmt("%s %.0f%s!", d.t[d.hot].lbl, d.t[d.hot].c, kDeg);
++        sq_text(k, t.c_str(), k.xR(930), k.yB(392), 22, 2, lvl_col(d.t[d.hot].lvl, kWhiteC));
++    }
++    // ---- the calls -------------------------------------------------------------
++    const int kind = v;   // burst, balloon, banner
++    if (!an.calls) {
++    } else if (!armed) {
++        if (an.disarm_age >= 0)
++            sq_call(k, "DISARMED", kWhiteC, nullptr, kWhiteC, k.yC(240), 36, an.disarm_age, 1.0f, 0.35f, kind,
++                    kSqRed, an.t, false);
++    } else if (an.low_age >= 0 && d.stage == 2) {
++        // LAND NOW: slammed in, then a beat every second while it lasts
++        const float beat = an.low_age > 0.6f ? 1.0f + 0.06f * std::max(0.0f, std::sin(an.t * 2 * kPi)) : 1.0f;
++        // in the middle for its first seconds, then smaller under the timer for as long as it lasts
++        const float f = an.low_age > 2.4f ? ease_out(std::min(1.0f, (an.low_age - 2.4f) / 0.35f)) : 0.0f;
++        const float cy = k.yC(190) + (k.yC(v == 1 ? 162 : 146) - k.yC(190)) * f, em = (44.0f + (24.0f - 44.0f) * f) * beat;
++        sq_call(k, "LAND", kWhiteC, "NOW!", kSqRed, cy, em, an.low_age, 1e9f, 1, kind,
++                v == 1 ? kSqYellow : kSqInk, an.t, false);
++    } else if (an.warn_age >= 0) {
++        sq_call(k, "HEAD", v == 1 ? kSqYellow : kWhiteC, "HOME?!", kSqYellow, k.yC(190), 38, an.warn_age, 2.2f, 0.5f, kind,
++                v == 1 ? kWhiteC : kSqInk, an.t, false);
++    } else if (an.arm_age >= 0) {
++        sq_call(k, "SEND IT!", kSqYellow, nullptr, kWhiteC, k.yC(240), 70, an.arm_age, 1.3f, 0.45f, kind,
++                v == 2 ? kSqYellow : kWhiteC, an.t, v != 2);
++    }
++}
++
++void tricks_squad(Kit& k, const TrickV& v) {
++    const int var = g_sq_variant;
++    if (v.counter) {
++        const std::string t = fmt("%d PTS", v.points);
++        if (var == 2) {
++            const float bw = sq_w(k, t.c_str(), 24) + k.S(34), bh = k.S(34), sk = k.S(12);
++            sq_bar(k, k.xL(20), k.yC(232), bw, bh, sk, kSqYellow, kSqInk, k.S(3), 1.0f);
++            k.text(kBang, t.c_str(), k.xL(20) + k.S(18), k.yC(232) + k.S(8), 24, 0, kSqInk, 1.0f, kNoShade, 0.16f);
++        } else {
++            sq_text(k, t.c_str(), k.xL(30), k.yC(214), 28, 0, kSqYellow);
++        }
++        if (v.combo > 1) sq_text(k, fmt("COMBO x%d!", v.combo).c_str(), k.xL(30), k.yC(254), 22, 0, kSqGreen);
++    }
++    if (const TrickPopV* p = newest(v)) {
++        const std::string t = p->name + "!";
++        const std::string pts = plus(p->pts);
++        const float a = sq_fade(p->age, 1.7f, 0.5f);
++        const float sc = sq_slam(p->age * 1.2f), e = 34 * sc;
++        const float cx = k.S(190) + k.S(7) * sq_shake(p->age), cy = k.yC(175);   // beside the calls, like a sound word
++        const float w = sq_w(k, t.c_str(), e);
++        unsigned h = 0;
++        for (char ch : p->name) h = h * 31 + (unsigned char)ch;
++        const float tilt = (float)((int)(h % 13) - 6);
++        k.rot(cx, cy, tilt);
++        if (var == 2) {
++            const float bw = w + k.S(50), bh = k.S(e) + k.S(22), sk = k.S(16);
++            sq_bar(k, cx - bw * 0.5f, cy - bh * 0.5f, bw, bh, sk, p->combo > 1 ? kSqGreen : kSqYellow, kSqInk, k.S(4), a);
++            k.text(kBang, t.c_str(), cx + sk * 0.5f, cy - k.S(e) * 0.32f, e, 1, kSqInk, a, kNoShade, 0.16f);
++        } else {
++            sq_burst(k, cx, cy, w * 0.5f + k.S(34), w * 0.5f + k.S(14), var == 1 ? 20 : 11, 0,
++                     p->combo > 1 ? kSqGreen : kSqYellow, kSqInk, k.S(4), a, var == 1 ? 0.06f : 0.12f);
++            k.text(kBang, t.c_str(), cx, cy - k.S(e) * 0.32f, e, 1, kSqInk, a, kNoShade, 0.16f);
++        }
++        k.rot_off();
++        // the points on a red tag at its corner
++        const float tx = cx + w * 0.5f + k.S(18), ty = cy - k.S(e) * 0.75f;
++        const float tw = sq_w(k, pts.c_str(), 20) + k.S(16);
++        sq_bar(k, tx - tw * 0.5f, ty - k.S(14), tw, k.S(28), k.S(8), kSqRed, kSqInk, k.S(3), a);
++        k.text(kBang, pts.c_str(), tx + k.S(4), ty - k.S(7), 20, 1, kWhiteC, a, kNoShade, 0.16f);
++        if (p->first) sq_text(k, "NEW!", cx - w * 0.5f, cy + k.S(e) * 0.75f, 20, 1, kSqGreen, a);
++    }
++}
++
+ }  // namespace
+ 
+ void OSD::test_hud_fx(int e) { hudfx::set(e, 1, 0); }
+ 
++void OSD::test_sq_variant(int v) { g_sq_variant = v; }
++
+ void OSD::draw_hud_style(const StyleIn& si) {
+     const CanopyIn& in = *si.in;
+     const BfTelem& bf = si.bf;
+@@ -1771,6 +2100,28 @@ void OSD::draw_hud_style(const StyleIn& si) {
+             break;
+         }
+         case kHudSticker: style_sticker(k, d); break;
++        case kHudSquad: {
++            // the calls' times: the arm (a known state before it), the disarm, the red line
++            const int arm = bf.arm;
++            if (arm == 1 && sq_arm_prev_ == 0) sq_arm_us_ = now;
++            if (arm == 0 && sq_arm_prev_ == 1) sq_disarm_us_ = now;
++            if (arm >= 0) sq_arm_prev_ = arm;
++            if (d.stage == 2 && sq_stage_prev_ != 2) sq_low_us_ = now;
++            if (d.stage == 1 && sq_stage_prev_ == 0) sq_warn_us_ = now;
++            sq_stage_prev_ = d.stage;
++            SqAnim an;
++            an.t = (float)(now % 100000000ULL) / 1e6f;
++            auto age = [&](uint64_t at, float upto) { const float a = at ? (float)(now - at) / 1e6f : -1.0f; return a >= 0 && a < upto ? a : -1.0f; };
++            an.arm_age = arm == 1 ? age(sq_arm_us_, 1.8f) : -1.0f;
++            an.disarm_age = arm == 0 ? age(sq_disarm_us_, 1.4f) : -1.0f;
++            an.low_age = d.stage == 2 && sq_low_us_ ? (float)(now - sq_low_us_) / 1e6f : -1.0f;
++            an.warn_age = d.stage == 1 ? age(sq_warn_us_, 2.8f) : -1.0f;
++            // none over the flight report (it comes after the disarm; this is for the odd one in between)
++            an.calls = !(flight_.show_until_us && now < flight_.show_until_us && !flight_.armed);
++            style_squad(k, d, an);
++            if (an.arm_age >= 0 || an.disarm_age >= 0 || an.low_age >= 0 || an.warn_age >= 0) signal_render(prof::kWakeAnim);
++            break;
++        }
+         case kHudTaktik: style_taktik(k, d); break;
+         case kHudTelem: {
+             // 30 s of each figure, four a second; -1 where there was none.
+@@ -1844,6 +2195,7 @@ void OSD::draw_tricks(const CanopyIn& in, const float* mvp, float dim) {
+             case kHudDash: tricks_dash(k, v); break;
+             case kHudTicker: tricks_ticker(k, v); break;
+             case kHudSticker: tricks_sticker(k, v); break;
++            case kHudSquad: tricks_squad(k, v); break;
+             case kHudTaktik: tricks_taktik(k, v); break;
+             case kHudTelem: tricks_telem(k, v); break;
+             default: break;
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 8749d85..e264276 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -409,6 +409,7 @@ class OSD : public display::VideoListener {
+         enum HudStyle { kHudOff = 0, kHudCanopy, kHudArena, kHudArenaFull,
+                         kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog,
+                         kHudArcade, kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem,
++                        kHudSquad,      // 1.10-sq: SQUADDING QUADS
+                         kHudStyleCount };
+         // A style drawn by draw_pandora_hud: GLASS or one of the 1.8 styles.
+         static bool hud_style_pandora(int st) { return st == kHudCanopy || (st >= kHudJet && st < kHudStyleCount); }
+@@ -779,6 +780,7 @@ class OSD : public display::VideoListener {
+         bool voice_fc_said_ = false, voice_block_said_ = false, voice_lost_said_ = false;
+         uint64_t voice_weak_us_ = 0, voice_arm_us_ = 0, voice_back_since_us_ = 0;
+         int voice_min_ = 0, voice_arm_last_ = -1;
++        bool voice_sq_ = false;   // 1.10-sq: SQUADDING QUADS' voice pack in front
+         uint64_t voice_crash_us_ = 0;   // 1.9.1: the knock last said "Crash" for
+         // PandoraOS 1.7: SYSTEM > RADIO CONTROL - the rows' values, and what the
+         // button thread reads (rc_config) once a value is set.
+@@ -1191,6 +1193,9 @@ class OSD : public display::VideoListener {
+         bool hud_demo_ = false;                    // hud_shot: the styles with sample values
+         std::vector<float> tl_hist_[6];            // TELEMETRY: 30 s of latency, VRX temp, cell, Mbit/s, VTX temp, FC temp
+         uint64_t tl_last_us_ = 0;
++        // 1.10-sq: SQUADDING QUADS' calls - when the arm, the disarm and the battery's red line came
++        int sq_arm_prev_ = -1, sq_stage_prev_ = 0;
++        uint64_t sq_arm_us_ = 0, sq_disarm_us_ = 0, sq_low_us_ = 0, sq_warn_us_ = 0;
+         int      race_timer_prev_ = -1;            // RACE: the tenths between the timer's seconds
+         uint64_t race_timer_us_ = 0;
+         void flight_report_track(const CanopyIn& in);   // 1.1.3 (hud_pandora.cpp)
+@@ -1495,6 +1500,11 @@ class OSD : public display::VideoListener {
+         void test_hud_style(int st) { hud_style = menu_hud_style = st; }
+         void test_hud_fx(int e);                                 // hud_styles.cpp
+         void test_hud_demo_time(float t, int arm) { hud_demo_t_ = t; hud_demo_arm_ = arm; }
++        void test_hud_demo_cell(float v) { hud_demo_cell_ = v; }   // 1.10-sq: a cell voltage of choice (0: the sample's)
++        void test_sq_variant(int v);                                // 1.10-sq: the drafts' looks
++        float hud_demo_cell_ = 0;
++        bool hud_demo_tricks_ = false;
++        void test_hud_demo_tricks(bool on) { hud_demo_tricks_ = on; }
+         float hud_demo_t_ = -1.0f;
+         int   hud_demo_arm_ = 1;
+         // PandoraOS 1.8.1: Betaflight's own menu open, for hud_shot.
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index c43fa63..4493718 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -51,6 +51,9 @@ void OSD::assist_track(const CanopyIn& in) {
+     }
+     if (in.link_up && (arm == 0 || arm == 1)) T.set_armed(arm == 1, now);
+     T.tick(now);
++    // 1.10-sq: SQUADDING QUADS speaks its own - English, loud: its pack in front
++    const bool sq_voice = hud_style == kHudSquad;
++    if (sq_voice != voice_sq_) { hal::voice_pack(sq_voice ? "sq" : ""); voice_sq_ = sq_voice; }
+     motion::TrickEvent e;
+     while (T.take_event(&e)) {
+         // 1.9.1: the voice, EXTENDED - the trick's name, and "new" for a first.
+@@ -63,6 +66,7 @@ void OSD::assist_track(const CanopyIn& in) {
+             }
+             hal::say(f.c_str(), 2);
+             if (e.first) hal::say("new", 2);
++            else if (sq_voice && e.combo > 1) hal::say("combo", 2);   // 1.10-sq
+         }
+         // 1.9.1: a mark for the recording's highlight clip
+         if (menu_highlights_) DvrRecorder::instance().mark_highlight(e.t_us ? e.t_us : now);
+@@ -91,7 +95,8 @@ void OSD::assist_track(const CanopyIn& in) {
+     // ---- 1.9.1: the voice - armed and disarmed, every minute (EXTENDED),
+     // a new high score; signal weak, video lost and back (IMPORTANT) ----
+     if (in.link_up && (arm == 0 || arm == 1) && arm != voice_arm_last_) {
+-        if (voice_arm_last_ >= 0) hal::say(arm == 1 ? "armed" : "disarmed", 2);
++        // 1.10-sq: SQUADDING QUADS' arm ("Send it!") and disarm are IMPORTANT
++        if (voice_arm_last_ >= 0) hal::say(arm == 1 ? "armed" : "disarmed", sq_voice ? 1 : 2);
+         if (arm == 1) { voice_arm_us_ = now; voice_min_ = 0; }
+         if (arm == 0 && voice_arm_last_ == 1 && menu_tricks_) {
+             const motion::TrickCounter::Flight fl = T.flight();
+diff --git a/hud/osd_assist_hud.inc b/hud/osd_assist_hud.inc
+index 9545f22..abab982 100644
+--- a/hud/osd_assist_hud.inc
++++ b/hud/osd_assist_hud.inc
+@@ -2,7 +2,7 @@
+     // (hud/osd_assist.cpp has their logic; hud_styles.cpp draws them: the trick
+     // counter in the style's own look, the compass and the crash call the same
+     // in every style. The flight's tricks are in the flight report above.)
+-    if (!menu_open && !demo && !bf_cms_) {
++    if (!menu_open && (!demo || hud_demo_tricks_) && !bf_cms_) {   // (hud_shot's SQUADDING QUADS clip: with the sample values)
+         draw_tricks(in0, mvp, base_dim * (1.0f - menu_t));
+         draw_assist_marks(in0, mvp, base_dim);
+     }
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 2625e2d..c42fcbb 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -161,7 +161,7 @@ int OSD::menu_step_zone(int row, int dir) {
+ int OSD::hud_style_step(int cur, int dir) const {
+     static const int kHudStyleOrder[] = {
+         kHudOff, kHudCanopy, kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog, kHudArcade,
+-        kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem, kHudArena, kHudArenaFull};
++        kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem, kHudSquad, kHudArena, kHudArenaFull};
+     static_assert(sizeof(kHudStyleOrder) / sizeof(kHudStyleOrder[0]) == kHudStyleCount, "every style listed once");
+     int pos = 0;
+     for (int i = 0; i < kHudStyleCount; i++) if (kHudStyleOrder[i] == cur) pos = i;
+@@ -2031,7 +2031,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (hud_row(i) == kHudRowStyle) {
+                 static const char* kStyleLabels[kHudStyleCount] = { "OFF", "GLASS", "ARENA", "ARENA FULL",
+                     "JET", "MINIMAL", "RACE", "CINEMA", "EDGE", "COCKPIT", "ANALOG", "ARCADE", "MECHA",
+-                    "DASHBOARD", "TICKER", "STICKER", "TACTICAL", "TELEMETRY" };
++                    "DASHBOARD", "TICKER", "STICKER", "TACTICAL", "TELEMETRY", "SQUADDING QUADS" };
+                 int m = (menu_hud_style >= 0 && menu_hud_style < kHudStyleCount) ? menu_hud_style : 0;
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index a3df7b8..ffaa5a3 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -71,6 +71,7 @@ const char kestrel_gnd_git_hash[]   = "0000000";
+ // are captured frame by frame however slow the software renderer is.
+ #include <sys/syscall.h>
+ #include "base/lat_test.hpp"
++#include "hal/hdmi_beep.hpp"
+ static std::atomic<int64_t> g_fake_mono_us{0};   // 0: the real clock
+ extern "C" int clock_gettime(clockid_t id, struct timespec* ts) {
+     const int r = (int)syscall(SYS_clock_gettime, id, ts);
+@@ -86,6 +87,12 @@ namespace {
+ std::vector<uint8_t> g_pixels;   // the last frame, RGBA, top row first
+ int g_w = 0, g_h = 0;
+ bool g_want = false;
++// 1.10-sq: the voice prompts a clip asks for, by its frame (says.txt beside the frames)
++static const int* g_say_frame = nullptr;
++static FILE* g_say_log = nullptr;
++static void say_seen(const char* name, int level) {
++    if (g_say_log && g_say_frame) { fprintf(g_say_log, "%d %s %d\n", *g_say_frame, name, level); fflush(g_say_log); }
++}
+ 
+ uint64_t fnv(const std::vector<uint8_t>& v) {
+     uint64_t h = 1469598103934665603ull;
+@@ -348,10 +355,11 @@ int main(int argc, char** argv) {
+     // PandoraOS 1.8: the styles after ARENA FULL by name too (OSD::HudStyle's order).
+     static const char* const kNames[] = {"off", "canopy", "arena", "arena_full", "jet", "minimal", "race", "kino", "rand",
+                                          "cockpit", "analog", "arcade", "mecha", "dashboard", "ticker", "sticker",
+-                                         "taktik", "telemetrie"};
++                                         "taktik", "telemetrie", "squad"};
+     int overlay = -1;
+     for (int i = 0; i < (int)(sizeof(kNames) / sizeof(kNames[0])); ++i) if (style == kNames[i]) overlay = i;
+     if (overlay < 0) { fprintf(stderr, "unknown style %s\n", style.c_str()); return 2; }
++    if (const char* o = getenv("HUD_OVERLAY")) overlay = atoi(o);   // 1.10-sq: the menu's pages with another style set
+     const int fd = open(node, O_RDWR | O_CLOEXEC);
+     const bool surfaceless = fd < 0;   // no GPU here: Mesa's llvmpipe, pbuffers
+ 
+@@ -572,6 +580,7 @@ int main(int argc, char** argv) {
+             auto named = [&](const std::string& n) {
+                 char path[512]; snprintf(path, sizeof(path), "%s/%s.png", dir, n.c_str());
+                 write_png(path);
++                if (const char* u = getenv("HUD_CLIP_UPTO"); u && n == u) exit(0);   // 1.10-sq: drafts, quicker
+             };
+             const std::string k = kind;
+             if (getenv("HUD_PANDORA_AIR")) {   // a PandoraOS air unit: its rows live
+@@ -799,6 +808,47 @@ int main(int argc, char** argv) {
+                     }
+                     osd.test_hud_fx(0);
+                 }
++            } else if (k == "sq") {
++                // 1.10-sq: SQUADDING QUADS' calls on the sample flight - disarmed, the arm
++                // (SEND IT!), a back flip and a roll in combo, the battery down to the red
++                // line (LAND NOW!), the disarm. HUD_SQ_VARIANT: the drafts' look.
++                if (const char* sv = getenv("HUD_SQ_VARIANT")) osd.test_sq_variant(atoi(sv));
++                {
++                    char sp[512]; snprintf(sp, sizeof(sp), "%s/says.txt", dir);
++                    g_say_log = fopen(sp, "w"); g_say_frame = &frame;
++                    hal::say_observe(say_seen);
++                }
++                osd.test_hud_style(18);   // SQUADDING QUADS (OSD::kHudSquad)
++                osd.test_hud_demo_tricks(true);
++                motion::TrickCounter& T = motion::TrickCounter::get();
++                T.test_reset(false);
++                T.set_enabled(true);
++                osd.test_assist(1);
++                float t = 0.0f;
++                int armv = 0;
++                auto fly = [&](double p, double y, double rr, int n) {
++                    for (int i = 0; i < n; ++i) { osd.test_hud_demo_time(t, armv); r.raw_imu(p, y, rr); step(1); t += 0.04f; }
++                };
++                T.set_armed(false, (uint64_t)clk);
++                fly(0, 0, 0, 30);                                   // disarmed; the gyro's 1 g learned
++                armv = 1; T.set_armed(true, (uint64_t)clk);
++                say_seen("armed", 1);   // (the demo's arm passes the link's; on the aircraft osd_assist says it)
++                fly(0, 0, 0, 3); named("sq_arm_slam");
++                fly(0, 0, 0, 9); named("sq_arm_sendit");
++                fly(0, 0, 0, 40); named("sq_flying");
++                fly(760, 0, 0, 12); fly(0, 0, 0, 4); named("sq_trick");   // a back flip
++                fly(0, 0, 0, 10); fly(0, 0, 820, 11); fly(0, 0, 0, 6); named("sq_combo");   // a roll: a combo
++                fly(0, 0, 0, 30);
++                osd.test_hud_demo_cell(3.56f); fly(0, 0, 0, 44); named("sq_head_home"); fly(0, 0, 0, 30); named("sq_batt_warn");
++                osd.test_hud_demo_cell(3.45f); fly(0, 0, 0, 42); named("sq_land_slam");
++                fly(0, 0, 0, 20); named("sq_land_now");
++                fly(0, 0, 0, 50); named("sq_land_small");   // then smaller, under the timer
++                fly(0, 0, 0, 10);
++                armv = 0; T.set_armed(false, (uint64_t)clk);
++                say_seen("disarmed", 1);
++                fly(0, 0, 0, 6); named("sq_disarmed");
++                fly(0, 0, 0, 30);
++                osd.test_hud_demo_cell(0);
+             } else if (k == "lang") {
+                 osd.test_lang_pick(true, 0);
+                 step(15);
+-- 
+2.43.0
+

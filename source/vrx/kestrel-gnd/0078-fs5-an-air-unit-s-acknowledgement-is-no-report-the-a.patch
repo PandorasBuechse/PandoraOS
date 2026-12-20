@@ -1,0 +1,158 @@
+From cba405f271e7a62f7097c6f8e9d167dee11dd383 Mon Sep 17 00:00:00 2001
+From: PandoraOS <pandoraos@local>
+Date: Sun, 20 Dec 2026 16:43:50 +0100
+Subject: [PATCH 78/79] fs5: an air unit's acknowledgement is no report - the
+ ack of KA_CMD_RF_RATE (0x50) was read as an empty KA_MSG_INFO (0x50) and
+ dropped Radio Frame SYNC and Camera Sync every 2 s; tools/test/air_ack_check
+
+---
+ CMakeLists.txt               |  5 +++
+ cmake/pandora_soft.cmake     |  2 +
+ radio/ar8030_link.hpp        |  4 ++
+ radio/ar8030_link_air.cpp    |  4 ++
+ tools/test/air_ack_check.cpp | 74 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 89 insertions(+)
+ create mode 100644 tools/test/air_ack_check.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d57648b..d4022e6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -282,6 +282,11 @@ if(KESTREL_TESTS)
+     # ctest: it takes the stream as its argument) - see the source. A host
+     # check: the PC's HAL.
+     if(NOT KESTREL_HAL STREQUAL "rockchip")
++        add_executable(air_ack_check tools/test/air_ack_check.cpp radio/bb_sdk_shim.cpp)   # 1.10.1-fs5
++        target_link_libraries(air_ack_check kg_radio kg_dvr)
++        if(AR8030_LIB)
++            set_target_properties(air_ack_check PROPERTIES ENABLE_EXPORTS ON)
++        endif()
+         add_executable(video_replay_check tools/test/video_replay_check.cpp radio/bb_sdk_shim.cpp)
+         target_link_libraries(video_replay_check kg_radio kg_dvr)
+         if(AR8030_LIB)
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 3561955..230812a 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -90,6 +90,8 @@ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_displa
+     ${CAIRO_LIBRARIES})
+ 
+ if(KESTREL_TESTS)
++    add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5: an ack is no report
++    target_link_libraries(air_ack_check kg_radio)
+     add_executable(hud_shot tools/test/hud_shot.cpp)
+     target_link_libraries(hud_shot kg_hud kg_radio)
+     if(KESTREL_HAL STREQUAL "ar9311")   # run under qemu with the runtime's libraries
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index 40330e2..c2baa06 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -767,6 +767,10 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         int  read_sky_ack(uint8_t want_cmd, int timeout_ms);
+         void drain_control_socket();  // keep the port-2 RX ring from overflowing
+         void on_ctrl_bytes(const uint8_t *buf, int n);  // the air's reports, MSP, an awaited ack
++    public:
++        // tools/test/air_ack_check: the control socket's bytes, as if they came in
++        void test_ctrl_bytes(const uint8_t *buf, int n) { on_ctrl_bytes(buf, n); }
++    private:
+         // The FC's bytes out of the air's 0x02 messages (see the .cpp): the
+         // control socket's bytes not yet taken apart, and the frames that
+         // failed their check.
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index c0a36f2..30d3598 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -563,6 +563,10 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
+         if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
+         unsigned len = ((buf[i + 4] | (buf[i + 5] << 8)) >> 4) + 11;
+         if (len < 12 || i + (int)len > n) continue;
++        // 1.10.1-fs5: an acknowledgement (flag 8) is no report, whatever its cmd byte:
++        // the ack of KA_CMD_RF_RATE (0x50) was read as an empty info (KA_MSG_INFO, 0x50),
++        // and every 2 s the air unit's features - Radio Frame SYNC, Camera Sync - went.
++        if ((buf[i + 4] & 0x0F) == 0x08) continue;
+ 
+         // First sighting only for each inbound sky cmd. The per-change dump
+         // that lived here through the section 40 investigation identified
+diff --git a/tools/test/air_ack_check.cpp b/tools/test/air_ack_check.cpp
+new file mode 100644
+index 0000000..c9e8d04
+--- /dev/null
++++ b/tools/test/air_ack_check.cpp
+@@ -0,0 +1,74 @@
++// PandoraOS 1.10.1-fs5: an air unit's acknowledgement is no report. The ack of
++// KA_CMD_RF_RATE (cmd 0x50) shares its cmd byte with KA_MSG_INFO (0x50); fs4
++// read it as an empty info and dropped Radio Frame SYNC and Camera Sync every
++// 2 s. Feeds an info, then that ack, and checks both stay said.
++#include <atomic>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <vector>
++#include "base/cam_sync.hpp"
++#include "base/radio_sync.hpp"
++#include "hal/vdec.hpp"
++#include "radio/ar8030_config.hpp"
++#include "radio/ar8030_link.hpp"
++#include "radio/ar8030_sky.hpp"
++#include "radio/model.hpp"
++
++// No radio here: the link's calls into its SDK, never reached by this check.
++#include "radio/bb_client.h"
++extern "C" {
++int bb_dev_getlist(bb_host_t*, bb_dev_list_t**) { return -1; }
++int bb_dev_freelist(bb_dev_list_t*) { return 0; }
++int bb_dev_close(bb_dev_handle_t*) { return 0; }
++int bb_host_connect(bb_host_t**, const char*, int) { return -1; }
++int bb_host_disconnect(bb_host_t*) { return 0; }
++int bb_ioctl_ex(bb_dev_handle_t*, uint32_t, const void*, void*, int) { return -1; }
++int bb_socket_open(bb_dev_handle_t*, bb_slot_e, uint32_t, uint32_t, bb_sock_opt_t*) { return -1; }
++int bb_socket_read(int, void*, uint32_t, int) { return -1; }
++int bb_socket_write(int, const void*, uint32_t, int) { return -1; }
++int bb_socket_close(int) { return 0; }
++void bb_sdk_shim_report() {}
++bb_dev_handle_t* bb_dev_open(bb_dev_t*) { return nullptr; }
++}
++
++struct NoVdec : Vdec {
++    void feed_packet_to_decoder(void*, int, int64_t, uint64_t, uint8_t, uint32_t, uint32_t, bool) override {}
++    void cleanup() override {}
++    void run_frame() override {}
++};
++
++static std::vector<uint8_t> as_ack(std::vector<uint8_t> f) {
++    f[4] = (uint8_t)((f[4] & 0xF0) | 0x08);
++    f[2] = (uint8_t)(f[3] + f[4] + f[5]);
++    const uint32_t c = sky::Proto::crc32c(f.data(), f.size() - 4);
++    for (int k = 0; k < 4; k++) f[f.size() - 4 + k] = (uint8_t)(c >> (8 * k));
++    return f;
++}
++
++int main() {
++    Settings settings;
++    radio::Model model(settings);
++    Ar8030Config cfg;
++    std::atomic<bool> stop{false};
++    const VideoCodec codec = VideoCodec::H265;
++    auto vdec = std::make_shared<NoVdec>();
++    auto link = std::make_unique<Ar8030Link>(model, cfg, settings, codec, vdec, &stop);
++    sky::Proto p;
++    const std::string info = "app=kestrel-air\nver=pandora-1.10.1-fs4\nboard=472\ncamtrim=0\ncamfrac=1\nfsync=2\nrfgnd=1\nrfrate=0\n";
++    std::vector<uint8_t> f = p.build(0x50, (const uint8_t*)info.data(), info.size());
++    uint8_t cmd = 0, st = 0; bool ack = true;
++    if (!sky::Proto::parse(f.data(), f.size(), &cmd, &ack, &st) || ack || cmd != 0x50) { printf("FAIL: the info frame\n"); return 1; }
++    link->test_ctrl_bytes(f.data(), (int)f.size());
++    const bool rs1 = kg::radio_sync().air.load(), cs1 = kg::cam_sync().air.load();
++    const uint8_t okb = 0;
++    std::vector<uint8_t> a = as_ack(p.build(0x50, &okb, 1));
++    if (!sky::Proto::parse(a.data(), a.size(), &cmd, &ack, &st) || !ack || cmd != 0x50) { printf("FAIL: the ack frame\n"); return 1; }
++    for (int k = 0; k < 3; k++) link->test_ctrl_bytes(a.data(), (int)a.size());
++    const bool rs2 = kg::radio_sync().air.load(), cs2 = kg::cam_sync().air.load();
++    printf("after the info: radio sync %d, camera sync %d | after three acks of 0x50: radio sync %d, camera sync %d\n", rs1, cs1, rs2, cs2);
++    const bool ok = rs1 && cs1 && rs2 && cs2;
++    printf("%s\n", ok ? "PASS" : "FAIL");
++    return ok ? 0 : 1;
++}
+-- 
+2.43.0
+

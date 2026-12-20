@@ -1,0 +1,538 @@
+From e49d40c375d823017b9697b56a2cfb39c166781b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 23:31:21 +0100
+Subject: [PATCH 61/79] PandoraOS 1.10.1-lat-t1: RADIO > Profile LATENCY made
+ its own (latency first, Link Profile LOW LATENCY) - Camera Sync weighs a
+ picture past its refresh as 40 ms of wait (100) and aims the arrivals at the
+ best place, not 0.3 ms before it, in a 100 us dead band (host sim with the
+ radio frame in the arrivals: wait 5.3 -> 4.6 ms, 1.6 -> 3.1% skipped); video
+ at 50% of the link (65; GLITCH 70, 85); the air unit's queue guard 100 ms
+ (160: budget 50 ms, not 80); exposure 2 ms at most (Night Mode still lifts
+ it); the menu text; latency test build (PANDORA_LAT_TEST, lat_test.cpp only):
+ BALANCED, LATENCY 1.10, LATENCY new, both again; display_lock_lat_sim
+
+---
+ CMakeLists.txt                      |   6 ++
+ app/lat_test.cpp                    |  54 +++++++++-----
+ base/frame_mode.cpp                 |   3 +
+ base/frame_mode.hpp                 |  20 ++++++
+ display/display_lock.cpp            |  23 ++++--
+ hud/lang_de.inc                     |   2 +-
+ hud/osd_menu_rows.cpp               |   5 +-
+ radio/ar8030_link.cpp               |  19 +++--
+ radio/ar8030_link.hpp               |   1 +
+ radio/ar8030_link_stats.cpp         |  23 +++++-
+ tools/test/display_lock_lat_sim.cpp | 105 ++++++++++++++++++++++++++++
+ tools/test/hud_shot.cpp             |   9 ++-
+ 12 files changed, 238 insertions(+), 32 deletions(-)
+ create mode 100644 tools/test/display_lock_lat_sim.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b555ff5..7b63346 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,6 +6,9 @@ project(kestrel-gnd VERSION 1.0)
+ # A release build (fpvOS's release.sh) passes its own, so the menu always
+ # shows the release it came from.
+ set(KESTREL_GND_VERSION_LABEL "2026.10.beta2" CACHE STRING "Version shown in the menu and logs")
++# PandoraOS test builds: the latency test's sections run on their own after the
++# link comes up (app/lat_test.cpp). Never in a release.
++option(PANDORA_LAT_TEST "Latency test build" OFF)
+ 
+ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -214,6 +217,9 @@ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
++if(PANDORA_LAT_TEST)
++    set_source_files_properties(app/lat_test.cpp PROPERTIES COMPILE_DEFINITIONS PANDORA_LAT_TEST)
++endif()
+ add_executable(${TARGET} app/main.cpp app/lat_test.cpp app/npu_detect.cpp app/options.cpp app/signals.cpp app/input.cpp app/game_runner.cpp app/wiring.cpp
+                          radio/bb_sdk_shim.cpp)
+ target_link_libraries(${TARGET} kg_app kg_version ${GFX_LIBRARIES} ${_ar8030_libs})
+diff --git a/app/lat_test.cpp b/app/lat_test.cpp
+index 25f00a9..0dba932 100644
+--- a/app/lat_test.cpp
++++ b/app/lat_test.cpp
+@@ -21,21 +21,23 @@
+ 
+ namespace {
+ 
+-// lat4: with the drone moved by hand. lat3 (still): CAMERA with Smoothing
+-// short or off 27.2 ms against 31-32, 1-1.5 more pictures dropped a second -
+-// not seen standing still. Now whether that shows in motion, and the same
+-// Smoothing off without Camera Sync for comparison.
+-// smooth: -1 as set, 0 off, 1 on; catchup_ms: 0 as the build does it (30 ms
+-// while Camera Sync holds, else the setting's).
+-struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int catchup_ms; };
++// PandoraOS 1.10.1-lat: RADIO > Profile LATENCY made its own (latency first,
++// base/frame_mode.hpp) against what there was, all with Camera Sync and FULL
++// FRAME, the drone moved by hand. The radio's link profile stays as set (it
++// changes the rate only on errored frames); latency first is switched by
++// itself: the refresh's aim (a picture past it weighed as 40 ms of wait, the
++// arrivals aimed at the best place, not 0.3 ms before it),
++// the video's share of the link, the air unit's queue guard, the exposure cap.
++// smooth: 0 off, 1 on; lf: latency first 0/1; drop_ms: the weight (0: the build's).
++struct Section { const char* id; const char* name; const char* log; int lock; int smooth; int lf; int drop_ms; };
+ const Section kSections[] = {
+-    { "A", "A: bisher (Sync AUS, Glättung normal)",  "OFF, smoothing on, 250 ms",      0, 1, 250 },
+-    { "B", "B: Sync AUS, Glättung AUS",              "OFF, smoothing off",             0, 0, 0 },
+-    { "C", "C: KAMERA, Glättung kurz (neu)",         "CAMERA, smoothing on (30 ms)",   3, 1, 0 },
+-    { "D", "D: KAMERA, Glättung AUS",                "CAMERA, smoothing off",          3, 0, 0 },
+-    { "E", "E: bisher (Sync AUS, Glättung normal)",  "OFF, smoothing on, 250 ms",      0, 1, 250 },
++    { "A", "A: BALANCED wie bisher (Gl\xC3\xA4ttung an)", "BALANCED as before: smoothing on, latency first off", 3, 1, 0, 0 },
++    { "B", "B: LATENZ wie in 1.10",                       "LATENCY as in 1.10: smoothing off, latency first off", 3, 0, 0, 0 },
++    { "C", "C: LATENZ NEU",                               "LATENCY new: smoothing off, latency first on", 3, 0, 1, 0 },
++    { "D", "D: LATENZ wie in 1.10 (nochmal)",             "LATENCY as in 1.10 again", 3, 0, 0, 0 },
++    { "E", "E: LATENZ NEU (nochmal)",                     "LATENCY new again", 3, 0, 1, 0 },
+ };
+-const int kSecs = 40;
++const int kSecs = 36;
+ 
+ void sleep_s(int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }
+ 
+@@ -48,7 +50,7 @@ void run(OSD* osd) {
+         const bool air = kg::cam_sync().air.load(), video = g_camera_fps.load() > 0;
+         ok = air && video ? ok + 1 : 0;
+         if (!video) t.set("LATENZTEST", "Warte auf Bild von der Drohne ...");
+-        else if (!air) t.set("LATENZTEST", "Air Unit hat nicht PandoraOS Air 1.8-lat1 - erst die Air Unit flashen");
++        else if (!air) t.set("LATENZTEST", "Air Unit braucht PandoraOS Air 1.8 oder neuer");
+         else t.set("LATENZTEST", "Startet gleich - Drohne in die Hand nehmen");
+         if (osd) osd->signal_render();
+         sleep_s(1);
+@@ -57,14 +59,30 @@ void run(OSD* osd) {
+            (int)(sizeof(kSections) / sizeof(kSections[0])), kSecs, g_camera_fps.load(), lock0, frame0);
+     fflush(stdout);
+     const int n = sizeof(kSections) / sizeof(kSections[0]);
++    // Camera Sync settles first, with the first section's settings (not counted).
++    g_frame_mode = kFrameWhole;
++    g_display_lock = kSections[0].lock;
++    g_video_smooth = kSections[0].smooth;
++    g_latency_first_test = kSections[0].lf;
++    printf("lat test: settling 12 s\n");
++    fflush(stdout);
++    for (int left = 12; left > 0; left--) {
++        char line[96];
++        snprintf(line, sizeof(line), "Einschwingen - Drohne in die Hand nehmen - noch %d s", left);
++        t.set("LATENZTEST", line);
++        if (osd) osd->signal_render();
++        sleep_s(1);
++    }
+     for (int i = 0; i < n; i++) {
+         const Section& s = kSections[i];
+         g_frame_mode = kFrameWhole;
+         g_display_lock = s.lock;
+         g_video_smooth = s.smooth < 0 ? smooth0 : s.smooth;
+-        g_smooth_catchup_test_ms = s.catchup_ms;
+-        printf("lat test: section %s (%s) start - smoothing %d, catch-up %d ms\n", s.id, s.log,
+-               g_video_smooth.load(), s.catchup_ms);
++        g_smooth_catchup_test_ms = 0;
++        g_lat_dropped_test_us = s.drop_ms * 1000;
++        g_latency_first_test = s.lf;
++        printf("lat test: section %s (%s) start - smoothing %d, latency first %d, weight %d ms\n", s.id, s.log,
++               g_video_smooth.load(), s.lf, s.drop_ms);
+         fflush(stdout);
+         for (int left = kSecs; left > 0; left--) {
+             char title[48], line[96];
+@@ -81,6 +99,8 @@ void run(OSD* osd) {
+     g_frame_mode = frame0;
+     g_video_smooth = smooth0;
+     g_smooth_catchup_test_ms = 0;
++    g_latency_first_test = -1;
++    g_lat_dropped_test_us = 0;
+     printf("lat test: done - the settings back (sync %d, frame mode %d, smoothing %d)\n", lock0, frame0, smooth0);
+     fflush(stdout);
+     // The card log is synced every 2 s: "Fertig" only once this is on it.
+diff --git a/base/frame_mode.cpp b/base/frame_mode.cpp
+index c6a0569..cfef069 100644
+--- a/base/frame_mode.cpp
++++ b/base/frame_mode.cpp
+@@ -5,3 +5,6 @@ std::atomic<int> g_camera_fps{0};
+ std::atomic<int> g_video_smooth{1};
+ std::atomic<int> g_smooth_catchup_test_ms{0};
+ std::atomic<int> g_camera_lines{0};
++std::atomic<bool> g_latency_first{false};
++std::atomic<int> g_latency_first_test{-1};
++std::atomic<int> g_lat_dropped_test_us{0};
+diff --git a/base/frame_mode.hpp b/base/frame_mode.hpp
+index 315fb7a..c1f468b 100644
+--- a/base/frame_mode.hpp
++++ b/base/frame_mode.hpp
+@@ -31,6 +31,26 @@ extern std::atomic<int> g_video_smooth;
+ extern std::atomic<int> g_smooth_catchup_test_ms;
+ // ... and its lines (the picture's height), written before the rate.
+ extern std::atomic<int> g_camera_lines;
++// PandoraOS 1.10.1: latency first - RADIO > Profile LATENCY (its Link Profile,
++// LOW LATENCY). Set by the radio as the profile changes; read by the display
++// lock (Camera Sync aims the refresh tighter: a picture past its refresh is
++// weighed as kLatFirstDroppedUs of wait, not 100 ms, and the arrivals are
++// steered onto the best place, not 0.3 ms before it), the radio's video share
++// (kLatFirstSharePct of the link) and the air unit's queue guard
++// (kLatFirstGuardMs), and the exposure cap (kLatFirstMaxExpUs at most).
++extern std::atomic<bool> g_latency_first;
++// Test builds: -1 as the profile says, 0 off, 1 on; and the lock's weight, us
++// (<= 0: kLatFirstDroppedUs).
++extern std::atomic<int> g_latency_first_test;
++extern std::atomic<int> g_lat_dropped_test_us;
++constexpr int kLatFirstDroppedUs = 40000;
++constexpr int kLatFirstSharePct = 50;        // SOFT 65, GLITCH 85 -> 70
++constexpr int kLatFirstGuardMs = 100;        // the air unit's queue budget is half: 50 ms (else 160 -> 80)
++constexpr int kLatFirstMaxExpUs = 2000;
++static inline bool latency_first() {
++    const int t = g_latency_first_test.load(std::memory_order_relaxed);
++    return t >= 0 ? t != 0 : g_latency_first.load(std::memory_order_relaxed);
++}
+ 
+ static inline const char *frame_mode_label(int m) {
+     switch (m) {
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 0350c59..2f1fee1 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -33,6 +33,13 @@ const double kFreeShorter = display::kFollowShorter;   // FOLLOW: frames at most
+ // wait, a position with 1 fewer of 200 dropped is worth 0.5 ms more wait for
+ // the rest (minimizing the wait alone kept ~5% past it, 20 MHz worse).
+ const double kDroppedUs = 100000;
++// PandoraOS 1.10.1: LATENCY (latency_first) weighs one as less wait: the
++// refresh comes closer behind the pictures, a few more are skipped.
++double dropped_us() {
++    if (!latency_first()) return kDroppedUs;
++    const int t = g_lat_dropped_test_us.load(std::memory_order_relaxed);
++    return t > 0 ? (double)t : (double)kLatFirstDroppedUs;
++}
+ 
+ double wrap(double x, double P) {         // into [-P/2, P/2)
+     x = std::fmod(x, P);
+@@ -178,6 +185,7 @@ void DisplayLock::release() {
+ // past the deadline where the vblank is now.
+ double DisplayLock::target_offset(double P, double G, double *wait_now, double *late_now) {
+     const double C = P - cutoff_us_;
++    const double drop_us = dropped_us();
+     auto cost = [&](double g, double *wait, double *late) {
+         double w = 0;
+         int n_late = 0;
+@@ -188,7 +196,7 @@ double DisplayLock::target_offset(double P, double G, double *wait_now, double *
+         }
+         if (wait) *wait = w / win_.size();
+         if (late) *late = (double)n_late / win_.size();
+-        return (w + n_late * kDroppedUs) / win_.size();
++        return (w + n_late * drop_us) / win_.size();
+     };
+     const double now = cost(G, wait_now, late_now);
+     std::vector<double> gs, ws;
+@@ -238,16 +246,23 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     double w = 0, l = 0;
+     const double e = wrap(target_offset(Pm, 0, &w, &l), Pm);   // > 0: the pictures should come e earlier
+     const int was = cs_.step.n;
+-    const int n = display::cam_step(cs_.step, e, now, Pm);
++        // PandoraOS 1.10.1: LATENCY aims the arrivals at the best place itself,
++    // not 0.3 ms before it, in a narrower dead band (host sim with the radio
++    // frame in the arrivals: 5.3 -> 4.6 ms wait with its weight, 1.6 -> 3.1%
++    // of the pictures skipped).
++    const int n = latency_first() ? display::cam_step(cs_.step, e, now, Pm, 8, 100, 0)
++                                  : display::cam_step(cs_.step, e, now, Pm);
+     if (n != was) kg::cam_sync().want = n;
+     const int air_now = kg::cam_sync().air_now.load();
+     const bool step = std::fabs(e) < 1000;
+     in_step_.store(step, std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
++        char lf[64] = "";
++        if (latency_first()) snprintf(lf, sizeof lf, " - LATENCY: one past it weighed as %.0f ms of wait", dropped_us() / 1000);
+         printf("display lock: Camera Sync %+d lines (air unit %+d), pictures %+.0f us from the best, drifting %+.2f us a frame, "
+-               "expected wait %.2f ms, %.1f%% past the deadline (%zu pictures)\n",
+-               cs_.step.n, air_now, -e, cs_.step.slope, w / 1000, l * 100, win_.size());
++               "expected wait %.2f ms, %.1f%% past the deadline (%zu pictures)%s\n",
++               cs_.step.n, air_now, -e, cs_.step.slope, w / 1000, l * 100, win_.size(), lf);
+         fflush(stdout);
+     }
+ }
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index d6fd9aa..3e54e88 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -135,7 +135,7 @@
+     {"QUALITY", "QUALITÄT"},
+     {"CADDX ORIGINAL", "CADDX ORIGINAL"},
+     {"CUSTOM", "EIGENE"},
+-    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Stellt alles fürs Bild auf einmal ein. LATENZ: am wenigsten Verzögerung – keine Funk-Wiederholungen, keine Glättung. BALANCED: für jeden Tag. QUALITÄT: das beste Bild in der Nähe. REICHWEITE: am weitesten, weniger Bitrate. CADDX ORIGINAL: wie die Werks-Firmware – ohne Heilung, Werks-Wiederholungen. EIGENE: zeigt alle Zeilen zum Einstellen von Hand. OK übernimmt (der Funk startet für den Frame neu; geänderte Wiederholungen erst nach Neustart der Air Unit)."},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no resends or smoothing, tighter timing (a picture skipped now and then), video at half the link's rate, exposure 2 ms at most, video older than 50 ms dropped. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Stellt alles fürs Bild auf einmal ein. LATENZ: am wenigsten Verzögerung – ohne Wiederholungen und Glättung, knapper getaktet (selten fällt ein Bild aus), halbe Funkrate, Belichtung max. 2 ms, Video über 50 ms alt wird verworfen. BALANCED: für jeden Tag. QUALITÄT: das beste Bild in der Nähe. REICHWEITE: am weitesten, weniger Bitrate. CADDX ORIGINAL: wie die Werks-Firmware – ohne Heilung, Werks-Wiederholungen. EIGENE: alle Zeilen von Hand. OK übernimmt (Funk startet neu; geänderte Wiederholungen erst nach Neustart der Air Unit)."},
+     {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Zwei Bilder, die in einem Refresh ankommen (eins kam über Funk etwas spät), werden nacheinander gezeigt statt nur das neuere: kein Wiederholen und Überspringen, für höchstens einen Refresh mehr Latenz, die nach einer Viertelsekunde zurückgeholt wird. Nur wenn die Bildwiederholrate des Bildschirms der der Kamera entspricht. Live."},
+     {"Sets the link rows together. STANDARD: Link Profile BALANCED, 40 MHz, frame SHORT, encoder STANDARD. RANGE: profile RANGE, 10 MHz, frame STANDARD, encoder RANGE - furthest, less bitrate. DETAIL: profile QUALITY, 40 MHz, frame SHORT, encoder DETAIL - the best picture close in. Enter applies it (the radio restarts for the frame).", "Stellt die Link-Zeilen zusammen ein. STANDARD: Link-Profil BALANCED, 40 MHz, Frame SHORT, Encoder STANDARD. REICHWEITE: Profil REICHWEITE, 10 MHz, Frame STANDARD, Encoder REICHWEITE – am weitesten, weniger Bitrate. DETAIL: Profil QUALITY, 40 MHz, Frame SHORT, Encoder DETAIL – das beste Bild in der Nähe. OK übernimmt (der Funk startet für den Frame neu)."},
+     {"ENTER: APPLY", "OK: ÜBERNEHMEN"},
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 9e6ad79..da50f8b 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -822,8 +822,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                         "Enter applies it (one keyframe)."}
+                     : MenuItem{it.first, 0, "Needs PandoraOS Air 1.4 or newer.", nullptr, true}); break;
+                 case 23: items.push_back({it.first, 1,
+-                    "Sets everything for the picture at once. LATENCY: the least lag - no radio resends, "
+-                    "no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. "
++                    "Sets everything for the picture at once. LATENCY: the least lag - no resends or smoothing, "
++                    "tighter timing (a picture skipped now and then), video at half the link's rate, exposure "
++                    "2 ms at most, video older than 50 ms dropped. BALANCED: the everyday choice. QUALITY: the best picture close in. "
+                     "RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, "
+                     "stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio "
+                     "restarts for the frame; a resend change needs the air unit powered up again).",
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index 1dc4a3c..d4624f7 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -2,6 +2,7 @@
+ // commands carried out between its steps, what it holds), and its loop.
+ #include "base/latency_guard.hpp"
+ #include "base/night_link.hpp"
++#include "base/frame_mode.hpp"
+ #include "radio/ar8030_link_detail.hpp"
+ #include "radio/native_pairing.hpp"
+ #include "radio/link_recovery.hpp"
+@@ -34,6 +35,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
+       video_dump_path(cfg.video_dump_path), decode_enabled(cfg.decode_enabled),
+       mode_w(cfg.mode_w), mode_h(cfg.mode_h), mode_fps(cfg.mode_fps), mode_chn(cfg.mode_chn),
+       probe_modes(cfg.probe_modes), probe_rf(cfg.probe_rf) {
++    g_latency_first.store(cfg.link_profile == 0, std::memory_order_relaxed);   // 1.10.1: RADIO > Profile LATENCY
+     if (cfg.peer) {
+         peers_ = {*cfg.peer};
+         session_peer_ = true;
+@@ -122,6 +124,7 @@ void Ar8030Link::apply(const radio::Command& c) {
+         // Which of the Open8030 config's link profiles our radio uses: sent
+         // live (request 0x0c5a0038, send_caps), at once and at every link-up.
+         link_profile = a->profile;
++        g_latency_first.store(a->profile == 0, std::memory_order_relaxed);   // 1.10.1: LOW LATENCY
+         caps_now(true);
+     } else if (const auto* a = std::get_if<cmd::FrameMode>(&c)) {
+         frame_mode = a->mode;
+@@ -212,10 +215,18 @@ int Ar8030Link::eff_kbps(int raw) const {
+ // past the frame; motion blur and ~2 ms latency are the price, at night.
+ int Ar8030Link::eff_exp_us(int raw) const {
+     static const int kNightExp[4] = { 0, 6000, 8000, 8000 };
+-    if (raw <= 0 || !kg::night_link().air.load()) return raw;
+-    int n = kg::night_link().want.load();
+-    n = n < 0 ? 0 : n > 3 ? 3 : n;
+-    return kNightExp[n] > raw ? kNightExp[n] : raw;
++    int night = 0;
++    if (raw > 0 && kg::night_link().air.load()) {
++        int n = kg::night_link().want.load();
++        n = n < 0 ? 0 : n > 3 ? 3 : n;
++        night = kNightExp[n];
++    }
++    if (night > 0) return night > raw ? night : raw;
++    // PandoraOS 1.10.1: RADIO > Profile LATENCY - at most 2 ms (a shorter
++    // exposure is a fresher picture: its light is half the exposure old on
++    // average), the gain making up the rest. Night Mode still lifts it.
++    if (latency_first() && (raw <= 0 || raw > kLatFirstMaxExpUs)) return kLatFirstMaxExpUs;
++    return raw;
+ }
+ 
+ void Ar8030Link::request_setting(int field, int value) {
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index fab9598..8204a4f 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -642,6 +642,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         int night_exp_sent_ = -1;                  // the Night Mode the exposure cap last went for
+         int eff_kbps(int raw) const;
+         int eff_exp_us(int raw) const;
++        int lf_exp_sent_ = -1;      // 1.10.1: LATENCY as the exposure cap was last sent for it
+         std::atomic<bool> air_info_seen_{false};   // its info has come since the link came up
+         uint16_t air_cam_ = air::kCamAll;           // its info's cam= (UnitState::cam_settings)
+         // Its info's modes= (UnitState::modes_said, video_modes): whether it
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index e0b4bd7..aa9ea24 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -1,5 +1,6 @@
+ // The AR8030 link's figures: the link's stats (its own thread), the channel
+ // scan, and the air delay by the radio clock.
++#include "base/frame_mode.hpp"
+ #include "base/fc_stick_lock.hpp"
+ #include "base/rc_control.hpp"
+ #include "base/cam_sync.hpp"
+@@ -525,6 +526,17 @@ void Ar8030Link::stats_run() {
+                     request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+                 }
+             }
++            // PandoraOS 1.10.1: the exposure cap again when LATENCY comes or
++            // goes (eff_exp_us caps it at 2 ms then).
++            if (link_state_.load() == 2 && (air_info_feat_.load() & kAirFeatMaxExp)) {
++                const int lf = latency_first() ? 1 : 0;
++                if (lf != lf_exp_sent_) {
++                    if (lf_exp_sent_ >= 0 || lf) printf("ar8030: profile LATENCY %s - exposure cap %d us\n",
++                                                         lf ? "on" : "off", eff_exp_us(max_exp_us.load()));
++                    lf_exp_sent_ = lf;
++                    request_setting(CAM_MAX_EXP_US, max_exp_us.load());
++                }
++            }
+             // PandoraOS 1.1.2: the video at 65% of the link we measure. A drop
+             // goes at once; a raise once the link has held a second.
+             // PandoraOS 1.2.2: 85% with Breakup Style GLITCH on an air unit that
+@@ -532,7 +544,12 @@ void Ar8030Link::stats_run() {
+             // cap used to hold at SOFT's 65% (GLITCH looked like SOFT).
+             if (air_kestrel_.load() && link_state_.load() == 2) {
+                 const int lk = last_link_kbps.load();
+-                const int pct = (kg::breakup_link().air.load() && kg::breakup_link().want.load() == 1) ? 85 : 65;
++                const bool glitch = kg::breakup_link().air.load() && kg::breakup_link().want.load() == 1;
++                // PandoraOS 1.10.1: LATENCY - 15 points less (SOFT 50%, GLITCH
++                // 70%): each picture shorter on the air, room for a dip
++                // before the queue grows.
++                const bool lf = latency_first();
++                const int pct = glitch ? (lf ? 70 : 85) : (lf ? kLatFirstSharePct : 65);
+                 int sh = lk > 0 ? lk * pct / 100 / 250 * 250 : 0;
+                 if (sh > 0 && sh < 1000) sh = 1000;
+                 const uint64_t t = now_ms();
+@@ -556,7 +573,9 @@ void Ar8030Link::stats_run() {
+             if (air_latq_.load() && link_state_.load() == 2) {
+                 // v6: the air unit's edge guard, always: 160 ms -> its queue
+                 // budget 80 ms (target / 2), whatever the menu says.
+-                const int t = 160;
++                // PandoraOS 1.10.1: LATENCY 100 -> 50 ms: video older than
++                // that is dropped on the air instead of sent late.
++                const int t = latency_first() ? kLatFirstGuardMs : 160;
+                 if (t != lat_sent_.load()) {
+                     lat_sent_ = t;
+                     request_setting(CAM_LAT_MS, t);
+diff --git a/tools/test/display_lock_lat_sim.cpp b/tools/test/display_lock_lat_sim.cpp
+new file mode 100644
+index 0000000..1ffda11
+--- /dev/null
++++ b/tools/test/display_lock_lat_sim.cpp
+@@ -0,0 +1,105 @@
++// PandoraOS 1.10.1: LATENCY's tighter aim (latency_first) against BALANCED's,
++// with the radio's TDD frame in the arrivals (each picture's last slice goes
++// out at the next radio frame, 3250.56 us at 40 MHz SHORT, one frame later
++// 5% of the time, and the host's read jitter): wait and pictures skipped.
++// Built from display_lock_sim.cpp:
++//   g++ -O2 -std=c++17 -pthread -I tools/test/fake_drm -I . -o /tmp/display_lock_lat_sim \
++//     tools/test/display_lock_lat_sim.cpp display/display_lock.cpp base/frame_mode.cpp base/settings.cpp \
++//     base/scheduling_helper.cpp tools/test/fake_drm/frame_length_none.cpp && /tmp/display_lock_lat_sim
++// Host test of DISPLAY > Refresh Sync CAMERA through the real DisplayLock
++// (display/display_lock.cpp), in real time: a fake 100.000 Hz screen
++// (tools/test/fake_drm), a camera at 100.127 fps whose frame the lock makes
++// longer through kg::cam_sync() - as the air unit does, a little later -
++// and pictures arriving a latency after their capture with jitter. Measures
++// the wait from arrival to the refresh that shows each picture, off and on.
++//   g++ -O2 -std=c++17 -pthread -I tools/test/fake_drm -I . -o /tmp/display_lock_sim \
++//     tools/test/display_lock_sim.cpp display/display_lock.cpp base/frame_mode.cpp base/settings.cpp \
++//     base/scheduling_helper.cpp tools/test/fake_drm/frame_length_none.cpp && /tmp/display_lock_sim
++#include <cmath>
++#include <cstdio>
++#include <random>
++#include <thread>
++#include "display/display_lock.hpp"
++#include "display/drm.hpp"
++#include "base/cam_sync.hpp"
++#include "base/frame_mode.hpp"
++#include "base/settings.hpp"
++
++static std::atomic<bool> g_run{true};
++static std::atomic<long> g_waits_us{0}, g_shown{0}, g_late{0}, g_skipped{0};
++static std::atomic<int> g_air_n{0};
++
++int main(int argc, char** argv) {
++    const int secs = argc > 1 ? atoi(argv[1]) : 20;
++    const double jitter = argc > 2 ? atof(argv[2]) : 400;
++    const double T = argc > 3 ? atof(argv[3]) : 3250.56;
++    const double Pm = 10000.0, Pc0 = 9987.5, lines = 1303;   // the OS02K10's 100 fps frame
++    const double cutoff = 1300;                                // the renderer's 1.2 ms + 0.1
++    auto dev = std::make_shared<DrmDevice>(Pm);
++    Settings settings;
++    g_camera_fps = 100;
++    g_camera_lines = 1080;
++    kg::cam_sync().air = true;
++    DisplayLock lock(dev, settings, cutoff);
++    lock.start();
++
++    // The air unit: takes what the lock asks for 30 ms later.
++    std::thread air([&] {
++        while (g_run) {
++            const int w = kg::cam_sync().want.load();
++            if (w != g_air_n.load()) {
++                std::this_thread::sleep_for(std::chrono::milliseconds(30));
++                g_air_n = w;
++                kg::cam_sync().air_now = w;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(5));
++        }
++    });
++    // The camera and the link: a picture every frame, here after 8 ms + jitter.
++    std::thread cam([&] {
++        std::mt19937 rng(1);
++        std::normal_distribution<double> j(0, jitter), enc(0, 800);
++        std::uniform_real_distribution<double> u(0, 1);
++        uint64_t cap = get_time_us() + 20000, pts = 0, prev_vb = 0;
++        const double t0 = (double)get_time_us();
++        while (g_run) {
++            // out of the encoder ~10.3 ms after the capture, into the radio 1 ms on,
++            // the next radio frame (a frame later 5%), through it, read by the host
++            const double w = (double)cap + 11300 + std::max(-1500.0, enc(rng)) - t0;
++            double a = std::ceil(w / T) * T + (u(rng) < 0.05 ? T : 0) + T + 1000 + std::fabs(j(rng));
++            const uint64_t arr = (uint64_t)(a + t0) - 8000 + 8000;
++            while (get_time_us() < arr) std::this_thread::sleep_for(std::chrono::microseconds(100));
++            const uint64_t now = get_time_us();
++            lock.note_unit(++pts, false, now, 0, false, cap);
++            // shown at the first vblank at least the cutoff after it
++            const uint64_t vb = dev->vblank_at(now + (uint64_t)cutoff);
++            g_waits_us += (long)(vb - now);
++            g_shown++;
++            if (prev_vb && vb <= prev_vb + 1000) g_skipped++;   // the one before it never shown
++            prev_vb = vb;
++            cap += (uint64_t)(Pc0 * (lines + g_air_n.load()) / lines);
++        }
++    });
++
++    auto phase = [&](int lf, int drop_ms, const char* name) {
++        g_display_lock = 3;
++        g_latency_first_test = lf;
++        g_lat_dropped_test_us = drop_ms * 1000;
++        std::this_thread::sleep_for(std::chrono::seconds(4));   // settle
++        g_waits_us = 0; g_shown = 0; g_skipped = 0;
++        std::this_thread::sleep_for(std::chrono::seconds(secs));
++        const double w = g_shown ? (double)g_waits_us / g_shown / 1000 : 0;
++        printf("SIM %-22s wait %.2f ms, %.1f%% skipped, over %ld pictures (air unit %+d lines)\n", name, w,
++               g_shown ? 100.0 * g_skipped / g_shown : 0.0, (long)g_shown, g_air_n.load());
++        fflush(stdout);
++        return w;
++    };
++    const double bal = phase(0, 0, "CAMERA (100 ms)");
++    const double l40 = phase(1, 40, "CAMERA LATENCY 40 ms");
++    const double l15 = phase(1, 15, "CAMERA LATENCY 15 ms");
++    g_run = false;
++    cam.join(); air.join();
++    lock.stop();
++    printf("SIM: %.2f -> %.2f / %.2f ms\n", bal, l40, l15);
++    return 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 75a85eb..5543fc9 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -512,9 +512,11 @@ int main(int argc, char** argv) {
+     }
+     // HUD_LATTEST: the 1.8-lat test's window over the live screen (its texts).
+     if (getenv("HUD_LATTEST")) {
+-        kg::lat_test().set("LATENZTEST 1/5 \xC2\xB7 DROHNE SCHWENKEN", "A: bisher (Sync AUS, Glättung normal) - noch 40 s");
++        kg::lat_test().set("LATENZTEST 4/5 \xC2\xB7 DROHNE SCHWENKEN", "D: LATENZ wie in 1.10 (nochmal) - noch 36 s");
+         r.shot((style + "_lattest_b").c_str());
+-        kg::lat_test().set("LATENZTEST", "Air Unit hat nicht PandoraOS Air 1.8-lat1 - erst die Air Unit flashen");
++        kg::lat_test().set("LATENZTEST", "Einschwingen - Drohne in die Hand nehmen - noch 12 s");
++        r.shot((style + "_lattest_settle").c_str());
++        kg::lat_test().set("LATENZTEST", "Air Unit braucht PandoraOS Air 1.8 oder neuer");
+         r.shot((style + "_lattest_air").c_str());
+         kg::lat_test().set("LATENZTEST", "Fertig \xE2\x80\x93 VRX kann ausgeschaltet werden");
+         r.shot((style + "_lattest_end").c_str());
+@@ -900,6 +902,9 @@ int main(int argc, char** argv) {
+     r.key(kDown);                               // LINK
+     r.key(kRight);
+     r.shot("menu_link_rows");
++    r.key(kDown);                               // 1.10.1: Profile and its help
++    r.shot("menu_link_profile");
++    r.key(kUp);
+     // LINK > Channel: the channel page, over a scan of the band.
+     {
+         gnd::ScanSample sc;
+-- 
+2.43.0
+

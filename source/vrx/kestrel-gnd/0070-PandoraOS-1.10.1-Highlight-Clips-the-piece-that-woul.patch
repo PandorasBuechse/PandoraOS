@@ -1,0 +1,140 @@
+From 925774dabcf02a5109e877d19c7c840ae5e27ae6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:54:32 +0100
+Subject: [PATCH 70/79] PandoraOS 1.10.1: Highlight Clips - the piece that
+ would pass the 60 s cut at its end (the first one too: tricks close together
+ merged into one piece of 110 s, never cut); H.264 clips read the SPS/PPS from
+ minimp4's DSI as it keeps them (the avcC's lists only, the NAL length size
+ now kept in MP4D_track_t::avc_length_size) - they stopped at 'no parameter
+ sets'; host test tools/test/highlights_cut_test.cpp
+
+---
+ dvr/highlights.cpp                 | 39 ++++++++++++++++++++++--------
+ third_party/minimp4.h              |  6 ++++-
+ tools/test/highlights_cut_test.cpp | 21 ++++++++++++++++
+ 3 files changed, 55 insertions(+), 11 deletions(-)
+ create mode 100644 tools/test/highlights_cut_test.cpp
+
+diff --git a/dvr/highlights.cpp b/dvr/highlights.cpp
+index 862e77b..80fd181 100644
+--- a/dvr/highlights.cpp
++++ b/dvr/highlights.cpp
+@@ -81,11 +81,15 @@ bool hvcc_params(const uint8_t* c, unsigned n, std::vector<uint8_t>* out, unsign
+     return vps && sps && pps;
+ }
+ 
+-// The H.264 parameter sets (SPS, PPS) of an avcC, each with a start code.
+-bool avcc_params(const uint8_t* c, unsigned n, std::vector<uint8_t>* out, unsigned* len_bytes) {
+-    if (n < 7) return false;
+-    *len_bytes = (c[4] & 3) + 1;
+-    unsigned at = 5;
++// The H.264 parameter sets (SPS, PPS), each with a start code, from minimp4's
++// DSI for an avcC: not the avcC itself but its two lists only - [count] then
++// [len16][set] each, SPS then PPS (its first 5 bytes dropped; the NAL length
++// size kept apart, MP4D_track_t::avc_length_size). 1.10.1: read as the avcC
++// before, it found no PPS - every H.264 clip stopped at "no parameter sets".
++bool avcc_params(const uint8_t* c, unsigned n, unsigned length_size, std::vector<uint8_t>* out, unsigned* len_bytes) {
++    if (n < 2 || length_size < 1 || length_size > 4) return false;
++    *len_bytes = length_size;
++    unsigned at = 0;
+     bool sps = false, pps = false;
+     for (int kind = 0; kind < 2; kind++) {
+         if (at >= n) return false;
+@@ -160,7 +164,7 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+     const bool hevc = V.object_type_indication == MP4_OBJECT_TYPE_HEVC;
+     std::vector<uint8_t> params;
+     unsigned lb = 4;
+-    if (!V.dsi || !(hevc ? hvcc_params(V.dsi, V.dsi_bytes, &params, &lb) : avcc_params(V.dsi, V.dsi_bytes, &params, &lb)))
++    if (!V.dsi || !(hevc ? hvcc_params(V.dsi, V.dsi_bytes, &params, &lb) : avcc_params(V.dsi, V.dsi_bytes, V.avc_length_size, &params, &lb)))
+         return fail("no parameter sets");
+ 
+     // Each video sample: its time, and whether it is a keyframe.
+@@ -196,15 +200,30 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+         pieces.push_back(Piece{a, b});
+     }
+     if (pieces.empty()) return fail("no keyframe before the tricks");
+-    // the length cap: pieces dropped from the end
++    // The length cap: the piece that would go over it cut at its end to what
++    // is left, the pieces after it dropped. 1.10.1: the first piece was always
++    // kept whole - tricks close together merge into one, so a trick every 3 s
++    // made a single 110 s piece and a clip of that. A later piece is cut only
++    // where at least one trick's span (pre + post) is left, else dropped.
+     uint64_t bytes = 0;
+     {
+         std::vector<Piece> kept;
+-        for (const Piece& p : pieces) {
++        for (Piece p : pieces) {
+             const double d = vs[p.b - 1].t + vs[p.b - 1].dur - vs[p.a].t;
+-            if (total + d > opt.max_s && !kept.empty()) break;
+-            kept.push_back(p); total += d;
++            bool last = false;
++            if (total + d > opt.max_s) {
++                const double room = opt.max_s - total;
++                if (!kept.empty() && room < opt.pre_s + opt.post_s) break;
++                unsigned b = p.a;
++                while (b < p.b && vs[b].t + vs[b].dur - vs[p.a].t <= room + 1e-6) b++;
++                if (b == p.a) break;
++                p.b = b;
++                last = true;
++            }
++            kept.push_back(p);
++            total += vs[p.b - 1].t + vs[p.b - 1].dur - vs[p.a].t;
+             for (unsigned i = p.a; i < p.b; i++) bytes += vs[i].bytes;
++            if (last) break;
+         }
+         pieces.swap(kept);
+     }
+diff --git a/third_party/minimp4.h b/third_party/minimp4.h
+index c979469..7062075 100644
+--- a/third_party/minimp4.h
++++ b/third_party/minimp4.h
+@@ -181,6 +181,10 @@ typedef struct
+     // DSI data size
+     unsigned dsi_bytes;
+ 
++    // PandoraOS 1.10.1: an avcC's NAL unit length size, bytes (lengthSizeMinusOne
++    // + 1; 0: no avcC) - the DSI kept here holds only the SPS/PPS lists.
++    unsigned avc_length_size;
++
+     // MP4 object type code
+     // case 0x00: return "Forbidden";
+     // case 0x01: return "Systems ISO/IEC 14496-1";
+@@ -3447,7 +3451,7 @@ broken_android_meta_hack:
+                 (void)AVCProfileIndication;
+                 (void)profile_compatibility;
+                 (void)AVCLevelIndication;
+-                (void)lengthSizeMinusOne;
++                tr->avc_length_size = lengthSizeMinusOne + 1;   // PandoraOS 1.10.1
+ 
+                 for (spspps = 0; spspps < 2; spspps++)
+                 {
+diff --git a/tools/test/highlights_cut_test.cpp b/tools/test/highlights_cut_test.cpp
+new file mode 100644
+index 0000000..5e5fdd6
+--- /dev/null
++++ b/tools/test/highlights_cut_test.cpp
+@@ -0,0 +1,21 @@
++// Host test of dvr/highlights.cpp cut_highlights (PandoraOS 1.10.1): build with
++// g++ -std=c++17 -I. -Iinclude -Ibase tools/test/highlights_cut_test.cpp dvr/highlights.cpp dvr/mp4.cpp -lpthread
++// and run on a 130 s H.265 or H.264 MP4 (no B-frames, a keyframe every 2 s): "dense"
++// (a trick every 3 s) must give 60.00 s, "three" ~17 s.
++#include "dvr/highlights.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++int main(int argc, char** argv) {
++    if (argc < 4) { fprintf(stderr, "usage: src dst mode(dense|three)\n"); return 2; }
++    std::vector<double> t;
++    std::string mode = argv[3];
++    if (mode == "dense") for (double x = 10; x < 125; x += 3) t.push_back(x);
++    else t = {20, 60, 100};
++    dvr::HighlightCut opt;
++    std::string err; double out = 0;
++    const bool ok = dvr::cut_highlights(argv[1], argv[2], t, opt, &err, &out);
++    printf("%s %s: %s, %.2f s (%zu tricks)\n", argv[1], mode.c_str(), ok ? "ok" : err.c_str(), out, t.size());
++    return ok ? 0 : 1;
++}
+-- 
+2.43.0
+
