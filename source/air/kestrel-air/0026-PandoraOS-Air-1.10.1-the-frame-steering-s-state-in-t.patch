@@ -1,0 +1,68 @@
+From 72853762ed55d0d77f25c3b3ae6ba16863417c56 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:30:37 +0100
+Subject: [PATCH 26/33] PandoraOS Air 1.10.1: the frame steering's state in the
+ air info (fsmode, fsstep, fspos, fstarget) - the goggle logs it as it
+ changes; run-kestrel-air.sh sources $air/env for a test's KA_* settings
+
+---
+ src/ground/reports.c | 9 ++++++++-
+ src/radio/fsync.c    | 4 ++++
+ src/radio/fsync.h    | 2 ++
+ 3 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 6ccce82..9bf778b 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -243,7 +243,14 @@ static void send_info(void) {
+     // PandoraOS Air 1.10.1: fsync=1 - this radio takes the frame trim (its
+     // Open8030 has frame mode 3): the goggle may ask for Radio Frame SYNC.
+     int n2 = n;
+-    if (n < (int)sizeof(out) - 16 && fsync_radio_capable()) n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\n");
++    if (n < (int)sizeof(out) - 64 && fsync_radio_capable()) {
++        int step, pos, target, mode;
++        fsync_status(&step, &pos, &target, &mode);
++        // ... and the frame steering's state (radio/fsync.c): its mode, scan
++        // step, where the last slices land and the target - the goggle logs
++        // the info as it changes, so the scan's steps stand in its log.
++        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\n", mode, step, pos, target);
++    }
+     ground_send((const uint8_t *)out, n2 < (int)sizeof(out) ? n2 : (int)sizeof(out) - 1);
+ }
+ 
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+index b65a1c1..a73ce5c 100644
+--- a/src/radio/fsync.c
++++ b/src/radio/fsync.c
+@@ -82,6 +82,9 @@ static double circ_median(const double *v, int n, double T, double *spread) {
+     return best;
+ }
+ 
++static volatile int g_step = -1, g_pos, g_target, g_mode;
++void fsync_status(int *step, int *pos_us, int *target_us, int *mode) { *step = g_step; *pos_us = g_pos; *target_us = g_target; *mode = g_mode; }
++
+ static void *run(void *arg) {
+     (void)arg;
+     const char *m = env_str("KA_FSYNC");
+@@ -132,6 +135,7 @@ static void *run(void *arg) {
+                 if (r_frame_trim(ticks) == 0) { trims++; trim_sum += (unsigned)abs(ticks); }
+             }
+         }
++        g_step = mode == 2 ? scan_step : -1; g_pos = (int)med; g_target = (int)target; g_mode = mode;
+         if (now - log_t >= 5000000) {
+             log_t = now;
+             printf("fsync: last slices %.0f us after the frame's video part ends (p10-p90 spread %.0f us, %d pictures) in a %.2f us frame"
+diff --git a/src/radio/fsync.h b/src/radio/fsync.h
+index 0721f89..080ccda 100644
+--- a/src/radio/fsync.h
++++ b/src/radio/fsync.h
+@@ -7,3 +7,5 @@ void fsync_start(void);
+ void fsync_note_last(uint64_t t_end);
+ // The radio answers the frame trim (its Open8030 has PandoraOS's frame mode 3): probed once.
+ int fsync_radio_capable(void);
++// For the air info (every 2 s): the scan step (-1: none), the last slices' place and the target, us.
++void fsync_status(int *step, int *pos_us, int *target_us, int *mode);
+-- 
+2.43.0
+

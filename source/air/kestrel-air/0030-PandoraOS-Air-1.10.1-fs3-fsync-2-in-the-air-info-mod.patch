@@ -1,0 +1,88 @@
+From c152bc4ae846ff43e88cb1e5c5ad8a1ab5dbf538 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:03:49 +0100
+Subject: [PATCH 30/33] PandoraOS Air 1.10.1-fs3: fsync=2 in the air info (mode
+ 3 with the pads 129/545 and the rate trim; a goggle with those only takes 2);
+ host sim of the frame steering (tests/fsync_host_sim.c)
+
+---
+ src/ground/reports.c   |  2 +-
+ tests/fsync_host_sim.c | 53 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 54 insertions(+), 1 deletion(-)
+ create mode 100644 tests/fsync_host_sim.c
+
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index b6eeee8..5c8b3dc 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -250,7 +250,7 @@ static void send_info(void) {
+         // ... and the frame steering's state (radio/fsync.c): its mode, scan
+         // step, where the last slices land and the target - the goggle logs
+         // the info as it changes, so the scan's steps stand in its log.
+-        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\nfsrate=%d\nfsdrift=%d\nfslock=%d\n",
++        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=2\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\nfsrate=%d\nfsdrift=%d\nfslock=%d\n",
+                           mode, step, pos, target, rate, drift, lock);
+     }
+     // PandoraOS Air 1.10.1: the 97% window at 100 fps (camera_win97).
+diff --git a/tests/fsync_host_sim.c b/tests/fsync_host_sim.c
+new file mode 100644
+index 0000000..9f4078a
+--- /dev/null
++++ b/tests/fsync_host_sim.c
+@@ -0,0 +1,53 @@
++// Host harness for kestrel-air's radio/fsync.c: a simulated frame/camera.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++#include <unistd.h>
++#include "radio/internal.h"
++#include "radio/fsync.h"
++static double T = 3333.12, D = 64, posn = 900, simt = 0, rate_us = 0;
++static int mode3 = 1, steps = 0, limit = 400, sent = 0, nsent = 0;
++static const char *envmode = "on";
++static uint64_t ap_next;
++uint64_t mono_us(void) { return (uint64_t)(simt * 1e6); }
++const char *env_str(const char *k) { return strcmp(k, "KA_FSYNC") ? NULL : envmode; }
++int env_int(const char *k, int d) { (void)k; return d; }
++int r_frame_info(r_frame_info_t *o) { memset(o, 0, sizeof(*o)); o->version = 1; o->frame_mode = mode3 ? 3 : 2; return 0; }
++int r_frame_trim(int r) { sent = r; nsent++; rate_us = r / 256.0 * 0.64; return 0; }
++void frameclock_rate_hint(double x) { (void)x; }
++int frameclock_frame(double *p, double *ph, unsigned *g) { *p = T; *ph = 0; *g = 1; return 0; }
++int frameclock_ap_us(uint64_t t, uint64_t *ap) { (void)t; *ap = ap_next; return 0; }
++void fsync_note_last(uint64_t t_end);
++static void *(*thread_fn)(void *);
++int fake_usleep(unsigned us) {
++    (void)us;
++    // half a second of pictures: the place drifts, less what the rate does
++    const double fps_f = 1e6 / T;
++    for (int i = 0; i < 50; i++) {
++        posn = fmod(posn + (D - rate_us * fps_f) * 0.01 + T, T);
++        double x = posn + ((rand() % 2001) - 1000) / 1000.0 * 25;
++        ap_next = (uint64_t)(fmod(x + T, T) + 1000 * T);
++        fsync_note_last(0);
++    }
++    simt += 0.5; steps++;
++    if (getenv("MODE3_OFF_AT") && steps == atoi(getenv("MODE3_OFF_AT"))) mode3 = 0;
++    if (getenv("MODE3_ON_AT") && steps == atoi(getenv("MODE3_ON_AT"))) mode3 = 1;
++    int st, p, tg, m, r, dr, lk;
++    fsync_status(&st, &p, &tg, &m); fsync_status2(&r, &dr, &lk);
++    double e = posn - tg; if (e > T / 2) e -= T; if (e < -T / 2) e += T;
++    if (steps % 6 == 0 || steps >= limit) fprintf(stderr, "t=%5.1f step %d true place %7.1f target %5d err %+7.1f rate %+4d/256 drift %+4d lock %d mode3 %d\n", simt, st, posn, tg, e, r, dr, lk, mode3);
++    if (steps >= limit) exit(0);
++    return 0;
++}
++int pthread_create_fake(void *a, void *b, void *(*f)(void *), void *c) { (void)a; (void)b; (void)c; thread_fn = f; return 0; }
++int main(int argc, char **argv) {
++    if (argc > 1) D = atof(argv[1]);
++    if (argc > 2) posn = atof(argv[2]);
++    if (argc > 3) envmode = argv[3];
++    if (argc > 4) limit = atoi(argv[4]);
++    if (argc > 5) T = atof(argv[5]);
++    fsync_start();
++    thread_fn(NULL);
++}
+-- 
+2.43.0
+

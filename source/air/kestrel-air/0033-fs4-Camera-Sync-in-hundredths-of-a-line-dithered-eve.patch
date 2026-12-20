@@ -1,0 +1,325 @@
+From 293a1874c44253760f764ed90e4835036872f3ce Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:54:44 +0100
+Subject: [PATCH 53/53] fs4: Camera Sync in hundredths of a line (dithered
+ every 5 frames, camfrac=1); the VRX's radio rate (KA_CMD_RF_RATE 0x50,
+ rfgnd=1) - the own steering rests while it comes; the frame clock on the
+ mode's frame, not the trimmed one
+
+---
+ protocol/kestrel_air.h |  8 +++++
+ src/camera/pipeline.c  | 68 +++++++++++++++++++++++++++++++++++++++++-
+ src/camera/pipeline.h  |  2 ++
+ src/ground/commands.c  |  7 ++++-
+ src/ground/reports.c   |  7 +++--
+ src/radio/frameclock.c |  8 ++++-
+ src/radio/fsync.c      | 60 +++++++++++++++++++++++++++++++++++--
+ src/radio/fsync.h      |  2 ++
+ 8 files changed, 153 insertions(+), 9 deletions(-)
+
+diff --git a/protocol/kestrel_air.h b/protocol/kestrel_air.h
+index c6064a2..848e530 100644
+--- a/protocol/kestrel_air.h
++++ b/protocol/kestrel_air.h
+@@ -113,6 +113,14 @@ enum { KA_OTA_E_NONE = 0, KA_OTA_E_ARMED = 1, KA_OTA_E_SIZE = 2, KA_OTA_E_WRITE
+                                // longer (-8..8, 0: its own), for the VRX's Camera Sync - it steers the
+                                // camera's frames onto its screen's refresh; an air unit that takes
+                                // it says camtrim=<lines now> in its info (KA_MSG_INFO)
++                               // PandoraOS Air 1.10.1-fs4: 3 bytes - the lines rounded, then s16 LE the
++                               // lines in hundredths (-800..800): the air unit dithers between whole
++                               // lines every 5 frames so the frame averages the fraction (camfrac=1)
++#define KA_CMD_RF_RATE  0x50   // s16 LE (PandoraOS Air 1.10.1-fs4): the radio's TDD frames this many
++                               // 1/256 ticks (0.64 us) a frame longer (frame mode 3 only, -512..512):
++                               // the VRX steers the radio's frames onto its screen; the air unit's own
++                               // steering rests while it does (5 s without one: back to 0). Its info
++                               // says rfgnd=1 and rfrate=<what the radio holds>
+ #define KA_CMD_FC_MSP   0x4F   // bytes (PandoraOS Air 1.8.1): an MSP v1 request for the flight
+                                // controller, its function then its payload; the air builds the
+                                // frame and sends it between its own polls. The answer comes back
+diff --git a/src/camera/pipeline.c b/src/camera/pipeline.c
+index 03ffe89..4aac4a9 100644
+--- a/src/camera/pipeline.c
++++ b/src/camera/pipeline.c
+@@ -14,6 +14,7 @@
+ #include "camera/pipeline.h"
+ 
+ #include <dlfcn.h>
++#include <math.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -368,7 +369,71 @@ uint32_t camera_readout_us(void) {
+ // then comes back as the error.
+ static int trim_base = -1, trim_now = 0;
+ int camera_trim_now(void) { return trim_now; }
++static pthread_mutex_t trim_mtx = PTHREAD_MUTEX_INITIALIZER;
++static int trim_set(int n);
+ int camera_trim(int n) {
++    pthread_mutex_lock(&trim_mtx);
++    const int r = trim_set(n);
++    pthread_mutex_unlock(&trim_mtx);
++    return r;
++}
++
++// PandoraOS Air 1.10.1-fs4: the VRX's Camera Sync in hundredths of a line
++// (KA_CMD_CAM_TRIM's 3-byte form). The sensor takes whole lines, so every
++// 5 frames (50 ms at 100 fps) the frame is set to the whole lines that keep
++// the running sum on the fraction - a first-order sigma-delta: 0.37 lines is
++// 0 lines 63% and 1 line 37% of the time, the pictures moving against the
++// screen by under a line's 7.5 us a frame either way of the steady place
++// (the whole-line steps moved them 750 us a second: the radio's frames could
++// not follow, fs3 2026-12-20). Lines only set when they change.
++static volatile int frac_want = 0;      // hundredths of a line
++static volatile int frac_on = 0;
++static int frac_acc = 0, frac_logged = 0;
++static uint64_t frac_log_t = 0;
++static unsigned frac_sets = 0;
++static void *frac_run(void *arg) {
++    (void)arg;
++    for (;;) {
++        usleep(fps > 0 ? (useconds_t)(5 * 1000000 / fps) : 50000);
++        if (!frac_on || !isp_running) continue;
++        const int w = frac_want;
++        frac_acc += w;
++        int n = (int)floor(frac_acc / 100.0 + 0.5);
++        if (n < -8) n = -8;
++        if (n > 8) n = 8;
++        frac_acc -= n * 100;
++        if (frac_acc > 400 || frac_acc < -400) frac_acc = 0;   // held at a limit: not wound up
++        pthread_mutex_lock(&trim_mtx);
++        if (n != trim_now && trim_set(n) == 0) frac_sets++;
++        pthread_mutex_unlock(&trim_mtx);
++        const uint64_t t = mono_us();
++        if (t - frac_log_t >= 5000000) {
++            frac_log_t = t;
++            if (w != frac_logged || frac_sets) printf("camera: sync %+.2f lines asked, %u line changes in 5 s\n", w / 100.0, frac_sets);
++            frac_logged = w;
++            frac_sets = 0;
++        }
++    }
++    return NULL;
++}
++int camera_trim_frac(int hundredths) {
++    if (hundredths < -800) hundredths = -800;
++    if (hundredths > 800) hundredths = 800;
++    frac_want = hundredths;
++    if (!frac_on) {
++        frac_on = 1;
++        pthread_t th;
++        pthread_attr_t a;
++        pthread_attr_init(&a);
++        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
++        pthread_create(&th, &a, frac_run, NULL);
++        pthread_attr_destroy(&a);
++        printf("camera: sync in fractions of a line (%+.2f)\n", hundredths / 100.0);
++    }
++    return 0;
++}
++
++static int trim_set(int n) {
+     if (!isp_running || fps <= 0) return -1;
+     if (n < -8 || n > 8) return -1;
+     if (trim_base < 0) {
+@@ -394,7 +459,8 @@ int camera_trim(int n) {
+     if (ss_mpi_isp_get_pub_attr(VI_PIPE, &pub) != TD_SUCCESS) return -1;
+     pub.frame_rate = (float)((double)fps * trim_base / (trim_base + n));
+     const td_s32 e = ss_mpi_isp_set_pub_attr(VI_PIPE, &pub);
+-    printf("camera: trim %+d lines (%.4f fps asked) -> 0x%x\n", n, (double)pub.frame_rate, e);
++    if (!frac_on) printf("camera: trim %+d lines (%.4f fps asked) -> 0x%x\n", n, (double)pub.frame_rate, e);
++    else if (e != TD_SUCCESS) printf("camera: trim %+d lines -> 0x%x\n", n, e);
+     if (e != TD_SUCCESS) return -1;
+     trim_now = n;
+     return 0;
+diff --git a/src/camera/pipeline.h b/src/camera/pipeline.h
+index 9c69e45..f5bc3f8 100644
+--- a/src/camera/pipeline.h
++++ b/src/camera/pipeline.h
+@@ -25,4 +25,6 @@ int  camera_win97(void);                       // PandoraOS: 100 fps from the OS
+ uint32_t camera_readout_us(void);             // ours: the sensor's readout of the picture's rows, us
+ // PandoraOS Air 1.8: the camera's frame n sensor lines longer (Camera Sync); 0 ok.
+ int camera_trim(int n);
++// PandoraOS Air 1.10.1-fs4: in hundredths of a line, dithered every 5 frames (camfrac=1).
++int camera_trim_frac(int hundredths);
+ int camera_trim_now(void);
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index ca6a0b8..b460b43 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -8,6 +8,7 @@
+ #include "unit/fc.h"
+ #include "unit/blackbox.h"
+ #include "ground/ota.h"
++#include "radio/fsync.h"
+ 
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -336,7 +337,11 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
+     case KA_CMD_LAT_MS:   if (len >= 5 && v >= 0) video_set_latency(v); break;
+     case KA_CMD_NIGHT:    if (len >= 2) image_set_night(p[1]); break;
+-    case KA_CMD_CAM_TRIM: if (len >= 2) camera_trim((int8_t)p[1]); break;   // PandoraOS Air 1.8
++    case KA_CMD_CAM_TRIM:   // PandoraOS Air 1.8; 1.10.1-fs4: s16 hundredths after the whole lines
++        if (len >= 4) camera_trim_frac((int16_t)(p[2] | p[3] << 8));
++        else if (len >= 2) camera_trim((int8_t)p[1]);
++        break;
++    case KA_CMD_RF_RATE:  if (len >= 3) fsync_ground_rate((int16_t)(p[1] | p[2] << 8)); break;   // PandoraOS Air 1.10.1-fs4
+     case KA_CMD_FC_MSP:   if (len >= 2) fc_msp_request(p[1], p + 2, len - 2); break;   // PandoraOS Air 1.8.1
+     case KA_CMD_BLACKBOX: blackbox_request(); break;                       // PandoraOS Air 1.8.1-t3
+     case KA_CMD_OTA:      if (len >= 2) ota_command(p + 1, len - 1); break;    // PandoraOS Air 1.8.1-t3
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 5c8b3dc..a372150 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -222,7 +222,7 @@ static void send_info(void) {
+     // PandoraOS Air 1.8: Camera Sync taken (KA_CMD_CAM_TRIM), the lines it holds now.
+     {
+         const size_t l = strlen(aud);
+-        snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\nfcmsp=1\n", camera_trim_now());
++        snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\ncamfrac=1\nfcmsp=1\n", camera_trim_now());
+         // PandoraOS Air 1.8.1-t3: the crash assistant's black box, the air update over
+         // the link, and whether this one runs on trial / which one it can go back to.
+         const size_t l2 = strlen(aud);
+@@ -250,8 +250,9 @@ static void send_info(void) {
+         // ... and the frame steering's state (radio/fsync.c): its mode, scan
+         // step, where the last slices land and the target - the goggle logs
+         // the info as it changes, so the scan's steps stand in its log.
+-        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=2\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\nfsrate=%d\nfsdrift=%d\nfslock=%d\n",
+-                          mode, step, pos, target, rate, drift, lock);
++        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=2\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\nfsrate=%d\nfsdrift=%d\nfslock=%d\n"
++                          "rfgnd=1\nrfrate=%d\n",
++                          mode, step, pos, target, rate, drift, lock, rate);
+     }
+     // PandoraOS Air 1.10.1: the 97% window at 100 fps (camera_win97).
+     if (camera_win97() && n2 < (int)sizeof(out) - 24) n2 += snprintf(out + n2, sizeof(out) - (size_t)n2, "win97=1\ncamneg=1\n");   // camneg: Camera Sync may ask shorter frames too (the window mode runs up to 120)
+diff --git a/src/radio/frameclock.c b/src/radio/frameclock.c
+index 11907f2..bcc7711 100644
+--- a/src/radio/frameclock.c
++++ b/src/radio/frameclock.c
+@@ -341,7 +341,13 @@ static void *fc_thread(void *arg) {
+                     const double irq5 = (double)(r0 + r1) / 2 - (double)si.since_us;
+                     const double kk = round((irq5 - E) / Tm);
+                     const double g = irq5 - (E + kk * Tm);
+-                    const double sTt = si.frame_ticks * FE_TICK_US;
++                    // The mode's frame, not this frame's: an Open8030 before
++                    // 4d6e78c said the rate trim's tick or two with it, and the
++                    // count on it (m x 0.64 us) moved with each step - 16 new
++                    // generations in 3 min of SYNC (fs3, 2026-12-20).
++                    double sTt = si.frame_ticks * FE_TICK_US;
++                    for (int fi = 0; fi < (int)(sizeof(fe_frames) / sizeof(fe_frames[0])); fi++)
++                        if (fabs(sTt - fe_frames[fi]) < 1.7) { sTt = fe_frames[fi]; break; }
+                     if (fabs(sTt - Tt) < 2.0 && fabs(g) < Tm / 2 - 300) {   // within the rate trim's 2 ticks
+                         // 32 bits of us (71.6 min), unwrapped.
+                         if (!s_known) s64 = si.ap_us_lo;
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+index 2e91bab..2db5128 100644
+--- a/src/radio/fsync.c
++++ b/src/radio/fsync.c
+@@ -115,6 +115,21 @@ static double wrap_half(double x, double T) {
+ #define FS_SCAN_STEPS 6
+ #define FS_SCAN_US   30000000
+ 
++// PandoraOS Air 1.10.1-fs4: the VRX steers the frames onto its screen
++// (KA_CMD_RF_RATE): its rate is the radio's, applied within 100 ms; the
++// steering here rests while one has come in the last 5 s.
++static volatile int gnd_rate = 0;
++static volatile uint64_t gnd_at = 0;
++static unsigned gnd_cmds = 0;
++void fsync_ground_rate(int r256) {
++    if (r256 > 512) r256 = 512;
++    if (r256 < -512) r256 = -512;
++    gnd_rate = r256;
++    gnd_at = mono_us();
++    gnd_cmds++;
++}
++#define GND_HOLD_US 5000000
++
+ static void *run(void *arg) {
+     (void)arg;
+     const char *m = env_str("KA_FSYNC");
+@@ -128,8 +143,34 @@ static void *run(void *arg) {
+     static double v[N];
+     printf("fsync: %s (KA_FSYNC), target %.0f us after the video part's end (KA_FSYNC_US)\n",
+            mode == 2 ? "scan" : mode ? "on" : "off - measuring only", target);
++    int tick = 0, gnd_sent = 0, gnd_was = 0, gnd_applied = 0;
++    unsigned gnd_cmds_logged = 0;
+     for (;;) {
+-        usleep((useconds_t)(FS_STEP_S * 1e6));
++        usleep(100000);
++        // The VRX's rate: applied at once, again every 2 s (the radio forgets
++        // it at a frame mode change), 0 when it stops coming.
++        {
++            const uint64_t ga = gnd_at;
++            const int gnd = ga && mono_us() - ga < GND_HOLD_US;
++            const int want = gnd ? gnd_rate : 0;
++            if (gnd != gnd_was) {
++                printf("fsync: %s\n", gnd ? "the VRX steers the frames (its rate, our own steering rests)" : "the VRX's rate stopped coming: back to 0");
++                gnd_was = gnd;
++                if (!gnd) { gnd_sent = 0x7fff; }
++            }
++            if (gnd || gnd_sent) {
++                if (want != gnd_sent || (gnd && tick % 20 == 0)) {
++                    if (r_frame_trim(want) == 0) {
++                        frameclock_rate_hint(want / 256.0 * 0.64);
++                        gnd_sent = want;
++                        gnd_applied = want;
++                        sent256 = want;
++                        g_rate = want;
++                    }
++                }
++            }
++        }
++        if (++tick % 5) continue;
+         r_frame_info_t fi;
+         const int have = r_frame_info(&fi) == 0;
+         const int sync_frame = have && fi.frame_mode == 3;
+@@ -162,7 +203,12 @@ static void *run(void *arg) {
+             printf("fsync: scan step %d: target %.0f us of the %.2f us frame\n", scan_step, target, T);
+         }
+         double err = 0;
+-        if (mode && sync_frame && measured) {
++        const int vrx_steers = gnd_was;
++        if (vrx_steers) {
++            // the place still measured and logged (the VRX's own figures are its log's)
++            r = gnd_applied / 256.0 * 0.64; have_prev = 0; have_drift = 0; warm = 0; held = 0;
++            if (measured) err = wrap_half(med - target, T);
++        } else if (mode && sync_frame && measured) {
+             const double fps_f = 1e6 / T;
+             // The frames' own drift: what the place did over the step, less what the rate did.
+             if (have_prev) {
+@@ -196,7 +242,7 @@ static void *run(void *arg) {
+             have_prev = 0;   // a step without a measure: the rate stays, no drift from across it
+         }
+         const int r256 = (int)lround(r / 0.64 * 256);
+-        if (r256 != sent256 || (r256 && !(warm & 7))) {      // again now and then: the radio forgets it at a mode change
++        if (!vrx_steers && (r256 != sent256 || (r256 && !(warm & 7)))) {      // again now and then: the radio forgets it at a mode change
+             if (r_frame_trim(r256) == 0) {
+                 frameclock_rate_hint(r256 / 256.0 * 0.64);
+                 sent256 = r256;
+@@ -207,6 +253,14 @@ static void *run(void *arg) {
+         g_rate = sent256; g_drift = (int)lround(drift); g_lock = held >= 6;
+         if (now - log_t >= 5000000) {
+             log_t = now;
++            if (vrx_steers) {
++                printf("fsync: the VRX steers: rate %+d/256 ticks a frame (%u commands in 5 s); last slices %.0f us after the frame's video part ends "
++                       "(p10-p90 spread %.0f us, %d pictures) in a %.2f us frame%s\n",
++                       gnd_applied, gnd_cmds - gnd_cmds_logged, med, spread, n_last, T, sync_frame ? ", mode 3" : ", not mode 3");
++                gnd_cmds_logged = gnd_cmds;
++                unknown = 0; dropped = 0;
++                continue;
++            }
+             printf("fsync: last slices %.0f us after the frame's video part ends (p10-p90 spread %.0f us, %d pictures) in a %.2f us frame"
+                    "%s%s; %+.0f us from the target %.0f, rate %+d/256 ticks a frame, the frames' own drift %+.0f us a second%s, "
+                    "%u steps without a measure, %u slices without the frame clock\n",
+diff --git a/src/radio/fsync.h b/src/radio/fsync.h
+index bb59c07..17565c1 100644
+--- a/src/radio/fsync.h
++++ b/src/radio/fsync.h
+@@ -10,3 +10,5 @@ int fsync_radio_capable(void);
+ // For the air info (every 2 s): the scan step (-1: none), the last slices' place and the target, us.
+ void fsync_status2(int *rate256, int *drift_us_s, int *lock);
+ void fsync_status(int *step, int *pos_us, int *target_us, int *mode);
++// PandoraOS Air 1.10.1-fs4: the VRX steers the frames (KA_CMD_RF_RATE): 1/256 ticks a frame.
++void fsync_ground_rate(int r256);
+-- 
+2.43.0
+

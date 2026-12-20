@@ -1,0 +1,305 @@
+From c95c8ea70b0b9fb7e9a95248aeeddf31129d6061 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:01:56 +0100
+Subject: [PATCH 29/33] PandoraOS Air 1.10.1-fs3: the frames steered by their
+ rate (the radio's AR_REQ_RF_FRAME_TRIM is one now: at most a tick or two a
+ frame) - the speed toward the target on a braking curve, over the frames' own
+ drift learned from the places, the rate changed a little a step; the frame
+ clock told the rate (frameclock_rate_hint) and its stamp check wide enough
+ for it; scan 6 steps of 30 s; fsrate/fsdrift/fslock and camneg (Camera Sync
+ may ask shorter frames in the 97% window mode) in the air info; mode 3's
+ frames 4999.68 / 3333.12
+
+---
+ src/ground/reports.c   |  10 ++--
+ src/radio/frame_edge.h |   2 +-
+ src/radio/frameclock.c |  15 +++++-
+ src/radio/frameclock.h |   3 ++
+ src/radio/fsync.c      | 117 +++++++++++++++++++++++++++++++----------
+ src/radio/fsync.h      |   1 +
+ 6 files changed, 113 insertions(+), 35 deletions(-)
+
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 101f29e..b6eeee8 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -243,16 +243,18 @@ static void send_info(void) {
+     // PandoraOS Air 1.10.1: fsync=1 - this radio takes the frame trim (its
+     // Open8030 has frame mode 3): the goggle may ask for Radio Frame SYNC.
+     int n2 = n;
+-    if (n < (int)sizeof(out) - 64 && fsync_radio_capable()) {
+-        int step, pos, target, mode;
++    if (n < (int)sizeof(out) - 150 && fsync_radio_capable()) {
++        int step, pos, target, mode, rate, drift, lock;
+         fsync_status(&step, &pos, &target, &mode);
++        fsync_status2(&rate, &drift, &lock);
+         // ... and the frame steering's state (radio/fsync.c): its mode, scan
+         // step, where the last slices land and the target - the goggle logs
+         // the info as it changes, so the scan's steps stand in its log.
+-        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\n", mode, step, pos, target);
++        n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\nfsrate=%d\nfsdrift=%d\nfslock=%d\n",
++                          mode, step, pos, target, rate, drift, lock);
+     }
+     // PandoraOS Air 1.10.1: the 97% window at 100 fps (camera_win97).
+-    if (camera_win97() && n2 < (int)sizeof(out) - 16) n2 += snprintf(out + n2, sizeof(out) - (size_t)n2, "win97=1\n");
++    if (camera_win97() && n2 < (int)sizeof(out) - 24) n2 += snprintf(out + n2, sizeof(out) - (size_t)n2, "win97=1\ncamneg=1\n");   // camneg: Camera Sync may ask shorter frames too (the window mode runs up to 120)
+     ground_send((const uint8_t *)out, n2 < (int)sizeof(out) ? n2 : (int)sizeof(out) - 1);
+ }
+ 
+diff --git a/src/radio/frame_edge.h b/src/radio/frame_edge.h
+index dbc1bcb..36aaaa6 100644
+--- a/src/radio/frame_edge.h
++++ b/src/radio/frame_edge.h
+@@ -216,7 +216,7 @@ static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, dou
+ // The frames it can be, us: modes 0, 1, 2 (SET 16) at 5-20 MHz, then at 40
+ // (the table above).
+ static const double fe_frames[8] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56,
+-                                     5000.32, 3333.76 };   /* PandoraOS: mode 3 at 20 and 40 MHz */
++                                     4999.68, 3333.12 };   /* PandoraOS: mode 3 at 20 and 40 MHz (pads 545, 129) */
+ 
+ // With the period known (T, on our clock - a frame of the table on a clock
+ // whose rate against the radio's is known): the edge near the newest read
+diff --git a/src/radio/frameclock.c b/src/radio/frameclock.c
+index 39f2751..11907f2 100644
+--- a/src/radio/frameclock.c
++++ b/src/radio/frameclock.c
+@@ -68,6 +68,11 @@ static double st_E, st_Tm, st_Tt, st_phi, st_until;
+ static int64_t st_m;
+ static unsigned st_gen;
+ static int reframe_req;      // the radio's width changed or its link formed (radio.c)
++// PandoraOS Air 1.10.1-fs3: the frames made this much longer on average by
++// the radio's rate trim (us a frame; radio/fsync.c asks it) - a change of it
++// goes straight into the period here, not through the loop's slow share.
++static volatile int rate_hint_nus;
++void frameclock_rate_hint(double us_per_frame) { rate_hint_nus = (int)(us_per_frame * 1000); }
+ 
+ static int read_state(fe_read *r) {
+     uint8_t in[4] = { 0x6e, 0x0e, 1, 0 }, out[256];
+@@ -197,6 +202,7 @@ static void *fc_thread(void *arg) {
+         }
+         double Tt = round(Tm / FE_TICK_US) * FE_TICK_US, phi = 0;
+         int64_t m = 0;
++        int hint_in = rate_hint_nus;   // what the found period already holds of the rate trim
+         int aligned = 0, onto = 0, good = 0, misses = 0, nap = 0, api = 0;
+         // The last step a frame interrupt stamped the clock, and the reads
+         // (and the fast ones) of the frame-interrupt requests since the log.
+@@ -248,6 +254,10 @@ static void *fc_thread(void *arg) {
+             }
+             if (t - last_up < UPDATE_US) continue;
+             // The loop: E to the last edge before these reads, then the error.
++            {
++                const int h = rate_hint_nus;
++                if (h != hint_in) { Tm += (h - hint_in) / 1000.0; hint_in = h; }
++            }
+             const double N = ((double)t - (double)last_up) / Tm;
+             last_up = t;
+             if (n) {
+@@ -280,7 +290,8 @@ static void *fc_thread(void *arg) {
+                 quick = 1;
+                 break;
+             }
+-            Tt = round(Tm / FE_TICK_US) * FE_TICK_US;
++            // The frame in whole ticks: the measured one less the rate trim's share.
++            Tt = round((Tm - hint_in / 1000.0) / FE_TICK_US) * FE_TICK_US;
+             const double k = Tt / Tm;
+             // A new frame: the clock carried onto its edges - where its video
+             // part ends on it, which edge is which - from the last count at
+@@ -331,7 +342,7 @@ static void *fc_thread(void *arg) {
+                     const double kk = round((irq5 - E) / Tm);
+                     const double g = irq5 - (E + kk * Tm);
+                     const double sTt = si.frame_ticks * FE_TICK_US;
+-                    if (fabs(sTt - Tt) < 0.5 && fabs(g) < Tm / 2 - 300) {
++                    if (fabs(sTt - Tt) < 2.0 && fabs(g) < Tm / 2 - 300) {   // within the rate trim's 2 ticks
+                         // 32 bits of us (71.6 min), unwrapped.
+                         if (!s_known) s64 = si.ap_us_lo;
+                         else s64 += (uint64_t)(int64_t)(int32_t)(si.ap_us_lo - (uint32_t)s64);
+diff --git a/src/radio/frameclock.h b/src/radio/frameclock.h
+index f4b192b..5eb4a55 100644
+--- a/src/radio/frameclock.h
++++ b/src/radio/frameclock.h
+@@ -14,3 +14,6 @@ int frameclock_ap_us(uint64_t t, uint64_t *ap);
+ // its video part ends (radio clock us, modulo the period), and a generation
+ // that changes whenever the frame's edges are counted again. 0: known.
+ int frameclock_frame(double *period, double *phase, unsigned *gen);
++// PandoraOS: the radio's frames are this much longer on average from now (us
++// a frame, the rate trim - radio/fsync.c).
++void frameclock_rate_hint(double us_per_frame);
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+index f10054e..2a6a5ef 100644
+--- a/src/radio/fsync.c
++++ b/src/radio/fsync.c
+@@ -82,8 +82,38 @@ static double circ_median(const double *v, int n, double T, double *spread) {
+     return best;
+ }
+ 
+-static volatile int g_step = -1, g_pos, g_target, g_mode;
++static volatile int g_step = -1, g_pos, g_target, g_mode, g_rate, g_drift, g_lock;
+ void fsync_status(int *step, int *pos_us, int *target_us, int *mode) { *step = g_step; *pos_us = g_pos; *target_us = g_target; *mode = g_mode; }
++// 1.10.1-fs3: the rate asked of the radio (1/256 ticks a frame), the frames'
++// own drift against the camera (us a second), and whether the place is held.
++void fsync_status2(int *rate256, int *drift_us_s, int *lock) { *rate256 = g_rate; *drift_us_s = g_drift; *lock = g_lock; }
++
++static double wrap_half(double x, double T) {
++    if (x > T / 2) x -= T;
++    if (x < -T / 2) x += T;
++    return x;
++}
++
++// 1.10.1-fs3: the frames are steered by their RATE, not by single frames made
++// longer or shorter. Hardware 2026-12-20 (fs2): the first step's trims, up to
++// a third of a frame at once and reckoned from places the frame clock had not
++// yet followed, lost the link (frames 700-800 us shorter; one 100 us longer
++// went through clean). So: the radio makes its frames longer or shorter by at
++// most a tick or two each (AR_REQ_RF_FRAME_TRIM is a rate now, 1/256 ticks a
++// frame), which moves the slices' place by up to ~290 us a second at 40 MHz;
++// the rate changes by a little a step, so the ground's frame clock follows it
++// as it follows a crystal (ours is told: frameclock_rate_hint).
++//   place' = drift - rate * frames a second      (us a second; drift: the
++//            frames' own, against the camera - learned from the places)
++// A step: the speed wanted toward the target (a braking curve: no faster
++// than it can be slowed again), the rate for it over the drift, a small
++// change of the rate toward that.
++#define FS_STEP_S    0.5
++#define FS_RATE_MAX  0.96     // us a frame (1.5 ticks; the radio takes 2)
++#define FS_RATE_STEP 0.033    // us a frame, a step
++#define FS_ACCEL     20.0     // us a second, a second
++#define FS_SCAN_STEPS 6
++#define FS_SCAN_US   30000000
+ 
+ static void *run(void *arg) {
+     (void)arg;
+@@ -92,14 +122,14 @@ static void *run(void *arg) {
+     double target = (double)env_int("KA_FSYNC_US", 0);
+     int scan_step = -1, off_polls = 1000;
+     uint64_t scan_t0 = 0, log_t = 0;
+-    unsigned trims = 0, trim_sum = 0, unknown = 0;
+-    double med = 0, spread = 0;
+-    int n_last = 0;
++    unsigned unknown = 0;
++    double med = 0, spread = 0, med_prev = 0, r = 0, r_sent = 0, drift = 0;
++    int have_prev = 0, have_drift = 0, warm = 0, sent256 = 0, held = 0, n_last = 0;
+     static double v[N];
+     printf("fsync: %s (KA_FSYNC), target %.0f us after the video part's end (KA_FSYNC_US)\n",
+            mode == 2 ? "scan" : mode ? "on" : "off - measuring only", target);
+     for (;;) {
+-        usleep(500000);
++        usleep((useconds_t)(FS_STEP_S * 1e6));
+         r_frame_info_t fi;
+         const int have = r_frame_info(&fi) == 0;
+         const int sync_frame = have && fi.frame_mode == 3;
+@@ -110,48 +140,79 @@ static void *run(void *arg) {
+         npos = 0;
+         pthread_mutex_unlock(&mtx);
+         n_last = n;
+-        if (n >= 8 && T > 0) med = circ_median(v, n, T, &spread);
++        const int measured = n >= 8 && T > 0;
++        if (measured) med = circ_median(v, n, T, &spread);
+         else { unknown++; }
+         const uint64_t now = mono_us();
+-        // The scan: the target walked through the frame in 8 steps of 20 s,
++        // The scan: the target walked through the frame in 6 steps of 30 s,
+         // then round again - the ground's per-slice radio latency, logged
+-        // every 5 s there, against the step logged here. 1.10.1-fs2: step 0
+-        // starts when the frames are mode 3 (the goggle's test switches to
+-        // SYNC on its own and counts the steps from then); 3 s without mode 3
+-        // and it waits for the next start.
++        // every 5 s there, against the step. Step 0 starts when the frames
++        // are mode 3 (the goggle's test switches to SYNC on its own and
++        // counts from then); 3 s without mode 3 and it waits for the next.
+         if (sync_frame) off_polls = 0;
+         else if (off_polls < 1000) off_polls++;
+         if (mode == 2 && scan_step >= 0 && off_polls >= 6) {
+             scan_step = -1;
+             printf("fsync: scan: the frames are no longer mode 3 - waiting for them\n");
+         }
+-        if (mode == 2 && T > 0 && sync_frame && (scan_step < 0 || now - scan_t0 >= 20000000)) {
+-            scan_step = (scan_step + 1) % 8;
++        if (mode == 2 && T > 0 && sync_frame && (scan_step < 0 || now - scan_t0 >= FS_SCAN_US)) {
++            scan_step = (scan_step + 1) % FS_SCAN_STEPS;
+             scan_t0 = now;
+-            target = T * scan_step / 8;
++            target = T * scan_step / FS_SCAN_STEPS;
+             printf("fsync: scan step %d: target %.0f us of the %.2f us frame\n", scan_step, target, T);
+         }
+-        if (mode && sync_frame && n >= 8 && T > 0) {
+-            double err = target - med;             // > 0: the slices should land later in the frame -> frames shorter
+-            if (err > T / 2) err -= T;
+-            if (err < -T / 2) err += T;
+-            // Half the error a step, a frame at most a third shorter or longer.
+-            int ticks = (int)lround(-err * 0.5 / 0.64);
+-            const int lim = (int)(T / 3 / 0.64);
+-            if (ticks > lim) ticks = lim;
+-            if (ticks < -lim) ticks = -lim;
+-            if (abs(ticks) >= 2) {
+-                if (r_frame_trim(ticks) == 0) { trims++; trim_sum += (unsigned)abs(ticks); }
++        double err = 0;
++        if (mode && sync_frame && measured) {
++            const double fps_f = 1e6 / T;
++            // The frames' own drift: what the place did over the step, less what the rate did.
++            if (have_prev) {
++                const double d = wrap_half(med - med_prev, T) / FS_STEP_S + r_sent * fps_f;
++                if (fabs(d) < 3000) {
++                    drift = have_drift ? drift + 0.25 * (d - drift) : d;
++                    have_drift = 1;
++                }
++            }
++            med_prev = med; have_prev = 1;
++            err = wrap_half(med - target, T);     // > 0: the slices land late in the frame -> frames longer
++            if (++warm >= 5 && have_drift) {
++                const double a = fabs(err);
++                double vel = 0.8 * sqrt(2 * FS_ACCEL * a);
++                if (vel > a * 0.5) vel = a * 0.5;
++                if (vel > 0.9 * fps_f) vel = 0.9 * fps_f;
++                if (err < 0) vel = -vel;
++                double want = (vel + drift) / fps_f;
++                if (want > FS_RATE_MAX) want = FS_RATE_MAX;
++                if (want < -FS_RATE_MAX) want = -FS_RATE_MAX;
++                double dr = want - r;
++                if (dr > FS_RATE_STEP) dr = FS_RATE_STEP;
++                if (dr < -FS_RATE_STEP) dr = -FS_RATE_STEP;
++                r += dr;
++            }
++            held = fabs(err) < 60 ? (held < 100 ? held + 1 : held) : 0;
++        } else if (!sync_frame || !mode) {
++            // Not mode 3 (or lost): nothing asked, and all learned again in it.
++            r = 0; have_prev = 0; have_drift = 0; warm = 0; held = 0;
++        } else {
++            have_prev = 0;   // a step without a measure: the rate stays, no drift from across it
++        }
++        const int r256 = (int)lround(r / 0.64 * 256);
++        if (r256 != sent256 || (r256 && !(warm & 7))) {      // again now and then: the radio forgets it at a mode change
++            if (r_frame_trim(r256) == 0) {
++                frameclock_rate_hint(r256 / 256.0 * 0.64);
++                sent256 = r256;
+             }
+         }
++        r_sent = sent256 / 256.0 * 0.64;
+         g_step = mode == 2 ? scan_step : -1; g_pos = (int)med; g_target = (int)target; g_mode = mode;
++        g_rate = sent256; g_drift = (int)lround(drift); g_lock = held >= 6;
+         if (now - log_t >= 5000000) {
+             log_t = now;
+             printf("fsync: last slices %.0f us after the frame's video part ends (p10-p90 spread %.0f us, %d pictures) in a %.2f us frame"
+-                   "%s%s; %u trims of %u ticks in all, %u steps without a measure, %u slices without the frame clock\n",
++                   "%s%s; %+.0f us from the target %.0f, rate %+d/256 ticks a frame, the frames' own drift %+.0f us a second%s, "
++                   "%u steps without a measure, %u slices without the frame clock\n",
+                    med, spread, n_last, T, sync_frame ? ", mode 3 (in step with the camera)" : have ? ", not mode 3" : ", no frame info",
+-                   mode ? "" : " - measuring only", trims, trim_sum, unknown, dropped);
+-            trims = trim_sum = 0; unknown = 0; dropped = 0;
++                   mode ? "" : " - measuring only", err, target, sent256, drift, g_lock ? ", held" : "", unknown, dropped);
++            unknown = 0; dropped = 0;
+         }
+     }
+     return NULL;
+diff --git a/src/radio/fsync.h b/src/radio/fsync.h
+index 080ccda..bb59c07 100644
+--- a/src/radio/fsync.h
++++ b/src/radio/fsync.h
+@@ -8,4 +8,5 @@ void fsync_note_last(uint64_t t_end);
+ // The radio answers the frame trim (its Open8030 has PandoraOS's frame mode 3): probed once.
+ int fsync_radio_capable(void);
+ // For the air info (every 2 s): the scan step (-1: none), the last slices' place and the target, us.
++void fsync_status2(int *rate256, int *drift_us_s, int *lock);
+ void fsync_status(int *step, int *pos_us, int *target_us, int *mode);
+-- 
+2.43.0
+

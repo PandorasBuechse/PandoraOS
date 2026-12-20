@@ -1,0 +1,31 @@
+From eaf5941529e76fbf97d72c18e2da9a92ca316bb4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:09:23 +0100
+Subject: [PATCH 32/33] the frame steering only with a radio whose frame info
+ says the rate trim (flags 0x100)
+
+---
+ src/radio/fsync.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+index 2a6a5ef..2e91bab 100644
+--- a/src/radio/fsync.c
++++ b/src/radio/fsync.c
+@@ -221,7 +221,12 @@ static void *run(void *arg) {
+ int fsync_radio_capable(void) {
+     static int known = -1;
+     if (known < 0) {
+-        known = r_frame_trim(0) == 0 ? 1 : 0;   // a trim of nothing: taken by a radio that has the request
++        // The radio's frame info says it (flags 0x100: mode 3 with the pads
++        // 129/545 and the trim as a rate - not the fs2 radio's single-frame
++        // trims, which an app update over the air would otherwise meet), and
++        // a rate of nothing is taken.
++        r_frame_info_t fi;
++        known = r_frame_info(&fi) == 0 && (fi.flags & 0x100) && r_frame_trim(0) == 0 ? 1 : 0;
+         printf("fsync: the radio %s the frame trim (PandoraOS Open8030)\n", known ? "takes" : "does not take");
+     }
+     return known;
+-- 
+2.43.0
+

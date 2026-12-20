@@ -1,0 +1,320 @@
+From 31e50f9b32a089df70f3590273f7fed81fccbc37 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:21:23 +0100
+Subject: [PATCH 24/33] PandoraOS Air 1.10.1: radio/fsync - the radio's frames
+ held in step with the camera (Open8030 frame mode 3): each picture's last
+ slice's place in the frame on the frame clock, steered to a target by
+ one-frame trims (0x0c5a0039); KA_FSYNC off (measure only) / on / scan (the
+ target walked through the frame, 8 steps of 20 s), KA_FSYNC_US; the mode 3
+ frames (5000.32, 3333.76 us) in the frame table
+
+---
+ src/app/settings.c     |   2 +
+ src/radio/frame_edge.h |   3 +-
+ src/radio/frameclock.c |   2 +-
+ src/radio/fsync.c      | 155 +++++++++++++++++++++++++++++++++++++++++
+ src/radio/fsync.h      |   7 ++
+ src/radio/internal.h   |   1 +
+ src/radio/radio.c      |  11 +++
+ src/video/video.c      |   7 +-
+ 8 files changed, 184 insertions(+), 4 deletions(-)
+ create mode 100644 src/radio/fsync.c
+ create mode 100644 src/radio/fsync.h
+
+diff --git a/src/app/settings.c b/src/app/settings.c
+index 4ade877..d073b3f 100644
+--- a/src/app/settings.c
++++ b/src/app/settings.c
+@@ -8,6 +8,8 @@
+ // Every KA_* setting, where it is read and what its default is.
+ static const struct { const char *name, *def, *what; } known[] = {
+     { "KA_CONFIG", "/factory/fpv_config.json", "application settings file" },
++    { "KA_FSYNC", "off", "PandoraOS: the radio frames held in step with the camera: off (measure only), on, scan" },
++    { "KA_FSYNC_US", "0", "PandoraOS: where the last slice should land, us after the frame's video part ends" },
+     { "KA_PEER_CONFIG", "/factory/user_cfg.json", "paired receiver settings file" },
+     { "KA_CAMERA_TUNING", "required on AR9311", "source AE tuning file" },
+     { "KA_WB_RED", "required on AR9311", "initial ISP red gain (Q8)" },
+diff --git a/src/radio/frame_edge.h b/src/radio/frame_edge.h
+index 1557490..dbc1bcb 100644
+--- a/src/radio/frame_edge.h
++++ b/src/radio/frame_edge.h
+@@ -215,7 +215,8 @@ static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, dou
+ 
+ // The frames it can be, us: modes 0, 1, 2 (SET 16) at 5-20 MHz, then at 40
+ // (the table above).
+-static const double fe_frames[6] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56 };
++static const double fe_frames[8] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40, 3250.56,
++                                     5000.32, 3333.76 };   /* PandoraOS: mode 3 at 20 and 40 MHz */
+ 
+ // With the period known (T, on our clock - a frame of the table on a clock
+ // whose rate against the radio's is known): the edge near the newest read
+diff --git a/src/radio/frameclock.c b/src/radio/frameclock.c
+index 9d3d804..39f2751 100644
+--- a/src/radio/frameclock.c
++++ b/src/radio/frameclock.c
+@@ -166,7 +166,7 @@ static void *fc_thread(void *arg) {
+                 if (read_state(&buf[n]) == 0) n++;
+                 else usleep(10000);
+             const double rate = Tm_last / Tt_last;
+-            for (int i = -1; i < 6; i++) {
++            for (int i = -1; i < 8; i++) {
+                 const double T = (i < 0 ? Tt_last : fe_frames[i]) * rate;
+                 double e, p;
+                 if (fe_phase(buf, n, T, &e, &p) == 0 && p > pur) { pur = p; E = e; Tm = T; rc = 0; }
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+new file mode 100644
+index 0000000..90673a8
+--- /dev/null
++++ b/src/radio/fsync.c
+@@ -0,0 +1,155 @@
++// PandoraOS Air 1.10.1: the radio's TDD frames in step with the camera.
++//
++// With Open8030's frame mode 3 (PandoraOS: the short frame padded so 3 fit a
++// 100 fps camera's 10 ms at 40 MHz, 2 at 20 MHz) each picture's last slice
++// meets the same place in a frame - if the frames are held there. They are
++// not by themselves: the frame is a whole number of 0.64 us ticks, so it runs
++// ~1.3 us a picture long against the camera, and the camera is steered onto
++// the goggle's screen besides (Camera Sync). So this holds them: where each
++// picture's last slice was handed to the radio, on the radio clock within the
++// frame (the frame clock, radio/frameclock.c), against a target, and once a
++// step the AP's frame made longer or shorter by the difference (request
++// 0x0c5a0039, one frame). The target is where the last slice should land: a
++// little before the frame's video part starts, so it goes out in that frame
++// and not the next. Where that is in the frame is measured first
++// (KA_FSYNC=scan: the target walked through the frame, the ground's per-slice
++// radio latency says where it was least), then set (KA_FSYNC_US).
++//
++//   KA_FSYNC      off (default: nothing sent, the places logged), on, scan
++//   KA_FSYNC_US   the target, us after the frame's video-part end (on)
++#include "radio/fsync.h"
++#include "radio/frameclock.h"
++#include "radio/internal.h"
++#include "app/settings.h"
++#include "common/clock.h"
++#include <math.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define N 128
++static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
++static double pos[N];          // the last slices' places in the frame, us after the video part's end
++static int npos;
++static unsigned dropped;       // noted while the frame clock was not known
++static double T_last;
++
++void fsync_note_last(uint64_t t_end) {
++    double T, phi;
++    unsigned gen;
++    uint64_t ap;
++    if (frameclock_frame(&T, &phi, &gen) || T <= 0 || frameclock_ap_us(t_end, &ap)) { dropped++; return; }
++    double x = fmod((double)ap - phi, T);
++    if (x < 0) x += T;
++    pthread_mutex_lock(&mtx);
++    if (npos < N) pos[npos++] = x;
++    T_last = T;
++    pthread_mutex_unlock(&mtx);
++}
++
++static int cmp_d(const void *a, const void *b) {
++    const double x = *(const double *)a, y = *(const double *)b;
++    return x < y ? -1 : x > y;
++}
++
++// The circular median of places in a frame of T: the one with the least
++// summed circular distance to the others (n is small).
++static double circ_median(const double *v, int n, double T, double *spread) {
++    double best = 0, bestd = 1e18;
++    for (int i = 0; i < n; i++) {
++        double d = 0;
++        for (int j = 0; j < n; j++) {
++            double e = fabs(v[i] - v[j]);
++            if (e > T / 2) e = T - e;
++            d += e;
++        }
++        if (d < bestd) { bestd = d; best = v[i]; }
++    }
++    // the spread: the 10th-90th percentile of the distances to the median
++    double *d = malloc(sizeof(double) * (size_t)n);
++    int k = 0;
++    for (int j = 0; j < n && d; j++) {
++        double e = v[j] - best;
++        if (e > T / 2) e -= T;
++        if (e < -T / 2) e += T;
++        d[k++] = e;
++    }
++    if (d && k) { qsort(d, (size_t)k, sizeof(double), cmp_d); *spread = d[k * 9 / 10] - d[k / 10]; }
++    else *spread = 0;
++    free(d);
++    return best;
++}
++
++static void *run(void *arg) {
++    (void)arg;
++    const char *m = env_str("KA_FSYNC");
++    const int mode = !m ? 0 : !strcmp(m, "on") ? 1 : !strcmp(m, "scan") ? 2 : 0;
++    double target = (double)env_int("KA_FSYNC_US", 0);
++    int scan_step = -1;
++    uint64_t scan_t0 = 0, log_t = 0;
++    unsigned trims = 0, trim_sum = 0, steps = 0, unknown = 0;
++    double med = 0, spread = 0;
++    int n_last = 0;
++    static double v[N];
++    printf("fsync: %s (KA_FSYNC), target %.0f us after the video part's end (KA_FSYNC_US)\n",
++           mode == 2 ? "scan" : mode ? "on" : "off - measuring only", target);
++    for (;;) {
++        usleep(500000);
++        r_frame_info_t fi;
++        const int have = r_frame_info(&fi) == 0;
++        const int sync_frame = have && fi.frame_mode == 3;
++        pthread_mutex_lock(&mtx);
++        int n = npos;
++        memcpy(v, pos, sizeof(double) * (size_t)n);
++        const double T = T_last;
++        npos = 0;
++        pthread_mutex_unlock(&mtx);
++        n_last = n;
++        if (n >= 8 && T > 0) med = circ_median(v, n, T, &spread);
++        else { unknown++; }
++        const uint64_t now = mono_us();
++        // The scan: the target walked through the frame in 8 steps of 20 s,
++        // then round again - the ground's per-slice radio latency, logged
++        // every 5 s there, against the step logged here.
++        if (mode == 2 && T > 0 && (scan_step < 0 || now - scan_t0 >= 20000000)) {
++            scan_step = (scan_step + 1) % 8;
++            scan_t0 = now;
++            target = T * scan_step / 8;
++            printf("fsync: scan step %d: target %.0f us of the %.2f us frame\n", scan_step, target, T);
++        }
++        if (mode && sync_frame && n >= 8 && T > 0) {
++            double err = target - med;             // > 0: the slices should land later in the frame -> frames shorter
++            if (err > T / 2) err -= T;
++            if (err < -T / 2) err += T;
++            // Half the error a step, a frame at most a third shorter or longer.
++            int ticks = (int)lround(-err * 0.5 / 0.64);
++            const int lim = (int)(T / 3 / 0.64);
++            if (ticks > lim) ticks = lim;
++            if (ticks < -lim) ticks = -lim;
++            if (abs(ticks) >= 2) {
++                if (r_frame_trim(ticks) == 0) { trims++; trim_sum += (unsigned)abs(ticks); }
++            }
++        }
++        steps++;
++        if (now - log_t >= 5000000) {
++            log_t = now;
++            printf("fsync: last slices %.0f us after the frame's video part ends (p10-p90 spread %.0f us, %d pictures) in a %.2f us frame"
++                   "%s%s; %u trims of %u ticks in all, %u steps without a measure, %u slices without the frame clock\n",
++                   med, spread, n_last, T, sync_frame ? ", mode 3 (in step with the camera)" : have ? ", not mode 3" : ", no frame info",
++                   mode ? "" : " - measuring only", trims, trim_sum, unknown, dropped);
++            trims = trim_sum = 0; unknown = 0; dropped = 0;
++        }
++    }
++    return NULL;
++}
++
++void fsync_start(void) {
++    pthread_t th;
++    pthread_attr_t a;
++    pthread_attr_init(&a);
++    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
++    pthread_create(&th, &a, run, NULL);
++    pthread_attr_destroy(&a);
++}
+diff --git a/src/radio/fsync.h b/src/radio/fsync.h
+new file mode 100644
+index 0000000..d18a5b0
+--- /dev/null
++++ b/src/radio/fsync.h
+@@ -0,0 +1,7 @@
++#pragma once
++#include <stdint.h>
++// PandoraOS Air 1.10.1: the radio's frames in step with the camera (radio/fsync.c).
++void fsync_start(void);
++// video.c: a picture's last slice was written to the radio, done at t_end
++// (CLOCK_MONOTONIC us).
++void fsync_note_last(uint64_t t_end);
+diff --git a/src/radio/internal.h b/src/radio/internal.h
+index f1d6b97..e6a38d5 100644
+--- a/src/radio/internal.h
++++ b/src/radio/internal.h
+@@ -41,6 +41,7 @@ typedef struct {
+     uint32_t width, frame_mode, sent;
+ } r_frame_info_t;
+ int  r_frame_info(r_frame_info_t *out);
++int  r_frame_trim(int ticks);               // PandoraOS: one frame +-ticks (0x0c5a0039)
+ // The radio runs Open8030 (the firmware start.sh had arlink load).
+ int  r_is_open8030(void);
+ int  r_dispatch(uint8_t cmd, const uint8_t *args, int nargs);
+diff --git a/src/radio/radio.c b/src/radio/radio.c
+index 9249e85..c46adfc 100644
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -11,6 +11,7 @@
+ #include "app/state.h"
+ #include "radio/radio.h"
+ #include "radio/frameclock.h"
++#include "radio/fsync.h"
+ #include "radio/internal.h"
+ #include "unit/model.h"
+ #include "platform/platform.h"
+@@ -81,6 +82,15 @@ int r_get(uint16_t id, const void *in, uint32_t inlen, void *out, uint32_t outle
+     return bbc_ioctl(&io, 0x01000000 | id, in, inlen, out, outlen, NULL, IOCTL_MS);
+ }
+ 
++// PandoraOS Air 1.10.1: one frame this many 0.64 us ticks longer (> 0) or
++// shorter (request 0x0c5a0039, our own Open8030's AP side). The frames'
++// phase against the camera (radio/fsync.c).
++int r_frame_trim(int ticks) {
++    const int16_t t = (int16_t)ticks;
++    uint8_t in[2] = { (uint8_t)t, (uint8_t)((uint16_t)t >> 8) };
++    return bbc_ioctl(&io, 0x0c5a0039, in, 2, NULL, 0, NULL, 300);
++}
++
+ int r_frame_info(r_frame_info_t *out) {
+     uint32_t got = 0;
+     const int r = bbc_ioctl(&io, 0x0c5a0035, NULL, 0, out, sizeof(*out), &got, 300);
+@@ -583,6 +593,7 @@ int radio_start(const radio_hooks *hk) {
+     }
+ 
+     if (platform_frameclock()) frameclock_start();   // the radio clock off the radio's frame (radio/frameclock.c)
++    if (platform_frameclock()) fsync_start();        // PandoraOS Air 1.10.1: the frames in step with the camera (radio/fsync.c)
+ 
+     radio_set_mcs_policy();
+ 
+diff --git a/src/video/video.c b/src/video/video.c
+index 9885796..642e058 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -12,6 +12,7 @@
+ // With --imu the last slice of each picture carries, after the slice, the IMU
+ // samples taken since the previous picture as suffix-SEI NAL units (imu.c).
+ #include "video/video.h"
++#include "radio/fsync.h"
+ #include "video/latq.h"
+ #include "video/slices.h"
+ #include "video/internal.h"
+@@ -799,7 +800,7 @@ static void *send_thread(void *arg) {
+             t_end = mono_us();
+             last_write_us = t_end - t_start;
+             if (sent != (int)used) shared.vsend_fail++;
+-            for (int i = 0; i < k; i++) tstat_add(ptss[i], tgots[i], t_start, t_end, lasts[i]);
++            for (int i = 0; i < k; i++) { tstat_add(ptss[i], tgots[i], t_start, t_end, lasts[i]); if (lasts[i]) fsync_note_last(t_end); }
+             continue;
+         }
+ 
+@@ -814,7 +815,9 @@ static void *send_thread(void *arg) {
+         }
+         uint64_t pts;
+         memcpy(&pts, h + 18, 8);
+-        tstat_add(pts, t_got, t_start, mono_us(), (h[KA_H_SLICE] & KA_SLICE_LAST) != 0);
++        const uint64_t t_done = mono_us();
++        tstat_add(pts, t_got, t_start, t_done, (h[KA_H_SLICE] & KA_SLICE_LAST) != 0);
++        if (h[KA_H_SLICE] & KA_SLICE_LAST) fsync_note_last(t_done);   // PandoraOS Air 1.10.1 (radio/fsync.c)
+         ring_release();
+     }
+     return NULL;
+-- 
+2.43.0
+

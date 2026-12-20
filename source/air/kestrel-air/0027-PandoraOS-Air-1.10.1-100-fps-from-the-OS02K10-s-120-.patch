@@ -1,0 +1,152 @@
+From 5acc14b9dcd9cceb2b4af80641cffd82f13257bf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:39:45 +0100
+Subject: [PATCH 27/33] PandoraOS Air 1.10.1: 100 fps from the OS02K10's 120
+ fps window (1856x1044, 97%) - started at 120 so the driver takes that mode,
+ then asked 100 (the mode runs 30-120; it keeps the mode for a rate and size
+ it has): the picture read in ~7.76 ms instead of ~8.29; readout and Camera
+ Sync's line from the window's 805; win97=1 in the air info; KA_WIN97=0 for
+ the whole 1920x1080
+
+---
+ src/app/settings.c             |  1 +
+ src/backends/ar9311/pipeline.c |  1 +
+ src/camera/pipeline.c          | 37 ++++++++++++++++++++++++++++------
+ src/camera/pipeline.h          |  1 +
+ src/ground/reports.c           |  2 ++
+ 5 files changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/src/app/settings.c b/src/app/settings.c
+index d073b3f..b61d2d4 100644
+--- a/src/app/settings.c
++++ b/src/app/settings.c
+@@ -9,6 +9,7 @@
+ static const struct { const char *name, *def, *what; } known[] = {
+     { "KA_CONFIG", "/factory/fpv_config.json", "application settings file" },
+     { "KA_FSYNC", "off", "PandoraOS: the radio frames held in step with the camera: off (measure only), on, scan" },
++    { "KA_WIN97", "1", "PandoraOS: 100 fps from the OS02K10's 120 fps window (1856x1044, 97%): faster readout; 0 = whole 1920x1080" },
+     { "KA_FSYNC_US", "0", "PandoraOS: where the last slice should land, us after the frame's video part ends" },
+     { "KA_PEER_CONFIG", "/factory/user_cfg.json", "paired receiver settings file" },
+     { "KA_CAMERA_TUNING", "required on AR9311", "source AE tuning file" },
+diff --git a/src/backends/ar9311/pipeline.c b/src/backends/ar9311/pipeline.c
+index 34a70dc..e94be62 100644
+--- a/src/backends/ar9311/pipeline.c
++++ b/src/backends/ar9311/pipeline.c
+@@ -103,6 +103,7 @@ int camera_sensor_type(void) { return 0; } // No verified stock protocol sensor
+ int camera_sensor_angle_tuning(void) { return 0; }
+ void camera_capture_size(int *w, int *h) { *w = capture_w; *h = capture_h; }
+ int camera_has_864p120(void) { return 0; }
++int camera_win97(void) { return 0; }
+ int camera_has_864p144(void) { return 0; }
+ // 720p90: fpvOS sc231ai's 720 rows at 90 fps, where the driver has them (its
+ // mode parameter comes with them). The goggle then names its 1280x720@120
+diff --git a/src/camera/pipeline.c b/src/camera/pipeline.c
+index ccf381e..03ffe89 100644
+--- a/src/camera/pipeline.c
++++ b/src/camera/pipeline.c
+@@ -86,6 +86,10 @@ static int cap_w = 1920, cap_h = 1080;
+ 
+ static short out_w, out_h;
+ static int fps;
++// PandoraOS Air 1.10.1: 100 fps from the OS02K10's 120 fps window (1856x1044,
++// 97%): see camera_pipeline_create.
++static int win97;
++int camera_win97(void) { return win97; }
+ static void *sns_handle;
+ static ot_isp_sns_obj *sns_obj;
+ static ot_isp_3a_alg_lib ae_lib  = { .id = VI_PIPE, .lib_name = "ot_ae_lib" };
+@@ -345,7 +349,7 @@ uint32_t camera_readout_us(void) {
+     if (sns == &sensors[0]) {
+         row_us = 8.8889;
+     } else {
+-        row_us = (fps == 144 || fps == 120 ? 805.0 : 831.0) / 108.3;   // its window modes' line
++        row_us = (cap_w != 1920 ? 805.0 : 831.0) / 108.3;   // its window modes' line (also win97's)
+     }
+     return (uint32_t)(row_us * cap_h + 0.5);
+ }
+@@ -378,7 +382,7 @@ int camera_trim(int n) {
+             }
+             if (fd >= 0) close(fd);
+         } else {
+-            const double row_us = (fps == 144 || fps == 120 ? 805.0 : 831.0) / 108.3;
++            const double row_us = (cap_w != 1920 ? 805.0 : 831.0) / 108.3;
+             trim_base = (int)(1e6 / (fps * row_us) + 0.5);
+         }
+         printf("camera: trim: the sensor's frame %d lines at %d fps\n", trim_base, fps);
+@@ -501,7 +505,7 @@ static int isp_setup(void) {
+     pub.wnd_rect.height = CAP_H;
+     pub.sns_size.width = CAP_W;
+     pub.sns_size.height = CAP_H;
+-    pub.frame_rate = fps;          // the sensor driver picks its mode from this
++    pub.frame_rate = win97 ? 120 : fps;   // the sensor driver picks its mode from this (win97: its 120 fps window first)
+     // Read out turned by 180 degrees, the CV2004's RGGB starts on blue.
+     pub.bayer_format = (!sns->bayer_follows_angle || sns_angle > 0) ? OT_ISP_BAYER_BGGR : OT_ISP_BAYER_RGGB;
+     pub.wdr_mode = OT_WDR_MODE_NONE;
+@@ -583,15 +587,36 @@ int camera_pipeline_create(char sensor, short width, short height, char framerat
+     out_w = width;
+     out_h = height;
+     fps = (unsigned char)framerate;
+-    cap_w = fps == 144 && sns->win144_w ? sns->win144_w : fps == 120 ? sns->win120_w : 1920;
+-    cap_h = fps == 144 && sns->win144_w ? sns->win144_h : fps == 120 ? sns->win120_h : 1080;
+-    printf("camera: capture %dx%d@%d -> %dx%d\n", CAP_W, CAP_H, fps, out_w, out_h);
++    // PandoraOS Air 1.10.1: at 100 fps the OS02K10 reads its 120 fps window -
++    // 1856x1044, 97% of the picture - with that mode's frame made longer to
++    // 100 fps (1112 -> ~1334 lines; its driver runs the mode from 30 to 120).
++    // Its shorter line (805 against 831) and 36 rows fewer read the picture in
++    // ~7.76 ms instead of ~8.29: the bottom rows ~0.5 ms sooner. The driver
++    // picks the mode at its start by the rate (100 would be the full 1080p),
++    // so the pipeline starts it at 120 and asks 100 of it once it runs - a
++    // mode it is in and a size it has, so it keeps the mode (as the tuning bin,
++    // fitted to the window at 100, does again). Not on the CV2004 (its window
++    // is 80%). KA_WIN97=0: the whole 1920x1080 as before.
++    win97 = fps == 100 && sns->win120_w * 100 >= 1920 * 95 && camera_has_864p120() && env_int("KA_WIN97", 1);
++    cap_w = fps == 144 && sns->win144_w ? sns->win144_w : (fps == 120 || win97) ? sns->win120_w : 1920;
++    cap_h = fps == 144 && sns->win144_w ? sns->win144_h : (fps == 120 || win97) ? sns->win120_h : 1080;
++    printf("camera: capture %dx%d@%d -> %dx%d%s\n", CAP_W, CAP_H, fps, out_w, out_h,
++           win97 ? " (the sensor's 120 fps window at 100 fps)" : "");
+ 
+     if (sys_setup() || mipi_setup() || vi_setup() || isp_setup() || vpss_setup())
+         return -1;
+     if (pthread_create(&isp_thread, NULL, isp_run, NULL))
+         return -1;
+     isp_running = 1;
++    if (win97) {
++        ot_isp_pub_attr pub;
++        td_s32 e = ss_mpi_isp_get_pub_attr(VI_PIPE, &pub);
++        if (e == TD_SUCCESS) {
++            pub.frame_rate = (float)fps;
++            e = ss_mpi_isp_set_pub_attr(VI_PIPE, &pub);
++        }
++        printf("camera: win97: the 120 fps window asked for %d fps -> 0x%x\n", fps, e);
++    }
+     return 0;
+ }
+ 
+diff --git a/src/camera/pipeline.h b/src/camera/pipeline.h
+index a5bd988..9c69e45 100644
+--- a/src/camera/pipeline.h
++++ b/src/camera/pipeline.h
+@@ -21,6 +21,7 @@ int  camera_has_864p120(void);
+ int  camera_has_720p90(void);                 // ours: 720p at 90 fps (the P1's SC231AI rows), not 100
+ int  camera_has_864p144(void);                // ours: and 864p144 (the OS02K10's 1536x864 window at 144 fps)
+ int  camera_sensor_probe(void);               // ours: find the sensor before the first pipeline
++int  camera_win97(void);                       // PandoraOS: 100 fps from the OS02K10's 97% window
+ uint32_t camera_readout_us(void);             // ours: the sensor's readout of the picture's rows, us
+ // PandoraOS Air 1.8: the camera's frame n sensor lines longer (Camera Sync); 0 ok.
+ int camera_trim(int n);
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 9bf778b..101f29e 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -251,6 +251,8 @@ static void send_info(void) {
+         // the info as it changes, so the scan's steps stand in its log.
+         n2 = n + snprintf(out + n, sizeof(out) - (size_t)n, "fsync=1\nfsmode=%d\nfsstep=%d\nfspos=%d\nfstarget=%d\n", mode, step, pos, target);
+     }
++    // PandoraOS Air 1.10.1: the 97% window at 100 fps (camera_win97).
++    if (camera_win97() && n2 < (int)sizeof(out) - 16) n2 += snprintf(out + n2, sizeof(out) - (size_t)n2, "win97=1\n");
+     ground_send((const uint8_t *)out, n2 < (int)sizeof(out) ? n2 : (int)sizeof(out) - 1);
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,47 @@
+From 31ded382cec75d081efa6d8cd8f1b9354bead8c5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:42:50 +0100
+Subject: [PATCH 28/33] PandoraOS Air 1.10.1-fs2: the scan's step 0 when the
+ frames are mode 3 (the goggle's test switches to SYNC on its own and counts
+ from then); 3 s without mode 3: waits for the next start
+
+---
+ src/radio/fsync.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/src/radio/fsync.c b/src/radio/fsync.c
+index a73ce5c..f10054e 100644
+--- a/src/radio/fsync.c
++++ b/src/radio/fsync.c
+@@ -90,7 +90,7 @@ static void *run(void *arg) {
+     const char *m = env_str("KA_FSYNC");
+     const int mode = !m ? 0 : !strcmp(m, "on") ? 1 : !strcmp(m, "scan") ? 2 : 0;
+     double target = (double)env_int("KA_FSYNC_US", 0);
+-    int scan_step = -1;
++    int scan_step = -1, off_polls = 1000;
+     uint64_t scan_t0 = 0, log_t = 0;
+     unsigned trims = 0, trim_sum = 0, unknown = 0;
+     double med = 0, spread = 0;
+@@ -115,8 +115,17 @@ static void *run(void *arg) {
+         const uint64_t now = mono_us();
+         // The scan: the target walked through the frame in 8 steps of 20 s,
+         // then round again - the ground's per-slice radio latency, logged
+-        // every 5 s there, against the step logged here.
+-        if (mode == 2 && T > 0 && (scan_step < 0 || now - scan_t0 >= 20000000)) {
++        // every 5 s there, against the step logged here. 1.10.1-fs2: step 0
++        // starts when the frames are mode 3 (the goggle's test switches to
++        // SYNC on its own and counts the steps from then); 3 s without mode 3
++        // and it waits for the next start.
++        if (sync_frame) off_polls = 0;
++        else if (off_polls < 1000) off_polls++;
++        if (mode == 2 && scan_step >= 0 && off_polls >= 6) {
++            scan_step = -1;
++            printf("fsync: scan: the frames are no longer mode 3 - waiting for them\n");
++        }
++        if (mode == 2 && T > 0 && sync_frame && (scan_step < 0 || now - scan_t0 >= 20000000)) {
+             scan_step = (scan_step + 1) % 8;
+             scan_t0 = now;
+             target = T * scan_step / 8;
+-- 
+2.43.0
+
