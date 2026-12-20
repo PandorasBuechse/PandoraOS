@@ -1,0 +1,349 @@
+From ee1183fda6e5be516ff1269ad97bc6b2710d785d Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <saintwithmercy@web.de>
+Date: Sun, 20 Dec 2026 20:34:11 +0100
+Subject: [PATCH 82/83] PandoraOS 1.11.1 (wip): the keyframe warning only for
+ an air unit that says it sends intra refresh - any other one (the stock air
+ app, an air app without it) sends a keyframe every 25 pictures by design, 20
+ in 5 s at 100 fps, and a tester's warning stayed after a restart; shown once
+ per link, for 12 s, only on the ground and after the flight report (it
+ covered the picture in flight); seen again on a later link it says a restart
+ did not help; translated (en, es, it, ja, zh); tools/test/kf_watch_test,
+ hud_shot's kf_storm shots by the HUD's own path
+
+---
+ CMakeLists.txt               |  3 +++
+ base/kf_watch.hpp            | 15 +++++++++++--
+ cmake/pandora_soft.cmake     |  1 +
+ hud/hud_pandora.cpp          | 29 ++++++++++++++++++++++---
+ hud/lang_en.inc              |  3 +++
+ hud/lang_es.inc              |  3 +++
+ hud/lang_it.inc              |  3 +++
+ hud/lang_ja.inc              |  3 +++
+ hud/lang_zh.inc              |  3 +++
+ hud/osd.hpp                  | 10 +++++++++
+ radio/ar8030_link_air.cpp    |  4 ++++
+ tools/test/hud_shot.cpp      | 30 ++++++++++++++++++++++----
+ tools/test/kf_watch_test.cpp | 42 ++++++++++++++++++++++++++++++++++++
+ 13 files changed, 140 insertions(+), 9 deletions(-)
+ create mode 100644 tools/test/kf_watch_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9d7805d..6041193 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -357,6 +357,9 @@ if(KESTREL_TESTS)
+     add_executable(fc_stick_lock_test tools/test/fc_stick_lock_test.cpp)
+     target_include_directories(fc_stick_lock_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME fc_stick_lock_test COMMAND fc_stick_lock_test)
++    add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
++    target_include_directories(kf_watch_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME kf_watch_test COMMAND kf_watch_test)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/base/kf_watch.hpp b/base/kf_watch.hpp
+index 62fa8eb..ca9db9f 100644
+--- a/base/kf_watch.hpp
++++ b/base/kf_watch.hpp
+@@ -2,6 +2,13 @@
+ // intra refresh the air unit sends about one. Two windows in a row with ten or
+ // more (Temporal Layers in 1.3 test 1 made 44-50) mean its encoder fell back to
+ // whole pictures - big ones, that the link drops: the HUD says so.
++//
++// 1.11.1: only for an air unit that says it sends intra refresh (kestrel-air's
++// feature bit, radio/ar8030_link_air.cpp). Any other one (the stock Caddx air
++// app, an air app without it) sends a keyframe every 25 pictures by design -
++// 20 in 5 s at 100 fps - and a restart changes nothing: a tester saw the
++// warning stay. The HUD shows a storm once per link and not in flight
++// (hud/hud_pandora.cpp); here it is only counted.
+ #pragma once
+ #include <atomic>
+ #include <cstdint>
+@@ -10,15 +17,19 @@ namespace kg {
+ 
+ struct KfWatch {
+     static constexpr unsigned kStorm = 10;   // keyframes in one 5 s window
+-    std::atomic<uint64_t> until_us{0};       // banner up until then
++    std::atomic<uint64_t> until_us{0};       // banner up until then (tools/test/hud_shot)
+     std::atomic<unsigned> last{0};           // keyframes in the last window
++    std::atomic<bool> air_ir{false};         // the air unit says it sends intra refresh
++    std::atomic<unsigned> trips{0};          // storms found so far (the HUD counts them)
+     unsigned high_windows = 0;               // decoder thread only
+ 
+     // From the decoder, once per 5 s window. Returns true when it just tripped.
+     bool window(unsigned keyframes, unsigned pictures, uint64_t now_us) {
++        (void)now_us;
+         last = keyframes;
++        if (!air_ir.load(std::memory_order_relaxed)) { high_windows = 0; return false; }
+         if (keyframes >= kStorm && pictures >= 60) {
+-            if (++high_windows >= 2) { until_us = now_us + 12000000ULL; return high_windows == 2; }
++            if (++high_windows == 2) { trips.fetch_add(1); return true; }
+         } else {
+             high_windows = 0;
+         }
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index a65eb79..46758d9 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -93,6 +93,7 @@ if(KESTREL_TESTS)
+     add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5: an ack is no report
+     add_executable(trick_core_test tools/test/trick_core_test.cpp tools/highscore/replay.cpp)   # 1.11: the scoring, flight files, replay
+     target_link_libraries(trick_core_test kg_motion pthread)
++    add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
+     target_link_libraries(air_ack_check kg_radio)
+     add_executable(hud_shot tools/test/hud_shot.cpp)
+     target_link_libraries(hud_shot kg_hud kg_radio)
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 1463336..8dbf80a 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -955,10 +955,33 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const bool restart = kg::retx_link().restart_needed() && osd_vars.radio_link.state == gnd::kLinkUp;
+         const bool rev = retx_revert_until_us_ && now < retx_revert_until_us_;
+         // PandoraOS 1.3: keyframe watch (base/kf_watch.hpp) - the least urgent of the three.
+-        const bool kf = !restart && !rev && kg::kf_watch().active(now);
++        // 1.11.1: a storm is shown once per link, for 12 s, and only on the
++        // ground (a restart is the only help, and in flight it covered the
++        // picture), once the flight report is closed; seen again on a later
++        // link, the restart did not help.
++        {
++            const bool up = osd_vars.radio_link.state == gnd::kLinkUp;
++            if (up && !kf_link_up_) kf_link_n_++;
++            kf_link_up_ = up;
++            const unsigned trips = kg::kf_watch().trips.load();
++            if (trips != kf_trips_seen_) { kf_trips_seen_ = trips; kf_pending_ = true; }
++            if (kf_pending_ && up && in.bf.arm != 1 && !report_up) {   // after the flight report, not under it
++                kf_pending_ = false;
++                if (kf_shown_link_ != kf_link_n_) {
++                    kf_again_ = kf_shown_link_ != 0;
++                    kf_shown_link_ = kf_link_n_;
++                    kf_until_us_ = now + 12000000ULL;
++                    printf("hud: keyframe warning shown (%u keyframes in 5 s%s)\n", kg::kf_watch().last.load(),
++                           kf_again_ ? ", on an earlier link too" : "");
++                }
++            }
++        }
++        const bool kf = !restart && !rev && (now < kf_until_us_ || kg::kf_watch().active(now));
+         if ((restart || rev || kf) && menu_t < 0.99f) {
+-            char kf_sub[96];
+-            if (kf) snprintf(kf_sub, sizeof(kf_sub), "%u Keyframes in 5 s statt ca. 1 \xE2\x80\x93 Air Unit neu starten",
++            char kf_sub[160];
++            if (kf) snprintf(kf_sub, sizeof(kf_sub),
++                             tr(kf_again_ ? "%u Keyframes in 5 s \xE2\x80\x93 hilft ein Neustart nicht, bitte das Log melden"
++                                          : "%u Keyframes in 5 s statt ca. 1 \xE2\x80\x93 Air Unit neu starten"),
+                              kg::kf_watch().last.load());
+             const char* msg = restart ? "AIR UNIT NEU STARTEN \xE2\x80\x93 FUNK-WIEDERHOLUNGEN"
+                             : rev     ? (kg::retx_link().ext.load() ? "FUNK-WIEDERHOLUNGEN AUF 3 ZUR\xC3\x9C" "CKGESETZT"
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 03a25dd..1251278 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -77,6 +77,9 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Takes effect only after the air unit is powered off and on again."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Until then it keeps sending with %d retries."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "RESTART THE AIR UNIT – RADIO RETRIES"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "AIR UNIT'S ENCODER SENDS WHOLE PICTURES"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "%u keyframes in 5 s instead of about 1 – restart the air unit"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "%u keyframes in 5 s – if a restart does not help, please report the log"},
+     {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "RADIO RETRIES SET BACK TO LOW"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Takes effect only after the air unit is powered off and on"},
+     {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "The air unit had no link for 2 min with OFF"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 1466177..11ff192 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -298,6 +298,9 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Solo se aplica tras apagar y encender la air unit."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Hasta entonces sigue enviando con %d reintentos."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "REINICIA LA AIR UNIT – REINTENTOS DE RADIO"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "EL CODIFICADOR DE LA AIR UNIT ENVÍA IMÁGENES COMPLETAS"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "%u fotogramas clave en 5 s en vez de ~1 – reinicia la air unit"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "%u fotogramas clave en 5 s – si reiniciar no ayuda, informa con el log"},
+     {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "REINTENTOS DE RADIO VUELTOS A POCOS"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Solo tras apagar y encender la air unit"},
+     {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "La air unit estuvo 2 min sin enlace con APAGADO"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index c433a0e..7a44173 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -298,6 +298,9 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Attivo solo dopo aver spento e riacceso la air unit."},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "Fino ad allora continua a trasmettere con %d ritrasmissioni."},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "RIAVVIA LA AIR UNIT – RITRASMISSIONI RADIO"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "L'ENCODER DELLA AIR UNIT INVIA IMMAGINI INTERE"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "%u fotogrammi chiave in 5 s invece di ~1 – riavvia la air unit"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "%u fotogrammi chiave in 5 s – se il riavvio non aiuta, segnala il log"},
+     {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "RITRASMISSIONI RADIO RIPORTATE A POCHE"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Attivo solo dopo aver spento e riacceso la air unit"},
+     {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "La air unit è rimasta 2 min senza collegamento con SPENTO"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 796b0b8..cd1096a 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -298,6 +298,9 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "エアユニットの電源を入れ直してから有効になります。"},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "それまでは %d 回の再送で送信を続けます。"},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "エアユニットを再起動 – 無線再送"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "エアユニットのエンコーダーが全体画像を送信中"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "5秒間にキーフレーム%u枚（通常は約1枚）– エアユニットを再起動"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "5秒間にキーフレーム%u枚 – 再起動で直らなければログを送ってください"},
+     {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "無線再送を少に戻しました"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "エアユニットの電源を入れ直してから有効"},
+     {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "エアユニットはオフの状態で2分間リンクできませんでした"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index a19b84d..6641e55 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -298,6 +298,9 @@
+     {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "须将天空端断电再上电后才生效。"},
+     {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "在此之前它仍以 %d 次重传发送。"},
+     {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "请重启天空端 – 无线重传"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "天空端编码器正在发送整帧"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "5 秒内 %u 个关键帧（通常约 1 个）– 请重启天空端"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "5 秒内 %u 个关键帧 – 重启无效时请提交日志"},
+     {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "无线重传已恢复为少"},
+     {"Erst nach Aus- und Einschalten der Air Unit aktiv", "须将天空端断电再上电后才生效"},
+     {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "天空端设为关时 2 分钟无连接"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index e264276..55dc1fd 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -659,6 +659,15 @@ class OSD : public display::VideoListener {
+         uint64_t retx_card_until_us_ = 0;   // the "power the air unit up again" card over the menu
+         uint64_t wifi_card_until_us_ = 0;   // PandoraOS 1.3: the uFL antenna card; a second Enter turns WiFi on
+         uint64_t retx_revert_until_us_ = 0; // the HUD's note that the air unit went back to LOW
++        // PandoraOS 1.11.1: the keyframe warning (base/kf_watch.hpp) once per link,
++        // for 12 s and not in flight - a tester's stayed up for good.
++        unsigned kf_trips_seen_ = 0;       // storms the decoder found, as far as taken here
++        bool kf_pending_ = false;          // one found, not shown yet (waits for the disarm)
++        unsigned kf_link_n_ = 0;           // links up so far: an air unit's restart is a new one
++        bool kf_link_up_ = false;
++        unsigned kf_shown_link_ = 0;       // the link it was last shown on (0: never)
++        bool kf_again_ = false;            // shown on an earlier link already: a restart did not help
++        uint64_t kf_until_us_ = 0;
+         // PandoraOS 1.6: full power for 15 s after a disarm (crash recovery):
+         // the air's standby is switched off at the disarm and on again after.
+         bool standby_held_ = false;        // we switched the air's standby off
+@@ -1511,6 +1520,7 @@ class OSD : public display::VideoListener {
+         void test_fc_menu(bool on) { hud_demo_fc_menu_ = on; bf_cms_ = on; }
+         void test_arm_dis(uint32_t flags) { hud_demo_arm_dis_ = flags; }   // 1.9.1
+         void test_bf_menu_blocked() { bf_menu_blocked_until_us_ = ~0ULL; }
++        void test_kf_clear() { kf_until_us_ = 0; kf_pending_ = false; }   // 1.11.1: the keyframe warning gone
+         bool  hud_demo_fc_menu_ = false;
+         uint32_t hud_demo_arm_dis_ = 0;   // 1.9.1: hud_shot, HUD_ARM_DIS
+         // PandoraOS: the menu on LINK > Radio Retries (hud_shot).
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 30d3598..b707112 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -11,6 +11,7 @@
+ #include "base/retx_link.hpp"
+ #include "base/audio_link.hpp"
+ #include "base/grey_slices.hpp"
++#include "base/kf_watch.hpp"
+ #include "base/tlayer_link.hpp"
+ #include "base/encprof_link.hpp"
+ #include "base/base_layer.hpp"
+@@ -1469,6 +1470,9 @@ void Ar8030Link::refit_air_power() {
+ }
+ 
+ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
++    // 1.11.1: the keyframe watch warns only for an air unit with intra refresh
++    // (base/kf_watch.hpp): any other one sends keyframes by design.
++    kg::kf_watch().air_ir.store(ka && (feat & kAirFeatIntraRefresh), std::memory_order_relaxed);
+     {
+         std::lock_guard<bus::PiMutex> g(air_info_mtx_);
+         air_info_.kestrel = ka;
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index ffaa5a3..02b908c 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -910,11 +910,33 @@ int main(int argc, char** argv) {
+     kg::grey_slices().publish(0x0u, 8);
+     r.frames(10);
+     // PandoraOS 1.3: keyframe watch - the air unit's encoder sending whole pictures.
+-    kg::kf_watch().last = 46;
+-    kg::kf_watch().until_us = get_time_us() + 60000000ULL;
++    // 1.11.1: the HUD's own path - a storm the decoder found, shown once on
++    // this link; on a later link (the air unit restarted) the other line.
++    kg::kf_watch().last = 20;
++    kg::kf_watch().trips.fetch_add(1);
++    r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:51"}});   // the timer running: armed
++    r.video(600);
++    r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:52"}});
++    r.video(600);
++    r.shot("kf_storm_armed");                                   // in flight: not yet
++    r.fc_screen({{{1, 2}, "ACRO"}, {{8, 20}, "DISARMED"}, {{18, 2}, "\x9c" "02:52"}});
++    std::this_thread::sleep_for(std::chrono::milliseconds(3200));   // the timer still for 3 s of the clock: disarmed
++    r.fc_screen({{{1, 2}, "ACRO"}, {{8, 20}, "DISARMED"}, {{18, 2}, "\x9c" "02:52"}});
++    r.video(300);
++    r.shot("kf_storm_report");                                  // landed: the flight report first
++    osd.test_flight_report(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);    // closed
++    r.video(300);
++    r.shot("kf_storm");                                         // now
++    r.st.link.state = 0;
++    r.publish();
++    r.frames(30);
++    r.st.link.state = gnd::kLinkUp;
++    r.publish();
++    r.frames(30);
++    kg::kf_watch().trips.fetch_add(1);
+     r.video(100);
+-    r.shot("kf_storm");
+-    kg::kf_watch().until_us = 0;
++    r.shot("kf_storm_again");
++    osd.test_kf_clear();
+     r.frames(10);
+ 
+     // 1.2: the pilot's name being typed, and the first start's language.
+diff --git a/tools/test/kf_watch_test.cpp b/tools/test/kf_watch_test.cpp
+new file mode 100644
+index 0000000..20a4c3a
+--- /dev/null
++++ b/tools/test/kf_watch_test.cpp
+@@ -0,0 +1,42 @@
++// PandoraOS 1.11.1: the keyframe watch (base/kf_watch.hpp) - a storm counts
++// only for an air unit with intra refresh; any other one sends keyframes by
++// design (20 in 5 s at 100 fps), and a tester's warning stayed up for good.
++#include "base/kf_watch.hpp"
++#include <cstdio>
++
++static int fails = 0;
++static void check(bool ok, const char* what) {
++    printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) fails++;
++}
++
++int main() {
++    kg::KfWatch w;
++    uint64_t t = 0;
++    // An air unit without intra refresh (stock, or an air app without it): never.
++    w.air_ir = false;
++    bool any = false;
++    for (int i = 0; i < 20; i++) any |= w.window(20, 500, t += 5000000);
++    check(!any && w.trips == 0, "no intra refresh: 20 keyframes in 5 s, 20 windows - no storm");
++    check(w.last == 20, "the count is kept for the log and the HUD");
++    // With intra refresh: two windows in a row with 10 or more.
++    w.air_ir = true;
++    check(!w.window(20, 500, t += 5000000), "intra refresh: one window is not yet a storm");
++    check(w.window(20, 500, t += 5000000) && w.trips == 1, "the second window in a row is");
++    check(!w.window(20, 500, t += 5000000) && w.trips == 1, "a storm that goes on is still one");
++    w.window(1, 500, t += 5000000);
++    check(w.trips == 1, "a quiet window ends it");
++    w.window(12, 500, t += 5000000);
++    check(w.window(12, 500, t += 5000000) && w.trips == 2, "the next storm counts again");
++    w.window(1, 500, t += 5000000);
++    w.window(30, 40, t += 5000000);
++    check(!w.window(30, 40, t += 5000000) && w.trips == 2, "under 60 pictures in 5 s: no picture rate to judge");
++    w.window(9, 500, t += 5000000);
++    check(!w.window(9, 500, t += 5000000) && w.trips == 2, "9 keyframes: not yet");
++    // The air unit changes to one without intra refresh mid-storm.
++    w.window(20, 500, t += 5000000);
++    w.air_ir = false;
++    check(!w.window(20, 500, t += 5000000) && w.trips == 2, "the air unit no longer says intra refresh: no storm");
++    printf(fails ? "kf_watch_test: FAILED\n" : "kf_watch_test: PASS\n");
++    return fails ? 1 : 0;
++}
+-- 
+2.43.0
+
