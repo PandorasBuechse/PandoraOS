@@ -1,0 +1,222 @@
+From 967c1e1c7edfef3254db2a9d46c4980bca11cda4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 11:58:52 +0100
+Subject: [PATCH 6/8] PandoraOS: frame mode 3 pads 129/545 ticks (3333.12 /
+ 4999.68 us: 64 ppm under a 100 fps camera's frame), and AR_REQ_RF_FRAME_TRIM
+ now a rate on the AP - 1/256 ticks a frame, +-2 ticks, a sigma-delta at the
+ sweep, the slot never more than 2 ticks off the mode's - in place of
+ one-frame trims (hardware 2026-12-20: frames 700-800 us shorter lost the
+ link; +100 us went through); the ground's command 8 sub-type 1 gone
+
+---
+ include/ar_rf_device.h |  2 +-
+ src/rf_device.c        | 88 ++++++++++++++++++++++--------------------
+ tests/rf_device_test.c | 13 +++----
+ 3 files changed, 53 insertions(+), 50 deletions(-)
+
+diff --git a/include/ar_rf_device.h b/include/ar_rf_device.h
+index d787b85..4e52c07 100644
+--- a/include/ar_rf_device.h
++++ b/include/ar_rf_device.h
+@@ -188,7 +188,7 @@ struct ar_rf_ap_info {
+ 	uint32_t rearm_late, rearm_halted, rearm_fch, late_frames, halted_seen;
+ 	/* Stream bytes copied ahead of their pre-encode, and of those sent. */
+ 	uint32_t staged_bytes, staged_used;
+-	uint32_t frame_trims;                                            /* PandoraOS: frame trims taken (command 8 sub-type 1) */
++	uint32_t frame_trims;                                            /* PandoraOS: frames a tick or two off the mode's (the rate trim) */
+ };
+ const struct ar_rf_ap_info *ar_rf_ap_information(void);
+ /* The highest MCS the receive policy may ask for (request 0x0c5a0036, one
+diff --git a/src/rf_device.c b/src/rf_device.c
+index 59f635c..7202e6d 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -159,8 +159,17 @@ static unsigned ap_frame_mode, ap_frame_pending;   /* 0 standard, 2 short; pendi
+  * at any point of the frame, the engine hold could land in a transmission
+  * and the broadcast stopped for good (no pre-encodes after a lost link). */
+ static unsigned ap_frame_at_sweep;
+-static int ap_frame_trim_ticks;       /* PandoraOS: the next frame this many ticks longer (one frame) */
+-static int ap_frame_trim_on;          /* ... applied: the slot goes back at the next sweep */
++/* PandoraOS: the frame rate trim in mode 3 - the frames longer (> 0) or
++ * shorter by this many 1/256 ticks a frame on average: at each sweep the
++ * uplink slot is the mode's or a tick or two off it (a first-order
++ * sigma-delta), never more. Hardware, 2026-12-20: single frames 100 us longer
++ * went through clean, ones 700-800 us shorter lost the link - so only steps
++ * the far end's timing follows like a clock's drift (AP_TRIM_MAX: 2 ticks,
++ * 1.28 us, a frame). */
++#define AP_TRIM_MAX 512
++static int ap_frame_trim_rate;        /* 1/256 ticks a frame, +-AP_TRIM_MAX */
++static int ap_frame_trim_acc;         /* the sigma-delta's remainder, 1/256 ticks */
++static int ap_frame_trim_now;         /* ticks the slot is off the mode's now */
+ /* Channels on the AP: its whole configured list (GET 10, the ground's
+  * command 4 and the host's SET 6 index into it), one in use at a time. A
+  * hop is applied at IRQ 5 too: 0x10000 | index. */
+@@ -1067,18 +1076,19 @@ static void dev_hop_abort(void)
+ 	dev_cmd.state = 0;
+ }
+ /* PandoraOS: frame mode 3, the short frame padded so a whole number of
+- * frames fits a 100 fps camera's 10 ms - 3 at 40 MHz (3250.56 -> 3333.76
+- * us), 2 at 20 MHz (4650.88 -> 5000.32 us) - by a longer uplink slot. With
++ * frames fits a 100 fps camera's 10 ms - 3 at 40 MHz (3250.56 -> 3333.12
++ * us), 2 at 20 MHz (4650.88 -> 4999.68 us) - by a longer uplink slot. With
+  * the frames in step with the camera every picture's last slice meets the
+  * same place in a frame, not one that wanders by up to a frame from picture
+- * to picture (the goggle's refresh then waits for the worst of them). A
+- * tick (0.64 us) over the camera's frame rather than under: as the two
+- * clocks drift a picture then jumps a frame EARLIER at a frame boundary,
+- * never later. Other widths: the plain short frame. Both ends pad alike
++ * to picture (the goggle's refresh then waits for the worst of them). The
++ * whole ticks (0.64 us) nearest under the camera's frame: 64 ppm short, so
++ * the AP's rate trim (ap_frame_trim_rate, steered by its host) holds them on
++ * the camera from near the middle of its range whichever way the two
++ * crystals are off. Other widths: the plain short frame. Both ends pad alike
+  * from the width they switch to together (bw_at_sweep). */
+ static unsigned sync_pad_ticks(unsigned width_code)
+ {
+-	return width_code == 5 ? 130u : width_code == 4 ? 546u : 0u;
++	return width_code == 5 ? 129u : width_code == 4 ? 545u : 0u;
+ }
+ /* TDD frame mode (stock 0x238bc8, mode 0 link). The DEV side of the short
+  * frame (mode 2) is the uplink slot: 0xa00 [15:0] 2234 -> 1251 us and the
+@@ -1134,22 +1144,19 @@ int ar_rf_host_frame_mode(const uint8_t *payload, size_t length)
+ 	if (result == -16) { frame_request = 0x80 | mode; return 0; }
+ 	return result;
+ }
+-/* PandoraOS: AR_REQ_RF_FRAME_TRIM - one frame longer (> 0) or shorter by
+- * int16 ticks of 0.64 us, asked of the AP (command 8 sub-type 1, TTL 1: the
+- * AP takes it at once, applies it at its next sweep). The DEV follows the
+- * AP's frame, nothing changes here. -16: the command slot is busy, ask again. */
++/* PandoraOS: AR_REQ_RF_FRAME_TRIM {int16} on the AP - its frames longer
++ * (> 0) or shorter by that many 1/256 ticks (of 0.64 us) a frame on average
++ * while in frame mode 3, +-AP_TRIM_MAX: the frames' rate, so their phase
++ * against the camera, steered by the AP's own host (the air unit's app). 0
++ * ends it. The DEV follows the AP's frames; it has nothing to set (-95). */
+ int ar_rf_host_frame_trim(const uint8_t *payload, size_t length)
+ {
+ 	if (!payload || length != 2) { return -22; }
+-	const int16_t ticks = (int16_t)(payload[0] | (unsigned)payload[1] << 8);
+-	if (ticks <= -2000 || ticks >= 2000) { return -22; }
+-	/* On the AP itself (the air unit's own app steering its frames): taken
+-	 * at the next sweep, no command. */
+-	if (ap_role) { ap_frame_trim_ticks = ticks; return 0; }
+-	if (!dev_active || receiver.dev_state != 2) { return -7; }
+-	const uint8_t word[4] = {1, (uint8_t)ticks, (uint8_t)((uint16_t)ticks >> 8), 0};
+-	frame_info.trims++;
+-	return dev_command_request(8, 1, word, 4);
++	const int16_t rate = (int16_t)(payload[0] | (unsigned)payload[1] << 8);
++	if (rate < -AP_TRIM_MAX || rate > AP_TRIM_MAX) { return -22; }
++	if (!ap_role) { return -95; }
++	ap_frame_trim_rate = rate;
++	return 0;
+ }
+ /* Host channel commands (the stock daemon's set_rf_channel sequence):
+  * GET 10 lists the configured channels, SET 5 (auto mode) and SET 35 (work
+@@ -3598,6 +3605,7 @@ static void ap_apply_bandwidth(unsigned code)
+ 	field(0x9700010, code == 5 ? 0x09c4 : 0x1250);
+ 	if (ap_frame_mode == 3) {   /* the padded short frame for the new width */
+ 		field(0xa100010, 0x07a3 + sync_pad_ticks(code));
++		ap_frame_trim_now = 0;
+ 		ap_rx_end_us = 1251 + (sync_pad_ticks(code) * 640 + 500) / 1000 + 66;
+ 	}
+ 	{
+@@ -3674,6 +3682,7 @@ static void ap_apply_frame_mode(unsigned mode)
+ 	const unsigned pad = mode == 3 ? sync_pad_ticks(ap_bw_code) : 0;
+ 	write32(BB + 0x9a0, mode ? 0x3cb0012a : 0x3cb0a12b);
+ 	field(0xa100010, mode ? 0x07a3 + pad : 0x0da3);
++	ap_frame_trim_now = 0; ap_frame_trim_acc = 0; ap_frame_trim_rate = 0;   /* the host sets it again in mode 3 */
+ 	int held = hold_engines(); release_engines();
+ 	ap_trace_mark(33, read32(BB + 0xa10), read32(BB + 0x9a0), (uint32_t)held);
+ 	ap_frame_mode = mode;
+@@ -3730,13 +3739,6 @@ static void ap_phy_received(const uint8_t control[7])
+ 			ap_pwr_deadline_ms = elapsed_ms() + (life - 1) * ap_frame_us / 1000 + 4;
+ 		}
+ 	}
+-	if (command == 8 && length == 4 && !(control[6] & 12) && (control[3] & 15) == 1) {
+-		/* PandoraOS: frame trim - one frame longer or shorter by int16 ticks
+-		 * (bytes 4..5), the frames' phase steered from the ground. */
+-		const int16_t ticks = (int16_t)(control[4] | (unsigned)control[5] << 8);
+-		if (ticks > -2000 && ticks < 2000) { ap_frame_trim_ticks = ticks; ap_info.frame_trims++; }
+-		return;
+-	}
+ 	if (command == 8 && length == 4 && !(control[6] & 12) && !(control[3] & 15)) {
+ 		unsigned mode = control[3] >> 4 | (control[4] & 15) << 4;
+ 		unsigned life = control[1] >> 4 | (control[2] & 1) << 4;
+@@ -5177,23 +5179,25 @@ void ar_rf_poll(void)
+ 							unsigned mode = ap_frame_at_sweep & 7;
+ 							ap_frame_at_sweep = 0; ap_apply_frame_mode(mode);
+ 						}
+-						/* PandoraOS: the frame trim - the uplink slot once this
+-						 * much longer or shorter, back the frame after. */
+-						if (ap_frame_trim_on) {
+-							field(0xa100010, ap_frame_mode ? 0x07a3 + sync_pad_ticks(ap_bw_code) * (ap_frame_mode == 3) : 0x0da3);
+-							ap_frame_trim_on = 0;
+-						} else if (ap_frame_trim_ticks) {
+-							const int base = ap_frame_mode ? 0x07a3 + (int)sync_pad_ticks(ap_bw_code) * (ap_frame_mode == 3) : 0x0da3;
+-							int v = base + ap_frame_trim_ticks;
+-							if (v < 0x0400) { v = 0x0400; }
+-							if (v > 0x1fff) { v = 0x1fff; }
+-							field(0xa100010, (unsigned)v);
+-							ap_frame_trim_ticks = 0; ap_frame_trim_on = 1;
+-						}
+ 						else if (ap_rx_late || ap_rearm_pending == 3) {
+ 							ap_rx_late = 0; ap_rearm_pending = 0;
+ 							ap_info.decoder_reset_result = (uint32_t)ap_rearm_rx(); ap_info.decoder_resets++;
+ 						}
++						/* PandoraOS: the frame rate trim (mode 3) - this frame's
++						 * uplink slot the mode's, or a tick or two off it. */
++						if (ap_frame_mode == 3 && (ap_frame_trim_rate || ap_frame_trim_now)) {
++							ap_frame_trim_acc += ap_frame_trim_rate;
++							int d = ap_frame_trim_acc >= 0 ? ap_frame_trim_acc >> 8 : -((-ap_frame_trim_acc + 255) >> 8);
++							if (d > 2) { d = 2; }
++							if (d < -2) { d = -2; }
++							ap_frame_trim_acc -= d * 256;
++							if (ap_frame_trim_acc > 512 || ap_frame_trim_acc < -512) { ap_frame_trim_acc = 0; }
++							if (d != ap_frame_trim_now) {
++								field(0xa100010, (unsigned)(0x07a3 + (int)sync_pad_ticks(ap_bw_code) + d));
++								ap_frame_trim_now = d;
++							}
++							if (d) { ap_info.frame_trims++; }
++						}
+ 					}
+ 					ap_sweep_us = elapsed_us();
+ 				} else {
+diff --git a/tests/rf_device_test.c b/tests/rf_device_test.c
+index ec35956..d1f8777 100644
+--- a/tests/rf_device_test.c
++++ b/tests/rf_device_test.c
+@@ -442,18 +442,17 @@ static void open8030_linked_tests(void)
+ 	assert(ar_rf_frame_information()->frame_mode == 3);
+ 	{
+ 		const unsigned width = ar_rf_frame_information()->width;
+-		const unsigned pad = width == 5 ? 130 : width == 4 ? 546 : 0;
++		const unsigned pad = width == 5 ? 129 : width == 4 ? 545 : 0;
+ 		fprintf(stderr, "mode 3: width %u, 0xa00 0x%x\n", width, *reg(0x0a110a00) & 0xffff);
+ 		assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 + pad && ((*reg(0x0a110b00) >> 18) & 7) == 1);
+ 	}
+-	/* PandoraOS frame trim: the host's request goes out as command 8
+-	 * sub-type 1 (the DEV's own slot untouched); a bad length or size refused. */
++	/* PandoraOS frame rate trim: the AP's alone - on the DEV refused, its
++	 * own slot untouched; a bad length or a rate past +-512 refused. */
+ 	{
+-		uint8_t t2[2] = {0x64, 0x00}, t1[1] = {1}, big[2] = {0xd0, 0x07};   /* +100; one byte; 2000 */
++		uint8_t t2[2] = {0x64, 0x00}, t1[1] = {1}, big[2] = {0x01, 0x02};   /* +100; one byte; 513 */
+ 		assert(ar_rf_host_frame_trim(t1, 1) == -22 && ar_rf_host_frame_trim(big, 2) == -22);
+ 		const uint32_t a00 = *reg(0x0a110a00) & 0xffff;
+-		int r = ar_rf_host_frame_trim(t2, 2);
+-		assert(r == 0 || r == -16);
++		assert(ar_rf_host_frame_trim(t2, 2) == -95);
+ 		for (unsigned f = 0; f < 8; f++) { uplink_frame(); frame_header(); }
+ 		assert((*reg(0x0a110a00) & 0xffff) == a00);
+ 	}
+@@ -466,7 +465,7 @@ static void open8030_linked_tests(void)
+ 		uint8_t sync[4] = {0x30, 0, 0, 0};
+ 		ap_command(8, 1, sync, 4); frame_header();
+ 		const unsigned width = ar_rf_frame_information()->width;
+-		const unsigned pad = width == 5 ? 130 : width == 4 ? 546 : 0;
++		const unsigned pad = width == 5 ? 129 : width == 4 ? 545 : 0;
+ 		assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 + pad && ((*reg(0x0a110b00) >> 18) & 7) == 1);
+ 		ap_command(8, 1, standard, 4); frame_header();
+ 		assert((*reg(0x0a110a00) & 0xffff) == 0x0da3 && ((*reg(0x0a110b00) >> 18) & 7) == 2);
+-- 
+2.43.0
+

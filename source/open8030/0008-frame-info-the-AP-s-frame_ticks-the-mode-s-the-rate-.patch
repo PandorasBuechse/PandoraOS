@@ -1,0 +1,29 @@
+From 4d6e78cf2388a14860db58f2f47ed14048d9f79a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:42:02 +0100
+Subject: [PATCH 8/8] frame info: the AP's frame_ticks the mode's, the rate
+ trim's tick or two left out (an app counting frames on it moved its clock
+ with each step)
+
+---
+ src/rf_device.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/rf_device.c b/src/rf_device.c
+index f162bb7..f4559dd 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -3944,6 +3944,10 @@ const struct ar_rf_frame_info *ar_rf_frame_information(void)
+ 	const uint32_t window = read32(BB + 0x970);
+ 	info->frame_ticks = (read32(BB + 0x984) & 0xffff) * 3 + ((ap_role ? window : window >> 16) & 0xffff) +
+ 		(read32(BB + 0x980) & 0xffff) + (read32(BB + (ap_role ? 0xa10 : 0xa00)) & 0xffff);
++	/* The mode's frame, not this frame's: the rate trim's tick or two off it
++	 * left out (an app counting frames on it saw it change with each step -
++	 * its clock moved m x 0.64 us, PandoraOS fs3 2026-12-20). */
++	if (ap_role) { info->frame_ticks = (uint32_t)((int)info->frame_ticks - ap_frame_trim_now); }
+ 	info->since_us = fstamp.irq5[0] ? (uint32_t)((timer_ticks() - fstamp.irq5[0]) / 40) : 0;
+ 	info->ap_us_lo = (uint32_t)us; info->ap_us_hi = 0;   /* modulo 2^32 */
+ 	info->taken = fstamp.taken; info->rejected = fstamp.rejected; info->residual_us = fstamp.residual_us;
+-- 
+2.43.0
+

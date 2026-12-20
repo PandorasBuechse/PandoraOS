@@ -1,0 +1,170 @@
+From 3354a9434dcbb21f4ef55e3369f47d7dca2aea09 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:10:13 +0100
+Subject: [PATCH 2/8] PandoraOS: AR_REQ_RF_FRAME_TRIM (0x0c5a0039) - one frame
+ int16 ticks longer or shorter, asked of the AP as command 8 sub-type 1 and
+ applied at its next sweep (the frames' phase against the camera, steered from
+ the ground); AP info frame_trims
+
+---
+ include/ar_frame.h     |  4 ++++
+ include/ar_rf_device.h |  2 ++
+ src/main.c             |  6 ++++++
+ src/rf_device.c        | 38 +++++++++++++++++++++++++++++++++++++-
+ tests/rf_device_test.c | 11 +++++++++++
+ 5 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/include/ar_frame.h b/include/ar_frame.h
+index a03688a..71f6f6d 100644
+--- a/include/ar_frame.h
++++ b/include/ar_frame.h
+@@ -62,6 +62,10 @@
+  * not 0x37, steady latency on branch bw40-smooth (kestrel-gnd sends it);
+  * the reply is {in use, count}. */
+ #define AR_REQ_RF_LINK_PROFILE UINT32_C(0x0c5a0038)
++#define AR_REQ_SPECTATOR_CAPS UINT32_C(0x0c5a0040)
++/* PandoraOS: one frame this many 0.64 us ticks longer (int16, > 0) or shorter (< 0),
++ * carried to the AP as command 8 sub-type 1 - the frames' phase against the camera. */
++#define AR_REQ_RF_FRAME_TRIM UINT32_C(0x0c5a0039)
+ /* Project-only read diagnostics through the original Linux daemon. Its
+  * 0x4030d0 dispatcher consumes group 0x0c locally; group 0x01 is forwarded.
+  * These aliases are not vendor commands. Never alias configuration/start. */
+diff --git a/include/ar_rf_device.h b/include/ar_rf_device.h
+index b9e7341..d787b85 100644
+--- a/include/ar_rf_device.h
++++ b/include/ar_rf_device.h
+@@ -44,6 +44,7 @@ const struct ar_rf_mcs_info *ar_rf_mcs_information(void);
+ int ar_rf_host_mcs_row(const uint8_t row[16]);
+ int ar_rf_host_bandwidth(const uint8_t *payload, size_t length);
+ int ar_rf_host_frame_mode(const uint8_t *payload, size_t length);
++int ar_rf_host_frame_trim(const uint8_t *payload, size_t length);   /* PandoraOS: AR_REQ_RF_FRAME_TRIM */
+ int ar_rf_host_mcs(const uint8_t *in, size_t length, uint8_t out[8]);
+ int ar_rf_host_link_info(const uint8_t *in, size_t length, uint8_t out[216]);
+ int ar_rf_host_power(uint32_t reqid, const uint8_t *in, size_t length, uint8_t *out, size_t *out_length);
+@@ -187,6 +188,7 @@ struct ar_rf_ap_info {
+ 	uint32_t rearm_late, rearm_halted, rearm_fch, late_frames, halted_seen;
+ 	/* Stream bytes copied ahead of their pre-encode, and of those sent. */
+ 	uint32_t staged_bytes, staged_used;
++	uint32_t frame_trims;                                            /* PandoraOS: frame trims taken (command 8 sub-type 1) */
+ };
+ const struct ar_rf_ap_info *ar_rf_ap_information(void);
+ /* The highest MCS the receive policy may ask for (request 0x0c5a0036, one
+diff --git a/src/main.c b/src/main.c
+index 85d88ec..9cc3cbf 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -221,6 +221,12 @@ static void receive(const struct ar_frame *frame, void *context)
+ 		size_t size = ar_encode(reply, sizeof reply, &response);
+ 		(void)bus->send(reply, size); return;
+ 	}
++	if (diagnostic_reqid == AR_REQ_RF_FRAME_TRIM && !frame->status) {
++		int status = ar_rf_host_frame_trim(frame->payload, frame->length);
++		struct ar_frame response = {.reqid = frame->reqid, .msgid = frame->msgid, .status = status};
++		size_t size = ar_encode(reply, sizeof reply, &response);
++		(void)bus->send(reply, size); return;
++	}
+ 	if (diagnostic_reqid == AR_REQ_RF_FRAME_INFO && !frame->status && !frame->length) {
+ 		struct ar_frame response = {.reqid = frame->reqid, .msgid = frame->msgid,
+ 			.payload = (const uint8_t *)ar_rf_frame_information(), .length = sizeof(struct ar_rf_frame_info)};
+diff --git a/src/rf_device.c b/src/rf_device.c
+index 4d17df1..c99da15 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -159,6 +159,8 @@ static unsigned ap_frame_mode, ap_frame_pending;   /* 0 standard, 2 short; pendi
+  * at any point of the frame, the engine hold could land in a transmission
+  * and the broadcast stopped for good (no pre-encodes after a lost link). */
+ static unsigned ap_frame_at_sweep;
++static int ap_frame_trim_ticks;       /* PandoraOS: the next frame this many ticks longer (one frame) */
++static int ap_frame_trim_on;          /* ... applied: the slot goes back at the next sweep */
+ /* Channels on the AP: its whole configured list (GET 10, the ground's
+  * command 4 and the host's SET 6 index into it), one in use at a time. A
+  * hop is applied at IRQ 5 too: 0x10000 | index. */
+@@ -499,7 +501,7 @@ static unsigned frame_request;
+ #define FRAME_RETRIES 5u
+ static unsigned frame_want, frame_retries;
+ static uint32_t frame_retry_ms;
+-static struct { uint32_t requests, applied, from_ap, last, retries; } frame_info;
++static struct { uint32_t requests, applied, from_ap, last, retries, trims; } frame_info;
+ static unsigned sync_timer_apply, bw_at_sweep;   /* bw_at_sweep = 0x80 | code */
+ /* A switch across 40 MHz (only an Open8030 AP makes one), or any switch
+  * once the AP's frame stamps say it is Open8030: 0xc0 | code, and our timer
+@@ -1132,6 +1134,20 @@ int ar_rf_host_frame_mode(const uint8_t *payload, size_t length)
+ 	if (result == -16) { frame_request = 0x80 | mode; return 0; }
+ 	return result;
+ }
++/* PandoraOS: AR_REQ_RF_FRAME_TRIM - one frame longer (> 0) or shorter by
++ * int16 ticks of 0.64 us, asked of the AP (command 8 sub-type 1, TTL 1: the
++ * AP takes it at once, applies it at its next sweep). The DEV follows the
++ * AP's frame, nothing changes here. -16: the command slot is busy, ask again. */
++int ar_rf_host_frame_trim(const uint8_t *payload, size_t length)
++{
++	if (!payload || length != 2) { return -22; }
++	const int16_t ticks = (int16_t)(payload[0] | (unsigned)payload[1] << 8);
++	if (ticks <= -2000 || ticks >= 2000) { return -22; }
++	if (!dev_active || receiver.dev_state != 2) { return -7; }
++	const uint8_t word[4] = {1, (uint8_t)ticks, (uint8_t)((uint16_t)ticks >> 8), 0};
++	frame_info.trims++;
++	return dev_command_request(8, 1, word, 4);
++}
+ /* Host channel commands (the stock daemon's set_rf_channel sequence):
+  * GET 10 lists the configured channels, SET 5 (auto mode) and SET 35 (work
+  * list) are recorded, SET 6 {direction, index} retunes like command 4. */
+@@ -3711,6 +3727,13 @@ static void ap_phy_received(const uint8_t control[7])
+ 			ap_pwr_deadline_ms = elapsed_ms() + (life - 1) * ap_frame_us / 1000 + 4;
+ 		}
+ 	}
++	if (command == 8 && length == 4 && !(control[6] & 12) && (control[3] & 15) == 1) {
++		/* PandoraOS: frame trim - one frame longer or shorter by int16 ticks
++		 * (bytes 4..5), the frames' phase steered from the ground. */
++		const int16_t ticks = (int16_t)(control[4] | (unsigned)control[5] << 8);
++		if (ticks > -2000 && ticks < 2000) { ap_frame_trim_ticks = ticks; ap_info.frame_trims++; }
++		return;
++	}
+ 	if (command == 8 && length == 4 && !(control[6] & 12) && !(control[3] & 15)) {
+ 		unsigned mode = control[3] >> 4 | (control[4] & 15) << 4;
+ 		unsigned life = control[1] >> 4 | (control[2] & 1) << 4;
+@@ -5151,6 +5174,19 @@ void ar_rf_poll(void)
+ 							unsigned mode = ap_frame_at_sweep & 7;
+ 							ap_frame_at_sweep = 0; ap_apply_frame_mode(mode);
+ 						}
++						/* PandoraOS: the frame trim - the uplink slot once this
++						 * much longer or shorter, back the frame after. */
++						if (ap_frame_trim_on) {
++							field(0xa100010, ap_frame_mode ? 0x07a3 + sync_pad_ticks(ap_bw_code) * (ap_frame_mode == 3) : 0x0da3);
++							ap_frame_trim_on = 0;
++						} else if (ap_frame_trim_ticks) {
++							const int base = ap_frame_mode ? 0x07a3 + (int)sync_pad_ticks(ap_bw_code) * (ap_frame_mode == 3) : 0x0da3;
++							int v = base + ap_frame_trim_ticks;
++							if (v < 0x0400) { v = 0x0400; }
++							if (v > 0x1fff) { v = 0x1fff; }
++							field(0xa100010, (unsigned)v);
++							ap_frame_trim_ticks = 0; ap_frame_trim_on = 1;
++						}
+ 						else if (ap_rx_late || ap_rearm_pending == 3) {
+ 							ap_rx_late = 0; ap_rearm_pending = 0;
+ 							ap_info.decoder_reset_result = (uint32_t)ap_rearm_rx(); ap_info.decoder_resets++;
+diff --git a/tests/rf_device_test.c b/tests/rf_device_test.c
+index 9635704..ec35956 100644
+--- a/tests/rf_device_test.c
++++ b/tests/rf_device_test.c
+@@ -446,6 +446,17 @@ static void open8030_linked_tests(void)
+ 		fprintf(stderr, "mode 3: width %u, 0xa00 0x%x\n", width, *reg(0x0a110a00) & 0xffff);
+ 		assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 + pad && ((*reg(0x0a110b00) >> 18) & 7) == 1);
+ 	}
++	/* PandoraOS frame trim: the host's request goes out as command 8
++	 * sub-type 1 (the DEV's own slot untouched); a bad length or size refused. */
++	{
++		uint8_t t2[2] = {0x64, 0x00}, t1[1] = {1}, big[2] = {0xd0, 0x07};   /* +100; one byte; 2000 */
++		assert(ar_rf_host_frame_trim(t1, 1) == -22 && ar_rf_host_frame_trim(big, 2) == -22);
++		const uint32_t a00 = *reg(0x0a110a00) & 0xffff;
++		int r = ar_rf_host_frame_trim(t2, 2);
++		assert(r == 0 || r == -16);
++		for (unsigned f = 0; f < 8; f++) { uplink_frame(); frame_header(); }
++		assert((*reg(0x0a110a00) & 0xffff) == a00);
++	}
+ 	/* AP command 8 back to the standard frame: applied at the next header. */
+ 	uint8_t standard[4] = {0};
+ 	ap_command(8, 1, standard, 4); frame_header();
+-- 
+2.43.0
+

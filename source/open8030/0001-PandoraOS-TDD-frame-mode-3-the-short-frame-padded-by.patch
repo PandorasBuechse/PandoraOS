@@ -1,0 +1,176 @@
+From 96856eb55d13e59531a7c82cefa3c3e03e62d310 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 00:07:08 +0100
+Subject: [PATCH 1/8] PandoraOS: TDD frame mode 3 - the short frame padded by
+ its uplink slot so a whole number fits a 100 fps camera's 10 ms (3333.76 us
+ at 40 MHz, 5000.32 at 20; other widths unpadded), on DEV and AP, re-padded at
+ a width switch; tests
+
+---
+ include/ar_rf_device.h |  2 +-
+ src/rf_device.c        | 41 ++++++++++++++++++++++++++++++++---------
+ tests/rf_device_test.c | 24 ++++++++++++++++++++++++
+ 3 files changed, 57 insertions(+), 10 deletions(-)
+
+diff --git a/include/ar_rf_device.h b/include/ar_rf_device.h
+index 364b01f..b9e7341 100644
+--- a/include/ar_rf_device.h
++++ b/include/ar_rf_device.h
+@@ -167,7 +167,7 @@ struct ar_rf_ap_info {
+ 	/* Main-loop stages (0 bus receive, 1 frame parse + dispatch, 2 socket
+ 	 * services, 3 reply push): longest (us) and how often over 200 us. */
+ 	uint32_t host_max[4], host_slow[4];
+-	uint32_t frame_mode, frame_requests, frame_switches, frame_us;   /* TDD frame mode (0 standard, 2 short) */
++	uint32_t frame_mode, frame_requests, frame_switches, frame_us;   /* TDD frame mode (0 standard, 2 short, 3 PandoraOS: short padded to the camera) */
+ 	uint32_t retx_threshold, retx_disables, retx_enables;            /* broadcast HARQ recovery */
+ 	uint32_t tx_stalls;                                              /* frame control with 0xf70 [7:6] set, first of a run */
+ 	uint32_t uplink_mcs, mcs_keys[4];                                /* the MCS asked of the ground (command 3), keys 0-3 */
+diff --git a/src/rf_device.c b/src/rf_device.c
+index d4bca84..4d17df1 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -598,6 +598,7 @@ void ar_rf_set_payload_callback(ar_rf_payload_callback callback, void *context)
+ static unsigned dev_active;
+ static void dev_mcs_apply(unsigned action);
+ static uint32_t dev_frame_microseconds(void);
++static unsigned sync_pad_ticks(unsigned width_code);   /* PandoraOS: frame mode 3 (below) */
+ 
+ #ifdef AR_RF_SIMULATED
+ extern uint32_t ar_rf_test_read(uint32_t address);
+@@ -851,6 +852,8 @@ static void apply_bandwidth(unsigned code, unsigned aligned)
+ 		update(BB + 0xbac, 0xffffc0c0, 0); update(BB + 0xbd4, 0x0003ff00, 0);
+ 		field(0x9701010, 0x1250);
+ 	}
++	/* Frame mode 3: the uplink slot padded for the new width. */
++	if (frame_mode == 3) { field(0xa000010, 0x07a3 + sync_pad_ticks(code)); }
+ 	/* Re-arm the running sequence on the new width, as a frame-mode change
+ 	 * does: 40 MHz changes the frame (the broadcast window; stock tears the
+ 	 * link down here instead and searches again, ~1 s), and 5 -> 20 without
+@@ -1061,6 +1064,20 @@ static void dev_hop_abort(void)
+ 	if (dev_cmd.state == 2) { (void)ar_phy_control_cancel(&phy_control, &phy_ops, NULL); }
+ 	dev_cmd.state = 0;
+ }
++/* PandoraOS: frame mode 3, the short frame padded so a whole number of
++ * frames fits a 100 fps camera's 10 ms - 3 at 40 MHz (3250.56 -> 3333.76
++ * us), 2 at 20 MHz (4650.88 -> 5000.32 us) - by a longer uplink slot. With
++ * the frames in step with the camera every picture's last slice meets the
++ * same place in a frame, not one that wanders by up to a frame from picture
++ * to picture (the goggle's refresh then waits for the worst of them). A
++ * tick (0.64 us) over the camera's frame rather than under: as the two
++ * clocks drift a picture then jumps a frame EARLIER at a frame boundary,
++ * never later. Other widths: the plain short frame. Both ends pad alike
++ * from the width they switch to together (bw_at_sweep). */
++static unsigned sync_pad_ticks(unsigned width_code)
++{
++	return width_code == 5 ? 130u : width_code == 4 ? 546u : 0u;
++}
+ /* TDD frame mode (stock 0x238bc8, mode 0 link). The DEV side of the short
+  * frame (mode 2) is the uplink slot: 0xa00 [15:0] 2234 -> 1251 us and the
+  * uplink TX profile's time interleave 0xb00 [20:18] 2 -> 1, with the
+@@ -1069,7 +1086,7 @@ static void dev_hop_abort(void)
+  * frame goes from 5633.92 to 4650.88 us; the broadcast window stays. */
+ static void apply_frame_mode(unsigned mode)
+ {
+-	if (mode != 0 && mode != 2) { return; }
++	if (mode != 0 && mode != 2 && mode != 3) { return; }
+ 	frame_info.last = mode;
+ 	if (mode == frame_mode) { return; }
+ 	/* The frame restart resets both engines. Keep the old profile intact
+@@ -1080,10 +1097,11 @@ static void apply_frame_mode(unsigned mode)
+ 	uint32_t word = read32(BB + 0xb00);
+ 	unsigned code = (word >> 12) & 15, length = code / 3;
+ 	code %= 3;
+-	if (mode == 2) {
+-		if (length) { length--; }
++	if (mode == 2 || mode == 3) {
++		/* From the standard frame only: 2 <-> 3 keep the short profile. */
++		if (frame_mode == 0 && length) { length--; }
+ 		field(0xb001203, 1);
+-		field(0xa000010, 0x07a3);
++		field(0xa000010, 0x07a3 + (mode == 3 ? sync_pad_ticks(bw_code) : 0));
+ 	} else {
+ 		if (length < 2) { length++; }
+ 		field(0xb001203, 2);
+@@ -1101,7 +1119,7 @@ int ar_rf_host_frame_mode(const uint8_t *payload, size_t length)
+ {
+ 	if (!payload || length < 1) { return -22; }
+ 	unsigned mode = payload[0];
+-	if (mode != 0 && mode != 2) { return -95; }   /* mode 1 (other users' frames) not here */
++	if (mode != 0 && mode != 2 && mode != 3) { return -95; }   /* mode 1 (other users' frames) not here; 3 PandoraOS's padded short */
+ 	/* Refused for now: switching to 2 dropped the link on the bench (the AP
+ 	 * did not follow, or not on the same frame). Under investigation. */
+ 	if (!dev_active || receiver.dev_state != 2) { return -7; }
+@@ -3559,6 +3577,10 @@ static void ap_apply_bandwidth(unsigned code)
+ 	field(0xb200003, code);
+ 	write32(BB + 0xa48, code == 5 ? 0x80808080 : code == 4 ? 0x40404040 : 0);
+ 	field(0x9700010, code == 5 ? 0x09c4 : 0x1250);
++	if (ap_frame_mode == 3) {   /* the padded short frame for the new width */
++		field(0xa100010, 0x07a3 + sync_pad_ticks(code));
++		ap_rx_end_us = 1251 + (sync_pad_ticks(code) * 640 + 500) / 1000 + 66;
++	}
+ 	{
+ #ifdef AR_BW_TRACE
+ 		uint64_t hold_from = timer_ticks();
+@@ -3628,15 +3650,16 @@ static void ap_set_mcs(unsigned mcs)
+ static void ap_apply_frame_mode(unsigned mode)
+ {
+ 	ap_frame_pending = 0;
+-	if ((mode != 0 && mode != 2) || mode == ap_frame_mode) { return; }
++	if ((mode != 0 && mode != 2 && mode != 3) || mode == ap_frame_mode) { return; }
+ 	ap_trace_mark(30 + mode, read32(BB + 0xa10), read32(BB + 0x9a0), read32(BB + 0xb20));
+-	write32(BB + 0x9a0, mode == 2 ? 0x3cb0012a : 0x3cb0a12b);
+-	field(0xa100010, mode == 2 ? 0x07a3 : 0x0da3);
++	const unsigned pad = mode == 3 ? sync_pad_ticks(ap_bw_code) : 0;
++	write32(BB + 0x9a0, mode ? 0x3cb0012a : 0x3cb0a12b);
++	field(0xa100010, mode ? 0x07a3 + pad : 0x0da3);
+ 	int held = hold_engines(); release_engines();
+ 	ap_trace_mark(33, read32(BB + 0xa10), read32(BB + 0x9a0), (uint32_t)held);
+ 	ap_frame_mode = mode;
+ 	ap_frame_us = dev_frame_microseconds(); phy_control.frame_us = ap_frame_us;
+-	ap_rx_end_us = (mode == 2 ? 1251 : 2234) + 66;
++	ap_rx_end_us = (mode ? 1251 + (pad * 640 + 500) / 1000 : 2234) + 66;
+ 	ap_info.frame_mode = mode; ap_info.frame_switches++; ap_info.frame_us = ap_frame_us;
+ }
+ /* A power request from the ground (command 8 sub-type 6), inside the
+diff --git a/tests/rf_device_test.c b/tests/rf_device_test.c
+index 4295c08..9635704 100644
+--- a/tests/rf_device_test.c
++++ b/tests/rf_device_test.c
+@@ -432,10 +432,34 @@ static void open8030_linked_tests(void)
+ 	}
+ 	assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 && ((*reg(0x0a110b00) >> 18) & 7) == 1);
+ 	assert(!(*reg(0x0a110800) & 4));                 /* engines re-armed, not left held */
++	/* PandoraOS mode 3, the padded short frame: from mode 2 only the uplink
++	 * slot grows (by the width's pad; this link is on 5 MHz, no pad there),
++	 * the short profile stays. */
++	mode[0] = 3; assert(!ar_rf_host_frame_mode(mode, 1));
++	for (unsigned f = 0; f < 20 && ar_rf_frame_information()->frame_mode != 3; f++) {
++		uplink_frame(); frame_header();
++	}
++	assert(ar_rf_frame_information()->frame_mode == 3);
++	{
++		const unsigned width = ar_rf_frame_information()->width;
++		const unsigned pad = width == 5 ? 130 : width == 4 ? 546 : 0;
++		fprintf(stderr, "mode 3: width %u, 0xa00 0x%x\n", width, *reg(0x0a110a00) & 0xffff);
++		assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 + pad && ((*reg(0x0a110b00) >> 18) & 7) == 1);
++	}
+ 	/* AP command 8 back to the standard frame: applied at the next header. */
+ 	uint8_t standard[4] = {0};
+ 	ap_command(8, 1, standard, 4); frame_header();
+ 	assert((*reg(0x0a110a00) & 0xffff) == 0x0da3 && ((*reg(0x0a110b00) >> 18) & 7) == 2);
++	/* ... and straight to mode 3 from the AP: the short profile, as mode 2. */
++	{
++		uint8_t sync[4] = {0x30, 0, 0, 0};
++		ap_command(8, 1, sync, 4); frame_header();
++		const unsigned width = ar_rf_frame_information()->width;
++		const unsigned pad = width == 5 ? 130 : width == 4 ? 546 : 0;
++		assert((*reg(0x0a110a00) & 0xffff) == 0x07a3 + pad && ((*reg(0x0a110b00) >> 18) & 7) == 1);
++		ap_command(8, 1, standard, 4); frame_header();
++		assert((*reg(0x0a110a00) & 0xffff) == 0x0da3 && ((*reg(0x0a110b00) >> 18) & 7) == 2);
++	}
+ 	/* Command 8 sub-type 6 (a power request: 18 dBm, down) is no frame
+ 	 * switch, though its first byte's upper nibble reads as mode 2. */
+ 	uint8_t power_request[4] = {0x26, 0x21, 0, 0};
+-- 
+2.43.0
+
