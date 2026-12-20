@@ -110,6 +110,26 @@ Dieser Ordner muss genau C:\PandoraRecovery heißen (die XML verweist darauf).
 Erstellt vom PandoraOS Patcher %s aus deiner Caddx-Firmware. Nicht weitergeben.
 Nutzung auf eigene Gefahr. Niemals "Erase all" wählen.
 `, hex.EncodeToString(m1[:]), s.Name, hex.EncodeToString(m2[:]), version)),
+		// 1.11: the same in English
+		"README.txt": []byte(fmt.Sprintf(`PandoraOS - restore the air unit (Ascent Lite+) over USB
+========================================================
+
+Only needed when the air unit does not start at all. Step-by-step guide
+(in German, the steps and file names are the same):
+https://github.com/PandorasBuechse/PandoraOS/blob/main/docs/RETTUNG-AIRUNIT.md
+
+This folder must be named exactly C:\PandoraRecovery (the XML points to it).
+
+  boot.bin               the air unit's boot loader (from the Caddx firmware). It is
+                         only loaded into RAM, NOT burnt.
+                         MD5 %s
+  usrdata_working.ubi    the fpv file system of %s
+                         MD5 %s
+  pandora_recovery.xml   partition table for BurnTool
+
+Made by the PandoraOS Patcher %s from your Caddx firmware. Do not pass it on.
+Use at your own risk. Never choose "Erase all".
+`, hex.EncodeToString(m1[:]), s.Name, hex.EncodeToString(m2[:]), version)),
 	}
 	for n, d := range files {
 		if err := os.WriteFile(filepath.Join(dir, n), d, 0o644); err != nil {

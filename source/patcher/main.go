@@ -139,7 +139,12 @@ func main() {
 		return
 	}
 	fmt.Printf("PANDORA//OS Patcher %s\n", version)
-	fmt.Println("Dieses Fenster offen lassen, solange du patchst. Schließen beendet den Patcher.")
+	lang := uiLang()
+	if lang == "de" {
+		fmt.Println("Dieses Fenster offen lassen, solange du patchst. Schließen beendet den Patcher.")
+	} else {
+		fmt.Println("Keep this window open while you patch. Closing it ends the patcher.")
+	}
 	b := make([]byte, 16)
 	rand.Read(b)
 	token = hex.EncodeToString(b)
@@ -151,8 +156,12 @@ func main() {
 		log.Fatal(err)
 	}
 	p := ln.Addr().(*net.TCPAddr).Port
-	url := fmt.Sprintf("http://127.0.0.1:%d/#%s", p, token)
-	fmt.Println("Oberfläche:", url)
+	url := fmt.Sprintf("http://127.0.0.1:%d/?lang=%s#%s", p, lang, token)
+	if lang == "de" {
+		fmt.Println("Oberfläche:", url)
+	} else {
+		fmt.Println("Page:", url)
+	}
 	go func() { time.Sleep(300 * time.Millisecond); openBrowser(url) }()
 	go loadRelease()
 	log.Fatal(http.Serve(ln, routes(p)))
@@ -205,7 +214,8 @@ func routes(port int) http.Handler {
 	api("/api/caddx/vrx", avrxOnly(apiCaddxVrx))          // 1.8-avrx1
 	api("/api/vrx/caddx-file", avrxOnly(apiVrxCaddxFile)) // 1.8-avrx1
 	api("/api/vrx/file", avrxOnly(apiVrxFile))            // 1.8-avrx1
-	api("/api/selfupdate", apiSelfUpdate)       // 1.7
+	api("/api/selfupdate", apiSelfUpdate)                 // 1.7
+	api("/api/lang", apiLang)                             // 1.11: English, or German when chosen
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
