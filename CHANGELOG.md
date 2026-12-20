@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.1 (VRX Pro) + Air 1.10.1 (Ascent Lite+) + Patcher 1.10.1
+Neuer HUD-Stil SQUADDING QUADS mit eigenen Sprachansagen, Spiele im VRX, Temperaturen im TELEMETRIE-HUD und ein feinerer Kamera-Sync. Für den feineren Kamera-Sync braucht die Air Unit Air 1.10.1, alles andere geht mit neu gepatchter SD-Karte.
+- **HUD-Stil SQUADDING QUADS** (HUD › HUD-Stil, auch im Patcher): Comic-Look, gemacht für den YouTube-Kanal [Squadding Quads](https://www.youtube.com/@squaddingquads).
+  - Beim Armen springt „SEND IT!“ ins Bild, beim Disarmen „DISARMED“. Bei niedrigem Akku kommt „HEAD HOME?!“, bei kritischem „LAND NOW!“, das nach ein paar Sekunden klein unter die Flugzeit rutscht. Die normale Akku-Warnung entfällt in diesem Stil.
+  - Tricks erscheinen als Comic-Sterne rechts neben der Bildmitte, mit Punkten, Combo und „NEW!“ beim ersten Mal.
+  - Mit SYSTEM › Sprachansagen spricht der Stil eigene englische Ansagen (Stimme John, mit Piper erzeugt): „Send it!“ beim Armen und „That's a wrap!“ beim Disarmen schon bei WICHTIGES, dazu jeder Trick, „Combo!“, „New trick!“, „Battery low! Head home!“ und mehr. Die anderen Stile behalten die normalen Ansagen in der Menüsprache.
+- **Spiele** (SYSTEM › EXTRAS › Spiele): DOOM mit Freedoom, die PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) und eigene NES- und Game-Boy-Spiele. Die `.nes`-, `.gb`-, `.gbc`- oder `.zip`-Dateien von Spielen, die du besitzt, kommen in `PandoraOS/Games` auf die Karte, eine eigene `DOOM.WAD` oder `DOOM2.WAD` nach `PandoraOS/Doom`. Ton über HDMI. Nur solange die Drohne nicht scharf ist: Armen beendet ein Spiel, BACK zwei Sekunden halten auch.
+- **TELEMETRIE**: Die Temperaturen von VRX, VTX und FC laufen als Verlauf in einer Karte, dort wo bisher die SNR-Kurve war. Im Akku-Block steht die Spannung pro Zelle des VRX-Akkus.
+- **Kamera-Sync** stellt die Kamera in Hundertstel-Zeilen nach statt in ganzen Zeilen und kann die Bilder auch kürzer machen, nicht nur länger. Braucht Air 1.10.1.
+- **Aufnahmegröße** (DVR › Aufnahmegröße, auch im Patcher): BILDSCHIRM (wie bisher, an der BoxPro+ 1080p) oder 720p. Bei 720p wird die Aufnahme auf 1280 Pixel Breite verkleinert: kleinere Dateien, etwa halb so viel Arbeit für den VRX, das HUD etwas weniger scharf.
+- **Highlight-Clips**: Ein Stück wird nie länger als eine Minute, auch wenn viele Tricks dicht hintereinander kommen. Clips aus Aufnahmen in H.264 brachen ab und gehen jetzt. Ein Trick, dessen Schlüsselbild mehr als 10 s davor liegt, bleibt draußen, sonst wäre der Clip nur der Anfang der Aufnahme.
+- **Prüfseite** auf der WLAN-Seite des VRX unter `/test`: Livebild, Status, Versionen und Log. Tasten und Neustart gehen dort nur, wenn die Drohne sicher nicht scharf ist.
+- Der VRX schreibt alle 5 s ins Log, womit er beschäftigt ist (Kerne, Takt, GPU, Speicher, Temperaturen). Das hilft bei Fehlersuche.
+- **Air 1.10.1**: Bei 100 fps nutzt die Kamera den 120-fps-Modus des Sensors (1856 × 1044, 97 % des Bildfelds) und liest jedes Bild in etwa 7,8 statt 8,3 ms aus. Dazu der feinere Kamera-Sync. Der VRX bietet das Update auch über Funk an (INFO › Air-Update).
+- **Patcher 1.10.1**: wie 1.10, neue Versionsnummer. Patcher 1.10 bietet das Update beim Start selbst an.
+
 ## 1.10 (VRX Pro) + Patcher 1.10, Air 1.9 (Ascent Lite+) unverändert
 Sprachansagen, Highlight-Clips und „Warum armt sie nicht?“. Dafür reicht es, die SD-Karte neu zu patchen.
 - **Sprachansagen** (SYSTEM › Sprachansagen, Standard AUS): Der VRX sagt Dinge über den HDMI-Ton der Brille an, auf Deutsch oder Englisch, je nach Menüsprache.

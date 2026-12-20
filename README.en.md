@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.10** (VRX Pro), **PandoraOS Air 1.9** (Ascent Lite+) and **Patcher 1.10**.
+Current: **PandoraOS 1.10.1** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) and **Patcher 1.10.1**.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -13,24 +13,36 @@ Current: **PandoraOS 1.10** (VRX Pro), **PandoraOS Air 1.9** (Ascent Lite+) and 
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
 
-1. [**Voice prompts and highlight clips**](#voice) – the VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
-2. [**Trick counter**](#tricks) – the VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. Each HUD style has its own look for it. *(new in 1.9)*
-3. [**Signal Compass and crash assistant**](#assistants) – an arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
-4. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
-5. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
-6. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
-7. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
-8. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-9. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
-10. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
-11. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
-12. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-13. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-14. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
-15. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
-16. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
+1. [**SQUADDING QUADS and games**](#new-1101) – a comic HUD with "SEND IT!" and its own voice callouts, plus DOOM, arcade games and your own NES and Game Boy games on the VRX. *(new in 1.10.1)*
+2. [**Voice prompts and highlight clips**](#voice) – the VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
+3. [**Trick counter**](#tricks) – the VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. Each HUD style has its own look for it. *(new in 1.9)*
+4. [**Signal Compass and crash assistant**](#assistants) – an arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
+5. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
+6. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
+7. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
+8. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
+9. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
+10. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+11. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
+12. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
+13. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
+14. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
+15. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
+16. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
+17. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
+
+<a id="new-1101"></a>
+### SQUADDING QUADS and games
+
+**HUD style SQUADDING QUADS** (HUD › HUD Style, also in the patcher): a comic look made for the YouTube channel [Squadding Quads](https://www.youtube.com/@squaddingquads). "SEND IT!" jumps in when you arm, tricks pop up as comic bursts with points, and the battery gets "HEAD HOME?!" and "LAND NOW!". With SYSTEM › Voice on, the style has its own English callouts: "Send it!" when you arm, "That's a wrap!" when you disarm, each trick, "Combo!" and more.
+
+**Games** (SYSTEM › EXTRAS › Games): DOOM with Freedoom, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games. Put the files of games you own (`.nes`, `.gb`, `.gbc` or `.zip`) in `PandoraOS/Games` on the card. Sound over HDMI. Only while disarmed: arming ends a game.
+
+Also new in 1.10.1: TELEMETRY shows the VRX, VTX and FC temperatures and the VRX battery per cell, [camera sync](#camera-sync) works in hundredths of a line (with Air 1.10.1), and **DVR › Screen Size** lets you record at 720p instead of screen size.
+
+[↑ Back to overview](#overview)
 
 <a id="voice"></a>
 ### Voice prompts and highlight clips
@@ -80,7 +92,7 @@ Shown on a PC with sample figures.
 <a id="hud-styles"></a>
 ### HUD styles and colour effects
 
-Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to pixel type. Each shows the important values its own way: battery, link, flight time, flight mode, temperatures, recording. Warnings, flight report and drone finder look the same in every style. The colours come from **DISPLAY › Accent**, so every colour scheme works with every style. Menu: **HUD › HUD Style**, also on the patcher's settings page.
+Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to pixel type, and since 1.10.1 SQUADDING QUADS. Each shows the important values its own way: battery, link, flight time, flight mode, temperatures, recording. Warnings, flight report and drone finder look the same in every style. The colours come from **DISPLAY › Accent**, so every colour scheme works with every style. Menu: **HUD › HUD Style**, also on the patcher's settings page.
 
 | Style | What it looks like |
 |---|---|
@@ -97,7 +109,8 @@ Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to 
 | **TICKER** | everything in one line at the very bottom |
 | **STICKER** | bright, tilted stickers |
 | **TACTICAL** | crosshair, compass and values in square brackets |
-| **TELEMETRY** | four cards with the last 30 s as a graph: latency, SNR, battery, link |
+| **TELEMETRY** | four cards with the last 30 s as a graph: latency, temperatures, battery, link |
+| **SQUADDING QUADS** | comic look with "SEND IT!", tricks as comic bursts, its own English voice callouts *(new in 1.10.1)* |
 
 Without GPS, speed and heading stay empty. JET's horizon needs the Pitch Angle and Roll Angle elements on in Betaflight's OSD. The HUD editor only moves GLASS's blocks.
 
@@ -220,6 +233,8 @@ Since 1.7.2 the VRX measures when the pictures arrive and has the air unit make 
 
 In our test (VRX Pro on a BoxPro+, drone swung by hand): about 26 ms instead of 30 ms from camera to goggles, with no visible stutter. Menu **DISPLAY › Refresh Sync**: CAMERA (default) or OFF. Needs PandoraOS Air 1.7.2.
 
+Since 1.10.1 the VRX steers the camera in hundredths of a line instead of whole lines and can make frames shorter too. That needs Air 1.10.1, which runs 100 fps from the sensor's 120 fps mode (97 % of the field of view) and reads each picture about 0.5 ms faster.
+
 [↑ Back to overview](#overview)
 
 <a id="tools"></a>
@@ -276,7 +291,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 ## Install
 
-Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2, for up to 25 instead of 20 Mbit Air 1.7.3, for the black box, the Betaflight menu lock, air updates over the link and the trick counter at full speed Air 1.9). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
+Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2, for up to 25 instead of 20 Mbit Air 1.7.3, for the black box, the Betaflight menu lock, air updates over the link and the trick counter at full speed Air 1.9, for the finer camera sync Air 1.10.1. From Air 1.9 on you can also update over the link: **INFO › Air Update**). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technical details
 
