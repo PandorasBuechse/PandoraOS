@@ -1,0 +1,294 @@
+From a967a3a97dcb453fc68a06a61d362719fc0391fe Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 18:52:51 +0100
+Subject: [PATCH 81/81] PandoraOS 1.11-t1: the HUD on the best minute - the
+ flight report BESTE MINUTE with all points beside it, ARENA's result card,
+ the highscore page by the best minute (and where the flight files go), the
+ trick counter's help; the flight file says the VRX's and the air app's
+ version; tools/highscore/build_wasm.sh and wasm_api.cpp (score.wasm for the
+ server); trick_core_test as a test target
+
+---
+ cmake/pandora_soft.cmake      |  2 ++
+ hud/hud_pandora.cpp           | 13 ++++++++----
+ hud/hud_styles.cpp            |  2 +-
+ hud/lang_de.inc               |  4 ++--
+ hud/lang_en.inc               |  3 +++
+ hud/lang_es.inc               |  3 +++
+ hud/lang_it.inc               |  3 +++
+ hud/lang_ja.inc               |  3 +++
+ hud/lang_zh.inc               |  3 +++
+ hud/osd_assist.cpp            |  7 ++++++-
+ hud/osd_menu_rows.cpp         | 14 +++++++------
+ tools/highscore/build_wasm.sh | 11 ++++++++++
+ tools/highscore/wasm_api.cpp  | 38 +++++++++++++++++++++++++++++++++++
+ 13 files changed, 92 insertions(+), 14 deletions(-)
+ create mode 100755 tools/highscore/build_wasm.sh
+ create mode 100644 tools/highscore/wasm_api.cpp
+
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 14c2c65..a65eb79 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -91,6 +91,8 @@ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_displa
+ 
+ if(KESTREL_TESTS)
+     add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5: an ack is no report
++    add_executable(trick_core_test tools/test/trick_core_test.cpp tools/highscore/replay.cpp)   # 1.11: the scoring, flight files, replay
++    target_link_libraries(trick_core_test kg_motion pthread)
+     target_link_libraries(air_ack_check kg_radio)
+     add_executable(hud_shot tools/test/hud_shot.cpp)
+     target_link_libraries(hud_shot kg_hud kg_radio)
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 28ea6c6..1463336 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -1557,11 +1557,16 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         text("SIGNALNOTE", l0, gb + P(8.0f), 19.0f, 0, quiet);
+         if (trk) {
+             const float tb = y0 + P(120.0f + 22.0f * trk_lines);   // the headline over the list
+-            text("TRICKS", l0, tb, 19.0f, 0, quiet);
++            // 1.11: the score is the flight's best minute (motion/trick_core.hpp)
++            const float lw = text("BESTE MINUTE", l0, tb, 19.0f, 0, quiet);
+             snprintf(b, sizeof(b), "\x01%d", tfr.points);   // in Pandora Mono
+-            text(b, l0 + P(118.0f), tb - P(1.0f), 26.0f, 0, acc);
+-            snprintf(b, sizeof(b), "%d %s  \xC2\xB7  %s %s", tfr.tricks, tfr.tricks == 1 ? "Trick" : "Tricks", tr("bester:"), tfr.best.c_str());
+-            text(b, l0 + P(300.0f), tb, 17.0f, 0, kWhite);
++            const float nw = text(b, l0 + lw + P(14.0f), tb - P(1.0f), 26.0f, 0, acc);
++            if (tfr.total > tfr.points)
++                snprintf(b, sizeof(b), "%d %s  \xC2\xB7  %s %d  \xC2\xB7  %s %s", tfr.tricks, tfr.tricks == 1 ? "Trick" : "Tricks", tr("gesamt"),
++                         tfr.total, tr("bester:"), tfr.best.c_str());
++            else
++                snprintf(b, sizeof(b), "%d %s  \xC2\xB7  %s %s", tfr.tricks, tfr.tricks == 1 ? "Trick" : "Tricks", tr("bester:"), tfr.best.c_str());
++            text(b, l0 + std::max(P(300.0f), lw + nw + P(40.0f)), tb, 17.0f, 0, kWhite);
+             if (tfr.new_high) text(tr("NEUER HIGHSCORE!"), r1, tb, 19.0f, 2, kAmber);
+             else if (tfr.rank > 0) { snprintf(b, sizeof(b), tr("PLATZ %d"), tfr.rank); text(b, r1, tb, 17.0f, 2, quiet); }
+             // the list: NAME xN, the first-time ones with NEU! after them
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 565b1d8..3eebee7 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -1309,7 +1309,7 @@ void tricks_arena(Kit& k, const TrickV& v) {
+     }
+     if (v.result) {
+         const float a = std::min(1.0f, v.result_age / 0.3f) * (v.result_age > 7.0f ? std::max(0.0f, 8.0f - v.result_age) : 1.0f);
+-        const std::string l1 = fmt("TRICKS  %d %s", v.r_points, tr("PUNKTE"));
++        const std::string l1 = fmt("%s  %d %s", tr("BESTE MINUTE"), v.r_points, tr("PUNKTE"));   // 1.11: the score
+         const std::string l2 = fmt("%d %s  \xC2\xB7  %s %s", v.r_tricks, v.r_tricks == 1 ? "Trick" : "Tricks", tr("bester:"), v.r_best.c_str());
+         const char* l3 = v.r_new ? tr("NEUER HIGHSCORE!") : nullptr;
+         const std::string rk = v.r_rank > 0 ? fmt(tr("PLATZ %d"), v.r_rank) : std::string();
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 40e449c..43307e0 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -234,8 +234,8 @@
+     {"Previous Air", "Vorherige Air"},
+     {"ENTER: UPDATE", "OK: UPDATEN"},
+     {"ENTER: GO BACK", "OK: ZURÜCK"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands, the flight report has the flight's points, the best flights go on the highscore list on the card. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Zählt deine Tricks im Flug und gibt Punkte: Flips, Rolls, Rubik's Cube, Juicy Flip, Power Loop, Split-S, Yaw Spins. Jeder Trick wird angezeigt, sobald er steht, die Flugauswertung zeigt die Punkte des Flugs, die besten Flüge kommen auf die Highscore-Liste auf der Karte. Braucht das Gyro des Flugcontrollers: PandoraOS Air 1.9 liest es oft genug. Ein Crash ist kein Trick."},
+-    {"The ten best flights of the trick counter, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Die zehn besten Flüge des Trick-Zählers, gespeichert auf der Karte (PandoraOS/highscores.txt). Neu flashen behält sie; der Patcher setzt sie nur zurück, wenn du das in seinen Einstellungen ankreuzt."},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Zählt deine Tricks im Flug und gibt Punkte: Flips, Rolls, Rubik's Cube, Juicy Flip, Power Loop, Split-S, Yaw Spins. Jeder Trick wird angezeigt, sobald er steht. Die Wertung eines Flugs ist seine beste Minute; derselbe Trick innerhalb einer Minute zählt weniger (100, 75, 50, 25 %), Tricks direkt hintereinander zählen mehr. Die besten Flüge kommen auf die Highscore-Liste auf der Karte, und jeder Flug mit Tricks wird für die Online-Bestenliste in PandoraOS/Flights gespeichert. Braucht das Gyro des Flugcontrollers: PandoraOS Air 1.9 liest es oft genug. Ein Crash ist kein Trick."},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Die zehn besten Flüge des Trick-Zählers nach ihrer besten Minute, gespeichert auf der Karte (PandoraOS/highscores.txt). Neu flashen behält sie; der Patcher setzt sie nur zurück, wenn du das in seinen Einstellungen ankreuzt."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Wenn das Bild im Flug schwach wird: ein Pfeil zurück dorthin, wo das Signal zuletzt gut war, und wie weit du drehen musst. Mit GPS zeigt er auf diesen Ort, ohne GPS zurück auf dem Weg, den du gekommen bist. Braucht PandoraOS Air 1.9 (Kurs vom Flugcontroller); mit einer älteren wird das Gyro aufsummiert."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion. With Auto Record off it records each flight for that and deletes the recording when nothing happened. Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab. Bei Auto-Aufnahme AUS nimmt er dafür jeden Flug auf und löscht die Aufnahme, wenn nichts passiert ist. Black Box: PandoraOS Air 1.9."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "Die Seite des Crash-Assistenten: der letzte Crash seit dem Start, die ausgelesene Black Box, die Wiederholung und der Drohnenfinder."},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 519c1e1..03a25dd 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -105,4 +105,7 @@
+     {"NEUER HIGHSCORE!", "NEW HIGHSCORE!"},
+     {"PLATZ %d", "RANK %d"},
+     {"PUNKTE", "POINTS"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "BEST MINUTE"},
++    {"gesamt", "all"},
+     {"NEU!", "NEW!"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 0e8b745..1466177 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -383,4 +383,7 @@
+     {"NEUER HIGHSCORE!", "¡NUEVO RÉCORD!"},
+     {"PLATZ %d", "PUESTO %d"},
+     {"PUNKTE", "PUNTOS"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "MEJOR MINUTO"},
++    {"gesamt", "total"},
+     {"NEU!", "¡NUEVO!"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index e17a4ba..c433a0e 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -383,4 +383,7 @@
+     {"NEUER HIGHSCORE!", "NUOVO RECORD!"},
+     {"PLATZ %d", "POSTO %d"},
+     {"PUNKTE", "PUNTI"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "MINUTO MIGLIORE"},
++    {"gesamt", "totale"},
+     {"NEU!", "NUOVO!"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index a12378c..796b0b8 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -384,4 +384,7 @@
+     {"NEUER HIGHSCORE!", "NEW HIGHSCORE!"},
+     {"PLATZ %d", "RANK %d"},
+     {"PUNKTE", "POINTS"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "BEST MINUTE"},
++    {"gesamt", "all"},
+     {"NEU!", "NEW!"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 3f16dcb..a19b84d 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -384,4 +384,7 @@
+     {"NEUER HIGHSCORE!", "NEW HIGHSCORE!"},
+     {"PLATZ %d", "RANK %d"},
+     {"PUNKTE", "POINTS"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "BEST MINUTE"},
++    {"gesamt", "all"},
+     {"NEU!", "NEW!"},
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 4493718..936e9ff 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -9,6 +9,7 @@
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/highlights.hpp"
+ #include "motion/imu_stream.hpp"
++#include "kestrel_gnd_config.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -33,6 +34,7 @@ void OSD::assist_init() {
+     menu_crash_ = settings_.get(hud::setting::crash_assist) == 0 ? 0 : 1;
+     motion::TrickCounter::get().set_dir(dvr_lib::dir() + "/PandoraOS");
+     motion::TrickCounter::get().set_enabled(menu_tricks_ != 0);
++    motion::TrickCounter::get().set_fw_version(KESTREL_GND_VERSION);   // 1.11: for the flight files
+ }
+ 
+ // Every frame, from flight_report_track (the real figures, not the editor's).
+@@ -46,6 +48,7 @@ void OSD::assist_track(const CanopyIn& in) {
+     T.set_enabled(menu_tricks_ != 0);
+     if (menu_tricks_) {
+         T.set_pilot(pilot_name_);
++        if (in.link_up) T.set_air_version(air_unit_.info.get("ver"));   // 1.11: the flight file says which air app read the gyro
+         double w[3];
+         if (msp_osd.cam_aircraft_rates(w)) T.sample(now, w, -1.0, 1);   // the camera's IMU, where the air unit has one
+     }
+@@ -379,7 +382,7 @@ bool OSD::render_assist_page(int W, int H) {
+         fill(x0, py + 162 * u, 120 * u, 5 * u, accent, 1.0f);
+         text(de ? "TRICK-Z\xC3\x84HLER" : "TRICK COUNTER", x1, py + 140 * u, 30 * u, 2, quiet, 1.0f);
+         const float top = py + 230 * u, row = 64 * u;
+-        text(de ? "PUNKTE" : "POINTS", x0 + 90 * u, top, 22 * u, 0, quiet, 0.8f);
++        text(de ? "BESTE MINUTE" : "BEST MINUTE", x0 + 90 * u, top, 22 * u, 0, quiet, 0.8f);   // 1.11
+         text("TRICKS", x0 + 330 * u, top, 22 * u, 0, quiet, 0.8f);
+         text(de ? "BESTER TRICK" : "BEST TRICK", x0 + 520 * u, top, 22 * u, 0, quiet, 0.8f);
+         text(de ? "WANN" : "WHEN", x0 + 1000 * u, top, 22 * u, 0, quiet, 0.8f);
+@@ -402,6 +405,8 @@ bool OSD::render_assist_page(int W, int H) {
+             text(de ? "NOCH KEINE: TRICK-Z\xC3\x84HLER ANSCHALTEN (SYSTEM > EXTRAS) UND LOSFLIEGEN"
+                     : "NONE YET: TURN THE TRICK COUNTER ON (SYSTEM > EXTRAS) AND GO FLY",
+                  x0, top + 90 * u, 30 * u, 0, quiet, 1.0f);
++        text(de ? "ONLINE-BESTENLISTE: DEN ORDNER PANDORAOS/FLIGHTS HOCHLADEN"
++                : "ONLINE HIGHSCORES: UPLOAD THE FOLDER PANDORAOS/FLIGHTS", x0, py + ph - 110 * u, 24 * u, 0, quiet, 0.8f);   // 1.11
+         text(de ? "BACK: SCHLIESSEN    GESPEICHERT AUF DER KARTE: PANDORAOS/HIGHSCORES.TXT"
+                 : "BACK: CLOSE    KEPT ON THE CARD: PANDORAOS/HIGHSCORES.TXT", x0, py + ph - 70 * u, 24 * u, 0, quiet, 0.8f);
+         return true;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 851c821..089803c 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1077,17 +1077,19 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+ #endif
+         // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp). Order matches SysRow.
+         items.push_back({"Trick Counter", 1, "Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, "
+-                                             "a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands, "
+-                                             "the flight report has the flight's points, the best flights go on the "
+-                                             "highscore list on the card. Needs the flight controller's gyro: PandoraOS Air "
+-                                             "1.9 reads it often enough. A crash is no trick."});
++                                             "a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. "
++                                             "A flight's score is its best minute; the same trick again within a minute "
++                                             "counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights "
++                                             "go on the highscore list on the card, and each flight with tricks is kept in "
++                                             "PandoraOS/Flights for the online highscores. Needs the flight controller's "
++                                             "gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick."});
+         items.push_back({"Highlight Clips", 1, "After a recording with tricks in it: a short clip of just the tricks "
+                                                "next to it on the card (..._highlights.mp4, in the gallery too) - "
+                                                "a few seconds before each trick to just after, at most a minute. "
+                                                "Copied, not encoded again: same picture, takes a few seconds. "
+                                                "Needs the trick counter."});
+-        items.push_back({"Highscores", 3, "The ten best flights of the trick counter, kept on the card "
+-                                          "(PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher "
++        items.push_back({"Highscores", 3, "The ten best flights of the trick counter by their best minute, kept on the "
++                                          "card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher "
+                                           "resets them only when you tick that in its settings.", "ENTER: OPEN"});
+         items.push_back({"Signal Compass", 1, "When the picture gets weak in flight: an arrow the way back to where "
+                                               "the signal was last good, and how far to turn. With GPS it points at that "
+diff --git a/tools/highscore/build_wasm.sh b/tools/highscore/build_wasm.sh
+new file mode 100755
+index 0000000..ad4d56a
+--- /dev/null
++++ b/tools/highscore/build_wasm.sh
+@@ -0,0 +1,11 @@
++#!/bin/sh
++# PandoraOS 1.11: the trick counter's scoring as WebAssembly for the online
++# highscore server (score.wasm). Needs clang and wasm-ld (LLVM 15 or newer).
++# usage: tools/highscore/build_wasm.sh OUT.wasm   (run from kestrel-gnd's folder)
++set -e
++out=${1:-score.wasm}
++clang++ --target=wasm32 -std=c++17 -O2 -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-builtin \
++    -I. -Wall -Wextra \
++    -Wl,--no-entry -Wl,-z,stack-size=1048576 -Wl,--strip-all \
++    motion/trick_core.cpp tools/highscore/replay.cpp tools/highscore/wasm_api.cpp -o "$out"
++echo "built $out"
+diff --git a/tools/highscore/wasm_api.cpp b/tools/highscore/wasm_api.cpp
+new file mode 100644
+index 0000000..c1e0183
+--- /dev/null
++++ b/tools/highscore/wasm_api.cpp
+@@ -0,0 +1,38 @@
++// PandoraOS 1.11: the trick counter's scoring for the online highscore server
++// - tools/highscore/build_wasm.sh builds this (with motion/trick_core.cpp and
++// replay.cpp) to score.wasm: no libraries, whole numbers only, so it scores a
++// flight exactly as the VRX did. The server copies the flight file's readings
++// to in_ptr(), calls run(), and reads out_ptr() (replay.hpp).
++#include "tools/highscore/replay.hpp"
++
++extern "C" {
++// What the compiler may call for copies and clearing (no C library here).
++void* memset(void* d, int c, unsigned long n) { unsigned char* p = (unsigned char*)d; while (n--) *p++ = (unsigned char)c; return d; }
++void* memcpy(void* d, const void* s, unsigned long n) { unsigned char* p = (unsigned char*)d; const unsigned char* q = (const unsigned char*)s; while (n--) *p++ = *q++; return d; }
++void* memmove(void* d, const void* s, unsigned long n) {
++    unsigned char* p = (unsigned char*)d; const unsigned char* q = (const unsigned char*)s;
++    if (p < q) while (n--) *p++ = *q++; else { p += n; q += n; while (n--) *--p = *--q; }
++    return d;
++}
++}
++
++namespace {
++constexpr unsigned kInCap = 16u << 20;
++unsigned char g_in[kInCap];
++int32_t g_out[tcore::kOutHead + tcore::kOutPer * tcore::kMaxTricks];
++tcore::State g_state;
++}
++
++#define EXPORT(n) extern "C" __attribute__((export_name(n)))
++EXPORT("in_ptr") unsigned char* in_ptr() { return g_in; }
++EXPORT("in_cap") unsigned in_cap() { return kInCap; }
++EXPORT("out_ptr") int32_t* out_ptr() { return g_out; }
++EXPORT("out_cap") int32_t out_cap() { return (int32_t)(sizeof g_out / sizeof g_out[0]); }
++EXPORT("run") int32_t run(unsigned len, unsigned n_events) {
++    if (len > kInCap) return tcore::kErrShort;
++    return tcore::replay(g_in, len, n_events, &g_state, g_out, out_cap());
++}
++EXPORT("kinds") int32_t kinds() { return tcore::kKinds; }
++EXPORT("kind_name") const char* kind_name(int32_t k) { return tcore::kind_name(k); }
++EXPORT("kind_points") int32_t kind_points(int32_t k) { return tcore::kind_points(k); }
++EXPORT("scoring") int32_t scoring() { return tcore::kScoring; }
+-- 
+2.43.0
+
