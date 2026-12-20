@@ -2,6 +2,8 @@
 # The video check on made-up clips: each clip passes with its own flight and
 # fails with the others. (Needs ffmpeg with libvpx, python3 with opencv.)
 set -e
+# made-up clips follow the gyro less well than real ones: their own threshold
+export PANDORA_VIDEO_PASS=0.47
 cd "$(dirname "$0")"
 F=../test/flights
 fail=0

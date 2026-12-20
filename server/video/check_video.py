@@ -12,12 +12,13 @@
 # one path; a clip of another flight, or a made-up one, fits worse and jumps
 # around.
 #
-# Thresholds: from made-up clips (make_test_clip.py, tests.sh) - to be set
-# again with real clips.
+# Thresholds: set with two real highlight clips (1.11-t1, Dec 2026): own
+# flight 0.70 and 0.71, the other flight 0.53 and 0.38.
 #
 # usage: check_video.py FLIGHT.pflight CLIP.webm   -> JSON on stdout
 import json
 import math
+import os
 import struct
 import sys
 
@@ -28,7 +29,8 @@ HZ = 30.0
 WIN, HOP = 90, 30            # 3 s windows every 1 s (in 1/30 s)
 JUMP = 0.35                  # what a jump forward costs
 TOL = 6                      # 0.2 s: drifting this much is no jump
-PASS_SCORE = 0.47
+# made-up clips (tests.sh) follow the gyro less well than real ones and use 0.47
+PASS_SCORE = float(os.environ.get("PANDORA_VIDEO_PASS", "0.62"))
 NEG = -1e9
 
 
