@@ -6,7 +6,8 @@ import { LinkLostError } from './fpvos/transports/ascent.js';
 import { CONNECT_FILTERS, USB_FILTERS, profileForUsb, profileForDevice, leftInUpdateMode } from './fpvos/devices/index.js';
 import { prepareFirmware, evaluateSelection, flashFirmware } from './fpvos/flasher.js';
 import { vrxStockRestore, unitStockRoot, VRX_STOCK_ROOTS } from './fpvos/stages/vrx-stock-restore.js';
-import { T, translatePage } from './i18n.js';
+import { T, translatePage, LANG } from './i18n.js';
+import { GROUPS_EN, ITEMS_EN, FIX } from './catalog_en.js';
 
 const $ = (id) => document.getElementById(id);
 const TOKEN = location.hash.slice(1);
@@ -47,7 +48,37 @@ function ask(title, html, yes = 'OK', no = 'Abbrechen') {
 let presetChosen = {};   // what was chosen last time, so the page comes back as left
 const TAGS = { empfohlen: 'EMPFOHLEN', neutral: '', nicht_empfohlen: 'NICHT EMPFOHLEN', experimentell: 'EXPERIMENTELL' };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function presetDialog(catalog) {
+// 1.11: the catalogue in the page's language (catalog_en.js), with the
+// corrections for both; in English the VRX's language defaults to English.
+function localCatalog(catalog) {
+  const c = JSON.parse(JSON.stringify(catalog));
+  for (const g of c.groups) {
+    if (LANG === 'en') g.name = GROUPS_EN[g.name] ?? T(g.name);
+    for (const it of g.items) {
+      const en = LANG === 'en' ? ITEMS_EN[it.key] : null;
+      if (LANG === 'en') {
+        it.label = en?.label ?? T(it.label);
+        it.description = en?.description ?? T(it.description);
+      }
+      for (const o of it.options || []) {
+        const oe = en?.options?.[o.value];
+        if (LANG === 'en') {
+          if (oe?.label) o.label = oe.label;
+          if (o.note) o.note = oe?.note ?? T(o.note);
+        }
+        const fx = FIX[it.key]?.[LANG]?.[o.value];
+        if (fx) o.label = fx;
+      }
+      if (LANG === 'en' && it.key === 'ui_lang' && it.options?.some((o) => o.value === '1')) {
+        it.default = '1';
+        for (const o of it.options) o.tag = o.value === '1' ? 'empfohlen' : 'neutral';
+      }
+    }
+  }
+  return c;
+}
+function presetDialog(catalog0) {
+  const catalog = localCatalog(catalog0);
   const d = $('preset');
   const body = $('preset-body');
   const items = [];
@@ -62,10 +93,10 @@ function presetDialog(catalog) {
         ctl = `<input type="text" data-key="${esc(it.key)}" maxlength="${it.maxlen || 32}" value="${esc(cur)}">`;
       } else {
         ctl = `<select data-key="${esc(it.key)}">` + it.options.map((o) =>
-          `<option value="${esc(o.value)}"${o.value === cur ? ' selected' : ''}>${esc(o.label)}${TAGS[o.tag] ? ' – ' + T(TAGS[o.tag].toLowerCase()) : ''}${o.value === it.default ? ' (Standard)' : ''}</option>`).join('') + '</select>';
+          `<option value="${esc(o.value)}"${o.value === cur ? ' selected' : ''}>${esc(o.label)}${TAGS[o.tag] ? ' – ' + T(TAGS[o.tag].toLowerCase()) : ''}${o.value === it.default ? T(' (Standard)') : ''}</option>`).join('') + '</select>';
       }
       const def = it.type === 'text' ? it.default : (it.options.find((o) => o.value === it.default)?.label ?? it.default);
-      html += `<div class="pitem" id="pi-${esc(it.key)}"><div class="plabel">${esc(it.label)}<small>Standard: ${esc(def)}</small></div><div>${ctl}<div class="pnote" id="pn-${esc(it.key)}"></div></div><div class="pdesc">${esc(it.description)}</div></div>`;
+      html += `<div class="pitem" id="pi-${esc(it.key)}"><div class="plabel">${esc(it.label)}<small>${T('Standard')}: ${esc(def)}</small></div><div>${ctl}<div class="pnote" id="pn-${esc(it.key)}"></div></div><div class="pdesc">${esc(it.description)}</div></div>`;
     }
   }
   body.innerHTML = html;
@@ -137,6 +168,7 @@ function bar(which, frac) {
 
 const logLines = [];
 function log(msg, level = 'info') {
+  msg = T(msg);
   logLines.push(`${new Date().toLocaleTimeString()} ${level === 'info' ? '' : level.toUpperCase() + ' '}${msg}`);
   $('log').textContent = logLines.slice(-400).join('\n');
   $('log').scrollTop = 1e9;
@@ -283,7 +315,9 @@ async function sdGo() {
       preset = r.changed ? `mit ${r.changed} geänderten Einstellung(en)` : 'mit den Standard-Einstellungen';
       status('sd', `Image ${preset}.`);
     } else if (S.sd.catalog) {
-      await api('/api/preset', { body: { values: {} } });   // the checked image itself
+      // the checked image itself; in English the VRX starts in English (1.11)
+      const en = LANG === 'en' && S.sd.catalog.groups?.some((g) => g.items.some((it) => it.key === 'ui_lang' && it.options?.some((o) => o.value === '1')));
+      await api('/api/preset', { body: { values: en ? { ui_lang: '1' } : {} } });
     }
 
     // 2. sure?
@@ -496,7 +530,7 @@ async function toStock() {
       busy = false;
       A.from = 'file';
       $('air-rel').classList.remove('on'); $('air-own').classList.add('on');
-      $('air-own-name').textContent = 'Ascent_H_Sky_18_21_10.img (Caddx-Original)';
+      $('air-own-name').textContent = T('Ascent_H_Sky_18_21_10.img (Caddx-Original)');
       await refresh();
       await loadAirFirmware();
       if (A.image && A.verdict?.ok) await airGo();
@@ -534,7 +568,7 @@ async function rescue() {
 }
 
 async function retryRelease() {
-  $('rel').textContent = 'Lade Release von GitHub …';
+  $('rel').textContent = T('Lade Release von GitHub …');
   try { S = await api('/api/release', { method: 'POST' }); } catch { /* shown by refresh */ }
   await refresh();
 }
@@ -886,8 +920,18 @@ $('vrx-stock').onclick = vrxToStock;
 navigator.serial?.addEventListener('disconnect', () => { if (V.link && !busy) V.link.close().catch(() => {}); });
 
 (async function init() {
-  if (!TOKEN) { document.body.innerHTML = '<p style="padding:40px">Bitte den Patcher über PandoraOS-Patcher.exe starten.</p>'; return; }
+  if (!TOKEN) { document.body.innerHTML = T('<p style="padding:40px">Bitte den Patcher über PandoraOS-Patcher.exe starten.</p>'); return; }
   translatePage();
+  // 1.11: English or German; the program keeps the choice for its next start.
+  for (const b of document.querySelectorAll('#langsw button')) {
+    b.classList.toggle('on', b.dataset.l === LANG);
+    b.onclick = async () => {
+      if (b.dataset.l === LANG) return;
+      if (busy) { log(T('Erst wenn der Vorgang fertig ist.'), 'warn'); return; }
+      try { await api('/api/lang', { body: { lang: b.dataset.l } }); } catch { /* the page still switches */ }
+      location.href = `${location.pathname}?lang=${b.dataset.l}${location.hash}`;
+    };
+  }
   render();
   await refresh().catch((e) => status('sd', `✖ ${e.message}`, 'err'));
   loadDisks();
