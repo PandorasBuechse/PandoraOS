@@ -183,11 +183,12 @@ const L = {"loading": "Loading …", "empty": "No flights in this list yet.", "o
   let list = 'minute', period = 'all', open = null;
 
   // ---- the list ----
-  async function load() {
+  async function load(fresh) {
     const rows = $('#rows');
     rows.innerHTML = `<tr><td colspan="6" class="msg">${esc(L.loading)}</td></tr>`;
     try {
-      const r = await fetch(`${API}/api/board?list=${list}&period=${period}`);
+      // after an upload: past the browser's copy of the list (kept 30 s)
+      const r = await fetch(`${API}/api/board?list=${list}&period=${period}`, fresh ? { cache: 'reload' } : {});
       if (!r.ok) throw 0;
       const d = await r.json();
       if (!d.rows.length) { rows.innerHTML = `<tr><td colspan="6" class="msg">${esc(L.empty)}</td></tr>`; return; }
@@ -293,6 +294,7 @@ const L = {"loading": "Loading …", "empty": "No flights in this list yet.", "o
         const r = await fetch(`${API}/api/flight/${id}/video`, { method: 'POST', body: blob });
         const j = await r.json();
         st.textContent = j.error ? (L.errors[j.error] || j.message) : L.d_video_sent;
+        if (!j.error) load(true);
       } catch (e) {
         st.textContent = e === 'cant' ? L.d_video_cant : L.errors.network;
       }
@@ -348,7 +350,7 @@ const L = {"loading": "Loading …", "empty": "No flights in this list yet.", "o
         line('ok', f.name, `${L.res_new} · ${j.best}`, `${j.pilot}${extra ? ' · ' + extra : ''}`);
       } catch (e) { line('err', f.name, L.res_err, L.errors.network); }
     }
-    if (changed) load();
+    if (changed) load(true);
   }
   const drop = $('#drop');
   $('#pick-folder').addEventListener('click', () => $('#in-folder').click());
