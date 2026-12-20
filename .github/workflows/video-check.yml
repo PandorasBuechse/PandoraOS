@@ -1,0 +1,38 @@
+# PandoraOS online highscores: the highlight clips sent in for the top 10 are
+# compared with their flight's gyro (server/video/check_video.py). The server
+# hands out the clips only to this workflow (its GitHub OIDC token).
+name: video-check
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: video-check
+  cancel-in-progress: false
+env:
+  HIGHSCORE_API: https://pandoraos-highscores.pandoraos.workers.dev
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Anything to check?
+        id: count
+        run: |
+          n=$(curl -fsS "$HIGHSCORE_API/api/video/count" | python3 -c "import json,sys; print(json.load(sys.stdin)['pending'])")
+          echo "pending=$n" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.count.outputs.pending != '0'
+        with:
+          sparse-checkout: server/video
+      - uses: actions/setup-python@v5
+        if: steps.count.outputs.pending != '0'
+        with:
+          python-version: "3.12"
+      - if: steps.count.outputs.pending != '0'
+        run: pip install opencv-python-headless==4.10.0.84 "numpy<3"
+      - if: steps.count.outputs.pending != '0'
+        run: python server/video/run_checks.py
