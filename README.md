@@ -4,7 +4,21 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.10.1** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) und **Patcher 1.10.1**.
+Aktuell: **PandoraOS 1.11** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) und **Patcher 1.11**.
+
+<a id="neu111"></a>
+## 🏆 Neu in 1.11: Online-Bestenliste
+
+**[Zur Bestenliste](https://pandorasbuechse.github.io/PandoraOS/highscores/)** – vergleich deine Tricks mit anderen Piloten. Jeder Flug wird online noch einmal gewertet, mit genau dem Code, der auch im VRX läuft.
+
+[![Die Online-Bestenliste mit einem geöffneten Flug](docs/media/bestenliste.jpg)](https://pandorasbuechse.github.io/PandoraOS/highscores/)
+
+- **Die beste Minute zählt**: Gewertet werden die stärksten 60 Sekunden eines Flugs. Ein großer Akku bringt keinen Vorteil.
+- **Wiederholungen zählen weniger**: Derselbe Trick innerhalb einer Minute bringt 100, 75, 50, danach 25 %. Tricks direkt hintereinander zählen wie bisher mehr. Der VRX rechnet seit 1.11 genauso, die Punkte im Flugbericht und online sind gleich.
+- **Nur echte Flüge**: Jede Flugdatei ist mit dem Schlüssel deines VRX unterschrieben (`PandoraOS/pilot.key`). Der Server prüft die Unterschrift und die Gyro-Daten und rechnet alles nach. Wer in die Top 10 kommt, braucht dazu den Highlight-Clip des Flugs, den ein Programm mit den Gyro-Daten abgleicht.
+- **Klick auf einen Flug** zeigt jeden Trick mit Zeit, Punkten, Combo und Abzug. Daneben gibt es Listen für den besten Trick, die längste Combo und die meisten verschiedenen Tricks, für alle Zeit und für diese Woche.
+
+**So geht's:** SD-Karte mit dem Patcher auf 1.11 bringen, am VRX **SYSTEM › EXTRAS › Trick-Zähler** einschalten und unter **SYSTEM › Pilotenname** deinen Namen setzen, fliegen. Danach die Karte in den PC und auf der [Bestenliste](https://pandorasbuechse.github.io/PandoraOS/highscores/) den Ordner `PandoraOS/Flights` hochladen. Die Datei `pilot.key` ist dein Ausweis: nicht löschen und an niemanden weitergeben, bei einer neuen Karte einfach mitkopieren.
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
@@ -13,23 +27,24 @@ Aktuell: **PandoraOS 1.10.1** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+)
 <a id="uebersicht"></a>
 ## Was ändert sich gegenüber der Caddx-Firmware?
 
-1. [**SQUADDING QUADS und Spiele**](#neu1101) – ein Comic-HUD mit „SEND IT!“ und eigenen Sprachansagen, dazu DOOM, Arcade-Spiele und eigene NES- und Game-Boy-Spiele im VRX. *(neu in 1.10.1)*
-2. [**Sprachansagen und Highlight-Clips**](#sprache) – der VRX sagt Akku, Signal, Aufnahme und Tricks über den HDMI-Ton an, und nach dem Flug gibt es einen kurzen Clip nur mit den Tricks. *(neu in 1.10)*
-3. [**Trick-Zähler**](#tricks) – der VRX erkennt Flips, Rolls, Power Loops und mehr, gibt Punkte und führt eine Highscore-Liste. In jedem HUD-Stil im eigenen Look. *(neu in 1.9)*
-4. [**Signal-Kompass und Crash-Assistent**](#assistenten) – ein Pfeil zurück zum guten Signal, und nach einem Bildverlust zeigt der VRX, was die Drohne danach gemacht hat. *(neu in 1.9)*
-5. [**HUD-Stile und Farbeffekte**](#hudstile) – 14 neue HUD-Stile vom Kampfjet bis zur Pixelschrift, dazu 20 bewegte Farben wie Regenbogen, Puls oder Feuer. *(neu in 1.8)*
-6. [**Kamera-Sync**](#kamerasync) – die Kamera der Air Unit läuft im Takt des Bildschirms: ca. 4 ms weniger Latenz, ohne am HDMI-Signal zu drehen. *(neu in 1.7.2)*
-7. [**Funke als Fernbedienung**](#funke) – Nachtmodus und Aufnahme per Schalter, das VRX-Menü mit den Sticks. Ohne Backpack. *(neu in 1.7)*
-8. [**Nachtmodus mit Rauschfilter**](#nacht) – die Kamera filtert das Rauschen, bevor das Bild komprimiert wird. S/W ist deutlich ruhiger. *(neu in 1.7)*
-9. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
-10. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
-11. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
-12. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
-13. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
-14. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
-15. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
-16. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen, jetzt mit Temperaturen von VRX, Air Unit und Flugcontroller. *(Temperaturen neu in 1.7)*
-17. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
+1. [**Online-Bestenliste**](#neu111) – lade deine Flüge hoch und vergleich deine beste Trick-Minute mit anderen Piloten. Jeder Flug wird mit dem Code des VRX nachgerechnet. *(neu in 1.11)*
+2. [**SQUADDING QUADS und Spiele**](#neu1101) – ein Comic-HUD mit „SEND IT!“ und eigenen Sprachansagen, dazu DOOM, Arcade-Spiele und eigene NES- und Game-Boy-Spiele im VRX. *(neu in 1.10.1)*
+3. [**Sprachansagen und Highlight-Clips**](#sprache) – der VRX sagt Akku, Signal, Aufnahme und Tricks über den HDMI-Ton an, und nach dem Flug gibt es einen kurzen Clip nur mit den Tricks. *(neu in 1.10)*
+4. [**Trick-Zähler**](#tricks) – der VRX erkennt Flips, Rolls, Power Loops und mehr, gibt Punkte und führt eine Highscore-Liste. In jedem HUD-Stil im eigenen Look. *(neu in 1.9)*
+5. [**Signal-Kompass und Crash-Assistent**](#assistenten) – ein Pfeil zurück zum guten Signal, und nach einem Bildverlust zeigt der VRX, was die Drohne danach gemacht hat. *(neu in 1.9)*
+6. [**HUD-Stile und Farbeffekte**](#hudstile) – 14 neue HUD-Stile vom Kampfjet bis zur Pixelschrift, dazu 20 bewegte Farben wie Regenbogen, Puls oder Feuer. *(neu in 1.8)*
+7. [**Kamera-Sync**](#kamerasync) – die Kamera der Air Unit läuft im Takt des Bildschirms: ca. 4 ms weniger Latenz, ohne am HDMI-Signal zu drehen. *(neu in 1.7.2)*
+8. [**Funke als Fernbedienung**](#funke) – Nachtmodus und Aufnahme per Schalter, das VRX-Menü mit den Sticks. Ohne Backpack. *(neu in 1.7)*
+9. [**Nachtmodus mit Rauschfilter**](#nacht) – die Kamera filtert das Rauschen, bevor das Bild komprimiert wird. S/W ist deutlich ruhiger. *(neu in 1.7)*
+10. [**Objektwarnung**](#objektwarnung) – der KI-Chip im VRX, den Caddx nicht nutzt, rahmt Personen und Fahrzeuge ein. *(neu in 1.5)*
+11. [**Am Rand aktuell**](#rand) – 3 Wiederholungen statt bis zu 100: Das Bild bleibt in Echtzeit, statt eine halbe Sekunde hinterherzuhängen.
+12. [**Heilung**](#heilung) – verlorene Bildstreifen werden aus dem Bild davor ergänzt.
+13. [**Profile**](#profile) – fünf Profile statt drei Modi, jedes stellt Funk, Encoder und Bildreparatur zusammen ein. *(neu in 1.5)*
+14. [**Glättung**](#glaettung) – kommen zwei Bilder kurz nacheinander, zeigt der VRX beide statt nur das neuere. *(neu in 1.5)*
+15. [**Flugbericht, Drohnenfinder mit GPS-QR-Code, Antennen-Check**](#werkzeuge) – direkt im VRX. Nach dem Disarmen sendet die Air Unit noch 15 s mit voller Leistung. *(neu in 1.5.1)*
+16. [**Aufnahme mit Ton**](#aufnahme) – Ton vom Mikrofon der Air Unit, synchron zum Bild. Dazu GPS-Spur (.gpx) und das HUD im Video. *(Ton neu in 1.6)*
+17. [**6 Sprachen statt 2**](#bedienung) – HUD frei anordnen, jetzt mit Temperaturen von VRX, Air Unit und Flugcontroller. *(Temperaturen neu in 1.7)*
+18. [**Von der SD-Karte**](#patcher) – ohne Karte startet der VRX die Original-Firmware. Der Patcher macht Karte und Air Unit in einem Programm und bringt beides auch wieder auf Caddx zurück.
 
 ---
 
@@ -60,11 +75,11 @@ Außerdem neu in 1.10: TELEMETRIE ist der Standard-HUD-Stil bei einer neuen Inst
 <a id="tricks"></a>
 ### Trick-Zähler
 
-Der VRX erkennt deine Tricks am Gyro des Flugcontrollers und gibt Punkte. Jeder Trick erscheint kurz im Bild, in jedem HUD-Stil im eigenen Look. Klappt ein Trick zum ersten Mal, steht **NEU!** dabei. Folgt ein Trick innerhalb von 2,5 s auf den nächsten, ist es eine Combo: Jeder weitere Trick bringt 25 % mehr Punkte, bis zum Doppelten. Ein Absturz zählt nicht.
+Der VRX erkennt deine Tricks am Gyro des Flugcontrollers und gibt Punkte. Jeder Trick erscheint kurz im Bild, in jedem HUD-Stil im eigenen Look. Klappt ein Trick zum ersten Mal, steht **NEU!** dabei. Folgt ein Trick innerhalb von 2,5 s auf den nächsten, ist es eine Combo: Jeder weitere Trick bringt 25 % mehr Punkte, bis zum Doppelten. Ein Absturz zählt nicht. Seit 1.11 ist die Wertung eines Flugs seine **beste Minute**, und derselbe Trick innerhalb einer Minute bringt weniger: 100, 75, 50, danach 25 %. So rechnet auch die [Online-Bestenliste](#neu111).
 
 Erkannt werden Front und Back Flip, Double und Triple Flip, Roll, Double und Triple Roll, Power Loop, Split-S, Matty Flip, Juicy Flip, Corkscrew, Rubik's Cube, Yaw Spin, Double Yaw Spin und Tornado.
 
-Nach der Landung zeigt der Flugbericht die Punkte, den besten Trick und jeden Trick mit Anzahl. Die zehn besten Flüge kommen auf die Highscore-Liste auf der SD-Karte. Neu patchen lässt sie stehen. Der Patcher löscht sie nur, wenn du auf der Einstellungsseite **Highscores zurücksetzen** ankreuzt.
+Nach der Landung zeigt der Flugbericht die Punkte, den besten Trick und jeden Trick mit Anzahl. Die zehn besten Flüge nach ihrer besten Minute kommen auf die Highscore-Liste auf der SD-Karte, und jeder Flug mit Tricks wird als Flugdatei in `PandoraOS/Flights` gespeichert. Die Liste von vor 1.11 heißt danach `highscores-bis-1.10.txt`. Neu patchen lässt alles stehen. Der Patcher löscht sie nur, wenn du auf der Einstellungsseite **Highscores zurücksetzen** ankreuzt.
 
 Menü: **SYSTEM › EXTRAS › Trick-Zähler** (Standard AUS) und **Highscores**. In Betaflight musst du nichts einstellen. Am besten mit PandoraOS Air 1.9, sie liest den Gyro im Flug 28-mal pro Sekunde.
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.11 (VRX Pro) + Patcher 1.11, Air 1.10.1 (Ascent Lite+) unverändert
+Die Online-Bestenliste für den Trick-Zähler, und der VRX wertet Flüge jetzt genauso wie sie. Dafür reicht es, die SD-Karte neu zu patchen.
+- **Online-Bestenliste** ([pandorasbuechse.github.io/PandoraOS/highscores](https://pandorasbuechse.github.io/PandoraOS/highscores/)): den Ordner `PandoraOS/Flights` von der SD-Karte hochladen, die Liste zeigt die beste Minute jedes Piloten. Ein Klick auf einen Flug zeigt jeden Trick mit Zeit, Punkten, Combo und Abzug. Dazu Listen für den besten Trick, die längste Combo und die meisten verschiedenen Tricks, jeweils für alle Zeit und für diese Woche.
+- **Neue Wertung, auf dem VRX und online gleich:**
+  - Die Wertung eines Flugs ist seine **beste Minute**: die meisten Punkte innerhalb von 60 Sekunden, gezählt ab einem Trick. Ein großer Akku bringt so keinen Vorteil. Der Flugbericht zeigt sie als BESTE MINUTE, daneben „gesamt“ mit allen Punkten des Flugs, wenn es mehr sind.
+  - **Wiederholungen**: Derselbe Trick innerhalb einer Minute bringt 100, 75, 50, danach 25 %.
+  - Die Combo bleibt: Jeder weitere Trick innerhalb von 2,5 s bringt 25 % mehr, bis zum Doppelten. Ein Crash zählt weiter nicht.
+  - Die Erkennung selbst ist dieselbe wie in 1.10.1 (in 300 Testflügen 3990 von 3990 Tricks gleich).
+  - Die Highscore-Liste auf der Karte sortiert nach der besten Minute. Die alte Liste wird beim ersten Start in `highscores-bis-1.10.txt` umbenannt.
+- **Flugdateien** (`PandoraOS/Flights/PF-….pflight`): Jeder Flug mit Tricks wird mit den Gyro-Daten gespeichert und mit einem eigenen Schlüssel des VRX unterschrieben (Ed25519 mit Monocypher; der Schlüssel `PandoraOS/pilot.key` entsteht beim ersten Flug). Der Name kommt aus SYSTEM › Pilotenname. Der erste VRX, der einen Namen hochlädt, behält ihn. Darum `pilot.key` nicht löschen und an niemanden weitergeben, bei einer neuen Karte einfach mitkopieren. Ins Internet geht nur, was du selbst hochlädst: Name, Versionen, die Gyro-Daten des Flugs und der öffentliche Teil deines Schlüssels, keine GPS-Daten.
+- **So prüft der Server**: die Unterschrift, die Reihenfolge der Flugdateien, die Gyro-Daten (Takt, eingefrorene Werte, Drehraten) und die Versionen (VRX 1.11, Air 1.9 oder neuer). Dann rechnet er den Flug mit dem Code des VRX neu. Flüge in den Top 10 brauchen zusätzlich ihren Highlight-Clip: Die Seite verkleinert ihn im Browser auf 320 Pixel Breite, ein Programm auf GitHub vergleicht die Bewegung im Bild mit den Gyro-Daten.
+- **Patcher 1.11**: wie 1.10.1, neue Versionsnummer, jetzt auch in den Windows-Dateieigenschaften. Patcher 1.10.1 bietet das Update beim Start selbst an.
+
 ## 1.10.1 (VRX Pro) + Air 1.10.1 (Ascent Lite+) + Patcher 1.10.1
 Neuer HUD-Stil SQUADDING QUADS mit eigenen Sprachansagen, Spiele im VRX, Temperaturen im TELEMETRIE-HUD und ein feinerer Kamera-Sync. Für den feineren Kamera-Sync braucht die Air Unit Air 1.10.1, alles andere geht mit neu gepatchter SD-Karte.
 - **HUD-Stil SQUADDING QUADS** (HUD › HUD-Stil, auch im Patcher): Comic-Look, gemacht für den YouTube-Kanal [Squadding Quads](https://www.youtube.com/@squaddingquads).
