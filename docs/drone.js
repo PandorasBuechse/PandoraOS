@@ -2,7 +2,9 @@
    Nur Optik und nur mit Maus: nicht auf dem Handy, nicht bei reduzierter Bewegung.
    Canvas 2D, keine Bibliothek, keine Verbindung nach außen, speichert nichts.
    Bleibt die Maus 12 s stehen oder verlässt sie das Fenster, fliegt die Drohne zurück.
-   Esc oder ein Klick auf die kleine Büchse oben schickt sie zurück oder holt sie wieder. */
+   Esc oder ein Klick auf die kleine Büchse oben schickt sie zurück oder holt sie wieder.
+   Dazu eine Strecke aus kleinen Toren bis ans Seitenende: durchfliegen gibt Punkte und scrollt weiter, schnell hintereinander mehr, mit einer Rolle
+   (Klick) extra. Der Punktestand gilt nur, solange die Seite offen ist. Das x daneben räumt die Tore weg. */
 (function () {
   'use strict';
   var d = document, w = window, root = d.documentElement;
@@ -18,6 +20,23 @@
   cv.style.cssText = 'position:fixed;left:0;top:0;width:' + SIZE + 'px;height:' + SIZE + 'px;pointer-events:none;z-index:40;visibility:hidden;will-change:transform';
   var css = d.createElement('style');
   css.textContent = '.pb-ico{cursor:pointer}.pb-ico.pb-go .lid{transform:rotate(-70deg)}.pb-ico.pb-go .glow{opacity:.9}';
+  css.textContent +=
+    '.pb-track{position:absolute;left:0;top:0;width:100%;overflow:hidden;pointer-events:none;opacity:0;transition:opacity .5s}.pb-track.on{opacity:1}' +
+    '.pb-gate{position:absolute;left:0;top:0;width:0;height:0}' +
+    '.pb-gate svg{position:absolute;left:-60px;top:-100px;width:120px;height:200px;overflow:visible;opacity:0;transform:scale(.3);transition:opacity .35s,transform .45s cubic-bezier(.2,1.5,.4,1)}' +
+    '.pb-gate.on svg{opacity:.45;transform:none}.pb-gate.on.next svg{opacity:.95}' +
+    '.pb-gate.hit svg{opacity:0;transform:scale(1.5);filter:hue-rotate(140deg) brightness(1.6);transition:opacity .45s,transform .45s}' +
+    '.pb-plus{position:fixed;left:0;top:0;z-index:42;pointer-events:none;white-space:nowrap;font-weight:700;font-size:20px;letter-spacing:.04em;color:#19f5d3;text-shadow:0 0 12px #19f5d3,0 1px 3px #000;transition:transform 1.2s ease-out,opacity 1.2s ease-in}' +
+    '.pb-plus.roll{color:#ffb020;text-shadow:0 0 12px #ffb020,0 1px 3px #000}' +
+    '.pb-score{position:fixed;left:50%;z-index:42;display:flex;align-items:center;gap:12px;padding:6px 8px 7px 16px;background:#0b0716e8;border:1px solid #19f5d3;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px));color:#eef7ff;pointer-events:none;opacity:0;transform:translate(-50%,-16px);transition:opacity .3s,transform .3s,visibility .3s;visibility:hidden}' +
+    '.pb-score.on{opacity:1;transform:translate(-50%,0);visibility:visible}' +
+    '.pb-score s{text-decoration:none;color:#eef7ff;font-variant-numeric:tabular-nums}' +
+    '.pb-score small{white-space:nowrap;font-size:11px;letter-spacing:.14em;color:#b9b2e0}' +
+    '.pb-score b{font-size:22px;line-height:1;min-width:3ch;text-align:right;font-variant-numeric:tabular-nums}' +
+    '.pb-score i{font-style:normal;font-weight:700;color:#ff2bd6;min-width:2ch}' +
+    '.pb-score u{position:absolute;left:0;bottom:0;height:2px;width:100%;background:#ff2bd6;transform:scaleX(0);transform-origin:left}' +
+    '.pb-score button{pointer-events:auto;cursor:pointer;width:26px;height:26px;padding:0;border:0;background:none;color:#b9b2e0;font:inherit;font-size:18px;line-height:1}' +
+    '.pb-score button:hover{color:#fff}';
   d.head.appendChild(css);
 
   var ptr = { x: 0, y: 0, seen: false, at: 0, link: false };
@@ -36,9 +55,131 @@
     var r = i.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height * 0.4 };
   };
+  // --- the gates: a track down the whole page ---
+  var EN = /^en/.test(root.lang), COMBO = 5000;
+  var track = [], done = {}, count = 0, points = 0, combo = 0, passedAt = 0, gatesOff = false, board = null, layers = null, stale = true;
+  // seen at an angle: the far post is drawn behind the drone, the near one in front of it
+  var HALVES = ['M0 -83L-20 -66V66L0 83', 'M0 -83L20 -100V100L0 83'];
+  var headerEnd = function () {
+    var h = d.querySelector('header');
+    return Math.max(0, h ? h.getBoundingClientRect().bottom : 0);
+  };
+  var gateEl = function (g, n) {
+    var e = d.createElement('div'), P = HALVES[n], col = g.end ? '255,176,32' : CY;
+    e.className = 'pb-gate';
+    e.innerHTML = '<svg viewBox="-60 -100 120 200" fill="none" stroke-linejoin="miter">' +
+      '<path d="' + P + '" stroke="rgba(' + col + ',.22)" stroke-width="16"/><path d="' + P + '" stroke="' + (g.end ? '#4a3208' : '#0a3b3c') + '" stroke-width="9"/>' +
+      '<path d="' + P + '" stroke="rgb(' + col + ')" stroke-width="6"/><path d="' + P + '" stroke="rgb(' + PK + ')" stroke-width="1.4"/></svg>';
+    layers[n].appendChild(e);
+    return e;
+  };
+  // an upright gate between two sections, lying ones down the margins beside the long ones, the finish at the end
+  var layTrack = function () {
+    stale = false;
+    if (!layers) layers = [39, 41].map(function (z) {
+      var l = d.createElement('div'); l.className = 'pb-track'; l.style.zIndex = z; l.setAttribute('aria-hidden', 'true');
+      d.body.appendChild(l); return l;
+    });
+    var W = root.clientWidth, sy = w.pageYOffset, old = {}, n = 0, side = 1;
+    var height = d.body.getBoundingClientRect().bottom + sy;
+    layers.forEach(function (l) { l.style.height = Math.floor(height) + 'px'; });
+    track.forEach(function (g) { old[g.key] = g; }); track = [];
+    var put = function (key, x, y, deg, k, end) {
+      var a = deg * Math.PI / 180, g = old[key] || { key: key, end: end };
+      delete old[key];
+      g.x = x; g.y = y; g.k = k; g.c = Math.cos(a); g.s = Math.sin(a);
+      g.ext = (Math.abs(g.c) * 100 + Math.abs(g.s) * 24) * k;
+      if (!done[key]) {
+        if (!g.el) g.el = [gateEl(g, 0), gateEl(g, 1)];
+        g.el.forEach(function (e) { e.style.transform = 'translate(' + x.toFixed(0) + 'px,' + y.toFixed(0) + 'px) rotate(' + deg.toFixed(1) + 'deg) scale(' + k + ')'; });
+      }
+      track.push(g);
+    };
+    var secs = d.querySelectorAll('main > section'), bottom = 0;
+    for (var i = 0; i < secs.length; i++) {
+      var b = secs[i].getBoundingClientRect(), top = b.top + sy, m, y;
+      if (!b.height) continue;
+      bottom = b.bottom + sy;
+      if (i && top - 20 > 0) { m = (i * 0.618) % 1; put('s' + i, W * (0.5 + 0.28 * m), top - 24, (i % 2 ? 0 : 180) + (m * 28 - 14), 0.9); }
+      for (y = top + 400, n = 0; y < bottom - 260; y += 540, n++) {
+        side = -side; m = ((i * 7 + n) * 0.618) % 1;
+        put('s' + i + '-' + n, side < 0 ? 86 : W - 86, y, 90 + (m * 24 - 12), 0.78);
+      }
+    }
+    if (bottom) put('end', W / 2, bottom + 6, 90, 1.15, true);
+    Object.keys(old).forEach(function (key) { if (old[key].el) old[key].el.forEach(function (e) { e.remove(); }); });
+    track.sort(function (a, b) { return a.y - b.y; });
+  };
+  var showScore = function (on) {
+    if (on && !board) {
+      var x = EN ? 'Remove the gates' : 'Tore ausblenden';
+      board = d.createElement('div'); board.className = 'pb-score';
+      board.innerHTML = '<small>' + (EN ? 'POINTS' : 'PUNKTE') + '</small><b>0</b><i></i><small>' + (EN ? 'GATES' : 'TORE') + ' <s></s></small><button type="button" title="' + x + '" aria-label="' + x + '">×</button><u></u>';
+      board.querySelector('button').addEventListener('click', function () { gatesOff = true; showTrack(false); });
+      d.body.appendChild(board); board.offsetWidth;
+    }
+    if (!board) return;
+    if (on) board.style.top = (headerEnd() + 10) + 'px';
+    board.classList.toggle('on', on);
+  };
+  var showTrack = function (on) {
+    if (layers) layers.forEach(function (l) { l.classList.toggle('on', on); });
+    if (!on) endCombo();
+    showScore(on && count > 0);
+  };
+  var endCombo = function () {
+    combo = 0;
+    if (board) { board.querySelector('i').textContent = ''; var u = board.querySelector('u'); u.style.transition = 'none'; u.style.transform = 'scaleX(0)'; }
+  };
+  var score = function (g, gy, now) {
+    combo = Math.min(5, combo + 1); passedAt = now; count++; done[g.key] = 1;
+    var roll = flip > 0, plus = 100 * combo + (roll ? 100 : 0) + (g.end ? 1000 : 0);
+    points += plus; showScore(true);
+    board.querySelector('b').textContent = points;
+    board.querySelector('i').textContent = combo > 1 ? '×' + combo : '';
+    board.querySelector('s').textContent = count + '/' + track.length;
+    var u = board.querySelector('u'); u.style.transition = 'none'; u.style.transform = 'scaleX(1)'; u.offsetWidth;
+    u.style.transition = 'transform ' + COMBO + 'ms linear'; u.style.transform = 'scaleX(0)';
+    var e = d.createElement('div'), x = Math.max(90, Math.min(innerWidth - 90, g.x)).toFixed(0); e.className = 'pb-plus' + (roll || g.end ? ' roll' : ''); e.setAttribute('aria-hidden', 'true');
+    e.textContent = (g.end ? (EN ? 'FINISH! ' : 'ZIEL! ') : '') + '+' + plus + (roll ? (EN ? ' ROLL' : ' ROLLE') : '');
+    e.style.transform = 'translate(' + x + 'px,' + (gy - 20).toFixed(0) + 'px) translate(-50%,-50%)';
+    d.body.appendChild(e); e.offsetWidth; e.style.opacity = 0;
+    e.style.transform = 'translate(' + x + 'px,' + (gy - 95).toFixed(0) + 'px) translate(-50%,-50%)';
+    setTimeout(function () { e.remove(); }, 1250);
+    g.el.forEach(function (v) { v.classList.remove('on'); v.classList.add('hit'); setTimeout(function () { v.remove(); }, 500); });
+    g.el = null;
+    // on to the next one further down, the page comes along
+    for (var i = 0; i < track.length; i++) if (!done[track[i].key] && track[i].y > g.y) {
+      if (track[i].y - w.pageYOffset > innerHeight * 0.72) w.scrollTo({ top: track[i].y - innerHeight * 0.52, behavior: 'smooth' });
+      break;
+    }
+  };
+  // from the last picture's place to this one: through an opening? Only the drone's own way counts, not the scrolling
+  var stepGates = function (x0, y0, now) {
+    var ok = !gatesOff && innerWidth >= 700 && innerHeight >= 480;
+    if (!ok) { showTrack(false); return; }
+    if (stale) layTrack();
+    if (!layers[0].classList.contains('on')) showTrack(true);
+    if (combo && now - passedAt > COMBO) endCombo();
+    var sy = w.pageYOffset, he = headerEnd(), next = true;
+    track.forEach(function (g) {
+      if (done[g.key] || !g.el) return;
+      var gy = g.y - sy, vis = gy - g.ext > he && gy - g.ext < innerHeight;
+      if (vis !== g.vis) { g.vis = vis; g.el.forEach(function (e) { e.classList.toggle('on', vis); }); }
+      if (!vis) return;
+      if (g.next !== next) { g.next = next; g.el.forEach(function (e) { e.classList.toggle('next', g.next); }); }
+      next = false;
+      var u0 = (x0 - g.x) * g.c + (y0 - gy) * g.s, u1 = (p.x - g.x) * g.c + (p.y - gy) * g.s;
+      if ((u0 < 0) === (u1 < 0)) return;
+      var v0 = (y0 - gy) * g.c - (x0 - g.x) * g.s, v1 = (p.y - gy) * g.c - (p.x - g.x) * g.s;
+      if (Math.abs(v0 + (v1 - v0) * (u0 / (u0 - u1))) < 66 * g.k) score(g, gy, now);
+    });
+  };
+
   var lid = function (on) { var i = icon(); if (i) i.classList.toggle('pb-go', on); };
 
   var resize = function () {
+    stale = true;
     var k = Math.min(2, w.devicePixelRatio || 1);
     cv.width = cv.height = Math.round(SIZE * k);
     ctx.setTransform(k, 0, 0, k, 0, 0);
@@ -54,8 +195,9 @@
     cv.style.visibility = 'visible';
     if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); }
   };
-  var recall = function () { if (state === 'fly' || state === 'up') { state = 'back'; since = 0; } };
+  var recall = function () { if (state === 'fly' || state === 'up') { state = 'back'; since = 0; showTrack(false); } };
   var stop = function () {
+    showTrack(false);
     state = 'home'; lid(false); cv.style.visibility = 'hidden'; trail = [];
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
@@ -86,7 +228,9 @@
     } else if (state === 'fly') {
       // beside the pointer, never on it; on the other side near the window's edge
       var side = ptr.x > innerWidth - 110 ? -1 : 1, up = ptr.y < 110 ? 1 : -1;
+      var x0 = p.x, y0 = p.y;
       fly(ptr.x + 52 * side, ptr.y + 44 * up + bob, dt, 26, 7.2, 5200);
+      stepGates(x0, y0, now);
       scale = Math.min(1, scale + dt * 2);
       if (now - ptr.at > IDLE) recall();
     } else if (state === 'back') {
@@ -230,12 +374,19 @@
     if (ic) { e.preventDefault(); toggle(); return; }
     if (state === 'fly' && !flip && e.detail > 0 && !e.target.closest('a,button,summary,input,video,label')) { flip = 1; flipDir = p.vx < 0 ? -1 : 1; }
   });
-  var toggle = function () { off = !off; if (off) recall(); else { first = 1; state === 'back' ? state = 'fly' : launch(); } };
+  var toggle = function () {
+    off = !off;
+    // the box brings the gates back; after the finish it is a new run
+    if (!off) { gatesOff = false; if (done.end) { done = {}; count = points = 0; stale = true; if (board) board.querySelector('b').textContent = 0; } }
+    if (off) recall(); else { first = 1; state === 'back' ? state = 'fly' : launch(); } };
   addEventListener('keydown', function (e) { if (e.key === 'Escape' && !off && state !== 'home') toggle(); });
   root.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse') recall(); });
   addEventListener('blur', recall);
   addEventListener('resize', resize);
+  // reading with the wheel is not standing still
+  addEventListener('scroll', function () { if (state === 'fly') ptr.at = performance.now(); }, { passive: true });
+  if (w.ResizeObserver) new ResizeObserver(function () { stale = true; }).observe(d.body);
   resize();
   d.body.appendChild(cv);
-  w.__pbDrone = function () { return { state: state, x: p.x, y: p.y, scale: scale, raf: !!raf }; };   // for tests
+  w.__pbDrone = function () { return { state: state, x: p.x, y: p.y, scale: scale, raf: !!raf, points: points, combo: combo, count: count, gates: track.filter(function (g) { return !done[g.key]; }).map(function (g) { return { key: g.key, x: g.x, y: g.y, c: g.c, s: g.s, vis: !!g.vis }; }) }; };   // for tests
 })();
