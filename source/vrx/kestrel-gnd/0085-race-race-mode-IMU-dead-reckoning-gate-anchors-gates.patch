@@ -1,0 +1,658 @@
+From e70cd68e668a198a057437748da8b01eefa6c6b6 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:09:56 +0100
+Subject: [PATCH 085/108] race: race mode (IMU dead reckoning, gate anchors),
+ gates, line and times in the HUD per style
+
+---
+ CMakeLists.txt           |   2 +-
+ cmake/ascent.cmake       |   2 +-
+ cmake/pandora_soft.cmake |   2 +-
+ hud/hud_styles.cpp       | 205 +++++++++++++++++++++++++++++++++++++++
+ hud/osd.hpp              |   1 +
+ hud/osd_assist_hud.inc   |   1 +
+ motion/imu_stream.cpp    |   3 +
+ race/race_mode.cpp       | 147 ++++++++++++++++++++++++++++
+ race/race_mode.hpp       |  76 +++++++++++++++
+ race/track.cpp           |   7 ++
+ race/track.hpp           |   1 +
+ tools/test/hud_shot.cpp  |  40 ++++++++
+ 12 files changed, 484 insertions(+), 3 deletions(-)
+ create mode 100644 race/race_mode.cpp
+ create mode 100644 race/race_mode.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 23cd00a..25d2074 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -190,7 +190,7 @@ kestrel_module(radio FOLDERS radio DEPS hal region system
+             radio/air_imu.cpp radio/streams.cpp radio/video_out.cpp radio/strip_video.cpp
+     LIBS ${_ar8030_libs})
+ kestrel_module(motion FOLDERS motion DEPS system
+-    SOURCES motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++    SOURCES motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ kestrel_module(msp FOLDERS msp DEPS motion
+     SOURCES msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp
+     LIBS ${CAIRO_LIBRARIES})
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 98acc30..bb26ebc 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -23,7 +23,7 @@ target_include_directories(kg_hal PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
+ target_link_libraries(kg_hal PUBLIC kg_base)
+ add_library(kg_region STATIC region/zones.cpp region/zones_data.cpp region/fpv_rules.cpp)
+ target_link_libraries(kg_region PUBLIC kg_base)
+-add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+ add_library(kg_msp STATIC msp/msp_osd.cpp msp/msp_telem.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion)
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 46758d9..d3a4da1 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -65,7 +65,7 @@ target_link_libraries(kg_radio PUBLIC kg_hal kg_region)
+ if(AR8030_LIB)
+     target_link_libraries(kg_radio PUBLIC "${AR8030_LIB}" dl)
+ endif()
+-add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+ add_library(kg_msp STATIC msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion ${CAIRO_LIBRARIES})
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 3eebee7..59cb4eb 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -19,6 +19,7 @@
+ #include "render/software/canopy.hpp"
+ #include "base/time_util.h"
+ #include "motion/tricks.hpp"
++#include "race/race_mode.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdarg>
+@@ -2263,3 +2264,207 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+     canvas_->set_transform(mvp);
+     if (compass_show_ || replay) signal_render(prof::kWakeAnim);   // the highlight clip: the 10 Hz refresh is enough
+ }
++
++// ============================================================================
++// 1.12 (virtual race): the gates in the picture, the line to the next one and
++// the times - the gates shaped like Uncrashed's (a square frame with a light
++// strip inside), in the theme's colours and through its colour effect; the
++// times in each HUD style's own look.
++// ============================================================================
++namespace {
++
++constexpr float kLensHalfFovDeg = 75.0f;   // the Lite+'s picture, half its width (fisheye, equidistant)
++const C3 kFaster{0.31f, 0.90f, 0.47f};
++
++struct RaceProj {
++    race::M3 Rcw; race::V3 p; float fw;
++    // the track's point -> the HUD plane; false behind or too far to the side
++    bool operator()(const race::V3& X, V2* o) const {
++        const race::V3 c = race::mul(Rcw, X - p);
++        const double r = std::hypot(c.x, c.y), th = std::atan2(r, c.z);
++        if (th > 82.0 * race::kDeg) return false;
++        const double rho = th / (kLensHalfFovDeg * race::kDeg) * fw;
++        o->x = r > 1e-9 ? (float)(c.x / r * rho) : 0.0f;
++        o->y = r > 1e-9 ? (float)(-c.y / r * rho) : 0.0f;
++        return true;
++    }
++};
++
++std::string race_time(double s) {
++    if (s < 0) return "--.--";
++    if (s >= 60) return fmt("%d:%05.2f", (int)(s / 60), std::fmod(s, 60.0));
++    return fmt("%.2f", s);
++}
++
++void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role, float dist) {
++    // role 0 the next gate, 1 the one after, 2 the third
++    const C3 col = role == 0 ? k.da : k.a2;
++    const float a = role == 0 ? 0.95f : role == 1 ? 0.55f : 0.32f;
++    const race::V3 sd = g.side(), up = g.up();
++    const double hw = g.w * 0.5, hh = g.h * 0.5, t = std::max(0.14, g.w * 0.1);
++    auto corners = [&](double ex) {
++        return std::vector<race::V3>{g.c + sd * (hw + ex) + up * (hh + ex), g.c - sd * (hw + ex) + up * (hh + ex),
++                                     g.c - sd * (hw + ex) - up * (hh + ex), g.c + sd * (hw + ex) - up * (hh + ex)};
++    };
++    auto proj4 = [&](const std::vector<race::V3>& q, V2* o) {
++        for (int i = 0; i < 4; ++i) if (!P(q[i], &o[i])) return false;
++        return true;
++    };
++    if (g.kind == race::GateKind::Flag) {   // a pole and its flag, at the opening's side
++        const race::V3 pole = g.c + sd * hw;
++        V2 b, tp, f1, f2;
++        if (P(pole - race::V3{0, 0, g.c.z}, &b) && P(pole + race::V3{0, 0, 1.2}, &tp) && P(pole + race::V3{0, 0, 0.55}, &f1) &&
++            P(pole + race::V3{0, 0, 0.9} - sd * 0.75, &f2)) {
++            k.line(b.x, b.y, tp.x, tp.y, k.S(role == 0 ? 3.0f : 1.8f), col, a);
++            k.fill({tp, f2, f1}, col, a * 0.9f);
++        }
++        return;
++    }
++    V2 o[4], i[4], gl[4];
++    if (!proj4(corners(t), o) || !proj4(corners(0), i)) return;
++    if (role == 0 && proj4(corners(t * 2.2), gl))   // the glow round the next gate
++        for (int s = 0; s < 4; ++s) k.fill({gl[s], gl[(s + 1) % 4], o[(s + 1) % 4], o[s]}, col, 0.22f);
++    for (int s = 0; s < 4; ++s) k.fill({o[s], o[(s + 1) % 4], i[(s + 1) % 4], i[s]}, col, a);
++    // Uncrashed's light strip: a bright line just inside the frame
++    V2 li[4];
++    if (proj4(corners(-0.04), li))
++        for (int s = 0; s < 4; ++s) k.line(li[s].x, li[s].y, li[(s + 1) % 4].x, li[(s + 1) % 4].y, k.S(role == 0 ? 1.4f : 0.8f), kWhiteC, a * (role == 0 ? 0.85f : 0.45f));
++    // the feet, down to the ground
++    if (g.kind == race::GateKind::Gate)
++        for (int s : {2, 3}) {
++            const race::V3 f = corners(t)[s];
++            V2 f0, f1;
++            if (P(f, &f0) && P(race::V3{f.x, f.y, 0.0}, &f1)) k.line(f0.x, f0.y, f1.x, f1.y, k.S(role == 0 ? 2.0f : 1.2f), k.qu, a * 0.6f);
++        }
++    // the number above it; close up (where it would run into the timer
++    // card at the top) just inside the top of the opening
++    V2 tag;
++    if (P(g.c + up * (dist < 6.0f ? hh - t - 0.3 : hh + t + 0.35), &tag)) {
++        const float em = std::clamp(110.0f / std::max(dist, 3.0f), 8.0f, 20.0f);
++        k.text(kSans, idx == 0 ? "S/Z" : fmt("%d", idx + 1).c_str(), tag.x, tag.y, em * (role == 0 ? 1.0f : 0.8f), 1, role == 0 ? kWhiteC : col, a, kSoft);
++    }
++}
++
++void race_line(Kit& k, const RaceProj& P, const race::View& v, const race::Gate& g) {
++    const race::V3 fwd{v.R_wc.m[0][2], v.R_wc.m[1][2], v.R_wc.m[2][2]};
++    const race::V3 down{v.R_wc.m[0][1], v.R_wc.m[1][1], v.R_wc.m[2][1]};
++    const race::V3 a = v.p + fwd * 1.6 + down * 0.55, c = g.c;
++    const double L = race::norm(c - a);
++    const race::V3 c1 = a + fwd * (L * 0.35), c2 = c - g.normal() * (L * 0.35);
++    std::vector<V2> pts;
++    for (int i = 0; i <= 28; ++i) {
++        const double u = i / 28.0, w0 = (1 - u) * (1 - u) * (1 - u), w1 = 3 * (1 - u) * (1 - u) * u, w2 = 3 * (1 - u) * u * u, w3 = u * u * u;
++        V2 q;
++        if (!P(a * w0 + c1 * w1 + c2 * w2 + c * w3, &q)) break;
++        pts.push_back(q);
++    }
++    for (size_t i = 1; i < pts.size(); ++i) {
++        const float f = 1.0f - (float)i / (float)pts.size();
++        k.line(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, k.S(1.6f + 4.5f * f), k.a2, 0.25f + 0.6f * f);
++    }
++}
++
++// The times, in the style's look: its face for the figures, and how it frames them
++// (OSD::draw_race picks it for the style).
++struct RaceLook { int big, small; int frame; int shade; float top = 70; };   // top: the card's centre, board px from the top
++
++void race_frame(Kit& k, const RaceLook& L, float cx, float cy, float w, float h, C3 rim, float a) {
++    switch (L.frame) {
++        case 1: pill(k, cx, cy, w, h, a, rim); break;
++        case 2:
++            k.rect(cx - w * 0.5f, cy - h * 0.5f, w, h, k.gr, 0.85f * a);
++            k.rect(cx - w * 0.5f, cy - h * 0.5f, w, k.S(1.5f), rim, a);
++            k.rect(cx - w * 0.5f, cy + h * 0.5f - k.S(1.5f), w, k.S(1.5f), rim, 0.5f * a);
++            break;
++        case 3: sticker(k, cx, cy, w + k.S(10), h + k.S(6), k.S(8), -2.0f, k.gr, rim, k.S(2.5f), a); break;
++        case 4:
++            k.rect(cx - w * 0.5f, cy - h * 0.5f, w, h, kBlackC, 0.75f * a);
++            for (float d : {0.0f, 1.0f}) {
++                k.rect(cx - w * 0.5f - k.S(2 + d * 2), cy - h * 0.5f, k.S(2), h, rim, a);
++                k.rect(cx + w * 0.5f + k.S(d * 2), cy - h * 0.5f, k.S(2), h, rim, a);
++            }
++            break;
++        case 5: {
++            const float x0 = cx - w * 0.5f, x1 = cx + w * 0.5f, y0 = cy - h * 0.5f, y1 = cy + h * 0.5f, l = k.S(8), tw = k.S(1.5f);
++            k.rect(x0, y1 - tw, l, tw, rim, a); k.rect(x0, y0, tw, h, rim, a); k.rect(x0, y0, l, tw, rim, a);
++            k.rect(x1 - l, y1 - tw, l, tw, rim, a); k.rect(x1 - tw, y0, tw, h, rim, a); k.rect(x1 - l, y0, l, tw, rim, a);
++            break;
++        }
++        default: break;
++    }
++}
++
++void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
++    const float cy = k.yT(L.top), h = k.S(36);
++    std::string big = v.started ? race_time(v.finished ? v.race_time : v.lap_time) : "--.--";
++    std::string left = v.started ? fmt(de ? "R %d/%d" : "L %d/%d", std::max(1, v.lap), v.track.laps) : (v.armed ? (de ? "ZUM START" : "TO THE START") : (de ? "ARMEN" : "ARM"));
++    std::string right = v.finished ? (de ? "ZIEL" : "FINISH") : fmt(de ? "TOR %s" : "GATE %s", v.next == 0 ? "S/Z" : fmt("%d", v.next + 1).c_str());
++    std::vector<Piece> p{{L.small, left, 9, k.da, 1.0f, 10}, {L.big, big, 18, k.tx, 1.0f, 10}, {L.small, right, 9, k.da}};
++    const float w = row_width(k, p) + k.S(30);
++    race_frame(k, L, 0, cy, w, h, k.da, 1.0f);
++    row(k, p, 0, cy - k.S(6), 1, L.shade);
++    if (v.best > 0) {
++        std::string b = fmt(de ? "BESTE %s" : "BEST %s", race_time(v.best).c_str());
++        if (v.theo_best > 0 && v.theo_best < v.best - 0.005) b += fmt(de ? "   THEOR. %s" : "   THEO. %s", race_time(v.theo_best).c_str());
++        k.text(L.small, b.c_str(), 0, cy - h * 0.5f - k.S(14), 9.5f, 1, k.tx, 0.85f, kSoft);
++    }
++    // the newest split or lap, for 2.5 s (the finish for 6)
++    const double show = v.last.kind == race::Event::Finish ? 6.0 : 2.5;
++    if (v.have_last && v.last_age >= 0 && v.last_age < show) {
++        const float a = pop_a((float)v.last_age * (2.2f / (float)show));
++        std::string what = v.last.kind == race::Event::Split ? (de ? "SPLIT" : "SPLIT")
++                         : v.last.kind == race::Event::Lap ? fmt(de ? "RUNDE %d" : "LAP %d", v.last.lap) : (de ? "ZIEL" : "FINISH");
++        std::vector<Piece> q{{L.small, what, 10, k.tx, a, 10}, {L.big, race_time(v.last.time), 14, k.tx, a}};
++        if (v.last.have_delta) {
++            q.back().gap = 10;
++            q.push_back({L.big, fmt("%+.2f", v.last.delta), 14, v.last.delta <= 0 ? kFaster : kRedW, a});
++        }
++        if (v.last.best && v.last.kind == race::Event::Lap) { q.back().gap = 10; q.push_back({L.small, de ? "BESTZEIT" : "BEST LAP", 10, kAmberW, a}); }
++        const float by = cy - h * 0.5f - k.S(40), bw = row_width(k, q) + k.S(28);
++        race_frame(k, L, 0, by, bw, k.S(28), v.last.have_delta ? (v.last.delta <= 0 ? kFaster : kRedW) : k.da, a);
++        row(k, q, 0, by - k.S(5), 1, L.shade);
++    }
++}
++
++}  // namespace
++
++void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
++    if (dim <= 0.004f) return;
++    race::RaceMode& rm = race::RaceMode::get();
++    if (!rm.on()) return;
++    rm.set_armed(in.bf.arm == 1, get_time_us());
++    rm.set_cam_tilt(settings_.get(hud::setting::imu_cam_tilt_deg));
++    const race::View v = rm.view(get_time_us());
++    if (!v.on || v.track.gates.empty()) return;
++    const bool de = ui_lang() == 0;
++    {
++        Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
++        race::M3 Rcw;   // track -> camera: the transpose
++        for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) Rcw.m[r][c] = v.R_wc.m[c][r];
++        const RaceProj P{Rcw, v.p, in.frustum_w};
++        const int n = (int)v.track.gates.size();
++        if (!v.finished) {
++            // the third, the second, the next: the nearest on top
++            for (int j = 2; j >= 0; --j) {
++                const int gi = (v.next + j) % n;
++                if (v.started && j > 0 && gi == 0 && v.lap >= v.track.laps) continue;   // no next lap
++                race_gate(k, P, v.track.gates[gi], gi, j, (float)race::norm(v.track.gates[gi].c - v.p));
++            }
++            if (v.armed) race_line(k, P, v, v.track.gates[v.next % n]);
++        }
++        RaceLook L{kMono, kSans, 2, kNoShade};   // EDGE, DASHBOARD, TICKER, TELEMETRY
++        switch (hud_style) {
++            case kHudCanopy: L = {kMono, kSans, 1, kNoShade}; break;
++            case kHudArena: case kHudArenaFull: case kHudMinimal: case kHudKino: L = {kSans, kSans, 0, kSoft}; break;
++            case kHudRace: L = {kDisp, kSans, 2, kNoShade, 118}; break;      // under its big timer
++            case kHudArcade: L = {kPress, kPress, 4, kHard, 112}; break;     // under TIME
++            case kHudMecha: L = {kOps, kSans, 2, kNoShade}; break;
++            case kHudSticker: case kHudSquad: L = {kBang, kBang, 3, kOutline, 92}; break;
++            case kHudJet: case kHudCockpit: case kHudAnalog: case kHudTaktik: L = {kMono, kMono, 5, kSoft, 112}; break;   // under the heading tape
++            default: break;
++        }
++        race_times(k, v, L, de);
++    }
++    canvas_->set_transform(mvp);
++    signal_render(prof::kWakeAnim);
++}
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 55dc1fd..9c5decb 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1181,6 +1181,7 @@ class OSD : public display::VideoListener {
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         void assist_track(const CanopyIn& in);   // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp)
+         void draw_tricks(const CanopyIn& in, const float* mvp, float dim);
++        void draw_race(const CanopyIn& in, const float* mvp, float dim);   // 1.12: the virtual race (hud_styles.cpp)
+         void draw_assist_marks(const CanopyIn& in, const float* mvp, float dim);
+         // ARENA, ARENA FULL (no draw_pandora_hud): the assistants all the same.
+         void draw_assist_legacy(const CanopyIn& in, const float* mvp);
+diff --git a/hud/osd_assist_hud.inc b/hud/osd_assist_hud.inc
+index abab982..0fa03d3 100644
+--- a/hud/osd_assist_hud.inc
++++ b/hud/osd_assist_hud.inc
+@@ -3,6 +3,7 @@
+     // counter in the style's own look, the compass and the crash call the same
+     // in every style. The flight's tricks are in the flight report above.)
+     if (!menu_open && (!demo || hud_demo_tricks_) && !bf_cms_) {   // (hud_shot's SQUADDING QUADS clip: with the sample values)
++        draw_race(in0, mvp, base_dim * (1.0f - menu_t));   // 1.12: under the tricks
+         draw_tricks(in0, mvp, base_dim * (1.0f - menu_t));
+         draw_assist_marks(in0, mvp, base_dim);
+     }
+diff --git a/motion/imu_stream.cpp b/motion/imu_stream.cpp
+index 28a57df..5de2a4c 100644
+--- a/motion/imu_stream.cpp
++++ b/motion/imu_stream.cpp
+@@ -1,4 +1,5 @@
+ #include "motion/imu_stream.hpp"
++#include "race/race_mode.hpp"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -100,6 +101,8 @@ void ImuStream::add_sample(int64_t t, const double g[3], const double a[3]) {
+         }
+     }
+ 
++    race::RaceMode::get().imu(t, w, ac);   // 1.12: the virtual race (nothing while no track is chosen)
++
+     if (count_) {
+         const Entry& last = at(count_ - 1);
+         if (t <= last.t) return;                              // a repeat
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+new file mode 100644
+index 0000000..06cd0d7
+--- /dev/null
++++ b/race/race_mode.cpp
+@@ -0,0 +1,147 @@
++#include "race/race_mode.hpp"
++
++#include <cmath>
++
++namespace race {
++
++namespace {
++constexpr double kG = 9.80665;
++}
++
++RaceMode& RaceMode::get() {
++    static RaceMode r;
++    return r;
++}
++
++void RaceMode::set_track(const Track* t) {
++    std::lock_guard<std::mutex> l(mu_);
++    on_ = t != nullptr;
++    if (t) {
++        track_ = *t;
++        core_ = RaceCore(track_, 2.5);
++    }
++    have_last_ = false;
++}
++
++bool RaceMode::on() const {
++    std::lock_guard<std::mutex> l(mu_);
++    return on_ || have_test_;
++}
++
++void RaceMode::set_cam_tilt(double deg) {
++    std::lock_guard<std::mutex> l(mu_);
++    tilt_deg_ = deg;
++}
++
++// Camera axes (x right, y down, z forward) -> body (x forward, y left, z up),
++// the camera tilted up by tilt_deg_ on the airframe.
++void RaceMode::to_body(const double c[3], double b[3]) const {
++    const double t = tilt_deg_ * kDeg, ct = std::cos(t), st = std::sin(t);
++    // camera rows in body coordinates: x = (0,-1,0), y = (st,0,-ct), z = (ct,0,st); body = B2C^T cam
++    b[0] = st * c[1] + ct * c[2];
++    b[1] = -c[0];
++    b[2] = -ct * c[1] + st * c[2];
++}
++
++void RaceMode::set_armed(bool armed, uint64_t now_us) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (armed == armed_) return;
++    armed_ = armed;
++    if (armed && on_) {
++        if (rest_n_ > 0) {
++            // which way the accelerometer reads gravity: it must read "up" for the filter
++            accel_sign_ = rest_sum_.z >= 0 ? 1 : -1;
++            dr_.rest(rest_sum_ * (accel_sign_ / (double)rest_n_));
++        }
++        dr_.arm();
++        core_ = RaceCore(track_, 2.5);
++        evs_.clear();
++        have_last_ = false;
++        t0_ = now_us * 1e-6;
++    }
++    rest_sum_ = {}; rest_n_ = 0;
++}
++
++void RaceMode::imu(int64_t t_us, const double w_cam[3], const double a_cam_g[3]) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (!on_) return;
++    double w[3], a[3];
++    to_body(w_cam, w);
++    to_body(a_cam_g, a);
++    const double dt = imu_t_ ? (t_us - imu_t_) * 1e-6 : 0;
++    imu_t_ = t_us;
++    if (!armed_) {
++        // on the pad: gravity, averaged over the last second or so
++        if (rest_n_ > 1000) { rest_sum_ = rest_sum_ * 0.5; rest_n_ /= 2; }
++        rest_sum_ = rest_sum_ + V3{a[0], a[1], a[2]} * kG;
++        rest_n_++;
++        return;
++    }
++    if (!(dt > 0 && dt < 0.05)) return;
++    const double s = accel_sign_ ? accel_sign_ : 1;
++    dr_.imu(dt, {w[0], w[1], w[2]}, V3{a[0], a[1], a[2]} * (kG * s));
++    evs_.clear();
++    core_.update(t_us * 1e-6, dr_.pos(), &evs_);
++    for (const Event& e : evs_) {
++        if (e.kind == Event::Gate) {   // flown through: the quad was in the opening
++            const Gate& g = track_.gates[e.gate];
++            const V3 r = e.at - g.c;
++            double sd = dot(r, g.side()), u = dot(r, g.up());
++            sd = std::max(-g.w * 0.5, std::min(g.w * 0.5, sd));
++            u = std::max(-g.h * 0.5, std::min(g.h * 0.5, u));
++            dr_.anchor(g.c + g.side() * sd + g.up() * u, 0.5);
++        }
++        if (e.kind == Event::Split || e.kind == Event::Lap || e.kind == Event::Finish) {
++            last_ = e; have_last_ = true; last_us_ = (uint64_t)t_us;
++        }
++        if (e.kind == Event::Start) {   // the start gate: an anchor too
++            dr_.anchor(e.at, 0.5);
++        }
++    }
++}
++
++void RaceMode::baro(double alt_m, uint64_t) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (on_ && armed_) dr_.baro(alt_m);
++}
++
++View RaceMode::view(uint64_t now_us) const {
++    std::lock_guard<std::mutex> l(mu_);
++    if (have_test_) return test_;
++    View v;
++    v.on = on_;
++    if (!on_) return v;
++    v.armed = armed_;
++    v.track = track_;
++    v.started = core_.started();
++    v.finished = core_.finished();
++    // camera -> track: body -> track times camera -> body
++    const double t = tilt_deg_ * kDeg, ct = std::cos(t), st = std::sin(t);
++    M3 c2b;   // columns: the camera's axes in body coordinates
++    c2b.m[0][0] = 0;  c2b.m[0][1] = st;  c2b.m[0][2] = ct;
++    c2b.m[1][0] = -1; c2b.m[1][1] = 0;   c2b.m[1][2] = 0;
++    c2b.m[2][0] = 0;  c2b.m[2][1] = -ct; c2b.m[2][2] = st;
++    v.R_wc = mul(dr_.att(), c2b);
++    v.p = dr_.pos();
++    v.next = core_.next_gate();
++    v.lap = core_.lap();
++    const double tn = imu_t_ * 1e-6;
++    v.lap_time = core_.lap_time(tn);
++    v.race_time = core_.race_time(tn);
++    v.best = core_.best_lap();
++    v.theo_best = core_.theoretical_best();
++    v.laps = core_.laps();
++    v.have_last = have_last_;
++    v.last = last_;
++    v.last_age = have_last_ ? (imu_t_ - (int64_t)last_us_) * 1e-6 : 1e9;
++    (void)now_us;
++    return v;
++}
++
++void RaceMode::test_set(const View* v) {
++    std::lock_guard<std::mutex> l(mu_);
++    have_test_ = v != nullptr;
++    if (v) test_ = *v;
++}
++
++}  // namespace race
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+new file mode 100644
+index 0000000..780cf77
+--- /dev/null
++++ b/race/race_mode.hpp
+@@ -0,0 +1,76 @@
++#pragma once
++// PandoraOS 1.12 (virtual race): the race on the VRX - the track chosen, the
++// position from the air unit's IMU (race/dead_reckon) and the timing
++// (race/race_core). Fed by motion/imu_stream (every IMU sample, in the
++// camera's axes) and by the HUD (armed or not, the camera's tilt); read by
++// the HUD (hud_styles.cpp: OSD::draw_race), which draws the gates, the line
++// to the next one and the times in the HUD style's look.
++#include <cstdint>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "race/dead_reckon.hpp"
++#include "race/race_core.hpp"
++#include "race/track.hpp"
++
++namespace race {
++
++// What the HUD draws, at one moment.
++struct View {
++    bool on = false;          // a track is chosen
++    bool armed = false, started = false, finished = false;
++    Track track;              // (gates, name, race)
++    M3 R_wc;                  // camera -> track frame (camera: x right, y down, z forward)
++    V3 p;                     // the camera, in the track frame
++    int next = 0, lap = 0;
++    double lap_time = 0, best = -1, race_time = 0, theo_best = -1;
++    std::vector<double> laps;
++    // the newest split, lap or finish, and how long ago (s)
++    bool have_last = false;
++    Event last{Event::Start};
++    double last_age = 1e9;
++};
++
++class RaceMode {
++public:
++    static RaceMode& get();
++
++    // The track to race, or none (empty id). Takes effect at the next arm.
++    void set_track(const Track* t);
++    bool on() const;
++    // Armed or not (the HUD's, from the flight controller); the camera's tilt, degrees up.
++    void set_armed(bool armed, uint64_t now_us);
++    void set_cam_tilt(double deg);
++    // One IMU sample: the air unit's time, rad/s and g, the camera's axes.
++    void imu(int64_t t_us, const double w_cam[3], const double a_cam_g[3]);
++    // The barometer's height (m), from the flight controller, when it has one.
++    void baro(double alt_m, uint64_t now_us);
++
++    View view(uint64_t now_us) const;
++
++    // hud_shot: a view of its own instead.
++    void test_set(const View* v);
++
++private:
++    RaceMode() = default;
++    void to_body(const double c[3], double out[3]) const;
++    mutable std::mutex mu_;
++    bool on_ = false, armed_ = false;
++    Track track_;
++    DeadReckon dr_;
++    RaceCore core_{Track{}};
++    std::vector<Event> evs_;
++    Event last_{Event::Start};
++    bool have_last_ = false;
++    uint64_t last_us_ = 0;
++    double tilt_deg_ = 20;
++    int64_t imu_t_ = 0;
++    int accel_sign_ = 0;       // +1: the accelerometer reads up at rest, -1: down (learned on the pad)
++    V3 rest_sum_; int rest_n_ = 0;
++    double t0_ = 0;            // the race clock's base (s)
++    bool have_test_ = false;
++    View test_;
++};
++
++}  // namespace race
+diff --git a/race/track.cpp b/race/track.cpp
+index a85d800..6fda8de 100644
+--- a/race/track.cpp
++++ b/race/track.cpp
+@@ -39,6 +39,10 @@ std::string parse_track(const std::string& text, Track* out) {
+     t.name = j.value("name", "Strecke");
+     t.author = j.value("author", "");
+     t.laps = j.value("laps", 3);
++    t.map = j.value("map", "");
++    t.race = j.value("race", "");
++    t.preview = j.value("preview", "");
++    if (t.preview.find('/') != std::string::npos || t.preview.find('\\') != std::string::npos || t.preview.find("..") != std::string::npos) t.preview.clear();
+     if (t.laps < 1 || t.laps > 20) return "Runden: 1 bis 20";
+     if (!j.contains("gates") || !j["gates"].is_array()) return "keine Tore";
+     for (const auto& g : j["gates"]) {
+@@ -69,6 +73,9 @@ std::string track_to_json(const Track& t) {
+     j["name"] = t.name;
+     j["author"] = t.author;
+     j["laps"] = t.laps;
++    if (!t.map.empty()) j["map"] = t.map;
++    if (!t.race.empty()) j["race"] = t.race;
++    if (!t.preview.empty()) j["preview"] = t.preview;
+     j["gates"] = json::array();
+     for (const Gate& g : t.gates) {
+         json x;
+diff --git a/race/track.hpp b/race/track.hpp
+index e09fad9..e2b4a04 100644
+--- a/race/track.hpp
++++ b/race/track.hpp
+@@ -37,6 +37,7 @@ struct Gate {
+ 
+ struct Track {
+     std::string name, author, id;   // id: the file name without .json, or "builtin-..."
++    std::string map, race, preview; // from Uncrashed: the map, its race, the preview picture (next to the file)
+     int laps = 3;
+     std::vector<Gate> gates;
+     double length_m() const;        // along the gate centres, one lap
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 02b908c..1e0f21d 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -50,6 +50,7 @@
+ #include "platform/platform.hpp"
+ #include "radio/ar8030_sky.hpp"
+ #include "hud/osd.hpp"
++#include "race/race_mode.hpp"
+ #include "motion/tricks.hpp"
+ #include <string>
+ static std::string fmt_style(const char* f, int st) { char b[64]; snprintf(b, sizeof(b), f, st); return b; }
+@@ -540,6 +541,45 @@ int main(int argc, char** argv) {
+         r.shot((style + "_fstest_end").c_str());
+         return 0;
+     }
++    // 1.12: HUD_RACE - the virtual race in this style: the gates, the line to the
++    // next one, the times, a split and a lap (a set view, no flight).
++    if (getenv("HUD_RACE")) {
++        race::Track t = race::builtin_tracks()[0];   // ERSTE RUNDE
++        auto pose = [](race::View& v, race::V3 p, double yaw_deg, double pitch_deg, double roll_deg) {
++            const double y = yaw_deg * race::kDeg, pt = pitch_deg * race::kDeg, r = roll_deg * race::kDeg;
++            const race::V3 f{std::cos(y) * std::cos(pt), std::sin(y) * std::cos(pt), std::sin(pt)};
++            race::V3 right = race::unit(race::cross(f, race::V3{0, 0, 1}));
++            race::V3 down = race::cross(f, right);
++            const race::V3 r2 = right * std::cos(r) + down * std::sin(r), d2 = down * std::cos(r) - right * std::sin(r);
++            for (int i = 0; i < 3; ++i) {
++                v.R_wc.m[i][0] = i == 0 ? r2.x : i == 1 ? r2.y : r2.z;
++                v.R_wc.m[i][1] = i == 0 ? d2.x : i == 1 ? d2.y : d2.z;
++                v.R_wc.m[i][2] = i == 0 ? f.x : i == 1 ? f.y : f.z;
++            }
++            v.p = p;
++        };
++        race::View v;
++        v.on = true; v.track = t; v.armed = true;
++        pose(v, {1.0, 0.0, 1.2}, 0, -4, 0);
++        race::RaceMode::get().test_set(&v); r.video(300);
++        r.shot((style + "_race_start").c_str());
++        v.started = true; v.lap = 2; v.next = 1; v.lap_time = 1.12; v.best = 10.98; v.theo_best = 10.71; v.laps = {10.98};
++        pose(v, {9.0, 0.2, 1.5}, 2, -3, -4);
++        race::RaceMode::get().test_set(&v); r.video(300);
++        r.shot((style + "_race_gate2").c_str());
++        v.next = 3; v.lap_time = 4.37;
++        v.have_last = true; v.last = race::Event{race::Event::Split}; v.last.lap = 2; v.last.time = 3.36; v.last.delta = -0.12; v.last.have_delta = true; v.last_age = 0.6;
++        pose(v, {29.0, 9.0, 1.6}, 150, -4, -18);
++        race::RaceMode::get().test_set(&v); r.video(300);
++        r.shot((style + "_race_split").c_str());
++        v.next = 1; v.lap = 3; v.lap_time = 0.48; v.best = 10.91; v.laps = {10.98, 10.91};
++        v.last = race::Event{race::Event::Lap}; v.last.lap = 2; v.last.time = 10.91; v.last.delta = -0.07; v.last.have_delta = true; v.last.best = true; v.last_age = 0.5;
++        pose(v, {8.0, 0.0, 1.5}, 0, -3, 3);
++        race::RaceMode::get().test_set(&v); r.video(300);
++        r.shot((style + "_race_lap").c_str());
++        race::RaceMode::get().test_set(nullptr);
++        return 0;
++    }
+     if (getenv("HUD_ONLY_LIVE")) return 0;
+     // HUD_CLIP=dir:kind - one animation as frames at 25 fps on a stepped clock,
+     // then stop. kinds: menu, report, finder, antenna, name, lang.
+-- 
+2.43.0
+

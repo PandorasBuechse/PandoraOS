@@ -1,0 +1,53 @@
+From ad9be91ea87e99e7112f741fdf319bf6e20af411 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:52:45 +0100
+Subject: [PATCH 103/108] 1.12-t10: the flow's pictures slowed to 20 a second
+ when one takes over 12 ms
+
+---
+ app/flow_thread.cpp | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/app/flow_thread.cpp b/app/flow_thread.cpp
+index 1bb5a36..0c01286 100644
+--- a/app/flow_thread.cpp
++++ b/app/flow_thread.cpp
+@@ -21,7 +21,7 @@
+ namespace {
+ 
+ constexpr int kW = 320, kH = 180;
+-constexpr uint64_t kEveryUs = 28000;      // ~35 a second at most
++std::atomic<uint64_t> g_every_us{28000};   // ~35 a second at most; 20 when a picture takes over 12 ms
+ constexpr uint64_t kBeforeRecv = 8000;    // the picture was taken this long before its first byte came
+ 
+ std::mutex job_m;
+@@ -41,7 +41,7 @@ void offer(const std::shared_ptr<DecodedUnit>& du) {
+     if (!race::FlightEst::get().armed()) return;
+     if (busy.load(std::memory_order_relaxed)) return;
+     const uint64_t now = mono_us();
+-    if (now - last_take_us.load(std::memory_order_relaxed) < kEveryUs) return;
++    if (now - last_take_us.load(std::memory_order_relaxed) < g_every_us.load(std::memory_order_relaxed)) return;
+     if (!du || du->early || !du->cpu || !du->hold || !du->buf || du->width < kW || du->height < kH) return;
+     if (du->drm_pixel_format != 0x3231564e /* NV12 */) return;
+     std::unique_lock<std::mutex> lk(job_m, std::try_to_lock);
+@@ -79,7 +79,7 @@ void run() {
+     std::vector<uint8_t> grey((size_t)kW * kH);
+     uint64_t prev_at = 0, stat_from = mono_us();
+     long n = 0, n_ok = 0;
+-    double ms_sum = 0, ms_max = 0;
++    double ms_sum = 0, ms_max = 0, ema = 5.0;
+     bool was_armed = false;
+     for (;;) {
+         std::shared_ptr<DecodedUnit> du;
+@@ -122,6 +122,8 @@ void run() {
+         busy.store(false, std::memory_order_relaxed);
+         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+         n++; ms_sum += ms; ms_max = std::max(ms_max, ms);
++        ema = ema * 0.95 + ms * 0.05;
++        g_every_us.store(ema > 12.0 ? 50000 : 28000, std::memory_order_relaxed);   // never more than ~25 % of a core
+         const uint64_t now = mono_us();
+         if (now - stat_from >= 10000000ULL) {
+             if (n) {
+-- 
+2.43.0
+

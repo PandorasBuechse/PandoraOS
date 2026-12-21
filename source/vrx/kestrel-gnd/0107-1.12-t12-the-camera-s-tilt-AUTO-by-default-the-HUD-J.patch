@@ -1,0 +1,238 @@
+From 5bccebbbdf64adf8f44cc3e79c13a45545f70464 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 13:52:48 +0100
+Subject: [PATCH 107/108] 1.12-t12: the camera's tilt AUTO by default - the HUD
+ (JET, the race's gates) draws with the one measured in flight until the pilot
+ sets his own (LEFT/RIGHT on the page, or HUD > Camera Tilt; left of 0 there:
+ AUTO again); the page opens with the measured one
+
+---
+ hud/hud_styles.cpp      |  4 ++--
+ hud/osd.hpp             |  5 ++++-
+ hud/osd_assist.cpp      |  2 +-
+ hud/osd_menu_rows.cpp   | 18 +++++++++++++----
+ hud/osd_tilt_prompt.cpp | 45 ++++++++++++++++++++++++++++++-----------
+ hud/settings.hpp        |  3 ++-
+ tools/test/hud_shot.cpp |  1 +
+ 7 files changed, 57 insertions(+), 21 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 9901262..30e0e2b 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2088,7 +2088,7 @@ void OSD::draw_hud_style(const StyleIn& si) {
+     // 1.12-t10: Betaflight's attitude turned on with the gyro between its readings (race/flight_est.hpp):
+     // they come ~43 a second and unevenly, the screen draws 100 - the horizon jerked
+     const race::FlightView fv = race::FlightEst::get().view(now);
+-    d.tilt = (float)settings_.get(hud::setting::imu_cam_tilt_deg);
++    d.tilt = (float)cam_tilt_effective();   // 1.12-t12
+     if (fv.att) { d.att = true; d.att_fine = true; d.pitch = -(float)fv.pitch; d.roll = (float)fv.roll; }
+     else if (bf.have_att) { d.att = true; d.pitch = -bf.att_pitch_deg; d.roll = bf.att_roll_deg; }
+     else { d.att = bf.have_pitch && bf.have_roll; d.pitch = -bf.pitch_deg; d.roll = bf.roll_deg; }
+@@ -2468,7 +2468,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+     race::RaceMode& rm = race::RaceMode::get();
+     if (!rm.on()) return;
+     rm.set_armed(in.bf.arm == 1, get_time_us());
+-    rm.set_cam_tilt(settings_.get(hud::setting::imu_cam_tilt_deg));
++    rm.set_cam_tilt(cam_tilt_effective());   // 1.12-t12
+     const race::View v = rm.view(get_time_us());
+     if (!v.on || v.track.gates.empty()) return;
+     race_note(v);   // a new best lap or race goes on the card (hud/hud_race_page.cpp)
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 8efe922..6de9312 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -844,6 +844,9 @@ class OSD : public display::VideoListener {
+         void tilt_prompt_key(int key);
+         void render_tilt_prompt(int W, int H);
+         void tilt_prompt_open();             // from HUD > Camera Tilt
++        // 1.12-t12: the tilt the HUD draws with: the measured one while AUTO (and there is one), else the pilot's
++        int  cam_tilt_effective() const;
++        bool tilt_changed_ = false;          // LEFT/RIGHT on the page: the pilot's own value
+         bool tilt_prompt_done_ = false;      // asked this start
+         bool tilt_from_menu_ = false;
+         int  tilt_edit_ = 0;
+@@ -1593,7 +1596,7 @@ class OSD : public display::VideoListener {
+         // crash page, 5 the highscore page, 6 ARENA's result card, 0 all put away.
+         void test_assist(int what);
+         void test_air_prompt(int kind, const char* from, const char* to, int phase, int percent);   // 1.12-t7
+-        void test_tilt_prompt(int deg);   // 1.12-t10: -1 closes
++        void test_tilt_prompt(int deg);   // 1.12-t10: -1 closes, -2 opens as it would (1.12-t12)
+         // PandoraOS 1.3, for hud_shot: a last GPS position (0,0: none), the WiFi antenna card.
+         void test_gps(double lat, double lon, int sats);   // osd.cpp
+         void test_wifi_card(bool on);                      // osd.cpp
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index d612d20..61e927f 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -57,7 +57,7 @@ void OSD::assist_track(const CanopyIn& in) {
+     }
+     if (in.link_up && (arm == 0 || arm == 1)) T.set_armed(arm == 1, now);
+     // 1.12-t10: the height, the speed and the screen's attitude without GPS (race/flight_est.hpp)
+-    race::FlightEst::get().set_tilt(settings_.get(hud::setting::imu_cam_tilt_deg));
++    race::FlightEst::get().set_tilt(cam_tilt_effective());   // 1.12-t12
+     {   // 1.12-t11: the tilt measured in flight - kept on the card, taken back at the next start
+         static bool loaded = false;
+         race::FlightEst& fe = race::FlightEst::get();
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 8897eed..d083ff8 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1613,9 +1613,15 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // PandoraOS 1.4: a block's row - HIDDEN, SHOWN, MOVE (applied on OK, osd_keys.cpp).
+             const int e = hud_row(menu_index) - kHudRowEl0;
+             menu_hud_el_[e] = menu_step(menu_hud_el_[e], dir, 3);
+-        } else if (hud_row(menu_index) == kHudRowTilt) {   // 1.12-t10
+-            const int t = std::max(0, std::min(60, settings_.get(hud::setting::imu_cam_tilt_deg) + dir));
+-            settings_.set(hud::setting::imu_cam_tilt_deg, t);
++        } else if (hud_row(menu_index) == kHudRowTilt) {   // 1.12-t10; 1.12-t12: AUTO (measured) or the pilot's
++            if (settings_.get(hud::setting::cam_tilt_auto)) {
++                settings_.set(hud::setting::imu_cam_tilt_deg, std::max(0, std::min(60, cam_tilt_effective() + dir)));
++                settings_.set(hud::setting::cam_tilt_auto, false);
++            } else {
++                const int t = settings_.get(hud::setting::imu_cam_tilt_deg) + dir;
++                if (t < 0) settings_.set(hud::setting::cam_tilt_auto, true);   // left of 0: AUTO
++                else settings_.set(hud::setting::imu_cam_tilt_deg, std::min(60, t));
++            }
+             settings_.set(hud::setting::cam_tilt_asked, true);
+         } else if (hud_row(menu_index) == kHudRowDebug) {
+             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
+@@ -2104,7 +2110,11 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             } else if (hud_row(i) == kHudRowDebug) {
+                 snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
+             } else if (hud_row(i) == kHudRowTilt) {   // 1.12-t10
+-                snprintf(val_buf, cap, "< %d\xC2\xB0 >", settings_.get(hud::setting::imu_cam_tilt_deg));
++                if (settings_.get(hud::setting::cam_tilt_auto))   // 1.12-t12
++                    snprintf(val_buf, cap, settings_.get(hud::setting::cam_tilt_measured) >= 0 ? "< AUTO %d\xC2\xB0 >" : "< AUTO (%d\xC2\xB0) >",
++                             cam_tilt_effective());
++                else
++                    snprintf(val_buf, cap, "< %d\xC2\xB0 >", settings_.get(hud::setting::imu_cam_tilt_deg));
+             } else if (hud_row(i) >= kHudRowEl0 && hud_row(i) < kHudRowElEnd) {
+                 const int e = hud_row(i) - kHudRowEl0;
+                 static const char* kEl[3] = { "HIDDEN", "SHOWN", "MOVE" };
+diff --git a/hud/osd_tilt_prompt.cpp b/hud/osd_tilt_prompt.cpp
+index c769c63..ac161fa 100644
+--- a/hud/osd_tilt_prompt.cpp
++++ b/hud/osd_tilt_prompt.cpp
+@@ -23,6 +23,12 @@ constexpr double kHalfWidthDeg = 66.0;   // the Lite+'s lens: half the picture's
+ constexpr int kTiltMax = 60;
+ }  // namespace
+ 
++int OSD::cam_tilt_effective() const {
++    const int m = settings_.get(hud::setting::cam_tilt_measured);
++    if (settings_.get(hud::setting::cam_tilt_auto) && m >= 0) return std::max(0, std::min(kTiltMax, m));
++    return std::max(0, std::min(kTiltMax, settings_.get(hud::setting::imu_cam_tilt_deg)));
++}
++
+ void OSD::tilt_prompt_track(const CanopyIn& in, uint64_t now) {
+     (void)now;
+     if (tilt_prompt_done_ || settings_.get(hud::setting::cam_tilt_asked)) return;
+@@ -32,7 +38,8 @@ void OSD::tilt_prompt_track(const CanopyIn& in, uint64_t now) {
+     if (menu_open || gallery_.active() || picker_open_ || assist_page_ || finder_open_ || kg::games().running()) return;
+     tilt_prompt_done_ = true;
+     tilt_from_menu_ = false;
+-    tilt_edit_ = std::max(0, std::min(kTiltMax, settings_.get(hud::setting::imu_cam_tilt_deg)));
++    tilt_changed_ = false;
++    tilt_edit_ = std::max(0, std::min(kTiltMax, cam_tilt_effective()));
+     assist_page_ = 5;
+     render_requested = true;
+     hud_wake_.poke();
+@@ -41,7 +48,8 @@ void OSD::tilt_prompt_track(const CanopyIn& in, uint64_t now) {
+ 
+ void OSD::tilt_prompt_open() {
+     tilt_from_menu_ = true;
+-    tilt_edit_ = std::max(0, std::min(kTiltMax, settings_.get(hud::setting::imu_cam_tilt_deg)));
++    tilt_changed_ = false;
++    tilt_edit_ = std::max(0, std::min(kTiltMax, cam_tilt_effective()));
+     assist_page_ = 5;
+     menu_open = false;
+     render_requested = true;
+@@ -58,15 +66,18 @@ void OSD::tilt_prompt_key(int key) {
+         printf("tilt prompt: closed - %s\n", tilt_from_menu_ ? "unchanged" : "asked again at the next start");
+         return;
+     }
+-    if (left) tilt_edit_ = std::max(0, tilt_edit_ - 1);
+-    if (right) tilt_edit_ = std::min(kTiltMax, tilt_edit_ + 1);
++    if (left) { tilt_edit_ = std::max(0, tilt_edit_ - 1); tilt_changed_ = true; }
++    if (right) { tilt_edit_ = std::min(kTiltMax, tilt_edit_ + 1); tilt_changed_ = true; }
+     if (enter) {
+-        settings_.set(hud::setting::imu_cam_tilt_deg, tilt_edit_);
++        // 1.12-t12: moved - the pilot's own value from now on; not moved - as it was (AUTO stays AUTO)
++        if (tilt_changed_) settings_.set(hud::setting::cam_tilt_auto, false);
++        if (tilt_changed_ || !settings_.get(hud::setting::cam_tilt_auto)) settings_.set(hud::setting::imu_cam_tilt_deg, tilt_edit_);
+         settings_.set(hud::setting::cam_tilt_asked, true);
+         race::FlightEst::get().set_tilt(tilt_edit_);
+         race::RaceMode::get().set_cam_tilt(tilt_edit_);
+         assist_page_ = 0;
+-        printf("tilt prompt: the camera's tilt %d deg, saved\n", tilt_edit_);
++        printf("tilt prompt: the camera's tilt %d deg, saved (%s)\n", tilt_edit_,
++               settings_.get(hud::setting::cam_tilt_auto) ? "AUTO: the measured one" : "the pilot's own");
+     }
+ }
+ 
+@@ -159,10 +170,19 @@ void OSD::render_tilt_prompt(int W, int H) {
+     y += 38 * u;
+     {   // 1.12-t11: what the flights measured (the picture's turn against the gyro)
+         const int m = settings_.get(hud::setting::cam_tilt_measured);
+-        if (m >= 0) {
+-            text((de ? "IM FLUG GEMESSEN: " : "MEASURED IN FLIGHT: ") + std::to_string(m) + "\xC2\xB0" +
+-                     (de ? "   (OBEN: DEIN WERT)" : "   (ABOVE: YOUR VALUE)"),
+-                 x0, y, 22 * u, 0, data, 1.0f);
++        const bool autom = settings_.get(hud::setting::cam_tilt_auto) && !tilt_changed_;
++        std::string ln;
++        if (m >= 0 && autom)
++            ln = de ? "AUTO: IM FLUG GEMESSEN. LINKS/RECHTS STELLT EINEN EIGENEN, FESTEN WERT EIN."
++                    : "AUTO: MEASURED IN FLIGHT. LEFT/RIGHT SETS A FIXED VALUE OF YOUR OWN.";
++        else if (m >= 0)
++            ln = (de ? "DEIN WERT. IM FLUG GEMESSEN: " : "YOUR VALUE. MEASURED IN FLIGHT: ") + std::to_string(m) + "\xC2\xB0" +
++                 (de ? " (AUTO: IM MENÜ LINKS UNTER 0)" : " (AUTO: IN THE MENU, LEFT OF 0)");
++        else if (autom)
++            ln = de ? "AUTO: NACH DEM ERSTEN FLUG MIT KURVEN MISST DER VRX DIE NEIGUNG SELBST."
++                    : "AUTO: AFTER A FIRST FLIGHT WITH TURNS THE VRX MEASURES THE TILT ITSELF.";
++        if (!ln.empty()) {
++            text(ln, x0, y, 22 * u, 0, data, 1.0f);
+             y += 34 * u;
+         }
+     }
+@@ -175,9 +195,10 @@ void OSD::render_tilt_prompt(int W, int H) {
+ 
+ void OSD::test_tilt_prompt(int deg) {
+     pthread_mutex_lock(&osd_mutex);
+-    tilt_edit_ = deg;
++    tilt_edit_ = deg == -2 ? cam_tilt_effective() : deg;   // -2: as it opens (1.12-t12)
+     tilt_from_menu_ = false;
+-    assist_page_ = deg >= 0 ? 5 : 0;
++    tilt_changed_ = false;
++    assist_page_ = deg >= 0 || deg == -2 ? 5 : 0;
+     render_requested = true;
+     pthread_mutex_unlock(&osd_mutex);
+ }
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 9264a67..bc8014b 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -44,7 +44,8 @@ inline constexpr Setting<int> signal_border{"signal_border", 3};
+ // at each arming, saved for the next flight.
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
+ inline constexpr Setting<bool> cam_tilt_asked{"cam_tilt_asked", false};
+-inline constexpr Setting<int> cam_tilt_measured{"cam_tilt_measured", -1};   // 1.12-t11: measured in flight (race/flight_est.hpp), -1 none   // 1.12-t10: the tilt page shown and saved once (hud/osd_tilt_prompt.cpp)
++inline constexpr Setting<int> cam_tilt_measured{"cam_tilt_measured", -1};
++inline constexpr Setting<bool> cam_tilt_auto{"cam_tilt_auto", true};   // 1.12-t12: the measured tilt for the HUD too, until the pilot sets his own   // 1.12-t11: measured in flight (race/flight_est.hpp), -1 none   // 1.12-t10: the tilt page shown and saved once (hud/osd_tilt_prompt.cpp)
+ // The clock: when it shows (clock_show, -1: not chosen yet) and in which
+ // format (clock_mode); older still, show_clock.
+ inline constexpr Setting<int> clock_show{"clock_show", -1};
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index a09de43..f254afe 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -786,6 +786,7 @@ int main(int argc, char** argv) {
+                     r.msp(108, p);
+                 };
+                 for (int i = 0; i < 6; i++) { att(0, 0, 90); step(1); }
++                osd.test_tilt_prompt(-2); step(6); named("tilt_open");   // 1.12-t12: as it opens (AUTO: the measured)
+                 osd.test_tilt_prompt(6); step(6); named("tilt_6");
+                 osd.test_tilt_prompt(25); step(6); named("tilt_25");
+                 osd.test_tilt_prompt(-1); step(2);
+-- 
+2.43.0
+

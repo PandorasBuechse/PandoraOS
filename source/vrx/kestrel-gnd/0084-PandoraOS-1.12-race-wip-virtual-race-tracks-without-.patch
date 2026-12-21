@@ -1,0 +1,1098 @@
+From 0f54c2ce7126245e31fbb2c27e8115f66c95371e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 22:45:58 +0100
+Subject: [PATCH 084/108] PandoraOS 1.12 (race, wip): virtual race tracks
+ without GPS - track format and five built-in tracks (race/track), the timing
+ with laps, splits and deltas (race/race_core), the position from the air
+ unit's IMU with the rotor-drag model and gate anchors (race/dead_reckon),
+ tools/test/race_sim_test (a simulated quad on each track; calm air and cross
+ wind)
+
+---
+ CMakeLists.txt               |   3 +
+ race/README.md               |  28 ++++
+ race/dead_reckon.cpp         | 186 +++++++++++++++++++++++
+ race/dead_reckon.hpp         |  77 ++++++++++
+ race/race_core.cpp           | 103 +++++++++++++
+ race/race_core.hpp           |  65 ++++++++
+ race/track.cpp               | 130 ++++++++++++++++
+ race/track.hpp               |  52 +++++++
+ race/vec3.hpp                |  70 +++++++++
+ tools/test/race_sim_test.cpp | 284 +++++++++++++++++++++++++++++++++++
+ 10 files changed, 998 insertions(+)
+ create mode 100644 race/README.md
+ create mode 100644 race/dead_reckon.cpp
+ create mode 100644 race/dead_reckon.hpp
+ create mode 100644 race/race_core.cpp
+ create mode 100644 race/race_core.hpp
+ create mode 100644 race/track.cpp
+ create mode 100644 race/track.hpp
+ create mode 100644 race/vec3.hpp
+ create mode 100644 tools/test/race_sim_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6041193..23cd00a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -360,6 +360,9 @@ if(KESTREL_TESTS)
+     add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
+     target_include_directories(kf_watch_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME kf_watch_test COMMAND kf_watch_test)
++    add_executable(race_sim_test tools/test/race_sim_test.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp)   # 1.12: virtual race
++    target_include_directories(race_sim_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME race_sim_test COMMAND race_sim_test)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/race/README.md b/race/README.md
+new file mode 100644
+index 0000000..8fbe537
+--- /dev/null
++++ b/race/README.md
+@@ -0,0 +1,28 @@
++# Virtual race (PandoraOS 1.12, work in progress)
++
++Gates that exist only in the picture, with lap and split times - and no GPS.
++
++* `track.hpp/.cpp` - a track: gates in metres from the start pad (where the
++  quad is armed: x forward, y left, z up). JSON `pandora-track/1`, five
++  built-in tracks. The editor: the artifact "PandoraOS Rennstrecken".
++* `race_core.hpp/.cpp` - the timing: gates in order, laps, splits, the best
++  lap and the delta to it, the theoretical best. Plain and deterministic, to
++  run on the highscore server later (WebAssembly, like motion/trick_core).
++* `dead_reckon.hpp/.cpp` - where the quad is, from the air unit's IMU alone:
++  the gyro for the attitude, the rotor drag on the accelerometer for the speed
++  (Leishman, Macdonald, Beard, McLain, "Quadrotors and Accelerometers",
++  IEEE Control Systems 34(1), 2014), the barometer when there is one, and each
++  gate flown through as an anchor. k and c (the drag) are learned in flight.
++* `tools/test/race_sim_test.cpp` - the timing's tests, then a simulated quad
++  on each built-in track with the IMU it would feel; the estimate against the
++  truth. `race_sim_test wind 3` adds a 3 m/s cross wind.
++
++Limits, measured in the simulation: calm air, 0.6-0.8 m mean error at the
++gates with the barometer, 93-98 % of the gates seen. Wind breaks it: the drag
++measures the speed through the air, so a steady wind looks like speed over
++the ground (the wind as a filter state does not help without a reference that
++is not the IMU). Outdoors in wind the camera has to join in (optical flow
++from the picture the VRX decodes anyway, and the gates seen again on the
++first lap's pictures) - still without GPS.
++
++Not wired into the VRX yet: no menu, no HUD drawing, no flight file.
+diff --git a/race/dead_reckon.cpp b/race/dead_reckon.cpp
+new file mode 100644
+index 0000000..430a573
+--- /dev/null
++++ b/race/dead_reckon.cpp
+@@ -0,0 +1,186 @@
++#include "race/dead_reckon.hpp"
++
++#include <cmath>
++#include <cstring>
++
++namespace race {
++
++namespace {
++constexpr double kG = 9.80665;
++}
++
++DeadReckon::DeadReckon() : DeadReckon(Config{}) {}
++DeadReckon::DeadReckon(const Config& c) : cfg_(c) { arm(); }
++
++void DeadReckon::rest(const V3& a) {
++    down_sum_ = down_sum_ + a;
++    down_n_++;
++}
++
++void DeadReckon::arm() {
++    // Level the body by gravity (the accelerometer on the pad points up, as
++    // specific force), heading 0: the track's x is the way the quad faces.
++    M3 r;
++    if (down_n_ > 0) {
++        const V3 up_b = unit(down_sum_);           // "up" in body axes
++        // the body's x, levelled: its projection on the horizontal plane
++        V3 xb = unit(V3{1, 0, 0} - up_b * up_b.x);
++        V3 yb = cross(up_b, xb);
++        // rows: the track's axes in body coordinates -> body->track is the transpose
++        // R maps body -> track: R = [xb yb up_b]^T
++        r.m[0][0] = xb.x; r.m[0][1] = xb.y; r.m[0][2] = xb.z;
++        r.m[1][0] = yb.x; r.m[1][1] = yb.y; r.m[1][2] = yb.z;
++        r.m[2][0] = up_b.x; r.m[2][1] = up_b.y; r.m[2][2] = up_b.z;
++    }
++    R_ = r;
++    down_sum_ = {}; down_n_ = 0;
++    std::memset(x_, 0, sizeof x_);
++    std::memset(P_, 0, sizeof P_);
++    x_[6] = cfg_.k0; x_[7] = cfg_.c0;
++    for (int i = 0; i < 3; i++) P_[i][i] = 0.01;
++    for (int i = 3; i < 6; i++) P_[i][i] = 0.01;
++    P_[6][6] = cfg_.k_sigma * cfg_.k_sigma;
++    P_[7][7] = cfg_.c_sigma * cfg_.c_sigma;
++    P_[8][8] = P_[9][9] = cfg_.wind_sigma * cfg_.wind_sigma;
++    f_sum_ = {}; f_t_ = 0; f_n_ = 0;
++}
++
++double DeadReckon::pos_sigma() const { return std::sqrt(P_[0][0] + P_[1][1] + P_[2][2]); }
++
++void DeadReckon::imu(double dt, const V3& w, const V3& f) {
++    if (!(dt > 0) || dt > 0.1) return;
++    R_ = orthonormal(mul(R_, rot_exp(w * dt)));
++    const V3 a = mul(R_, f) + V3{0, 0, -kG};
++    for (int i = 0; i < 3; i++) {
++        const double ai = i == 0 ? a.x : i == 1 ? a.y : a.z;
++        x_[i] += x_[3 + i] * dt + 0.5 * ai * dt * dt;
++        x_[3 + i] += ai * dt;
++    }
++    // P = F P F^T + Q, F = I with dp/dv = dt
++    for (int i = 0; i < 3; i++)
++        for (int j = 0; j < N; j++) P_[i][j] += dt * P_[3 + i][j];
++    for (int j = 0; j < 3; j++)
++        for (int i = 0; i < N; i++) P_[i][j] += dt * P_[i][3 + j];
++    const double qv = cfg_.accel_noise * cfg_.accel_noise * dt * dt + 0.08 * 0.08 * dt;   // white + slow model error
++    for (int i = 3; i < 6; i++) P_[i][i] += qv;
++    P_[6][6] += 1e-6 * dt; P_[7][7] += 1e-8 * dt;
++    P_[8][8] += cfg_.wind_walk * cfg_.wind_walk * dt; P_[9][9] += cfg_.wind_walk * cfg_.wind_walk * dt;
++
++    // the drag: the accelerometer's x and y, averaged over the window
++    f_sum_ = f_sum_ + f;
++    f_t_ += dt;
++    f_n_++;
++    if (f_t_ < 1.0 / cfg_.drag_hz) return;
++    const V3 fm = f_sum_ * (1.0 / f_n_);
++    const int n = f_n_;
++    f_sum_ = {}; f_t_ = 0; f_n_ = 0;
++    const V3 v{x_[3] - x_[8], x_[4] - x_[9], x_[5]};   // through the air
++    const V3 vb = mul_t(R_, v);                  // the speed in body axes
++    const double s = std::sqrt(vb.x * vb.x + vb.y * vb.y + vb.z * vb.z);
++    const double k = x_[6], c = x_[7];
++    const double kk = k + c * s;
++    double z[2] = {fm.x, fm.y};
++    double h[2] = {-kk * vb.x, -kk * vb.y};
++    double H[2][N] = {{0}};
++    // dh/dv = -kk * Rt_xy - c * vb_xy (vb/s)^T Rt
++    for (int r = 0; r < 2; r++) {
++        const double vbr = r == 0 ? vb.x : vb.y;
++        for (int j = 0; j < 3; j++) {
++            const double rt_rj = R_.m[j][r];            // (R^T)[r][j]
++            double d = -kk * rt_rj;
++            if (s > 1e-6) {
++                // (vb/s)^T R^T column j = sum_i vb_i/s * R^T[i][j] = sum_i vb_i/s * R[j][i]
++                const double vs_rt = (vb.x * R_.m[j][0] + vb.y * R_.m[j][1] + vb.z * R_.m[j][2]) / s;
++                d += -c * vbr * vs_rt;
++            }
++            H[r][3 + j] = d;
++            if (j < 2) H[r][8 + j] = -d;          // the wind takes away what the speed adds
++        }
++        H[r][6] = -vbr;
++        H[r][7] = -s * vbr;
++    }
++    const double rr = cfg_.drag_noise * cfg_.drag_noise + cfg_.accel_noise * cfg_.accel_noise / n;
++    double R2[2] = {rr, rr};
++    update(z, h, H, R2, 2);
++    if (x_[6] < 0.02) x_[6] = 0.02;
++    if (x_[7] < 0) x_[7] = 0;
++}
++
++void DeadReckon::baro(double alt) {
++    double z[1] = {alt}, h[1] = {x_[2]}, H[1][N] = {{0}};
++    H[0][2] = 1;
++    double r[1] = {cfg_.baro_sigma * cfg_.baro_sigma};
++    update(z, h, H, r, 1);
++}
++
++void DeadReckon::anchor(const V3& at, double sigma) {
++    double z[3] = {at.x, at.y, at.z}, h[3] = {x_[0], x_[1], x_[2]}, H[3][N] = {{0}};
++    H[0][0] = H[1][1] = H[2][2] = 1;
++    double r[3] = {sigma * sigma, sigma * sigma, sigma * sigma};
++    update(z, h, H, r, 3);
++}
++
++void DeadReckon::update(const double* z, const double* h, const double (*H)[N], const double* r, int m) {
++    // S = H P H^T + R ; K = P H^T S^-1 ; x += K (z - h) ; P = (I - K H) P
++    double PHt[N][3] = {{0}}, S[3][3] = {{0}};
++    static_assert(N <= 10, "sizes");
++    for (int i = 0; i < N; i++)
++        for (int a = 0; a < m; a++) {
++            double s = 0;
++            for (int j = 0; j < N; j++) s += P_[i][j] * H[a][j];
++            PHt[i][a] = s;
++        }
++    for (int a = 0; a < m; a++)
++        for (int b = 0; b < m; b++) {
++            double s = 0;
++            for (int j = 0; j < N; j++) s += H[a][j] * PHt[j][b];
++            S[a][b] = s + (a == b ? r[a] : 0);
++        }
++    // invert S (m <= 3), Gauss-Jordan
++    double A[3][6] = {{0}};
++    for (int a = 0; a < m; a++) {
++        for (int b = 0; b < m; b++) A[a][b] = S[a][b];
++        A[a][m + a] = 1;
++    }
++    for (int col = 0; col < m; col++) {
++        int piv = col;
++        for (int rr = col + 1; rr < m; rr++) if (std::fabs(A[rr][col]) > std::fabs(A[piv][col])) piv = rr;
++        if (std::fabs(A[piv][col]) < 1e-12) return;
++        if (piv != col) for (int k = 0; k < 2 * m; k++) std::swap(A[piv][k], A[col][k]);
++        const double d = A[col][col];
++        for (int k = 0; k < 2 * m; k++) A[col][k] /= d;
++        for (int rr = 0; rr < m; rr++) {
++            if (rr == col) continue;
++            const double f = A[rr][col];
++            for (int k = 0; k < 2 * m; k++) A[rr][k] -= f * A[col][k];
++        }
++    }
++    double K[N][3] = {{0}};
++    for (int i = 0; i < N; i++)
++        for (int b = 0; b < m; b++) {
++            double s = 0;
++            for (int a = 0; a < m; a++) s += PHt[i][a] * A[a][m + b];
++            K[i][b] = s;
++        }
++    double y[3];
++    for (int a = 0; a < m; a++) y[a] = z[a] - h[a];
++    for (int i = 0; i < N; i++)
++        for (int a = 0; a < m; a++) x_[i] += K[i][a] * y[a];
++    double KH[N][N] = {{0}}, Pn[N][N];
++    for (int i = 0; i < N; i++)
++        for (int j = 0; j < N; j++) {
++            double s = 0;
++            for (int a = 0; a < m; a++) s += K[i][a] * H[a][j];
++            KH[i][j] = s;
++        }
++    for (int i = 0; i < N; i++)
++        for (int j = 0; j < N; j++) {
++            double s = P_[i][j];
++            for (int k = 0; k < N; k++) s -= KH[i][k] * P_[k][j];
++            Pn[i][j] = s;
++        }
++    for (int i = 0; i < N; i++)
++        for (int j = 0; j < N; j++) P_[i][j] = 0.5 * (Pn[i][j] + Pn[j][i]);
++}
++
++}  // namespace race
+diff --git a/race/dead_reckon.hpp b/race/dead_reckon.hpp
+new file mode 100644
+index 0000000..a06d66f
+--- /dev/null
++++ b/race/dead_reckon.hpp
+@@ -0,0 +1,77 @@
++#pragma once
++// PandoraOS 1.12 (virtual race): where the quad is - without GPS.
++//
++// From the air unit's IMU alone (gyro and accelerometer, which ride with every
++// picture since PandoraOS Air 1.9), with the quad's own physics:
++//  - which way it points: the gyro, integrated (levelled by gravity on the pad);
++//  - how fast it flies: a multirotor's accelerometer feels the air's drag on
++//    its propellers, sideways in the rotor plane, and that drag grows with the
++//    speed (rotor drag ~ k v, the body's drag ~ c |v| v). So the accelerometer
++//    measures the speed itself, not only its changes, and the speed does not
++//    drift away like a plain integration would. k and c differ per quad: they
++//    are learned in flight (they show while the speed changes);
++//  - how high: the flight controller's barometer when it has one (optional);
++//  - where: the speed integrated, from the start pad. That still drifts
++//    slowly, so each gate flown through pulls the position to that gate
++//    (anchor()), and the error starts small again;
++//  - the wind: the drag feels the speed through the air, not over the
++//    ground. A steady wind is a state of its own, learned from the gates.
++//    (Strong wind needs the camera as well: race/README.)
++// A small extended Kalman filter: p (3), v (3), k, c, wind (2). The track's frame
++// (race/track.hpp): x forward, y left, z up; the body: x forward, y left, z up
++// (the rotor axis). The IMU's samples come in the body's axes (the camera's
++// tilt taken out, motion/cam_tilt.hpp).
++#include "race/vec3.hpp"
++
++namespace race {
++
++class DeadReckon {
++public:
++    struct Config {
++        double k0 = 0.35, k_sigma = 0.25;      // 1/s: rotor drag per m/s of speed
++        double c0 = 0.02, c_sigma = 0.02;      // 1/m: the body's drag, quadratic
++        double accel_noise = 0.6;              // m/s^2, the motors' vibration on the accelerometer
++        double drag_noise = 0.35;              // m/s^2, the drag model's own error
++        double baro_sigma = 0.6;               // m
++        double drag_hz = 50;                   // the drag measurement, averaged to this rate
++        double wind_sigma = 0.0;               // m/s: off - with only the IMU, wind and speed cannot be told apart (race/README)
++        double wind_walk = 0.0;                // m/s per sqrt(s); for the camera stage
++    };
++    DeadReckon();
++    explicit DeadReckon(const Config& c);
++
++    // On the pad, still: the accelerometer (body axes, m/s^2, specific force).
++    void rest(const V3& accel_b);
++    // Armed: the track's origin here, its x the way the quad faces now.
++    void arm();
++    // One IMU sample: dt s, gyro rad/s, accelerometer m/s^2 (both body axes).
++    void imu(double dt, const V3& gyro_b, const V3& accel_b);
++    // The barometer's height above the pad (m), when there is one.
++    void baro(double alt_m);
++    // A gate was flown through: the quad was at `at` then (sigma: how sure, m).
++    void anchor(const V3& at, double sigma_m);
++
++    V3 pos() const { return {x_[0], x_[1], x_[2]}; }
++    V3 vel() const { return {x_[3], x_[4], x_[5]}; }
++    const M3& att() const { return R_; }       // body -> track frame
++    double k() const { return x_[6]; }
++    double c() const { return x_[7]; }
++    V3 wind() const { return {x_[8], x_[9], 0}; }
++    double pos_sigma() const;                  // m, the filter's own idea of its error
++
++private:
++    static constexpr int N = 10;
++    void update(const double* z, const double* h, const double (*H)[N], const double* r, int m);
++    Config cfg_;
++    double x_[N] = {0};
++    double P_[N][N] = {{0}};
++    M3 R_;
++    V3 down_sum_;
++    int down_n_ = 0;
++    // the drag measurement's window
++    V3 f_sum_;
++    double f_t_ = 0;
++    int f_n_ = 0;
++};
++
++}  // namespace race
+diff --git a/race/race_core.cpp b/race/race_core.cpp
+new file mode 100644
+index 0000000..62aace6
+--- /dev/null
++++ b/race/race_core.cpp
+@@ -0,0 +1,103 @@
++#include "race/race_core.hpp"
++
++#include <cmath>
++
++namespace race {
++
++RaceCore::RaceCore(const Track& t, double tolerance_m) : trk_(t), tol_(tolerance_m) { reset(); }
++
++void RaceCore::reset() {
++    have_last_ = started_ = finished_ = false;
++    next_ = 0; lap_ = 0; best_ = -1;
++    laps_.clear(); cur_splits_.clear(); best_splits_.clear();
++    int sectors = 1;
++    for (size_t i = 1; i < trk_.gates.size(); i++) sectors += trk_.gates[i].split ? 1 : 0;
++    best_sector_.assign(sectors, -1);
++    sector_ = 0;
++}
++
++bool RaceCore::crosses(const Gate& g, const V3& a, const V3& b, double tol, V3* at) {
++    const V3 n = g.normal();
++    const double da = dot(a - g.c, n), db = dot(b - g.c, n);
++    if (!(da < 0 && db >= 0)) return false;            // through the plane, the right way
++    const double f = da / (da - db);
++    const V3 x = a + (b - a) * f;
++    const V3 r = x - g.c;
++    const double s = std::fabs(dot(r, g.side())), u = std::fabs(dot(r, g.up()));
++    if (s > g.w * 0.5 + tol || u > g.h * 0.5 + tol) return false;
++    if (at) *at = x;
++    return true;
++}
++
++double RaceCore::theoretical_best() const {
++    double s = 0;
++    for (double x : best_sector_) {
++        if (x < 0) return -1;
++        s += x;
++    }
++    return s;
++}
++
++void RaceCore::update(double t, const V3& p, std::vector<Event>* ev) {
++    if (!have_last_) { last_ = p; last_t_ = t; have_last_ = true; return; }
++    const V3 a = last_;
++    last_ = p;
++    const double ta = last_t_;
++    last_t_ = t;
++    if (finished_ || trk_.gates.size() < 2) return;
++    const Gate& g = trk_.gates[next_];
++    V3 at;
++    if (!crosses(g, a, p, tol_, &at)) return;
++    // the moment of the crossing, between the two samples
++    const double da = dot(a - g.c, g.normal()), db = dot(p - g.c, g.normal());
++    const double tc = ta + (t - ta) * (da / (da - db));
++    auto push = [&](Event e) { if (ev) ev->push_back(e); };
++    if (!started_) {
++        started_ = true; start_t_ = lap_start_ = sector_start_ = tc; lap_ = 1; next_ = 1; sector_ = 0;
++        cur_splits_.clear();
++        Event e{Event::Start}; e.gate = 0; e.lap = 1; e.t = 0; e.at = at;
++        push(e);
++        return;
++    }
++    const double rt = tc - start_t_, lt = tc - lap_start_;
++    auto close_sector = [&]() {
++        const double st = tc - sector_start_;
++        if (sector_ < (int)best_sector_.size() && (best_sector_[sector_] < 0 || st < best_sector_[sector_])) best_sector_[sector_] = st;
++        sector_start_ = tc;
++        sector_++;
++    };
++    if (next_ == 0) {   // the lap is done
++        close_sector();
++        laps_.push_back(lt);
++        Event e{Event::Lap}; e.gate = 0; e.lap = lap_; e.t = rt; e.time = lt; e.at = at;
++        if (best_ >= 0) { e.delta = lt - best_; e.have_delta = true; }
++        e.best = best_ < 0 || lt < best_;
++        if (e.best) { best_ = lt; best_splits_ = cur_splits_; }
++        push(e);
++        cur_splits_.clear();
++        sector_ = 0;
++        if (lap_ >= trk_.laps) {
++            finished_ = true; finish_t_ = tc;
++            Event f{Event::Finish}; f.lap = lap_; f.t = rt; f.time = rt; f.at = at;
++            push(f);
++            return;
++        }
++        lap_++;
++        lap_start_ = tc;
++        next_ = 1;
++        return;
++    }
++    Event e{Event::Gate}; e.gate = next_; e.lap = lap_; e.t = rt; e.time = lt; e.at = at;
++    push(e);
++    if (trk_.gates[next_].split) {
++        close_sector();
++        const size_t k = cur_splits_.size();
++        cur_splits_.push_back(lt);
++        Event s{Event::Split}; s.gate = next_; s.lap = lap_; s.t = rt; s.time = lt; s.at = at;
++        if (k < best_splits_.size()) { s.delta = lt - best_splits_[k]; s.have_delta = true; }
++        push(s);
++    }
++    next_ = (next_ + 1) % (int)trk_.gates.size();
++}
++
++}  // namespace race
+diff --git a/race/race_core.hpp b/race/race_core.hpp
+new file mode 100644
+index 0000000..a35b132
+--- /dev/null
++++ b/race/race_core.hpp
+@@ -0,0 +1,65 @@
++#pragma once
++// PandoraOS 1.12 (virtual race): the timing - gates in order, laps, split
++// times and the delta to the best lap. Fed with where the quad is (the
++// track's frame, race/track.hpp) - from wherever that comes (race/dead_reckon
++// on the VRX). The same code is meant to run on the online highscore server
++// (as WebAssembly, like motion/trick_core), so it is plain, deterministic C++.
++#include <cstdint>
++#include <vector>
++
++#include "race/track.hpp"
++
++namespace race {
++
++struct Event {
++    enum Kind { Start, Gate, Split, Lap, Finish } kind;
++    int gate = 0;          // the gate passed (index into the track)
++    int lap = 0;           // 1.. the lap it belongs to
++    double t = 0;          // seconds since the race clock started (the start gate)
++    double time = 0;       // Split: since the lap began; Lap: the lap time
++    double delta = 0;      // against the best lap (at the same split), > 0 slower
++    bool have_delta = false;
++    bool best = false;     // Lap: a new best lap
++    V3 at;                 // where the gate's plane was crossed
++};
++
++class RaceCore {
++public:
++    // tolerance_m: how far outside a gate's opening a crossing still counts
++    // (the uncertainty of where the quad is believed to be).
++    explicit RaceCore(const Track& t, double tolerance_m = 0.5);
++
++    void reset();                       // to "waiting for the start gate"
++    void set_tolerance(double m) { tol_ = m; }   // as the position's uncertainty changes
++    // A new position (seconds, any clock that only goes forward). Events into *ev.
++    void update(double t, const V3& p, std::vector<Event>* ev);
++
++    bool started() const { return started_; }
++    bool finished() const { return finished_; }
++    int next_gate() const { return next_; }   // the gate to fly through now
++    int lap() const { return lap_; }           // 1.. the lap flown now
++    double lap_time(double t) const { return started_ ? t - lap_start_ : 0; }
++    double race_time(double t) const { return started_ ? (finished_ ? finish_t_ : t) - start_t_ : 0; }
++    double best_lap() const { return best_; }  // < 0: none yet
++    const std::vector<double>& laps() const { return laps_; }
++    // the sum of the best sector times (start-split-...-finish), < 0 until a full lap
++    double theoretical_best() const;
++
++    // Did the segment a->b cross gate g's opening (with the tolerance)? Where: *at.
++    static bool crosses(const Gate& g, const V3& a, const V3& b, double tol, V3* at);
++
++private:
++    Track trk_;
++    double tol_;
++    bool have_last_ = false, started_ = false, finished_ = false;
++    V3 last_;
++    double last_t_ = 0, start_t_ = 0, lap_start_ = 0, finish_t_ = 0, best_ = -1;
++    int next_ = 0, lap_ = 0;
++    std::vector<double> laps_;
++    std::vector<double> cur_splits_, best_splits_;     // since the lap's start, at each split gate
++    std::vector<double> best_sector_;                  // per sector, the best
++    double sector_start_ = 0;
++    int sector_ = 0;
++};
++
++}  // namespace race
+diff --git a/race/track.cpp b/race/track.cpp
+new file mode 100644
+index 0000000..a85d800
+--- /dev/null
++++ b/race/track.cpp
+@@ -0,0 +1,130 @@
++#include "race/track.hpp"
++
++#include <cmath>
++#include <cstdio>
++
++#include "third_party/nlohmann/json.hpp"
++
++namespace race {
++
++V3 Gate::normal() const {
++    const double a = yaw_deg * kDeg;
++    if (kind == GateKind::Dive) return {0, 0, -1};
++    return {std::cos(a), std::sin(a), 0};
++}
++V3 Gate::side() const {
++    const double a = yaw_deg * kDeg;
++    return {-std::sin(a), std::cos(a), 0};
++}
++V3 Gate::up() const {
++    if (kind == GateKind::Dive) {   // flat: its "up" is the way the quad leaves it
++        const double a = yaw_deg * kDeg;
++        return {std::cos(a), std::sin(a), 0};
++    }
++    return {0, 0, 1};
++}
++
++double Track::length_m() const {
++    double l = 0;
++    for (size_t i = 0; i < gates.size(); i++) l += norm(gates[(i + 1) % gates.size()].c - gates[i].c);
++    return l;
++}
++
++std::string parse_track(const std::string& text, Track* out) {
++    using nlohmann::json;
++    json j = json::parse(text, nullptr, false);
++    if (j.is_discarded() || !j.is_object()) return "keine gültige JSON-Datei";
++    if (j.value("format", "") != "pandora-track/1") return "kein PandoraOS-Streckenformat (pandora-track/1)";
++    Track t;
++    t.name = j.value("name", "Strecke");
++    t.author = j.value("author", "");
++    t.laps = j.value("laps", 3);
++    if (t.laps < 1 || t.laps > 20) return "Runden: 1 bis 20";
++    if (!j.contains("gates") || !j["gates"].is_array()) return "keine Tore";
++    for (const auto& g : j["gates"]) {
++        if (!g.is_object()) return "Tor ist kein Objekt";
++        Gate x;
++        x.c = {g.value("x", 0.0), g.value("y", 0.0), g.value("z", 1.5)};
++        x.yaw_deg = g.value("yaw", 0.0);
++        x.w = g.value("w", 1.5);
++        x.h = g.value("h", 1.5);
++        const std::string k = g.value("kind", "gate");
++        x.kind = k == "flag" ? GateKind::Flag : k == "dive" ? GateKind::Dive : GateKind::Gate;
++        if (k != "gate" && k != "flag" && k != "dive") return "unbekannte Torart: " + k;
++        x.split = g.value("split", false);
++        if (!(x.w >= 0.3 && x.w <= 20 && x.h >= 0.3 && x.h <= 20)) return "Torgröße 0,3 bis 20 m";
++        if (std::fabs(x.c.x) > 2000 || std::fabs(x.c.y) > 2000 || x.c.z < -50 || x.c.z > 200) return "Tor zu weit weg";
++        t.gates.push_back(x);
++    }
++    if (t.gates.size() < 2) return "mindestens 2 Tore";
++    if (t.gates.size() > 64) return "höchstens 64 Tore";
++    *out = t;
++    return "";
++}
++
++std::string track_to_json(const Track& t) {
++    using nlohmann::json;
++    json j;
++    j["format"] = "pandora-track/1";
++    j["name"] = t.name;
++    j["author"] = t.author;
++    j["laps"] = t.laps;
++    j["gates"] = json::array();
++    for (const Gate& g : t.gates) {
++        json x;
++        x["x"] = std::round(g.c.x * 100) / 100; x["y"] = std::round(g.c.y * 100) / 100; x["z"] = std::round(g.c.z * 100) / 100;
++        x["yaw"] = g.yaw_deg; x["w"] = g.w; x["h"] = g.h;
++        x["kind"] = g.kind == GateKind::Flag ? "flag" : g.kind == GateKind::Dive ? "dive" : "gate";
++        if (g.split) x["split"] = true;
++        j["gates"].push_back(x);
++    }
++    return j.dump(1);
++}
++
++std::vector<Track> builtin_tracks() {
++    std::vector<Track> v;
++    auto G = [](double x, double y, double z, double yaw, bool split = false, GateKind k = GateKind::Gate,
++                double w = 1.6, double h = 1.6) {
++        Gate g; g.c = {x, y, z}; g.yaw_deg = yaw; g.split = split; g.kind = k; g.w = w; g.h = h;
++        return g;
++    };
++    {   // ERSTE RUNDE: an oval, 34 x 14 m, all gates at 1.5 m - to learn the gates
++        Track t; t.id = "builtin-oval"; t.name = "ERSTE RUNDE"; t.author = "PandoraOS"; t.laps = 3;
++        t.gates = {G(6, 0, 1.5, 0), G(20, 0, 1.5, 0), G(30, 7, 1.5, 90, true), G(20, 14, 1.5, 180),
++                   G(6, 14, 1.5, 180), G(-4, 7, 1.5, 270, true)};
++        v.push_back(t);
++    }
++    {   // ACHT: a figure eight; the crossing is a high gate (3 m) one way and low (1.2 m) the other
++        Track t; t.id = "builtin-acht"; t.name = "ACHT"; t.author = "PandoraOS"; t.laps = 3;
++        t.gates = {G(5, 0, 1.4, 0),
++                   G(15, -5, 1.2, -45), G(24, -9, 1.6, 0), G(30, 0, 1.8, 90, true), G(24, 9, 1.6, 180),
++                   G(15, 5, 3.0, 225), G(6, -5, 1.6, 180, true), G(-2, 0, 1.6, 90), G(4, 5, 1.6, 0)};
++        // the last gate leads back to the start gate's way through
++        v.push_back(t);
++    }
++    {   // SLALOM + DIVE: flags out, up the hill, drop through a dive gate from above
++        Track t; t.id = "builtin-slalom-dive"; t.name = "SLALOM + DIVE"; t.author = "PandoraOS"; t.laps = 3;
++        t.gates = {G(5, 0, 1.5, 0),
++                   G(12, 2, 1.5, 0, false, GateKind::Flag, 3.0, 3.0), G(19, -2, 1.5, 0, false, GateKind::Flag, 3.0, 3.0),
++                   G(26, 2, 1.5, 0, true, GateKind::Flag, 3.0, 3.0),
++                   G(36, 0, 6.0, 0, false, GateKind::Gate, 2.0, 2.0),
++                   G(40, 8, 3.0, 180, true, GateKind::Dive, 2.2, 2.2),
++                   G(22, 10, 1.5, 180), G(-3, 5, 1.5, 270)};
++        v.push_back(t);
++    }
++    {   // SPRINT: 40 m out, round a flag, 40 m back - one lap, the fastest straight
++        Track t; t.id = "builtin-sprint"; t.name = "SPRINT"; t.author = "PandoraOS"; t.laps = 1;
++        t.gates = {G(5, 0, 1.5, 0), G(25, 0, 1.5, 0, true), G(45, 3, 1.5, 90, false, GateKind::Flag, 4.0, 4.0),
++                   G(25, 6, 1.5, 180), G(-2, 3, 1.5, 270)};
++        v.push_back(t);
++    }
++    {   // WHOOP: 4 gates on a 6 x 4 m loop, 1 m high, small gates (for a tiny whoop)
++        Track t; t.id = "builtin-whoop"; t.name = "WHOOP-KREIS"; t.author = "PandoraOS"; t.laps = 5;
++        t.gates = {G(1.5, 0, 0.8, 0, false, GateKind::Gate, 0.8, 0.8), G(5, 1, 1.0, 60, true, GateKind::Gate, 0.8, 0.8),
++                   G(3, 4, 0.8, 180, false, GateKind::Gate, 0.8, 0.8), G(-1, 2, 1.0, 270, false, GateKind::Gate, 0.8, 0.8)};
++        v.push_back(t);
++    }
++    return v;
++}
++
++}  // namespace race
+diff --git a/race/track.hpp b/race/track.hpp
+new file mode 100644
+index 0000000..e09fad9
+--- /dev/null
++++ b/race/track.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++// PandoraOS 1.12 (virtual race): a track of virtual gates.
++//
++// A track has no place on earth: it starts where the quad sits when it is
++// armed. The start pad is the origin, x points the way the quad faces, y to
++// its left, z up, in metres. So a track flies anywhere with room for it, and
++// no GPS is needed to know where its gates are.
++//
++// The file (PandoraOS/Tracks/*.json on the card, or built in):
++//   {"format":"pandora-track/1","name":"...","author":"...","laps":3,
++//    "gates":[{"x":12,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":1.5,
++//              "kind":"gate"|"flag"|"dive","split":false}, ...]}
++// gates[0] is start and finish. yaw: the way the gate is flown through, in
++// degrees (0 = +x, 90 = +y). A flag is flown past on its left side (its "w"
++// is the room between the pole and the end of the gap); a dive gate lies flat
++// and is flown through downwards (yaw is then the way the quad leaves it).
++#include <string>
++#include <vector>
++
++#include "race/vec3.hpp"
++
++namespace race {
++
++enum class GateKind { Gate, Flag, Dive };
++
++struct Gate {
++    V3 c;                 // the centre of the opening
++    double yaw_deg = 0;   // the way through
++    double w = 1.5, h = 1.5;
++    GateKind kind = GateKind::Gate;
++    bool split = false;   // a split time is taken here
++
++    V3 normal() const;    // the way through (unit)
++    V3 side() const;      // across the opening, to the left of the way through
++    V3 up() const;        // the opening's up
++};
++
++struct Track {
++    std::string name, author, id;   // id: the file name without .json, or "builtin-..."
++    int laps = 3;
++    std::vector<Gate> gates;
++    double length_m() const;        // along the gate centres, one lap
++};
++
++// "" when it is fine, else what is wrong (German, short).
++std::string parse_track(const std::string& json, Track* out);
++std::string track_to_json(const Track& t);
++
++// The tracks every VRX has.
++std::vector<Track> builtin_tracks();
++
++}  // namespace race
+diff --git a/race/vec3.hpp b/race/vec3.hpp
+new file mode 100644
+index 0000000..2aeed02
+--- /dev/null
++++ b/race/vec3.hpp
+@@ -0,0 +1,70 @@
++#pragma once
++// PandoraOS 1.12 (virtual race): the little vector and matrix maths of the race.
++// The track's frame: x forward (the way the quad faced when it was armed on the
++// start pad), y left, z up, metres, the start pad at the origin.
++#include <cmath>
++
++namespace race {
++
++struct V3 {
++    double x = 0, y = 0, z = 0;
++};
++inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
++inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
++inline V3 operator*(V3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
++inline V3 operator*(double s, V3 a) { return a * s; }
++inline double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
++inline double norm(V3 a) { return std::sqrt(dot(a, a)); }
++inline V3 unit(V3 a) { double n = norm(a); return n > 1e-12 ? a * (1.0 / n) : V3{}; }
++
++// A rotation as a 3x3 matrix, rows r[0..2]: v' = M v.
++struct M3 {
++    double m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
++};
++inline V3 mul(const M3& a, V3 v) {
++    return {a.m[0][0] * v.x + a.m[0][1] * v.y + a.m[0][2] * v.z,
++            a.m[1][0] * v.x + a.m[1][1] * v.y + a.m[1][2] * v.z,
++            a.m[2][0] * v.x + a.m[2][1] * v.y + a.m[2][2] * v.z};
++}
++inline V3 mul_t(const M3& a, V3 v) {   // the transpose: the inverse rotation
++    return {a.m[0][0] * v.x + a.m[1][0] * v.y + a.m[2][0] * v.z,
++            a.m[0][1] * v.x + a.m[1][1] * v.y + a.m[2][1] * v.z,
++            a.m[0][2] * v.x + a.m[1][2] * v.y + a.m[2][2] * v.z};
++}
++inline M3 mul(const M3& a, const M3& b) {
++    M3 r;
++    for (int i = 0; i < 3; i++)
++        for (int j = 0; j < 3; j++) r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
++    return r;
++}
++// exp of a rotation vector (Rodrigues)
++inline M3 rot_exp(V3 w) {
++    const double a = norm(w);
++    M3 r;
++    if (a < 1e-12) return r;
++    const V3 k = w * (1.0 / a);
++    const double c = std::cos(a), s = std::sin(a), t = 1 - c;
++    r.m[0][0] = c + k.x * k.x * t;       r.m[0][1] = k.x * k.y * t - k.z * s; r.m[0][2] = k.x * k.z * t + k.y * s;
++    r.m[1][0] = k.y * k.x * t + k.z * s; r.m[1][1] = c + k.y * k.y * t;       r.m[1][2] = k.y * k.z * t - k.x * s;
++    r.m[2][0] = k.z * k.x * t - k.y * s; r.m[2][1] = k.z * k.y * t + k.x * s; r.m[2][2] = c + k.z * k.z * t;
++    return r;
++}
++// keeps a rotation a rotation (Gram-Schmidt on the columns)
++inline M3 orthonormal(const M3& a) {
++    V3 c0{a.m[0][0], a.m[1][0], a.m[2][0]}, c1{a.m[0][1], a.m[1][1], a.m[2][1]};
++    c0 = unit(c0);
++    c1 = unit(c1 - c0 * dot(c0, c1));
++    const V3 c2 = cross(c0, c1);
++    M3 r;
++    r.m[0][0] = c0.x; r.m[1][0] = c0.y; r.m[2][0] = c0.z;
++    r.m[0][1] = c1.x; r.m[1][1] = c1.y; r.m[2][1] = c1.z;
++    r.m[0][2] = c2.x; r.m[1][2] = c2.y; r.m[2][2] = c2.z;
++    return r;
++}
++inline M3 rot_z(double rad) { return rot_exp({0, 0, rad}); }
++
++constexpr double kPi = 3.14159265358979323846;
++constexpr double kDeg = kPi / 180.0;
++
++}  // namespace race
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+new file mode 100644
+index 0000000..bf42756
+--- /dev/null
++++ b/tools/test/race_sim_test.cpp
+@@ -0,0 +1,284 @@
++// PandoraOS 1.12 (virtual race): the timing (race/race_core) on its own, then
++// a simulated quad flying each built-in track, with the IMU it would feel
++// (rotor and body drag, vibration, gyro and accelerometer bias), and the
++// GPS-free estimate (race/dead_reckon) against the truth: where it thinks the
++// quad is at each gate, whether it sees the same gates, and the lap times.
++//
++//   race_sim_test            all tracks, summary
++//   race_sim_test csv TRACK  one track: t,true xyz,estimate xyz (stdout)
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++
++#include "race/dead_reckon.hpp"
++#include "race/race_core.hpp"
++#include "race/track.hpp"
++
++using namespace race;
++
++static int fails = 0;
++#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++static void test_core() {
++    Track t;
++    t.laps = 2;
++    Gate a; a.c = {0, 0, 1}; a.yaw_deg = 0;
++    Gate b; b.c = {10, 0, 1}; b.yaw_deg = 0; b.split = true;
++    Gate c; c.c = {20, 5, 1}; c.yaw_deg = 90;
++    t.gates = {a, b, c};
++    RaceCore rc(t, 0.0);
++    std::vector<Event> ev;
++    // a path: through a, b, round to c, back to a - twice
++    auto fly = [&](double t0, double speed) {
++        double tt = t0;
++        auto go = [&](V3 p0, V3 p1) {
++            const double L = norm(p1 - p0);
++            const int n = (int)(L / (speed * 0.01)) + 1;
++            for (int i = 1; i <= n; i++) { tt += L / speed / n; rc.update(tt, p0 + (p1 - p0) * (double(i) / n), &ev); }
++        };
++        go({-2, 0, 1}, {22, 0, 1}); go({22, 0, 1}, {20, 2, 1}); go({20, 2, 1}, {20, 8, 1});
++        go({20, 8, 1}, {-6, 8, 1}); go({-6, 8, 1}, {-6, 0, 1}); go({-6, 0, 1}, {-2, 0, 1});
++        return tt;
++    };
++    rc.update(0, {-3, 0, 1}, &ev);
++    double tt = fly(0, 10);
++    tt = fly(tt, 12);
++    fly(tt, 12);
++    int starts = 0, laps = 0, splits = 0, fin = 0;
++    for (auto& e : ev) { starts += e.kind == Event::Start; laps += e.kind == Event::Lap; splits += e.kind == Event::Split; fin += e.kind == Event::Finish; }
++    CHECK(starts == 1); CHECK(laps == 2); CHECK(fin == 1); CHECK(splits == 2);
++    CHECK(rc.laps().size() == 2 && rc.laps()[1] < rc.laps()[0]);
++    for (auto& e : ev) if (e.kind == Event::Lap && e.lap == 2) { CHECK(e.have_delta && e.delta < 0 && e.best); }
++    for (auto& e : ev) if (e.kind == Event::Split && e.lap == 2) { CHECK(e.have_delta && e.delta < 0); }
++    CHECK(rc.theoretical_best() > 0 && rc.theoretical_best() <= rc.best_lap() + 1e-9);
++    // outside the opening: not a gate; with tolerance: a gate
++    V3 at;
++    CHECK(!RaceCore::crosses(b, {9, 1.2, 1}, {11, 1.2, 1}, 0.0, &at));
++    CHECK(RaceCore::crosses(b, {9, 1.2, 1}, {11, 1.2, 1}, 0.5, &at));
++    CHECK(!RaceCore::crosses(b, {11, 0, 1}, {9, 0, 1}, 0.5, &at));   // the wrong way
++    // json both ways
++    for (const Track& bt : builtin_tracks()) {
++        Track back;
++        CHECK(parse_track(track_to_json(bt), &back).empty());
++        CHECK(back.gates.size() == bt.gates.size());
++    }
++    Track bad;
++    CHECK(!parse_track("{\"format\":\"x\"}", &bad).empty());
++}
++
++// ---- the simulated quad ----
++struct Sim {
++    double k = 0.45, c = 0.025;            // its true drag
++    M3 R;                                  // body -> world
++    V3 p{0, 0, 0.05}, v;
++};
++
++static V3 drag_body(const V3& vb, double k, double c) {
++    const double s = norm(vb);
++    return {-(k + c * s) * vb.x, -(k + c * s) * vb.y, -c * s * vb.z * 0.6};
++}
++
++// log of a rotation as a rotation vector
++static V3 rot_log(const M3& r) {
++    const double tr = r.m[0][0] + r.m[1][1] + r.m[2][2];
++    double a = std::acos(std::max(-1.0, std::min(1.0, (tr - 1) * 0.5)));
++    V3 w{r.m[2][1] - r.m[1][2], r.m[0][2] - r.m[2][0], r.m[1][0] - r.m[0][1]};
++    if (a < 1e-9) return w * 0.5;
++    return w * (a / (2 * std::sin(a)));
++}
++
++struct Result {
++    std::string name;
++    int gates_true = 0, gates_est = 0, laps_true = 0, laps_est = 0;
++    double err_mean = 0, err_max = 0, lap_err_max = 0, k_est = 0;
++};
++
++static double g_wind = 0;   // m/s, steady, from the side (+y)
++static Result run(const Track& trk, bool anchor, bool baro, double speed, unsigned seed, FILE* csv) {
++    std::mt19937 rng(seed);
++    std::normal_distribution<double> N01(0, 1);
++    Sim q;
++    DeadReckon::Config cfg;
++    DeadReckon dr(cfg);
++    const double dt = 1.0 / 500;
++    const V3 gyro_bias{0.3 * kDeg, -0.25 * kDeg, 0.4 * kDeg}, acc_bias{0.06, -0.05, 0.08};
++    const double gyro_noise = 0.6 * kDeg / std::sqrt(dt) * std::sqrt(dt) * 4, acc_noise = 0.9;
++    // on the pad, a second
++    for (int i = 0; i < 500; i++)
++        dr.rest(V3{acc_bias.x + acc_noise * N01(rng), acc_bias.y + acc_noise * N01(rng), 9.80665 + acc_bias.z + acc_noise * N01(rng)});
++    dr.arm();
++    const double tol_est = anchor ? 2.5 : 1.5;
++    RaceCore truth(trk, 0.0), est(trk, tol_est);
++    std::vector<Event> ev_t, ev_e;
++    Result res; res.name = trk.name;
++    double t = 0, baro_t = 0;
++    double errs = 0; int nerr = 0;
++    std::vector<V3> est_at_true;  // the estimate at each true gate
++    const double tmax = 30.0 + trk.length_m() * trk.laps / speed * 2.0;
++    // the pilot's line: through each gate along its axis (2 m before and after),
++    // a Catmull-Rom curve through those points, sampled every 0.25 m
++    std::vector<V3> ctrl;
++    ctrl.push_back({0, 0, 1.2});
++    for (int lap = 0; lap <= trk.laps; lap++)
++        for (size_t i = 0; i < trk.gates.size(); i++) {
++            const Gate& gg = trk.gates[i];
++            const double e = gg.kind == GateKind::Dive ? 2.5 : 2.0;
++            V3 in = gg.c - gg.normal() * e, out = gg.c + gg.normal() * e;
++            if (gg.kind == GateKind::Dive) { in = gg.c + V3{0, 0, 2.5} - gg.up() * 1.0; out = gg.c + V3{0, 0, -1.2} + gg.up() * 2.0; }
++            ctrl.push_back(in); ctrl.push_back(gg.c); ctrl.push_back(out);
++            if (lap == trk.laps) break;
++        }
++    std::vector<V3> path;
++    for (size_t i = 0; i + 1 < ctrl.size(); i++) {
++        const V3 p0 = ctrl[i ? i - 1 : 0], p1 = ctrl[i], p2 = ctrl[i + 1], p3 = ctrl[std::min(i + 2, ctrl.size() - 1)];
++        const int n = std::max(1, (int)(norm(p2 - p1) / 0.25));
++        for (int k = 0; k < n; k++) {
++            const double u = double(k) / n, u2 = u * u, u3 = u2 * u;
++            path.push_back((p1 * 2.0 + (p2 - p0) * u + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * u2 + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * u3) * 0.5);
++        }
++    }
++    path.push_back(ctrl.back());
++    size_t pi = 0;
++    while (t < tmax && !truth.finished()) {
++        // --- the pilot: to a point before the next gate, then through it ---
++        // follow the line: the nearest point ahead, a carrot a bit further
++        while (pi + 1 < path.size() && norm(path[pi + 1] - q.p) < norm(path[pi] - q.p) + 0.05) pi++;
++        const size_t look = std::min(path.size() - 1, pi + (size_t)std::max(4.0, norm(q.v) * 0.12 / 0.25));
++        const V3 tang = unit(path[std::min(path.size() - 1, pi + 4)] - path[pi]);
++        V3 dir = unit(tang * 1.0 + (path[look] - q.p) * 0.6);
++        // the speed the line's bend allows (20 m/s^2 sideways), looking 12 m ahead
++        double vset = speed;
++        for (size_t j = pi + 8; j + 8 < path.size() && j < pi + 48; j += 4) {
++            const V3 d1 = unit(path[j] - path[j - 8]), d2 = unit(path[j + 8] - path[j]);
++            const double ang = std::acos(std::max(-1.0, std::min(1.0, dot(d1, d2))));
++            if (ang > 1e-3) vset = std::min(vset, std::sqrt(20.0 * (4.0 / ang)) + 0.2 * norm(path[j] - q.p));
++        }
++        if (pi + 2 >= path.size()) vset = 2;
++        if (t < 1.0) vset = speed * t;           // take off
++        const V3 tang2 = unit(path[std::min(path.size() - 1, pi + 8)] - path[std::min(path.size() - 1, pi + 4)]);
++        const double vv = norm(q.v);
++        V3 a_des = (dir * vset - q.v) * 6.0 + (path[pi] - q.p) * 10.0 + (tang2 - tang) * (vv * vv / 1.0);
++        if (norm(a_des) > 35) a_des = unit(a_des) * 35;
++        const V3 vb0 = mul_t(q.R, q.v - V3{0, g_wind, 0});
++        const V3 dragw = mul(q.R, drag_body(vb0, q.k, q.c));
++        V3 thrust = a_des - V3{0, 0, -9.80665} - dragw;
++        if (thrust.z < 1.0) thrust.z = 1.0;
++        const double T = norm(thrust);
++        const V3 zb = unit(thrust);
++        V3 hv{q.v.x, q.v.y, 0};
++        if (norm(hv) < 0.5) hv = {dir.x, dir.y, 0};
++        if (norm(hv) < 1e-3) hv = {1, 0, 0};
++        V3 xb = unit(unit(hv) - zb * dot(unit(hv), zb));
++        V3 yb = cross(zb, xb);
++        M3 Rd;
++        Rd.m[0][0] = xb.x; Rd.m[1][0] = xb.y; Rd.m[2][0] = xb.z;
++        Rd.m[0][1] = yb.x; Rd.m[1][1] = yb.y; Rd.m[2][1] = yb.z;
++        Rd.m[0][2] = zb.x; Rd.m[1][2] = zb.y; Rd.m[2][2] = zb.z;
++        // body rate toward it, at most 900 deg/s
++        M3 Rt_Rd;
++        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
++            double s = 0; for (int k = 0; k < 3; k++) s += q.R.m[k][i] * Rd.m[k][j]; Rt_Rd.m[i][j] = s;
++        }
++        V3 w = rot_log(Rt_Rd) * (1.0 / 0.04);
++        const double wmax = 900 * kDeg;
++        if (norm(w) > wmax) w = unit(w) * wmax;
++        q.R = orthonormal(mul(q.R, rot_exp(w * dt)));
++        // --- physics ---
++        const V3 vb = mul_t(q.R, q.v - V3{0, g_wind, 0});
++        const V3 db = drag_body(vb, q.k, q.c);
++        const V3 acc = mul(q.R, V3{0, 0, T} + db) + V3{0, 0, -9.80665};
++        q.v = q.v + acc * dt;
++        q.p = q.p + q.v * dt;
++        if (q.p.z < 0.05) { q.p.z = 0.05; if (q.v.z < 0) q.v.z = 0; }
++        t += dt;
++        // --- what the IMU feels ---
++        const V3 f_true = V3{0, 0, T} + db;
++        const V3 gyro{w.x + gyro_bias.x + gyro_noise * N01(rng), w.y + gyro_bias.y + gyro_noise * N01(rng),
++                      w.z + gyro_bias.z + gyro_noise * N01(rng)};
++        const V3 accm{f_true.x + acc_bias.x + acc_noise * N01(rng), f_true.y + acc_bias.y + acc_noise * N01(rng),
++                      f_true.z + acc_bias.z + acc_noise * N01(rng)};
++        dr.imu(dt, gyro, accm);
++        if (baro && t - baro_t >= 0.1) { baro_t = t; dr.baro(q.p.z + 0.4 * N01(rng)); }
++        // --- timing, true and estimated ---
++        const size_t nt = ev_t.size(), ne = ev_e.size();
++        truth.update(t, q.p, &ev_t);
++        est.update(t, dr.pos(), &ev_e);
++        for (size_t i = nt; i < ev_t.size(); i++) {
++            const Event& e = ev_t[i];
++            if (e.kind == Event::Finish) continue;
++            if (e.kind == Event::Split) continue;
++            res.gates_true++;
++            const double err = norm(dr.pos() - q.p);
++            errs += err; nerr++;
++            if (err > res.err_max) res.err_max = err;
++        }
++        for (size_t i = ne; i < ev_e.size(); i++) {
++            const Event& e = ev_e[i];
++            if (e.kind == Event::Finish || e.kind == Event::Split) continue;
++            res.gates_est++;
++            if (anchor) {
++                // flown through: the quad was in the opening; pull the estimate there
++                const Gate& gg = trk.gates[e.gate];
++                V3 r = e.at - gg.c;
++                double s = dot(r, gg.side()), u = dot(r, gg.up());
++                s = std::max(-gg.w * 0.5, std::min(gg.w * 0.5, s));
++                u = std::max(-gg.h * 0.5, std::min(gg.h * 0.5, u));
++                dr.anchor(gg.c + gg.side() * s + gg.up() * u, 0.5);
++            }
++        }
++        if (csv) {
++            for (size_t i = ne; i < ev_e.size(); i++)
++                std::fprintf(csv, "E,%.3f,%d,%d,%d,%.3f,%.3f,%d\n", t, (int)ev_e[i].kind, ev_e[i].gate, ev_e[i].lap, ev_e[i].time,
++                             ev_e[i].have_delta ? ev_e[i].delta : 0.0, ev_e[i].have_delta ? 1 : 0);
++            if ((int)std::lround(t / dt) % 20 == 0) {   // 25 per second
++                const M3& Re = dr.att();
++                std::fprintf(csv, "P,%.3f,%.3f,%.3f,%.3f", t, q.p.x, q.p.y, q.p.z);
++                for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) std::fprintf(csv, ",%.5f", q.R.m[i][j]);
++                std::fprintf(csv, ",%.3f,%.3f,%.3f", dr.pos().x, dr.pos().y, dr.pos().z);
++                for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) std::fprintf(csv, ",%.5f", Re.m[i][j]);
++                std::fprintf(csv, ",%d,%d,%.3f,%.3f\n", est.next_gate(), est.lap(), est.lap_time(t), est.best_lap());
++            }
++        }
++    }
++    res.laps_true = (int)truth.laps().size();
++    res.laps_est = (int)est.laps().size();
++    for (size_t i = 0; i < truth.laps().size() && i < est.laps().size(); i++)
++        res.lap_err_max = std::max(res.lap_err_max, std::fabs(truth.laps()[i] - est.laps()[i]));
++    res.err_mean = nerr ? errs / nerr : 0;
++    res.k_est = dr.k();
++    return res;
++}
++
++int main(int argc, char** argv) {
++    test_core();
++    std::printf("race_core: %s\n", fails ? "FAIL" : "ok");
++    auto tracks = builtin_tracks();
++    if (argc >= 3 && std::strcmp(argv[1], "csv") == 0) {
++        for (auto& tr : tracks)
++            if (tr.id == argv[2]) run(tr, true, true, tr.id == "builtin-whoop" ? 4 : (argc >= 4 ? std::atof(argv[3]) : 12), 3, stdout);
++        return 0;
++    }
++    if (argc >= 2 && std::strcmp(argv[1], "wind") == 0) g_wind = argc >= 3 ? std::atof(argv[2]) : 3.0;
++    if (g_wind != 0) std::printf("Wind: %.1f m/s von der Seite\n", g_wind);
++    const char* modes[] = {"IMU allein            ", "IMU + Tor-Anker       ", "IMU + Tor-Anker + Baro"};
++    for (auto& tr : tracks) {
++        const double sp = tr.id == "builtin-whoop" ? 4 : 12;
++        std::printf("\n%s (%.0f m je Runde, %d Runden, %.0f m/s)\n", tr.name.c_str(), tr.length_m(), tr.laps, sp);
++        for (int m = 0; m < 3; m++) {
++            double em = 0, ex = 0, le = 0, k = 0; int gt = 0, ge = 0, lt = 0, le_n = 0;
++            const int runs = 5;
++            for (unsigned s = 1; s <= (unsigned)runs; s++) {
++                Result r = run(tr, m >= 1, m >= 2, sp, s, nullptr);
++                em += r.err_mean / runs; ex = std::max(ex, r.err_max); le = std::max(le, r.lap_err_max);
++                gt += r.gates_true; ge += r.gates_est; lt += r.laps_true; le_n += r.laps_est; k += r.k_est / runs;
++            }
++            std::printf("  %s  Fehler am Tor: mittel %5.2f m, max %5.2f m | Tore erkannt %3d/%3d | Runden %2d/%2d | Rundenzeit max %.2f s | k %.2f (wahr 0.45)\n",
++                        modes[m], em, ex, ge, gt, le_n, lt, le, k);
++        }
++    }
++    return fails ? 1 : 0;
++}
+-- 
+2.43.0
+

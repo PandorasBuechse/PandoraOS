@@ -1,0 +1,707 @@
+From 47e8cfef696d000830a1673a76509e03d0e74dbe Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:37:08 +0100
+Subject: [PATCH 087/108] race: SYSTEM > EXTRAS > Race Tracks - the built-in
+ tracks and the card's (PandoraOS/Tracks), each with its map or preview, its
+ race, gates and laps; the choice kept; parse_track never throws; greeting:
+ the build date as the least date
+
+---
+ CMakeLists.txt           |   2 +-
+ base/season.hpp          |   3 +-
+ cmake/pandora_soft.cmake |   2 +-
+ hud/hud_greeting.cpp     |   6 +-
+ hud/hud_race_page.cpp    | 248 +++++++++++++++++++++++++++++++++++++++
+ hud/lang_de.inc          |   2 +
+ hud/lang_es.inc          |   2 +
+ hud/lang_it.inc          |   2 +
+ hud/lang_ja.inc          |   2 +
+ hud/lang_zh.inc          |   2 +
+ hud/osd.hpp              |  18 ++-
+ hud/osd_assist.cpp       |   7 +-
+ hud/osd_frame.cpp        |   3 +-
+ hud/osd_gallery.cpp      |   5 +
+ hud/osd_keys.cpp         |   2 +
+ hud/osd_menu_rows.cpp    |   8 +-
+ hud/settings.hpp         |   3 +
+ race/track.cpp           |  44 ++++++-
+ race/track.hpp           |   3 +
+ tools/test/hud_shot.cpp  |  12 ++
+ 20 files changed, 365 insertions(+), 11 deletions(-)
+ create mode 100644 hud/hud_race_page.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 591d304..2a5ba0c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -209,7 +209,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp
+-            hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
++            hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+diff --git a/base/season.hpp b/base/season.hpp
+index 9e04e4a..26dabd4 100644
+--- a/base/season.hpp
++++ b/base/season.hpp
+@@ -7,7 +7,8 @@
+ // 2017. The date comes from: the system clock when it is set (2024 or later);
+ // the phone, whenever the web page is opened (/api/date); a date the patcher
+ // leaves on the card (PandoraOS/date.txt, "YYYY-MM-DD"); and the newest of
+-// those is kept in the settings (season_date) for the next start.
++// those is kept in the settings (season_date) for the next start. With none
++// of them yet, the firmware's build date stands in (it is at least that late).
+ 
+ #include <atomic>
+ #include <cstdio>
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 63d1820..332eb9b 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -82,7 +82,7 @@ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/a
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+-    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
++    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+     hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+diff --git a/hud/hud_greeting.cpp b/hud/hud_greeting.cpp
+index e3918fc..3ffcaff 100644
+--- a/hud/hud_greeting.cpp
++++ b/hud/hud_greeting.cpp
+@@ -14,6 +14,7 @@
+ #include "hud/osd.hpp"
+ #include "base/season.hpp"
+ #include "dvr/dvr_library.hpp"
++#include "kestrel_gnd_config.h"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+@@ -177,7 +178,10 @@ void OSD::greeting_decide() {
+         const int clk = season::clock_today();
+         const int card = season::card_date(dvr_lib::dir());
+         const int heard = season::take_heard();
+-        const int known = std::max(std::max(stored, card), heard);
++        // the firmware's own build date: it is at least that late (a fresh
++        // install that has not seen a phone yet still knows the season, near enough)
++        const int built = season::parse(std::string(KESTREL_GND_BUILD_TIME).substr(0, 10));
++        const int known = std::max(std::max(stored, card), std::max(heard, built));
+         today = clk ? clk : known;
+         const int newest = std::max(known, clk);
+         if (season::valid(newest) && newest > stored) settings_.set(hud::setting::season_date, newest);
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+new file mode 100644
+index 0000000..b98fa43
+--- /dev/null
++++ b/hud/hud_race_page.cpp
+@@ -0,0 +1,248 @@
++#include "kestrel_gnd_features.h"
++// PandoraOS 1.12 (virtual race): SYSTEM > EXTRAS > Race Tracks - the tracks
++// to race (the built-in ones and those on the card, PandoraOS/Tracks/*.json,
++// put there by the patcher from Uncrashed or by the track editor), each with
++// its map or its preview picture, its race's name, gates and laps. OK picks
++// one (or OFF); the race then starts where the quad is armed (race/race_mode).
++// The choice is kept (race_track) and taken up again at the next start.
++
++#include "hud/osd_detail.hpp"
++#include "dvr/dvr_library.hpp"
++#include "race/race_mode.hpp"
++#include "hud/hud_theme.hpp"
++#include <linux/input.h>
++#include <sys/stat.h>
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++
++bool osd_decode_picture(const std::string& path, std::vector<uint8_t>& bgra, int& w, int& h);   // osd_gallery.cpp
++
++namespace {
++std::string tracks_dir() { return dvr_lib::dir() + "/PandoraOS/Tracks"; }
++}  // namespace
++
++// After a start: the track chosen last time, once the card is there (it may
++// mount a little after the HUD starts). Each frame, cheap.
++void OSD::race_sync() {
++    if (race_restored_) return;
++    const uint64_t now = get_time_us();
++    if (now < race_try_us_) return;
++    if (!race_first_try_us_) race_first_try_us_ = now;
++    race_try_us_ = now + 2000000;
++    const std::string id = settings_.get(hud::setting::race_track);
++    if (id.empty()) { race_restored_ = true; return; }
++    std::vector<race::Track> all = race::builtin_tracks();
++    for (auto& t : race::card_tracks(tracks_dir())) all.push_back(std::move(t));
++    for (const auto& t : all)
++        if (t.id == id) {
++            race::RaceMode::get().set_track(&t);
++            race_id_ = id;
++            race_restored_ = true;
++            printf("race: track \"%s\" (%s) from the last start\n", t.name.c_str(), id.c_str());
++            return;
++        }
++    if (now - race_first_try_us_ > 40000000ULL) {   // not there after 40 s: the card's gone or the file is
++        race_restored_ = true;
++        printf("race: the last track (%s) is not there - race off\n", id.c_str());
++    }
++}
++
++void OSD::race_page_open() {
++    race_list_ = race::builtin_tracks();
++    std::vector<std::string> bad;
++    for (auto& t : race::card_tracks(tracks_dir(), &bad)) race_list_.push_back(std::move(t));
++    for (const auto& b : bad) printf("race: %s\n", b.c_str());
++    race_bad_ = (int)bad.size();
++    race_sel_ = 0;   // OFF
++    for (int i = 0; i < (int)race_list_.size(); ++i)
++        if (race_list_[i].id == race_id_ && race::RaceMode::get().on()) race_sel_ = i + 1;
++    race_restored_ = true;   // what is chosen here stands
++    assist_page_ = 3;
++    menu_open = false;
++    render_requested = true;
++    printf("menu: race tracks open (%zu tracks, %d unreadable)\n", race_list_.size(), race_bad_);
++}
++
++// The keys while the page is open: up and down, OK picks, BACK leaves.
++bool OSD::race_page_key(int key) {
++    const bool up = key == 'w' || key == 'W' || key == KEY_UP || key == 0x101;
++    const bool down = key == 's' || key == 'S' || key == KEY_DOWN || key == 0x102;
++    const bool enter = key == 13 || key == '\n';
++    const int n = (int)race_list_.size() + 1;
++    if (up) race_sel_ = (race_sel_ + n - 1) % n;
++    else if (down) race_sel_ = (race_sel_ + 1) % n;
++    else if (enter) {
++        if (race_sel_ == 0) {
++            race::RaceMode::get().set_track(nullptr);
++            race_id_.clear();
++            printf("race: off\n");
++        } else {
++            const race::Track& t = race_list_[race_sel_ - 1];
++            race::RaceMode::get().set_track(&t);
++            race_id_ = t.id;
++            printf("race: track \"%s\" (%s, %zu gates, %d laps)\n", t.name.c_str(), t.id.c_str(), t.gates.size(), t.laps);
++        }
++        settings_.set(hud::setting::race_track, race_id_);
++        assist_page_ = 0;
++    } else if (key == kKeyBack) {
++        assist_page_ = 0;
++    }
++    return true;
++}
++
++void OSD::render_race_page(int W, int H) {
++    const bool de = ui_lang() == 0;
++    const HudTheme& th = hud_theme_current();
++    const float ink[3] = {th.text[0], th.text[1], th.text[2]};
++    const float quiet[3] = {th.quiet[0], th.quiet[1], th.quiet[2]};
++    const float accent[3] = {th.accent[0], th.accent[1], th.accent[2]};
++    const float data[3] = {th.data[0], th.data[1], th.data[2]};
++    const float ground[3] = {th.ground[0], th.ground[1], th.ground[2]};
++    auto fill = [&](float x, float y, float w, float h, const float* c, float a) {
++        const float gy = H - (y + h);
++        const float v[] = {x, gy, 0, 0, 0, x + w, gy, 0, 1, 0, x, gy + h, 0, 0, 1, x + w, gy + h, 0, 1, 1};
++        const float sa = std::sqrt(a);
++        canvas_->solid_quad(v, c[0] * sa, c[1] * sa, c[2] * sa, sa);
++    };
++    auto text = [&](const std::string& str, float x, float baseline, float px, int align, const float* c, float a) {
++        if (str.empty()) return 0.0f;
++        const float scale = px * 1.6f;
++        return canvas_->text_quad(str.c_str(), x, H - (baseline + 0.25f * scale), scale, align, c, a);
++    };
++    auto seg = [&](float xa, float ya, float xb, float yb, float w, const float* c, float a) {   // screen px, y down
++        const float dx = xb - xa, dy = yb - ya, l = std::sqrt(dx * dx + dy * dy);
++        if (l < 1e-3f) return;
++        const float nx = -dy / l * w * 0.5f, ny = dx / l * w * 0.5f;
++        canvas_->poly({{xa + nx, H - (ya + ny)}, {xb + nx, H - (yb + ny)}, {xb - nx, H - (yb - ny)}, {xa - nx, H - (ya - ny)}}, a, c[0], c[1], c[2]);
++    };
++    int px = 0, py = 0, pw = W, ph = H;
++    if (dev) dev->picture_rect(W, H, px, py, pw, ph);
++    const float u = ph / 1080.0f;
++    const float x0 = px + pw * 0.08f, x1 = px + pw * 0.92f;
++    char b[200];
++    fill(0, 0, (float)W, (float)H, ground, 1.0f);
++    text(de ? "RENNSTRECKEN" : "RACE TRACKS", x0, py + 130 * u, 60 * u, 0, ink, 1.0f);
++    fill(x0, py + 152 * u, 120 * u, 5 * u, accent, 1.0f);
++    text(de ? "VIRTUELLE TORE \xC2\xB7 OHNE GPS" : "VIRTUAL GATES \xC2\xB7 NO GPS", x1, py + 130 * u, 28 * u, 2, quiet, 1.0f);
++
++    // ---- the list, left ----
++    const int n = (int)race_list_.size() + 1;
++    const float lx = x0, lw = 560 * u, top = py + 220 * u, row = 62 * u;
++    const int vis = 11;
++    const int first = std::max(0, std::min(race_sel_ - vis / 2, n - vis));
++    for (int i = first; i < std::min(n, first + vis); ++i) {
++        const float y = top + (i - first) * row;
++        const bool sel = i == race_sel_;
++        const bool active = i == 0 ? !race::RaceMode::get().on() : (race_list_[i - 1].id == race_id_ && race::RaceMode::get().on());
++        if (sel) fill(lx - 18 * u, y, lw + 36 * u, row - 6 * u, accent, 0.22f);
++        if (sel) fill(lx - 18 * u, y, 6 * u, row - 6 * u, accent, 1.0f);
++        if (i == 0) {
++            text(de ? "AUS" : "OFF", lx, y + 40 * u, 30 * u, 0, sel ? ink : quiet, 1.0f);
++            text(de ? "kein Rennen" : "no race", lx + 120 * u, y + 40 * u, 22 * u, 0, quiet, 0.8f);
++        } else {
++            const race::Track& t = race_list_[i - 1];
++            std::string nm = t.name.size() > 26 ? t.name.substr(0, 25) + "\xE2\x80\xA6" : t.name;
++            text(nm, lx, y + 32 * u, 28 * u, 0, sel ? ink : ink, sel ? 1.0f : 0.85f);
++            const std::string sub = !t.race.empty() ? t.race : t.id.rfind("builtin-", 0) == 0 ? (de ? "eingebaut" : "built in") : t.author;
++            text(sub.size() > 40 ? sub.substr(0, 39) + "\xE2\x80\xA6" : sub, lx, y + 52 * u, 18 * u, 0, quiet, 0.85f);
++        }
++        if (active) text(de ? "AKTIV" : "ACTIVE", lx + lw, y + 38 * u, 18 * u, 2, data, 1.0f);
++    }
++    if (first > 0) text("\xE2\x96\xB2", lx + lw * 0.5f, top - 10 * u, 18 * u, 1, quiet, 0.8f);
++    if (first + vis < n) text("\xE2\x96\xBC", lx + lw * 0.5f, top + vis * row + 14 * u, 18 * u, 1, quiet, 0.8f);
++
++    // ---- the chosen one, right: its picture or its map, then what it is ----
++    const float rx = x0 + lw + 90 * u, rw = x1 - rx;
++    const float bh = std::min(rw * 9.0f / 16.0f, 430 * u), by = top;
++    fill(rx, by, rw, bh, quiet, 0.10f);
++    if (race_sel_ == 0) {
++        text(de ? "KEIN RENNEN" : "NO RACE", rx + rw * 0.5f, by + bh * 0.5f + 10 * u, 34 * u, 1, quiet, 0.9f);
++    } else {
++        const race::Track& t = race_list_[race_sel_ - 1];
++        // the preview picture next to the file, if there is one (and it reads)
++        const std::string pic = t.preview.empty() ? "" : tracks_dir() + "/" + t.preview;
++        if (pic != race_tex_for_) {
++            if (race_tex_) { canvas_->free_image(race_tex_); race_tex_ = 0; }
++            race_tex_for_ = pic;
++            std::vector<uint8_t> px2;
++            int tw = 0, thh = 0;
++            struct stat st;
++            if (!pic.empty() && stat(pic.c_str(), &st) == 0 && st.st_size < 8 * 1024 * 1024 && osd_decode_picture(pic, px2, tw, thh) &&
++                tw <= 4096 && thh <= 4096) {
++                race_tex_ = canvas_->make_image(tw, thh, px2.data());
++                race_tex_w_ = tw; race_tex_h_ = thh;
++            }
++        }
++        if (race_tex_) {
++            float w = rw, h = rw * race_tex_h_ / std::max(1, race_tex_w_);
++            if (h > bh) { h = bh; w = bh * race_tex_w_ / std::max(1, race_tex_h_); }
++            const float qx = rx + (rw - w) * 0.5f, gy = H - (by + (bh + h) * 0.5f);   // as the gallery's thumbnails
++            const float v[] = {qx, gy, 0, 0, 1, qx + w, gy, 0, 1, 1, qx, gy + h, 0, 0, 0, qx + w, gy + h, 0, 1, 0};
++            canvas_->image_quad(race_tex_, v, 1, 1, 1, 1.0f);
++        } else {
++            // The map from above: the start pad, the way round, the gates.
++            double mnx = 0, mxx = 0, mny = 0, mxy = 0;
++            for (const auto& g : t.gates) {
++                mnx = std::min(mnx, g.c.x); mxx = std::max(mxx, g.c.x);
++                mny = std::min(mny, g.c.y); mxy = std::max(mxy, g.c.y);
++            }
++            const double span = std::max({mxx - mnx, mxy - mny, 4.0});
++            const float sc = (float)(std::min(rw, bh) * 0.8f / span);
++            const float cx = rx + rw * 0.5f, cy = by + bh * 0.5f;
++            const double mx = (mnx + mxx) * 0.5, my = (mny + mxy) * 0.5;
++            // track x forward goes up the screen, y (left) to the left
++            auto S = [&](const race::V3& p, float& sx, float& sy) { sx = cx - (float)(p.y - my) * sc; sy = cy - (float)(p.x - mx) * sc; };
++            const int ng = (int)t.gates.size();
++            for (int i = 0; i < ng; ++i) {
++                float ax, ay, bx2, by2;
++                S(t.gates[i].c, ax, ay);
++                S(t.gates[(i + 1) % ng].c, bx2, by2);
++                seg(ax, ay, bx2, by2, 2.0f * u, quiet, 0.55f);
++            }
++            for (int i = 0; i < ng; ++i) {
++                const race::Gate& g = t.gates[i];
++                float gx, gy;
++                S(g.c, gx, gy);
++                const float* c = i == 0 ? ink : g.split ? data : accent;
++                if (g.kind == race::GateKind::Flag) {
++                    canvas_->poly({{gx - 7 * u, H - gy}, {gx, H - (gy - 7 * u)}, {gx + 7 * u, H - gy}, {gx, H - (gy + 7 * u)}}, 1.0f, c[0], c[1], c[2]);
++                } else {
++                    const race::V3 sd = g.side();   // across the opening
++                    const float hw = (float)std::max(0.6, g.w * 0.5) * sc;
++                    const float dx = -(float)sd.y * hw, dy = -(float)sd.x * hw;
++                    seg(gx - dx, gy - dy, gx + dx, gy + dy, (g.kind == race::GateKind::Dive ? 9.0f : 6.0f) * u, c, 1.0f);
++                }
++                snprintf(b, sizeof b, i == 0 ? "S" : "%d", i + 1);
++                text(b, gx + 12 * u, gy - 8 * u, 16 * u, 0, c, 0.9f);
++            }
++            // the pad: where the quad sits when armed, nose along x
++            float sx, sy;
++            S({0, 0, 0}, sx, sy);
++            canvas_->poly({{sx, H - (sy - 14 * u)}, {sx - 8 * u, H - (sy + 8 * u)}, {sx + 8 * u, H - (sy + 8 * u)}}, 1.0f, data[0], data[1], data[2]);
++            text("START", sx, sy + 30 * u, 16 * u, 1, data, 1.0f);
++        }
++        float y = by + bh + 64 * u;
++        text(t.name, rx, y, 40 * u, 0, ink, 1.0f);
++        y += 46 * u;
++        if (!t.race.empty()) { text(t.race, rx, y, 26 * u, 0, data, 1.0f); y += 38 * u; }
++        std::string who = t.map;
++        if (!t.author.empty()) who += (who.empty() ? "" : "  \xC2\xB7  ") + t.author;
++        if (!who.empty()) { text(who, rx, y, 22 * u, 0, quiet, 0.9f); y += 36 * u; }
++        snprintf(b, sizeof b, de ? "%zu TORE  \xC2\xB7  %d RUNDEN  \xC2\xB7  %.0f M DIE RUNDE" : "%zu GATES  \xC2\xB7  %d LAPS  \xC2\xB7  %.0f M A LAP",
++                 t.gates.size(), t.laps, t.length_m());
++        text(b, rx, y, 22 * u, 0, ink, 0.9f);
++    }
++    // ---- how ----
++    text(de ? "SO GEHT'S: QUAD AUFS STARTPAD, NASE ZUM ERSTEN TOR, ARMEN \xE2\x80\x93 DORT BEGINNT DIE STRECKE."
++            : "HOW: PUT THE QUAD ON THE START PAD, NOSE TO THE FIRST GATE, ARM - THE TRACK STARTS THERE.",
++         x0, py + ph - 150 * u, 22 * u, 0, quiet, 0.9f);
++    text(de ? "OHNE GPS: POSITION AUS DEM IMU DER AIR UNIT (AIR 1.9+). AM BESTEN BEI WENIG WIND."
++            : "NO GPS: POSITION FROM THE AIR UNIT'S IMU (AIR 1.9+). BEST WITH LITTLE WIND.",
++         x0, py + ph - 112 * u, 22 * u, 0, quiet, 0.9f);
++    if (race_bad_ > 0)
++        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    %d DATEI(EN) IN PANDORAOS/TRACKS NICHT LESBAR" : "OK: PICK    BACK: CLOSE    %d FILE(S) IN PANDORAOS/TRACKS UNREADABLE", race_bad_);
++    else
++        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    EIGENE STRECKEN: PANDORAOS/TRACKS AUF DER KARTE" : "OK: PICK    BACK: CLOSE    YOUR OWN TRACKS: PANDORAOS/TRACKS ON THE CARD");
++    text(b, x0, py + ph - 70 * u, 22 * u, 0, quiet, 0.8f);
++}
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index f1e4989..a3a596a 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -5,6 +5,8 @@
+     {"Pilot Name", "Pilotenname"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Dein Name im Startbildschirm. Hoch/Runter: der Buchstabe, Links/Rechts: die Stelle, OK: speichern, BACK: abbrechen. Oder am Handy auf der Webseite des VRX eintippen."},
+     {"ENTER: EDIT", "OK: BEARBEITEN"},
++    {"Race Tracks", "Rennstrecken"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the first gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS Air 1.9 or newer.", "Virtuelle Tore im HUD, ohne GPS: eine Strecke wählen (eingebaut oder eigene in PandoraOS/Tracks auf der Karte), den Quad aufs Startpad stellen, Nase zum ersten Tor, und armen. Rundenzeiten, Zwischenzeiten und eine Linie zum nächsten Tor. Braucht PandoraOS Air 1.9 oder neuer."},
+     {"Holiday Greeting", "Feiertagsgruß"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "An Weihnachten, Neujahr, Ostern, Halloween, dem 4. Juli und Thanksgiving schreiben die Quads einen Gruß auf den Startbildschirm. Der VRX hat keine eigene Uhr: das Datum kommt vom Handy, sobald es seine Webseite öffnet."},
+     {"Animations", "Animationen"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 40c46f1..4b24d08 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -191,6 +191,8 @@
+     {"Pilot Name", "Nombre de piloto"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Tu nombre en la pantalla de inicio. Arriba/Abajo: la letra, Izquierda/Derecha: la posición, OK: guardar, BACK: cancelar. O escríbelo en el móvil, en la página web del VRX."},
+     {"ENTER: EDIT", "OK: EDITAR"},
++    {"Race Tracks", "Circuitos"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the first gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS Air 1.9 or newer.", "Puertas virtuales en el HUD, sin GPS: elige un circuito (incluido o tuyo en PandoraOS/Tracks en la tarjeta), pon el quad en la salida mirando a la primera puerta y arma. Tiempos de vuelta, parciales y una línea a la siguiente puerta. Necesita PandoraOS Air 1.9 o más nuevo."},
+     {"Holiday Greeting", "Saludo festivo"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "En Navidad, Año Nuevo, Pascua, Halloween, el 4 de julio y Acción de Gracias, los quads escriben un saludo en la pantalla de inicio. El VRX no tiene reloj propio: toma la fecha de un móvil que abra su página web."},
+     {"Animations", "Animaciones"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index b6db094..306a160 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -191,6 +191,8 @@
+     {"Pilot Name", "Nome pilota"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Il tuo nome nella schermata di avvio. Su/Giù: la lettera, Sinistra/Destra: la posizione, OK: salva, BACK: annulla. Oppure scrivilo dal telefono, sulla pagina web del VRX."},
+     {"ENTER: EDIT", "OK: MODIFICA"},
++    {"Race Tracks", "Circuiti"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the first gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS Air 1.9 or newer.", "Gate virtuali nell'HUD, senza GPS: scegli un circuito (incluso o tuo in PandoraOS/Tracks sulla scheda), metti il quad sulla partenza rivolto al primo gate e arma. Tempi sul giro, intermedi e una linea verso il gate successivo. Serve PandoraOS Air 1.9 o più recente."},
+     {"Holiday Greeting", "Saluto festivo"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "A Natale, Capodanno, Pasqua, Halloween, il 4 luglio e il Ringraziamento i quad scrivono un saluto nella schermata di avvio. Il VRX non ha un orologio proprio: prende la data da un telefono che apre la sua pagina web."},
+     {"Animations", "Animazioni"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index c847a6b..0d205a4 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -191,6 +191,8 @@
+     {"Pilot Name", "パイロット名"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "起動画面に表示される名前。上/下：文字、左/右：位置、OK：保存、BACK：キャンセル。スマートフォンから VRX のウェブページで入力することもできます。"},
+     {"ENTER: EDIT", "OK：編集"},
++    {"Race Tracks", "レーストラック"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the first gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS Air 1.9 or newer.", "GPSなしでHUDに仮想ゲート：トラックを選び（内蔵、またはカードのPandoraOS/Tracksの自作）、最初のゲートに向けてクアッドをスタート台に置き、アームします。ラップタイム、スプリット、次のゲートへのライン。PandoraOS Air 1.9以降が必要です。"},
+     {"Holiday Greeting", "祝日のあいさつ"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "クリスマス、新年、イースター、ハロウィン、7月4日、感謝祭には、起動画面でクアッドがあいさつを書きます。VRXには時計がないため、日付はWebページを開いたスマホから取得します。"},
+     {"Animations", "アニメーション"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 327033c..9621b37 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -191,6 +191,8 @@
+     {"Pilot Name", "飞手名称"},
+     {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "显示在启动画面上的名字。上/下：字母，左/右：位置，OK：保存，BACK：取消。也可以在手机上通过 VRX 网页输入。"},
+     {"ENTER: EDIT", "OK：编辑"},
++    {"Race Tracks", "赛道"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the first gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS Air 1.9 or newer.", "HUD中的虚拟门，无需GPS：选择赛道（内置或卡上PandoraOS/Tracks中的自制赛道），将四轴放在起点并朝向第一道门，然后解锁。圈速、分段时间和指向下一道门的线。需要PandoraOS Air 1.9或更新版本。"},
+     {"Holiday Greeting", "节日问候"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "在圣诞节、新年、复活节、万圣节、7月4日和感恩节，四轴会在启动画面上写下问候。VRX没有自己的时钟：日期来自打开其网页的手机。"},
+     {"Animations", "动画"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index a3775e9..f8e1c9b 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -30,6 +30,7 @@
+ #include "hud/link_view.hpp"
+ #include "hud/parts.hpp"
+ #include "render/canvas.hpp"
++#include "race/track.hpp"   // 1.12: the race tracks page
+ 
+ namespace render { class CanvasGles; }
+ 
+@@ -773,6 +774,7 @@ class OSD : public display::VideoListener {
+             kSysGames,                              // PandoraOS 1.8: EXTRAS > Games
+ #endif
+             kSysTricks, kSysHighlights, kSysScores, kSysCompass, kSysCrash, kSysCrashPage,   // PandoraOS 1.8.1-t3 (Highlight Clips: 1.9.1)
++            kSysRace,                               // PandoraOS 1.12: EXTRAS > Race Tracks
+ #ifdef PANDORA_HDZ_CAPTURE
+             kSysHdzCap,                             // test builds: EXTRAS > HDZero Capture
+ #endif
+@@ -828,7 +830,20 @@ class OSD : public display::VideoListener {
+         bool crash_active_ = false, crash_bbox_asked_ = false, crash_this_flight_ = false, crash_prompted_ = false;
+         uint64_t crash_loss_us_ = 0, crash_bad_since_us_ = 0, crash_good_since_us_ = 0;
+         int  crash_last_arm_ = -1;           // the arm state as last seen with the link up
+-        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores
++        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores, 3 the race tracks (1.12)
++        // 1.12: the race tracks page (hud/hud_race_page.cpp)
++        void race_sync();
++        void race_page_open();
++        bool race_page_key(int key);
++        void render_race_page(int W, int H);
++        std::vector<race::Track> race_list_;
++        int race_sel_ = 0, race_bad_ = 0;
++        std::string race_id_;
++        render::ImageId race_tex_ = 0;
++        int race_tex_w_ = 0, race_tex_h_ = 0;
++        std::string race_tex_for_;
++        bool race_restored_ = false;
++        uint64_t race_try_us_ = 0, race_first_try_us_ = 0;
+         kg::CrashReport crash_report_;
+         bool crash_report_ok_ = false;
+         std::atomic<int> assist_rec_req_{0};      // 1 start the replay's recording, 2 stop it, 3 stop for the replay
+@@ -1550,6 +1565,7 @@ class OSD : public display::VideoListener {
+         void test_lang_pick(bool on, int sel) { lang_pick_open_ = on; lang_pick_sel_ = sel; }
+         void test_language(int lang) { set_language(lang, false); }
+         void test_boot_clock(float secs);
++        void test_race_page(int sel) { race_page_open(); race_sel_ = std::min(sel, (int)race_list_.size()); }   // 1.12
+         void test_greeting_date(int ymd) { greet_test_ymd_ = ymd; greet_kind_ = -1; }   // 1.12
+         void test_boot_static(bool on) { boot_static_ = on; }   // the splash's picture: no radar
+         void test_flight_report(unsigned secs, double flagged_pct, uint64_t lost, uint64_t pics, int freezes, int drops,
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 936e9ff..f7fd0fa 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -311,7 +311,9 @@ bool OSD::assist_key(int key) {
+         pthread_mutex_unlock(&osd_mutex);
+         return false;
+     }
+-    if (key == kKeyBack) {
++    if (assist_page_ == 3) {
++        race_page_key(key);   // 1.12: the race tracks
++    } else if (key == kKeyBack) {
+         assist_page_ = 0;
+     } else if (assist_page_ == 1 && enter) {
+         // The replay: the recording closed first (the one under way), then played.
+@@ -345,7 +347,7 @@ bool OSD::assist_key(int key) {
+ // ---- the pages, over the whole screen (as the game list) ----
+ bool OSD::render_assist_page(int W, int H) {
+     if (!assist_page_) return false;
+-    if (assist_page_ == 2 && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
++    if ((assist_page_ == 2 || assist_page_ == 3) && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
+     const bool de = ui_lang() == 0;
+     const HudTheme& th = hud_theme_current();
+     const float ink[3] = {th.text[0], th.text[1], th.text[2]};
+@@ -376,6 +378,7 @@ bool OSD::render_assist_page(int W, int H) {
+     const float u = ph / 1080.0f;
+     const float x0 = px + pw * 0.12f, x1 = px + pw * 0.88f;
+     char b[160];
++    if (assist_page_ == 3) { render_race_page(W, H); return true; }   // 1.12
+     if (assist_page_ == 2) {
+         fill(0, 0, (float)W, (float)H, ground, 1.0f);
+         text("HIGHSCORES", x0, py + 140 * u, 64 * u, 0, ink, 1.0f);
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 943b2e2..0e13290 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -15,7 +15,8 @@ void OSD::render_frame() {
+     if (!layer_ready_) return;
+     frame_timers();                // whatever is on the screen, the gallery too
+     fx_wants_frame_.store(false, std::memory_order_relaxed);   // draw_pandora_hud says again if the colour effect moves
+-    pilot_link_sync();             // PandoraOS 1.2: a name typed on the web page
++    pilot_link_sync();
++    race_sync();                   // PandoraOS 1.12: the race track chosen last time             // PandoraOS 1.2: a name typed on the web page
+     Frame f;
+     if (!frame_begin(f)) return;   // the gallery took the frame
+     frame_take(f);
+diff --git a/hud/osd_gallery.cpp b/hud/osd_gallery.cpp
+index db24af3..e2a089f 100644
+--- a/hud/osd_gallery.cpp
++++ b/hud/osd_gallery.cpp
+@@ -118,6 +118,11 @@ constexpr size_t kMaxThumbs = 24;
+ 
+ } // namespace
+ 
++// 1.12: a picture on the card as BGRA (the race tracks page's previews, JPEG).
++bool osd_decode_picture(const std::string& path, std::vector<uint8_t>& bgra, int& w, int& h) {
++    return decode_thumbnail(path, bgra, w, h);
++}
++
+ // The recording's thumbnail as a texture, or 0 if it has none (yet). Loaded the
+ // first time a tile near the screen asks, one per frame at most (`may_load`),
+ // and the stalest dropped past kMaxThumbs. A thumbnail that is still being made
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 39f43af..5530355 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -787,6 +787,8 @@ void OSD::handle_key(int key) {
+                     assist_menu_enter("Highscores");     // PandoraOS 1.8.1-t3
+                 } else if (menu_index == kSysCrashPage) {
+                     assist_menu_enter("Crash Report");
++                } else if (menu_index == kSysRace) {
++                    race_page_open();                    // PandoraOS 1.12
+                 } else if (menu_index == kSysWifi && platform::caps().wifi_ap) {
+                     // PandoraOS 1.3: on only through the antenna card (a
+                     // second Enter there); off at once.
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index ecc359a..459b3e4 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -189,7 +189,7 @@ void OSD::menu_action_status(int tab, int i, char* hint, size_t hcap,
+     snprintf(hint, hcap, "%s", rows[i].hint ? rows[i].hint : "ENTER");
+ 
+     if (tab == kTabSystem && i == kSysGames) return;   // PandoraOS 1.8: an action, no status
+-    if (tab == kTabSystem && (i == kSysScores || i == kSysCrashPage)) return;   // PandoraOS 1.8.1-t3
++    if (tab == kTabSystem && (i == kSysScores || i == kSysCrashPage || i == kSysRace)) return;   // PandoraOS 1.8.1-t3
+ #ifdef PANDORA_HDZ_CAPTURE
+     if (tab == kTabSystem && i == kSysHdzCap) { if (!hdz_msg_.empty()) snprintf(status, scap, "%s", hdz_msg_.c_str()); return; }
+ #endif
+@@ -1105,6 +1105,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                "recording when nothing happened. Black box: PandoraOS Air 1.9."});
+         items.push_back({"Crash Report", 3, "The crash assistant's page: the last crash of this session, the black box "
+                                             "read out, the replay and the drone finder.", "ENTER: OPEN"});
++        items.push_back({"Race Tracks", 3, "Virtual gates in the HUD, without GPS: pick a track (built in, or your own in "
++                                           "PandoraOS/Tracks on the card), put the quad on the start pad facing the first "
++                                           "gate and arm. Lap times, splits and a line to the next gate. Needs PandoraOS "
++                                           "Air 1.9 or newer.", "ENTER: OPEN"});   // 1.12
+ #ifdef PANDORA_HDZ_CAPTURE
+         // Test builds: raw samples of an HDZero transmitter (/usr/bin/pandora-hdzcap).
+         items.push_back({"HDZero Capture", 3,
+@@ -2264,7 +2268,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             } else if (i == kSysTricks || i == kSysCompass || i == kSysCrash) {   // PandoraOS 1.8.1-t3
+                 const int v = i == kSysTricks ? menu_tricks_ : i == kSysCompass ? menu_compass_ : menu_crash_;
+                 snprintf(val_buf, cap, "< %s >", v ? "ON" : "OFF");
+-            } else if (i == kSysScores || i == kSysCrashPage) {
++            } else if (i == kSysScores || i == kSysCrashPage || i == kSysRace) {
+                 val_buf[0] = '\0';
+                 return;
+             } else if (i == kSysLicence) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 6a2d640..bf757b0 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -78,6 +78,9 @@ inline constexpr Setting<int> season_greet{"season_greet", 1};
+ // The newest date the VRX has known, yyyymmdd (it has no clock that runs while
+ // it is off): the greeting's date at the next start (base/season.hpp).
+ inline constexpr Setting<int> season_date{"season_date", 0};
++// PandoraOS 1.12: the race track chosen under SYSTEM > EXTRAS > Race Tracks (its
++// id: "builtin-..." or the file name in PandoraOS/Tracks without .json), "" none.
++inline constexpr Setting<std::string> race_track{"race_track", ""};
+ // PandoraOS 1.5: DISPLAY > Object Warning - 0 OFF, 1 PERSONS, 2 ALL (people and
+ // vehicles), drawn from the NPU's look at the picture (base/detect.hpp).
+ inline constexpr Setting<int> detect_warn{"detect_warn", 2};
+diff --git a/race/track.cpp b/race/track.cpp
+index 6fda8de..7ef3359 100644
+--- a/race/track.cpp
++++ b/race/track.cpp
+@@ -1,6 +1,10 @@
+ #include "race/track.hpp"
+ 
+ #include <cmath>
++#include <dirent.h>
++#include <algorithm>
++#include <fstream>
++#include <sstream>
+ #include <cstdio>
+ 
+ #include "third_party/nlohmann/json.hpp"
+@@ -30,7 +34,7 @@ double Track::length_m() const {
+     return l;
+ }
+ 
+-std::string parse_track(const std::string& text, Track* out) {
++static std::string parse_track_impl(const std::string& text, Track* out) {
+     using nlohmann::json;
+     json j = json::parse(text, nullptr, false);
+     if (j.is_discarded() || !j.is_object()) return "keine gültige JSON-Datei";
+@@ -57,6 +61,7 @@ std::string parse_track(const std::string& text, Track* out) {
+         if (k != "gate" && k != "flag" && k != "dive") return "unbekannte Torart: " + k;
+         x.split = g.value("split", false);
+         if (!(x.w >= 0.3 && x.w <= 20 && x.h >= 0.3 && x.h <= 20)) return "Torgröße 0,3 bis 20 m";
++        if (!std::isfinite(x.c.x) || !std::isfinite(x.c.y) || !std::isfinite(x.c.z) || !std::isfinite(x.yaw_deg)) return "Zahl fehlt";
+         if (std::fabs(x.c.x) > 2000 || std::fabs(x.c.y) > 2000 || x.c.z < -50 || x.c.z > 200) return "Tor zu weit weg";
+         t.gates.push_back(x);
+     }
+@@ -66,6 +71,16 @@ std::string parse_track(const std::string& text, Track* out) {
+     return "";
+ }
+ 
++// A file that is JSON but has a word where a number goes throws in value():
++// never out of here (the HUD reads the card's files).
++std::string parse_track(const std::string& text, Track* out) {
++    try {
++        return parse_track_impl(text, out);
++    } catch (const std::exception&) {
++        return "falscher Wert in der Datei";
++    }
++}
++
+ std::string track_to_json(const Track& t) {
+     using nlohmann::json;
+     json j;
+@@ -134,4 +149,31 @@ std::vector<Track> builtin_tracks() {
+     return v;
+ }
+ 
++// The card's tracks, by name; each one's file name (without .json) as its id.
++std::vector<Track> card_tracks(const std::string& dir, std::vector<std::string>* bad) {
++    std::vector<Track> v;
++    DIR* d = opendir(dir.c_str());
++    if (!d) return v;
++    std::vector<std::string> names;
++    while (dirent* e = readdir(d)) {
++        const std::string n = e->d_name;
++        if (n.size() > 5 && n.compare(n.size() - 5, 5, ".json") == 0 && n[0] != '.') names.push_back(n);
++    }
++    closedir(d);
++    std::sort(names.begin(), names.end());
++    for (const std::string& n : names) {
++        if (v.size() >= 60) break;   // a card full of them: the first 60
++        std::ifstream f(dir + "/" + n);
++        std::stringstream ss;
++        ss << f.rdbuf();
++        if (ss.str().size() > 512 * 1024) { if (bad) bad->push_back(n + ": zu gross"); continue; }
++        Track t;
++        const std::string err = parse_track(ss.str(), &t);
++        if (!err.empty()) { if (bad) bad->push_back(n + ": " + err); continue; }
++        t.id = n.substr(0, n.size() - 5);
++        v.push_back(std::move(t));
++    }
++    return v;
++}
++
+ }  // namespace race
+diff --git a/race/track.hpp b/race/track.hpp
+index e2b4a04..fad3551 100644
+--- a/race/track.hpp
++++ b/race/track.hpp
+@@ -49,5 +49,8 @@ std::string track_to_json(const Track& t);
+ 
+ // The tracks every VRX has.
+ std::vector<Track> builtin_tracks();
++// The tracks on the card (dir: PandoraOS/Tracks), sorted by file name; the
++// files that would not read go to bad ("name: why").
++std::vector<Track> card_tracks(const std::string& dir, std::vector<std::string>* bad = nullptr);
+ 
+ }  // namespace race
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 29ace19..e67d617 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -543,6 +543,18 @@ int main(int argc, char** argv) {
+         r.shot((style + "_fstest_end").c_str());
+         return 0;
+     }
++    // 1.12: HUD_RACE_PAGE=dir - the race tracks page (dir: a card with PandoraOS/Tracks), each row once.
++    if (const char* rp = getenv("HUD_RACE_PAGE")) {
++        if (*rp) dvr_lib::set_dir(rp);
++        for (int sel = 0; sel < 8; ++sel) {
++            osd.test_race_page(sel);
++            r.frames(20);
++            char nm[64];
++            snprintf(nm, sizeof nm, "race_page_%d", sel);
++            r.shot(nm);
++        }
++        return 0;
++    }
+     // 1.12: HUD_RACE - the virtual race in this style: the gates, the line to the
+     // next one, the times, a split and a lap (a set view, no flight).
+     if (getenv("HUD_RACE")) {
+-- 
+2.43.0
+

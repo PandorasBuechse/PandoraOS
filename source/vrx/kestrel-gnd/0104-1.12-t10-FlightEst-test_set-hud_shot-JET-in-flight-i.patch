@@ -1,0 +1,83 @@
+From 7eb6cc95b0d8d82338d8dbc89de7536f54d1ba7f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 13:06:26 +0100
+Subject: [PATCH 104/108] 1.12-t10: FlightEst::test_set (hud_shot: JET in
+ flight, its speed and height)
+
+---
+ race/flight_est.cpp     | 7 +++++++
+ race/flight_est.hpp     | 3 +++
+ tools/test/hud_shot.cpp | 9 +++++++++
+ 3 files changed, 19 insertions(+)
+
+diff --git a/race/flight_est.cpp b/race/flight_est.cpp
+index 166436b..1b2e0b2 100644
+--- a/race/flight_est.cpp
++++ b/race/flight_est.cpp
+@@ -307,8 +307,15 @@ void FlightEst::flow(uint64_t at_us, const double u_c[3], int n_ground, double r
+     log(line);
+ }
+ 
++void FlightEst::test_set(const FlightView* v) {
++    std::lock_guard<std::mutex> l(mu_);
++    have_test_ = v != nullptr;
++    if (v) test_ = *v;
++}
++
+ FlightView FlightEst::view(uint64_t now_us) const {
+     std::lock_guard<std::mutex> l(mu_);
++    if (have_test_) return test_;
+     FlightView v;
+     v.armed = armed_;
+     if (have_att_ && now_us >= att_us_ && now_us - att_us_ < 1500000ULL) {
+diff --git a/race/flight_est.hpp b/race/flight_est.hpp
+index 0f2bb9c..4d3a6aa 100644
+--- a/race/flight_est.hpp
++++ b/race/flight_est.hpp
+@@ -56,6 +56,7 @@ public:
+     void flow(uint64_t at_us, const double u_c[3], int n_ground, double resid, double dt);
+     FlightView view(uint64_t now_us) const;
+     double pad_height() const { return pad_h_; }
++    void test_set(const FlightView* v);   // hud_shot: a view as given (nullptr: back to the filter)
+     bool armed() const { return armed_a_.load(std::memory_order_relaxed); }   // cheap, for the picture's offer
+ 
+ private:
+@@ -95,6 +96,8 @@ private:
+     double still_att_[2] = {0, 0};
+     bool resting_ = false;
+     long n_raw_ = 0;
++    bool have_test_ = false;
++    FlightView test_;
+ };
+ 
+ }  // namespace race
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 40e34c5..dfb65ba 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -51,6 +51,7 @@
+ #include "radio/ar8030_sky.hpp"
+ #include "hud/osd.hpp"
+ #include "race/race_mode.hpp"
++#include "race/flight_est.hpp"
+ #include "motion/tricks.hpp"
+ #include <string>
+ static std::string fmt_style(const char* f, int st) { char b[64]; snprintf(b, sizeof(b), f, st); return b; }
+@@ -764,6 +765,14 @@ int main(int argc, char** argv) {
+                 named("jet_level");
+                 for (int i = 0; i < 6; i++) { att(250, 80, 120); step(1); }
+                 named("jet_bank");
++                {   // 1.12-t10: in flight, the speed and the height from the picture (race/flight_est.hpp)
++                    race::FlightView fv;
++                    fv.armed = true; fv.att = true; fv.roll = 25; fv.pitch = 8; fv.head = 120;
++                    fv.spd = true; fv.spd_ms = 6.4; fv.hgt = true; fv.h_m = 1.35; fv.vz_ms = 0.4; fv.flows = 500;
++                    race::FlightEst::get().test_set(&fv);
++                    step(6); named("jet_flight");
++                    race::FlightEst::get().test_set(nullptr);
++                }
+                 osd.test_hud_style(1);
+             } else if (k == "tilt") {
+                 // 1.12-t10: the camera's tilt page (hud/osd_tilt_prompt.cpp) over the picture, the quad level
+-- 
+2.43.0
+

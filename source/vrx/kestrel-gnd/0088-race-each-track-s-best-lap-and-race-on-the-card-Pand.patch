@@ -1,0 +1,172 @@
+From e8f53211136777a29b09190f87a3fafe3564f49b Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:39:59 +0100
+Subject: [PATCH 088/108] race: each track's best lap and race on the card
+ (PandoraOS/race-best.txt), shown on the Race Tracks page
+
+---
+ hud/hud_race_page.cpp | 84 +++++++++++++++++++++++++++++++++++++++++++
+ hud/hud_styles.cpp    |  1 +
+ hud/osd.hpp           |  8 +++++
+ 3 files changed, 93 insertions(+)
+
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index b98fa43..33feb47 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -12,16 +12,84 @@
+ #include "hud/hud_theme.hpp"
+ #include <linux/input.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <ctime>
++#include <fstream>
++#include <sstream>
++#include <thread>
+ 
+ bool osd_decode_picture(const std::string& path, std::vector<uint8_t>& bgra, int& w, int& h);   // osd_gallery.cpp
+ 
+ namespace {
+ std::string tracks_dir() { return dvr_lib::dir() + "/PandoraOS/Tracks"; }
++std::string best_path() { return dvr_lib::dir() + "/PandoraOS/race-best.txt"; }
+ }  // namespace
+ 
++// ---- each track's best: id, best lap (s), best race (s), when, pilot - a line each, tabs between ----
++void OSD::race_best_load() {
++    race_best_loaded_ = true;
++    race_best_.clear();
++    std::ifstream f(best_path());
++    std::string line;
++    while (std::getline(f, line) && race_best_.size() < 500) {
++        std::stringstream ss(line);
++        std::string id, lap, rc, when, pilot;
++        if (!std::getline(ss, id, '\t') || id.empty() || id[0] == '#') continue;
++        std::getline(ss, lap, '\t'); std::getline(ss, rc, '\t'); std::getline(ss, when, '\t'); std::getline(ss, pilot, '\t');
++        RaceBest b;
++        b.lap = atof(lap.c_str()); b.race = atof(rc.c_str()); b.when = when; b.pilot = pilot;
++        if (b.lap <= 0) b.lap = -1;
++        if (b.race <= 0) b.race = -1;
++        race_best_[id] = b;
++    }
++}
++
++// From the HUD each frame of a race: a lap or a finish better than the
++// card's best for this track is written there (in the background).
++void OSD::race_note(const race::View& v) {
++    if (!v.have_last || (v.last.kind != race::Event::Lap && v.last.kind != race::Event::Finish)) return;
++    char key[96];
++    snprintf(key, sizeof key, "%s/%d/%d/%.3f", v.track.id.c_str(), (int)v.last.kind, v.last.lap, v.last.t);
++    if (race_last_key_ == key) return;
++    race_last_key_ = key;
++    if (v.track.id.empty() || v.track.id.find_first_of("\t\n") != std::string::npos) return;
++    if (!race_best_loaded_) race_best_load();
++    RaceBest& b = race_best_[v.track.id];
++    bool better = false;
++    if (v.last.kind == race::Event::Lap && v.last.time > 0.5 && (b.lap < 0 || v.last.time < b.lap)) { b.lap = v.last.time; better = true; }
++    if (v.last.kind == race::Event::Finish && v.last.t > 0.5 && (b.race < 0 || v.last.t < b.race)) { b.race = v.last.t; better = true; }
++    if (!better) return;
++    const time_t now = time(nullptr);
++    struct tm tmv;
++    localtime_r(&now, &tmv);
++    char when[32] = "";
++    if (tmv.tm_year + 1900 >= 2024) strftime(when, sizeof when, "%Y-%m-%d", &tmv);   // no clock: no date
++    b.when = when;
++    b.pilot = pilot_name_;
++    std::string text = "# PandoraOS: each race track's best lap and best race (s) - id, lap, race, date, pilot\n";
++    for (const auto& e : race_best_) {
++        char row[256];
++        snprintf(row, sizeof row, "%s\t%.3f\t%.3f\t%s\t%s\n", e.first.c_str(), e.second.lap, e.second.race, e.second.when.c_str(),
++                 e.second.pilot.c_str());
++        text += row;
++    }
++    printf("race: new best on %s - lap %.2f s, race %.2f s\n", v.track.id.c_str(), b.lap, b.race);
++    const std::string path = best_path();
++    std::thread([text, path]() {   // the card may be slow: not in the frame
++        const std::string tmp = path + ".part";
++        if (FILE* f = fopen(tmp.c_str(), "w")) {
++            const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
++            fflush(f);
++            fsync(fileno(f));
++            fclose(f);
++            if (ok) rename(tmp.c_str(), path.c_str());
++        }
++    }).detach();
++}
++
+ // After a start: the track chosen last time, once the card is there (it may
+ // mount a little after the HUD starts). Each frame, cheap.
+ void OSD::race_sync() {
+@@ -54,6 +122,7 @@ void OSD::race_page_open() {
+     for (auto& t : race::card_tracks(tracks_dir(), &bad)) race_list_.push_back(std::move(t));
+     for (const auto& b : bad) printf("race: %s\n", b.c_str());
+     race_bad_ = (int)bad.size();
++    race_best_load();
+     race_sel_ = 0;   // OFF
+     for (int i = 0; i < (int)race_list_.size(); ++i)
+         if (race_list_[i].id == race_id_ && race::RaceMode::get().on()) race_sel_ = i + 1;
+@@ -232,6 +301,21 @@ void OSD::render_race_page(int W, int H) {
+         snprintf(b, sizeof b, de ? "%zu TORE  \xC2\xB7  %d RUNDEN  \xC2\xB7  %.0f M DIE RUNDE" : "%zu GATES  \xC2\xB7  %d LAPS  \xC2\xB7  %.0f M A LAP",
+                  t.gates.size(), t.laps, t.length_m());
+         text(b, rx, y, 22 * u, 0, ink, 0.9f);
++        y += 40 * u;
++        if (!race_best_loaded_) race_best_load();
++        auto it = race_best_.find(t.id);
++        if (it != race_best_.end() && (it->second.lap > 0 || it->second.race > 0)) {
++            std::string s2 = de ? "BESTZEIT  " : "BEST  ";
++            char c2[64];
++            if (it->second.lap > 0) { snprintf(c2, sizeof c2, de ? "RUNDE %.2f S" : "LAP %.2f S", it->second.lap); s2 += c2; }
++            if (it->second.race > 0) { snprintf(c2, sizeof c2, de ? "%sRENNEN %.2f S" : "%sRACE %.2f S", it->second.lap > 0 ? "  \xC2\xB7  " : "", it->second.race); s2 += c2; }
++            if (de) for (char& ch : s2) if (ch == '.') ch = ',';
++            text(s2, rx, y, 24 * u, 0, data, 1.0f);
++            if (!it->second.pilot.empty() || !it->second.when.empty())
++                text(it->second.pilot + (it->second.when.empty() ? "" : "  " + it->second.when), rx + rw, y, 20 * u, 2, quiet, 0.9f);
++        } else {
++            text(de ? "NOCH KEINE BESTZEIT" : "NO BEST TIME YET", rx, y, 22 * u, 0, quiet, 0.8f);
++        }
+     }
+     // ---- how ----
+     text(de ? "SO GEHT'S: QUAD AUFS STARTPAD, NASE ZUM ERSTEN TOR, ARMEN \xE2\x80\x93 DORT BEGINNT DIE STRECKE."
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 59cb4eb..1345aaa 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2436,6 +2436,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+     rm.set_cam_tilt(settings_.get(hud::setting::imu_cam_tilt_deg));
+     const race::View v = rm.view(get_time_us());
+     if (!v.on || v.track.gates.empty()) return;
++    race_note(v);   // a new best lap or race goes on the card (hud/hud_race_page.cpp)
+     const bool de = ui_lang() == 0;
+     {
+         Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index f8e1c9b..834d687 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -31,6 +31,7 @@
+ #include "hud/parts.hpp"
+ #include "render/canvas.hpp"
+ #include "race/track.hpp"   // 1.12: the race tracks page
++#include "race/race_mode.hpp"
+ 
+ namespace render { class CanvasGles; }
+ 
+@@ -844,6 +845,13 @@ class OSD : public display::VideoListener {
+         std::string race_tex_for_;
+         bool race_restored_ = false;
+         uint64_t race_try_us_ = 0, race_first_try_us_ = 0;
++        // each track's best lap and best race, kept on the card (PandoraOS/race-best.txt)
++        struct RaceBest { double lap = -1, race = -1; std::string when, pilot; };
++        std::map<std::string, RaceBest> race_best_;
++        bool race_best_loaded_ = false;
++        std::string race_last_key_;
++        void race_best_load();
++        void race_note(const race::View& v);
+         kg::CrashReport crash_report_;
+         bool crash_report_ok_ = false;
+         std::atomic<int> assist_rec_req_{0};      // 1 start the replay's recording, 2 stop it, 3 stop for the replay
+-- 
+2.43.0
+

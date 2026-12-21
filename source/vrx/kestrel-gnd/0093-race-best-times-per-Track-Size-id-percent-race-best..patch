@@ -1,0 +1,158 @@
+From 6088a73d0de89215a32ae4a4d32a8c98fc33745b Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 08:44:56 +0100
+Subject: [PATCH 093/108] race best times per Track Size (id@percent;
+ race-best.txt v2, the test builds' file not read); View.scale
+
+---
+ hud/hud_race_page.cpp | 24 ++++++++++++++++++------
+ hud/osd.hpp           |  1 +
+ race/race_mode.cpp    |  7 ++++---
+ race/race_mode.hpp    |  2 ++
+ 4 files changed, 25 insertions(+), 9 deletions(-)
+
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index d148863..505ea28 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -29,11 +29,23 @@ std::string best_path() { return dvr_lib::dir() + "/PandoraOS/race-best.txt"; }
+ }  // namespace
+ 
+ // ---- each track's best: id, best lap (s), best race (s), when, pilot - a line each, tabs between ----
++// 1.12-t3: per size (Track Size): the id alone at 100 %, "id@50" at 50 % - a time on a smaller
++// track is no time on the track (the online highscores will take 100 % only). The file
++// starts with kBestHeader; one without it is from the tests before (no times to keep).
++namespace {
++const char kBestHeader[] = "# PandoraOS race-best 2: each race track's best lap and best race (s) per size - id[@percent], lap, race, date, pilot";
++}
++std::string OSD::race_best_key(const std::string& id, int scale) {
++    return scale >= 100 ? id : id + "@" + std::to_string(scale);
++}
++
+ void OSD::race_best_load() {
+     race_best_loaded_ = true;
+     race_best_.clear();
+     std::ifstream f(best_path());
+     std::string line;
++    if (!std::getline(f, line)) return;
++    if (line != kBestHeader) { printf("race: %s is from a test build before - not read\n", best_path().c_str()); return; }
+     while (std::getline(f, line) && race_best_.size() < 500) {
+         std::stringstream ss(line);
+         std::string id, lap, rc, when, pilot;
+@@ -51,13 +63,13 @@ void OSD::race_best_load() {
+ // card's best for this track is written there (in the background).
+ void OSD::race_note(const race::View& v) {
+     if (!v.have_last || (v.last.kind != race::Event::Lap && v.last.kind != race::Event::Finish)) return;
+-    char key[96];
+-    snprintf(key, sizeof key, "%s/%d/%d/%.3f", v.track.id.c_str(), (int)v.last.kind, v.last.lap, v.last.t);
++    char key[128];
++    snprintf(key, sizeof key, "%s/%d/%d/%d/%.3f", v.track.id.c_str(), v.scale, (int)v.last.kind, v.last.lap, v.last.t);
+     if (race_last_key_ == key) return;
+     race_last_key_ = key;
+     if (v.track.id.empty() || v.track.id.find_first_of("\t\n") != std::string::npos) return;
+     if (!race_best_loaded_) race_best_load();
+-    RaceBest& b = race_best_[v.track.id];
++    RaceBest& b = race_best_[race_best_key(v.track.id, v.scale)];
+     bool better = false;
+     if (v.last.kind == race::Event::Lap && v.last.time > 0.5 && (b.lap < 0 || v.last.time < b.lap)) { b.lap = v.last.time; better = true; }
+     if (v.last.kind == race::Event::Finish && v.last.t > 0.5 && (b.race < 0 || v.last.t < b.race)) { b.race = v.last.t; better = true; }
+@@ -69,14 +81,14 @@ void OSD::race_note(const race::View& v) {
+     if (tmv.tm_year + 1900 >= 2024) strftime(when, sizeof when, "%Y-%m-%d", &tmv);   // no clock: no date
+     b.when = when;
+     b.pilot = pilot_name_;
+-    std::string text = "# PandoraOS: each race track's best lap and best race (s) - id, lap, race, date, pilot\n";
++    std::string text = std::string(kBestHeader) + "\n";
+     for (const auto& e : race_best_) {
+         char row[256];
+         snprintf(row, sizeof row, "%s\t%.3f\t%.3f\t%s\t%s\n", e.first.c_str(), e.second.lap, e.second.race, e.second.when.c_str(),
+                  e.second.pilot.c_str());
+         text += row;
+     }
+-    printf("race: new best on %s - lap %.2f s, race %.2f s\n", v.track.id.c_str(), b.lap, b.race);
++    printf("race: new best on %s at %d %% - lap %.2f s, race %.2f s\n", v.track.id.c_str(), v.scale, b.lap, b.race);
+     const std::string path = best_path();
+     std::thread([text, path]() {   // the card may be slow: not in the frame
+         const std::string tmp = path + ".part";
+@@ -306,7 +318,7 @@ void OSD::render_race_page(int W, int H) {
+         text(b, rx, y, 22 * u, 0, ink, 0.9f);
+         y += 40 * u;
+         if (!race_best_loaded_) race_best_load();
+-        auto it = race_best_.find(t.id);
++        auto it = race_best_.find(race_best_key(t.id, scale));
+         if (it != race_best_.end() && (it->second.lap > 0 || it->second.race > 0)) {
+             std::string s2 = de ? "BESTZEIT  " : "BEST  ";
+             char c2[64];
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 29cc461..1aee748 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -856,6 +856,7 @@ class OSD : public display::VideoListener {
+         bool race_best_loaded_ = false;
+         std::string race_last_key_;
+         void race_best_load();
++        static std::string race_best_key(const std::string& id, int scale);   // 1.12-t3: per Track Size
+         void race_note(const race::View& v);
+         kg::CrashReport crash_report_;
+         bool crash_report_ok_ = false;
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index 1aadb10..0cc86a3 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -35,7 +35,7 @@ void RaceMode::set_track(const Track* t) {
+     on_ = t != nullptr;
+     if (t) {
+         file_ = *t;
+-        track_ = fit_track(file_, scale_);
++        track_ = fit_track(file_, scale_); track_scale_ = scale_;
+         core_ = RaceCore(track_, 2.5);
+     }
+     have_last_ = false;
+@@ -47,7 +47,7 @@ void RaceMode::set_scale(int percent) {
+     if (percent == scale_) return;
+     scale_ = percent;
+     if (on_ && !armed_) {   // in flight it waits for the next arm
+-        track_ = fit_track(file_, scale_);
++        track_ = fit_track(file_, scale_); track_scale_ = scale_;
+         core_ = RaceCore(track_, 2.5);
+     }
+ }
+@@ -80,7 +80,7 @@ void RaceMode::set_armed(bool armed, uint64_t now_us) {
+         // which data: the camera's IMU while it sends, else the flight controller's
+         fc_ = !(cam_us_ && now_us - cam_us_ < 500000) && fc_rx_us_ && now_us - fc_rx_us_ < 1000000;
+         dr_ = fc_ ? DeadReckon(fc_config()) : DeadReckon();
+-        track_ = fit_track(file_, scale_);
++        track_ = fit_track(file_, scale_); track_scale_ = scale_;
+         if (rest_n_ > 0) {
+             // which way the accelerometer reads gravity: it must read "up" for the filter
+             accel_sign_ = rest_sum_.z >= 0 ? 1 : -1;
+@@ -207,6 +207,7 @@ View RaceMode::view(uint64_t now_us) const {
+     if (!on_) return v;
+     v.armed = armed_;
+     v.track = track_;
++    v.scale = track_scale_;
+     v.started = core_.started();
+     v.finished = core_.finished();
+     // camera -> track: body -> track times camera -> body
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index 348e2d8..eee22b5 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -28,6 +28,7 @@ struct View {
+     M3 R_wc;                  // camera -> track frame (camera: x right, y down, z forward)
+     V3 p;                     // the camera, in the track frame
+     int next = 0, lap = 0;
++    int scale = 100;          // 1.12-t3: the size it is flown at (percent; times count per size)
+     double lap_time = 0, best = -1, race_time = 0, theo_best = -1;
+     std::vector<double> laps;
+     // the newest split, lap or finish, and how long ago (s)
+@@ -90,6 +91,7 @@ private:
+     // 1.12-t3
+     Track file_;                // the track as chosen (track_: as flown, fit_track)
+     int scale_ = 100;
++    int track_scale_ = 100;     // the size track_ was fitted at
+     double now_s_ = 0;          // the newest sample's time (s), either way in
+     uint64_t cam_us_ = 0;       // the VRX's clock at the camera IMU's last sample
+     bool fc_ = false;           // this race runs on the flight controller's data
+-- 
+2.43.0
+

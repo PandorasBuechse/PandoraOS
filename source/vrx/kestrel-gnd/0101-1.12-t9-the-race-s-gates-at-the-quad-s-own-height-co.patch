@@ -1,0 +1,377 @@
+From 3703ea362c4db974c5569be3af08260346ca1933 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:44:53 +0100
+Subject: [PATCH 101/108] 1.12-t9: the race's gates at the quad's own height -
+ counted across the ground (between their posts, any height; a dive gate stood
+ up across its way out), anchored across the ground only, the next gate drawn
+ at the camera's height (eased 0.5 s); the barometer only logged (on the whoop
+ 4 m off at full throttle, prop wash). Race: 'no motion data - needs PandoraOS
+ Air' when neither camera IMU nor FC gyro comes. Air prompt: a stock air unit
+ (Caddx app) too ('AIR UNIT WITHOUT PANDORAOS AIR', the Patcher), RIGHT: don't
+ ask again for this air program (PandoraOS/air-prompt-off.txt)
+
+---
+ hud/hud_styles.cpp           |  4 +++
+ hud/osd_air_prompt.cpp       | 40 ++++++++++++++++++++---
+ race/dead_reckon.cpp         |  7 ++++
+ race/dead_reckon.hpp         |  2 ++
+ race/race_mode.cpp           | 62 ++++++++++++++++++++++++++++++------
+ race/race_mode.hpp           |  6 ++++
+ tools/test/hud_shot.cpp      |  2 +-
+ tools/test/race_sim_test.cpp |  1 +
+ 8 files changed, 109 insertions(+), 15 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 1a4ab2a..be9729d 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2476,6 +2476,10 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+             default: break;
+         }
+         race_times(k, v, L, de);
++        // 1.12-t9: nothing that moves the gates (a stock air unit asks the FC for no gyro)
++        if (v.nodata)
++            k.text(kSans, de ? "RENNEN: KEINE BEWEGUNGSDATEN - PANDORAOS AIR N\xC3\x96TIG" : "RACE: NO MOTION DATA - NEEDS PANDORAOS AIR",
++                   0, k.yC(360), 15, 1, kAmberW);
+     }
+     canvas_->set_transform(mvp);
+     signal_render(prof::kWakeAnim);
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index ed14cfa..835731f 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -6,9 +6,16 @@
+ // (the same update as INFO > Air Update), or - where its own update check is too
+ // old to take it - flash it once with the Patcher. BACK: later (the next start
+ // asks again). Never while armed; it waits for the menu, a game, the gallery.
++// 1.12-t9: a stock air unit (the Caddx app, no PandoraOS Air) is asked about too,
++// and RIGHT says "not again" for this VRX build's air program (PandoraOS/
++// air-prompt-off.txt on the card names it; a newer build asks again).
+ #include "hud/osd_detail.hpp"
+ #include "base/assist.hpp"
+ #include "app/game_runner.hpp"
++#include "dvr/dvr_library.hpp"
++
++#include <fstream>
++#include <linux/input.h>
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -16,13 +23,27 @@
+ namespace {
+ std::string short_ver(const std::string& v) { return v.rfind("pandora-", 0) == 0 ? v.substr(8) : v; }
+ bool de_lang() { return ui_lang() == 0; }
++// 1.12-t9: "not again" for this air program
++std::string off_path() { return dvr_lib::dir() + "/PandoraOS/air-prompt-off.txt"; }
++bool asked_not_again(const std::string& pv) {
++    std::ifstream f(off_path());
++    std::string v;
++    std::getline(f, v);
++    while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
++    return !v.empty() && v == pv;
++}
++void not_again(const std::string& pv) {
++    std::ofstream f(off_path(), std::ios::trunc);
++    f << pv << "\n";
++}
+ }  // namespace
+ 
+ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     if (air_prompt_done_) return;
+     kg::AirOtaLink& O = kg::air_ota_link();
+     const std::string av = O.get_air_ver();
+-    if (!in.link_up || av.empty() || osd_vars.radio_link.state != 2) { air_seen_us_ = 0; return; }
++    const bool stock = av.empty() && air_stock_.load();   // 1.12-t9: the Caddx app said its version, no PandoraOS Air
++    if (!in.link_up || (av.empty() && !stock) || osd_vars.radio_link.state != 2) { air_seen_us_ = 0; return; }
+     if (!air_seen_us_) { air_seen_us_ = now; return; }
+     if (now - air_seen_us_ < 4000000ULL) return;   // the info settled, the link a few seconds up
+     if (in.bf.arm == 1 || arm_seen_ == 1) return;   // flying: after landing
+@@ -32,13 +53,14 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     air_prompt_done_ = true;
+     const std::string pv = kg::air_ota_payload_version();
+     if (pv.empty() || av == pv) return;
++    if (asked_not_again(pv)) { printf("air prompt: not again for %s (PandoraOS/air-prompt-off.txt)\n", pv.c_str()); return; }
+     const bool ours = av.rfind("pandora-", 0) == 0;
+     const int c = ours ? kg::air_ver_cmp(av, pv) : -1;
+     if (c == 0 || c == 1) {
+         printf("air prompt: the air unit has %s, this VRX carries %s - nothing to do\n", av.c_str(), pv.c_str());
+         return;
+     }
+-    air_prompt_from_ = av;
++    air_prompt_from_ = stock ? std::string("Caddx") : av;
+     air_prompt_to_ = pv;
+     air_prompt_unsure_ = c == 2;
+     air_prompt_kind_ = !ours ? 3 : (O.air_ota.load() && kg::air_ota_takes_ours(av)) ? 1 : 2;
+@@ -47,7 +69,7 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     assist_page_ = 4;
+     render_requested = true;
+     hud_wake_.poke();
+-    printf("air prompt: the air unit has %s, this VRX carries %s - %s\n", av.c_str(), pv.c_str(),
++    printf("air prompt: the air unit has %s, this VRX carries %s - %s\n", air_prompt_from_.c_str(), pv.c_str(),
+            air_prompt_kind_ == 1 ? "the update over the link offered" : "the Patcher needed once");
+ }
+ 
+@@ -61,6 +83,13 @@ void OSD::air_prompt_key(int key) {
+         printf("air prompt: closed%s\n", air_prompt_started_ ? " (the update goes on, INFO > Air Update)" : " - later");
+         return;
+     }
++    const bool right = key == 'd' || key == 'D' || key == KEY_RIGHT || key == 0x103;
++    if (right && !air_prompt_started_) {   // 1.12-t9: RIGHT - not again for this air program
++        not_again(air_prompt_to_);
++        assist_page_ = 0;
++        printf("air prompt: not again for %s\n", air_prompt_to_.c_str());
++        return;
++    }
+     if (!enter) return;
+     if (air_prompt_kind_ != 1) { assist_page_ = 0; return; }   // the Patcher: OK closes too
+     if (air_prompt_started_ && ph == kg::AirOtaLink::kDone) { assist_page_ = 0; return; }
+@@ -142,14 +171,15 @@ void OSD::render_air_prompt(int W, int H) {
+              x0, y, 24 * u, 0, quiet, 1.0f);
+         y += 40 * u;
+         text(de ? "DANACH GEHEN UPDATES ÜBER FUNK." : "AFTER THAT, UPDATES GO OVER THE LINK.", x0, y, 24 * u, 0, quiet, 1.0f);
+-        foot = de ? "OK / BACK: SCHLIESSEN" : "OK / BACK: CLOSE";
++        foot = de ? "OK / BACK: SCHLIESSEN      RECHTS: NICHT MEHR FRAGEN" : "OK / BACK: CLOSE      RIGHT: DON'T ASK AGAIN";
+     } else if (!air_prompt_started_) {
+         text(de ? "JETZT ÜBER FUNK AKTUALISIEREN?" : "UPDATE IT OVER THE LINK NOW?", x0, y, 34 * u, 0, ink, 1.0f);
+         y += 52 * u;
+         text(de ? "DIE DROHNE BLEIBT DISARMED, DIE AIR UNIT STARTET EINMAL NEU (CA. 1 MINUTE)."
+                 : "KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE).",
+              x0, y, 24 * u, 0, quiet, 1.0f);
+-        foot = de ? "OK: JA, AKTUALISIEREN      BACK: SPÄTER" : "OK: YES, UPDATE      BACK: LATER";
++        foot = de ? "OK: JA, AKTUALISIEREN      BACK: SPÄTER      RECHTS: NICHT MEHR FRAGEN"
++                  : "OK: YES, UPDATE      BACK: LATER      RIGHT: DON'T ASK AGAIN";
+     } else {
+         const std::string st = assist_menu_status("Air Update");
+         const bool failed = phase == kg::AirOtaLink::kFailed, done = phase == kg::AirOtaLink::kDone;
+diff --git a/race/dead_reckon.cpp b/race/dead_reckon.cpp
+index 26b720a..a76370d 100644
+--- a/race/dead_reckon.cpp
++++ b/race/dead_reckon.cpp
+@@ -152,6 +152,13 @@ void DeadReckon::anchor(const V3& at, double sigma) {
+     update(z, h, H, r, 3);
+ }
+ 
++void DeadReckon::anchor_xy(const V3& at, double sigma) {
++    double z[2] = {at.x, at.y}, h[2] = {x_[0], x_[1]}, H[2][N] = {{0}};
++    H[0][0] = H[1][1] = 1;
++    double r[2] = {sigma * sigma, sigma * sigma};
++    update(z, h, H, r, 2);
++}
++
+ void DeadReckon::update(const double* z, const double* h, const double (*H)[N], const double* r, int m) {
+     // S = H P H^T + R ; K = P H^T S^-1 ; x += K (z - h) ; P = (I - K H) P
+     double PHt[N][3] = {{0}}, S[3][3] = {{0}};
+diff --git a/race/dead_reckon.hpp b/race/dead_reckon.hpp
+index 35355da..63409ef 100644
+--- a/race/dead_reckon.hpp
++++ b/race/dead_reckon.hpp
+@@ -59,6 +59,8 @@ public:
+     void baro(double alt_m);
+     // A gate was flown through: the quad was at `at` then (sigma: how sure, m).
+     void anchor(const V3& at, double sigma_m);
++    // 1.12-t9: only across the ground (the height left to itself)
++    void anchor_xy(const V3& at, double sigma_m);
+     // 1.12-t4: with no height to go by, a hint that the quad climbs or sinks
+     // little (sigma m/s), and never under the ground.
+     void level_hint(double sigma_ms);
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index 140c79d..db8b4d4 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -24,6 +24,12 @@ constexpr double kG = 9.80665;
+ // 1.12-t4: Betaflight's height (barometer) is far from exact - it drifts by a
+ // metre or two in a flight - but it keeps the height from running away.
+ const DeadReckon::Config* g_test_cfg = nullptr;
++// 1.12-t9: the gates at the quad's own height. Neither the barometer (on the whoop
++// 4 m off at full throttle, the prop wash) nor the accelerometer gives the height a
++// race can rest on: the gates are counted across the ground alone (flown through
++// between their posts, at whatever height), and drawn with the next one at the
++// camera's height - the rest of the track as high or low as it is against that one.
++bool g_flat = true;
+ double g_baro_follow = 0.5;   // 1.12-t6: how far the height's zero follows a gate (test_baro_follow)
+ // The picture on the screen is the camera's of about 33 ms ago (the link's latency), the
+ // flight controller's readings arrive 15-35 ms after they were measured: the gates are
+@@ -54,6 +60,7 @@ RaceMode& RaceMode::get() {
+ 
+ void RaceMode::test_fc_config(const DeadReckon::Config* c) { g_test_cfg = c; }
+ void RaceMode::test_baro_follow(double k) { g_baro_follow = k; }
++void RaceMode::test_flat(bool on) { g_flat = on; }
+ void RaceMode::test_view_back(double s) { g_view_back = s; }
+ void RaceMode::test_view(double lag_s, double tau_s) { g_view_lag = lag_s; g_view_tau = tau_s; }
+ 
+@@ -114,7 +121,7 @@ void RaceMode::set_track(const Track* t) {
+     if (t) {
+         file_ = *t;
+         track_ = fit_track(file_, scale_); track_scale_ = scale_;
+-        core_ = RaceCore(track_, 2.5);
++        reset_core();
+     }
+     have_last_ = false;
+ }
+@@ -126,7 +133,7 @@ void RaceMode::set_scale(int percent) {
+     scale_ = percent;
+     if (on_ && !armed_) {   // in flight it waits for the next arm
+         track_ = fit_track(file_, scale_); track_scale_ = scale_;
+-        core_ = RaceCore(track_, 2.5);
++        reset_core();
+     }
+ }
+ 
+@@ -170,8 +177,8 @@ void RaceMode::set_armed(bool armed, uint64_t now_us) {
+         hint_t_ = -1;
+         alt0_ = 0; alt_ref_ = false; alt_prev_t_ = -1; alt_jumps_ = 0;   // 1.12-t6: from the next height on
+         arm_s_ = now_us * 1e-6;
+-        disp_ok_ = false;
+-        core_ = RaceCore(track_, 2.5);
++        disp_ok_ = false; flat_us_ = 0;
++        reset_core();
+         evs_.clear();
+         have_last_ = false;
+         t0_ = now_us * 1e-6;
+@@ -198,14 +205,38 @@ void RaceMode::set_armed(bool armed, uint64_t now_us) {
+     rest_sum_ = {}; rest_n_ = 0;
+ }
+ 
++namespace {
++// The track for counting across the ground: every gate at height 0, a dive gate
++// (flat in the air) stood up across its way out.
++Track flat_of(const Track& t) {
++    Track f = t;
++    for (Gate& g : f.gates) {
++        g.c.z = 0;
++        if (g.kind == GateKind::Dive) { g.kind = GateKind::Gate; g.h = std::max(g.h, g.w); }
++    }
++    return f;
++}
++}  // namespace
++
++void RaceMode::reset_core() { core_ = RaceCore(g_flat ? flat_of(track_) : track_, 2.5); }
++
+ void RaceMode::advance(double t_s) {
+     now_s_ = t_s;
+     evs_.clear();
+-    core_.update(t_s, dr_.pos(), &evs_);
++    V3 pc = dr_.pos();
++    if (g_flat) pc.z = 0;   // 1.12-t9: across the ground
++    core_.update(t_s, pc, &evs_);
+     for (const Event& e : evs_) {
+         // Flown through a gate - the start, any other, or the start gate again at the end of
+         // a lap (1.12-t3: that one was no anchor before): the quad was in the opening.
+-        if (e.kind == Event::Gate || e.kind == Event::Start || e.kind == Event::Lap) {
++        if (g_flat && (e.kind == Event::Gate || e.kind == Event::Start || e.kind == Event::Lap)) {
++            // 1.12-t9: between its posts - where across the ground, not how high
++            const Gate& g = track_.gates[e.gate];
++            V3 c = g.c; c.z = 0;
++            double sd = dot(e.at - c, g.side());
++            sd = std::max(-g.w * 0.5, std::min(g.w * 0.5, sd));
++            dr_.anchor_xy(c + g.side() * sd, 0.5);
++        } else if (e.kind == Event::Gate || e.kind == Event::Start || e.kind == Event::Lap) {
+             const Gate& g = track_.gates[e.gate];
+             const V3 r = e.at - g.c;
+             double sd = dot(r, g.side()), u = dot(r, g.up());
+@@ -281,7 +312,7 @@ void RaceMode::fc_raw(double t, const double g[3], const double a_g[3], uint64_t
+     if (fc_t_ >= 0 && t > fc_t_) {
+         dr_.step(t - fc_t_, fus_.att(), f);
+         // 1.12-t4: no barometer: the height is only held from running away
+-        if (!(have_alt_ && alt_ref_) && (hint_t_ < 0 || t - hint_t_ >= 0.1)) { dr_.level_hint(3.0); hint_t_ = t; }
++        if ((g_flat || !(have_alt_ && alt_ref_)) && (hint_t_ < 0 || t - hint_t_ >= 0.1)) { dr_.level_hint(3.0); hint_t_ = t; }
+         advance(t);
+     } else {
+         now_s_ = t;
+@@ -313,7 +344,7 @@ void RaceMode::fc_alt(double t, double alt_m) {
+     alt_n_++;
+     if (!have_alt_ && std::fabs(alt_m - alt_first_) > 0.05) have_alt_ = true;
+     alt_ = alt_m;
+-    if (!(on_ && armed_ && fc_ && have_alt_)) { alt_prev_t_ = -1; return; }
++    if (!(on_ && armed_ && fc_ && have_alt_) || g_flat) { alt_prev_t_ = -1; return; }   // 1.12-t9: logged only
+     if (!alt_ref_) {
+         // 1.12-t6: the first height since arming is where the quad is now (the filter's height:
+         // on the pad 0) - not the one from before arming, which Betaflight has set to 0 since
+@@ -352,7 +383,7 @@ void RaceMode::fc_log(uint64_t now_us) {
+ 
+ void RaceMode::baro(double alt_m, uint64_t) {
+     std::lock_guard<std::mutex> l(mu_);
+-    if (on_ && armed_) dr_.baro(alt_m);
++    if (on_ && armed_ && !g_flat) dr_.baro(alt_m);
+ }
+ 
+ View RaceMode::view(uint64_t now_us) const {
+@@ -404,6 +435,19 @@ View RaceMode::view(uint64_t now_us) const {
+         att = disp_R_;
+         v.p = disp_p_;
+     }
++    if (g_flat && !track_.gates.empty()) {
++        // 1.12-t9: the next gate at the camera's height, eased over half a second when it changes
++        const int ng = std::max(0, std::min((int)track_.gates.size() - 1, core_.next_gate()));
++        const double target = track_.gates[ng].c.z;
++        const double dt = flat_us_ ? std::min(0.2, std::max(0.0, (double)(now_us - flat_us_) * 1e-6)) : 1.0;
++        flat_z_ = flat_us_ ? flat_z_ + (target - flat_z_) * (1.0 - std::exp(-dt / 0.5)) : target;
++        flat_us_ = now_us;
++        v.p.z = flat_z_;
++    }
++    {   // 1.12-t9: neither the camera's IMU nor the FC's gyro for 1.5 s
++        auto quiet = [&](uint64_t us) { return !us || now_us < us || now_us - us > 1500000ULL; };
++        v.nodata = quiet(fc_rx_us_) && quiet(cam_us_);
++    }
+     v.R_wc = mul(att, c2b);
+     v.next = core_.next_gate();
+     v.lap = core_.lap();
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index 926ac9c..442cad0 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -36,6 +36,7 @@ struct View {
+     bool have_last = false;
+     Event last{Event::Start};
+     double last_age = 1e9;
++    bool nodata = false;      // 1.12-t9: no motion data at all (a stock air unit: no gyro from the FC)
+ };
+ 
+ class RaceMode {
+@@ -67,6 +68,7 @@ public:
+     // tools/test/race_replay: the race log's filter settings to try instead.
+     static void test_fc_config(const DeadReckon::Config* c);
+     static void test_baro_follow(double k);
++    static void test_flat(bool on);
+     static void test_view_back(double s);
+     static void test_view(double lag_s, double tau_s);
+     V3 test_pos() const { std::lock_guard<std::mutex> l(mu_); return dr_.pos(); }   // the filter's, unsmoothed
+@@ -126,6 +128,10 @@ private:
+     bool alt_ref_ = false;
+     double alt_prev_ = 0, alt_prev_t_ = -1, arm_s_ = 0;
+     int alt_jumps_ = 0;
++    // 1.12-t9: the gates at the quad's height (g_flat): the shown height, eased
++    mutable double flat_z_ = 0;
++    mutable uint64_t flat_us_ = 0;
++    void reset_core();
+     double hint_t_ = -1;
+     mutable bool disp_ok_ = false;
+     mutable M3 disp_R_;
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9fa96e0..9a2741d 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -799,7 +799,7 @@ int main(int argc, char** argv) {
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 6, 100); step(6); named("air_done");
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 7, 0); step(6); named("air_failed");
+                 osd.test_air_prompt(2, "pandora-1.10.1", "pandora-1.12-t7", 0, 0); step(6); named("air_patcher");
+-                osd.test_air_prompt(3, "v0.9.4", "pandora-1.12-t7", 0, 0); step(6); named("air_other");
++                osd.test_air_prompt(3, "Caddx", "pandora-1.12-t7", 0, 0); step(6); named("air_other");
+                 osd.test_air_prompt(0, "", "", 0, 0); step(2);
+             } else if (k == "extras") {
+                 // PandoraOS 1.8.1-t3: SYSTEM > EXTRAS (trick counter, highscores,
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+index 463d409..9c22617 100644
+--- a/tools/test/race_sim_test.cpp
++++ b/tools/test/race_sim_test.cpp
+@@ -215,6 +215,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     size_t pi = 0;
+     double t_fin = -1;   // the estimate gets a moment after the true finish to see it too
+     std::vector<M3> hist;   // the true attitude, each step (racemode: the picture's lag)
++    if (g_fc == 3 && getenv("SIM_FLAT")) RaceMode::test_flat(envd("SIM_FLAT", 1) > 0);
+     if (g_fc == 3 && getenv("SIM_VIEW_BACK")) RaceMode::test_view_back(envd("SIM_VIEW_BACK", 0.05));
+     if (g_fc == 3 && getenv("SIM_BARO_FOLLOW")) RaceMode::test_baro_follow(envd("SIM_BARO_FOLLOW", 0.5));
+     if (g_fc == 3) RaceMode::test_view(envd("SIM_VIEW_LAG", 0.03), envd("SIM_VIEW_TAU", 0.03));
+-- 
+2.43.0
+

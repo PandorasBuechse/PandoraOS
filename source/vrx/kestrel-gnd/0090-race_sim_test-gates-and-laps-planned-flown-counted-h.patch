@@ -1,0 +1,58 @@
+From 0fc0a7df853ff3406f1d5f79376628a6d180acd4 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:18:37 +0100
+Subject: [PATCH 090/108] race_sim_test: gates and laps planned / flown /
+ counted; hud_shot: HUD_SHOT_VERSION
+
+---
+ tools/test/hud_shot.cpp      |  5 ++++-
+ tools/test/race_sim_test.cpp | 11 +++++++++--
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 07736cd..e51cea2 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -64,7 +64,10 @@ static std::string fmt_style(const char* f, int st) { char b[64]; snprintf(b, si
+ // The version SYSTEM shows, the same in every build: the stamp's own would
+ // put a new build time on that tab each build (the library's is not linked
+ // in with these defined).
+-const char kestrel_gnd_version[]    = "test";
++#ifndef HUD_SHOT_VERSION
++#define HUD_SHOT_VERSION "test"   // -DHUD_SHOT_VERSION='"1.12"' for the website's start screen videos
++#endif
++const char kestrel_gnd_version[]    = HUD_SHOT_VERSION;
+ const char kestrel_gnd_build_time[] = "2026-01-01 00:00 UTC";
+ const char kestrel_gnd_git_hash[]   = "0000000";
+ 
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+index bf42756..6d47d62 100644
+--- a/tools/test/race_sim_test.cpp
++++ b/tools/test/race_sim_test.cpp
+@@ -270,14 +270,21 @@ int main(int argc, char** argv) {
+         std::printf("\n%s (%.0f m je Runde, %d Runden, %.0f m/s)\n", tr.name.c_str(), tr.length_m(), tr.laps, sp);
+         for (int m = 0; m < 3; m++) {
+             double em = 0, ex = 0, le = 0, k = 0; int gt = 0, ge = 0, lt = 0, le_n = 0;
++            // planned: every gate of every lap and the start, in every run (a run is one race of tr.laps laps)
+             const int runs = 5;
+             for (unsigned s = 1; s <= (unsigned)runs; s++) {
+                 Result r = run(tr, m >= 1, m >= 2, sp, s, nullptr);
+                 em += r.err_mean / runs; ex = std::max(ex, r.err_max); le = std::max(le, r.lap_err_max);
+                 gt += r.gates_true; ge += r.gates_est; lt += r.laps_true; le_n += r.laps_est; k += r.k_est / runs;
+             }
+-            std::printf("  %s  Fehler am Tor: mittel %5.2f m, max %5.2f m | Tore erkannt %3d/%3d | Runden %2d/%2d | Rundenzeit max %.2f s | k %.2f (wahr 0.45)\n",
+-                        modes[m], em, ex, ge, gt, le_n, lt, le, k);
++            // the start gate is passed once more than the laps (the start itself)
++            const int gp = ((int)tr.gates.size() * tr.laps + 1) * runs, lp = tr.laps * runs;
++            // Tore/Runden: geplant (Strecke x Durchgaenge), vom simulierten Piloten wirklich
++            // durchflogen, vom VRX (der Schaetzung) gezaehlt - gezaehlt kann mehr sein als
++            // durchflogen: dann zaehlt der VRX Tore, durch die die Drohne nicht flog.
++            std::printf("  %s  Fehler am Tor: mittel %5.2f m, max %5.2f m | Tore geplant %3d, durchflogen %3d, gezaehlt %3d"
++                        " | Runden geplant %2d, geflogen %2d, gezaehlt %2d | Rundenzeit-Abweichung max %.2f s | k %.2f (wahr 0.45)\n",
++                        modes[m], em, ex, gp, gt, ge, lp, lt, le_n, le, k);
+         }
+     }
+     return fails ? 1 : 0;
+-- 
+2.43.0
+

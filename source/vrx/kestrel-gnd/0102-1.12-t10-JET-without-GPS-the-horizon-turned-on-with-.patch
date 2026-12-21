@@ -1,0 +1,1969 @@
+From b579d585edb7cd5d8a09a5b7600b84328e0884f0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:52:37 +0100
+Subject: [PATCH 102/108] 1.12-t10: JET without GPS - the horizon turned on
+ with the gyro between Betaflight's readings (they come ~43 a second and
+ unevenly; the screen draws 100), on the real horizon (the lens 66 degrees to
+ half the picture's width - measured against the gyro on two flights, 75
+ before - and the camera's tilt), the speed and the height over the ground
+ from the picture (race/flight_est.cpp, motion/ground_flow.cpp,
+ app/flow_thread.cpp: the ground's flow, the accelerometer and the drag in a
+ small Kalman filter; on the garden flight 0.7-1.3 m where the picture's
+ horizon says ~1 m), the height tape fine (0.1 m) when low. The camera's tilt
+ asked once (JET or a race first chosen): the horizon drawn over the live
+ picture, LEFT/RIGHT onto the real one (hud/osd_tilt_prompt.cpp), HUD > Camera
+ Tilt. The race: the gates at their height with the camera at its own height
+ over the ground (the picture's), the eye-level way where there is none;
+ counting unchanged (replays of four real flights equal). The race never
+ starts on its own: chosen by hand each time.
+
+---
+ CMakeLists.txt                   |   6 +-
+ app/flow_thread.cpp              | 144 +++++++++++++
+ app/flow_thread.hpp              |   6 +
+ app/main.cpp                     |   2 +
+ base/detect.cpp                  |   1 +
+ base/detect.hpp                  |   2 +
+ cmake/ascent.cmake               |   2 +-
+ cmake/pandora_soft.cmake         |   4 +-
+ hud/hud_race_page.cpp            |  28 +--
+ hud/hud_styles.cpp               |  42 +++-
+ hud/lang_de.inc                  |   2 +
+ hud/lang_es.inc                  |   1 +
+ hud/lang_it.inc                  |   1 +
+ hud/lang_ja.inc                  |   1 +
+ hud/lang_zh.inc                  |   1 +
+ hud/osd.hpp                      |  13 +-
+ hud/osd_assist.cpp               |  10 +-
+ hud/osd_keys.cpp                 |   1 +
+ hud/osd_menu_rows.cpp            |  10 +
+ hud/osd_tilt_prompt.cpp          | 174 ++++++++++++++++
+ hud/settings.hpp                 |   1 +
+ motion/ground_flow.cpp           | 273 +++++++++++++++++++++++++
+ motion/ground_flow.hpp           |  67 ++++++
+ msp/msp_osd.cpp                  |   3 +
+ race/flight_est.cpp              | 340 +++++++++++++++++++++++++++++++
+ race/flight_est.hpp              | 100 +++++++++
+ race/race_mode.cpp               |  18 +-
+ race/race_mode.hpp               |   4 +
+ tools/test/flight_est_replay.cpp |  79 +++++++
+ tools/test/flow_video_test.cpp   |  27 +++
+ tools/test/hud_shot.cpp          |  17 ++
+ 31 files changed, 1340 insertions(+), 40 deletions(-)
+ create mode 100644 app/flow_thread.cpp
+ create mode 100644 app/flow_thread.hpp
+ create mode 100644 hud/osd_tilt_prompt.cpp
+ create mode 100644 motion/ground_flow.cpp
+ create mode 100644 motion/ground_flow.hpp
+ create mode 100644 race/flight_est.cpp
+ create mode 100644 race/flight_est.hpp
+ create mode 100644 tools/test/flight_est_replay.cpp
+ create mode 100644 tools/test/flow_video_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4518a36..30c2b01 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -190,7 +190,7 @@ kestrel_module(radio FOLDERS radio DEPS hal region system
+             radio/air_imu.cpp radio/streams.cpp radio/video_out.cpp radio/strip_video.cpp
+     LIBS ${_ar8030_libs})
+ kestrel_module(motion FOLDERS motion DEPS system
+-    SOURCES motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++    SOURCES motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ kestrel_module(msp FOLDERS msp DEPS motion
+     SOURCES msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp
+     LIBS ${CAIRO_LIBRARIES})
+@@ -208,7 +208,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+             dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+-            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_night.cpp
++            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+@@ -219,7 +219,7 @@ kestrel_module(app FOLDERS app DEPS web radio)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+-add_executable(${TARGET} app/main.cpp app/lat_test.cpp app/npu_detect.cpp app/options.cpp app/signals.cpp app/input.cpp app/game_runner.cpp app/wiring.cpp
++add_executable(${TARGET} app/main.cpp app/lat_test.cpp app/npu_detect.cpp app/flow_thread.cpp app/options.cpp app/signals.cpp app/input.cpp app/game_runner.cpp app/wiring.cpp
+                          radio/bb_sdk_shim.cpp)
+ target_link_libraries(${TARGET} kg_app kg_version ${GFX_LIBRARIES} ${_ar8030_libs})
+ if(AR8030_LIB)
+diff --git a/app/flow_thread.cpp b/app/flow_thread.cpp
+new file mode 100644
+index 0000000..1bb5a36
+--- /dev/null
++++ b/app/flow_thread.cpp
+@@ -0,0 +1,144 @@
++#include "app/flow_thread.hpp"
++
++#include "base/detect.hpp"
++#include "hal/picture.hpp"
++#include "motion/ground_flow.hpp"
++#include "race/flight_est.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdio>
++#include <cstring>
++#include <linux/dma-buf.h>
++#include <mutex>
++#include <sys/ioctl.h>
++#include <thread>
++#include <time.h>
++#include <vector>
++
++namespace {
++
++constexpr int kW = 320, kH = 180;
++constexpr uint64_t kEveryUs = 28000;      // ~35 a second at most
++constexpr uint64_t kBeforeRecv = 8000;    // the picture was taken this long before its first byte came
++
++std::mutex job_m;
++std::condition_variable job_cv;
++std::shared_ptr<DecodedUnit> job;
++std::shared_ptr<void> job_hold;
++std::atomic<bool> busy{false};
++std::atomic<uint64_t> last_take_us{0};
++
++uint64_t mono_us() {
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000ULL + ts.tv_nsec / 1000;
++}
++
++void offer(const std::shared_ptr<DecodedUnit>& du) {
++    if (!race::FlightEst::get().armed()) return;
++    if (busy.load(std::memory_order_relaxed)) return;
++    const uint64_t now = mono_us();
++    if (now - last_take_us.load(std::memory_order_relaxed) < kEveryUs) return;
++    if (!du || du->early || !du->cpu || !du->hold || !du->buf || du->width < kW || du->height < kH) return;
++    if (du->drm_pixel_format != 0x3231564e /* NV12 */) return;
++    std::unique_lock<std::mutex> lk(job_m, std::try_to_lock);
++    if (!lk) return;
++    job_hold = du->hold(du->buf);
++    job = du;
++    busy.store(true, std::memory_order_relaxed);
++    last_take_us.store(now, std::memory_order_relaxed);
++    lk.unlock();
++    job_cv.notify_one();
++}
++
++// The luma, small: each pixel the mean of 2x2 in the middle of its block (the
++// picture's memory is slow to read: a quarter of it is enough).
++void shrink(const DecodedUnit& f, uint8_t* g) {
++    const int w = (int)f.width, h = (int)f.height, ys = (int)f.pitches[0];
++    const uint8_t* Y = f.cpu + f.offsets[0];
++    static std::vector<int> sx;
++    sx.resize(kW);
++    for (int x = 0; x < kW; x++) sx[x] = std::min(w - 2, (int)((x + 0.5) * w / kW) & ~1);
++    for (int y = 0; y < kH; y++) {
++        const int sy = std::min(h - 2, (int)((y + 0.5) * h / kH));
++        const uint8_t* r0 = Y + (size_t)sy * ys;
++        const uint8_t* r1 = r0 + ys;
++        uint8_t* o = g + (size_t)y * kW;
++        for (int x = 0; x < kW; x++) {
++            const int s = sx[x];
++            o[x] = (uint8_t)((r0[s] + r0[s + 1] + r1[s] + r1[s + 1] + 2) >> 2);
++        }
++    }
++}
++
++void run() {
++    motion::GroundFlow gf(motion::FlowCam::lite_plus(kW, kH, 66.0));
++    std::vector<uint8_t> grey((size_t)kW * kH);
++    uint64_t prev_at = 0, stat_from = mono_us();
++    long n = 0, n_ok = 0;
++    double ms_sum = 0, ms_max = 0;
++    bool was_armed = false;
++    for (;;) {
++        std::shared_ptr<DecodedUnit> du;
++        std::shared_ptr<void> hold;
++        {
++            std::unique_lock<std::mutex> lk(job_m);
++            if (!job_cv.wait_for(lk, std::chrono::seconds(1), [] { return job != nullptr; })) {
++                gf.reset(); prev_at = 0;
++                continue;
++            }
++            du.swap(job);
++            hold.swap(job_hold);
++        }
++        const auto a = std::chrono::steady_clock::now();
++        {
++            struct dma_buf_sync sy = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
++            shrink(*du, grey.data());
++            sy.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            if (du->has_prime_fd) ioctl(du->prime_fd, DMA_BUF_IOCTL_SYNC, &sy);
++        }
++        const uint64_t recv = du->recv_ts ? du->recv_ts : du->dec_end_ts;
++        hold.reset();
++        du.reset();
++        race::FlightEst& fe = race::FlightEst::get();
++        const bool armed = fe.armed();
++        if (armed && !was_armed) { gf.reset(); prev_at = 0; }
++        was_armed = armed;
++        const uint64_t at = recv > kBeforeRecv ? recv - kBeforeRecv : recv;
++        double down[3], turn[3] = {0, 0, 0};
++        if (!armed || !fe.cam_down(at, down)) {
++            gf.reset(); prev_at = 0;
++            busy.store(false, std::memory_order_relaxed);
++            continue;
++        }
++        const bool have_turn = prev_at && fe.cam_turn(prev_at, at, turn);
++        const motion::FlowOut o = gf.frame(grey.data(), kW, at * 1e-6, down, turn, have_turn);
++        if (o.ok) { fe.flow(at, o.u, o.n_ground, o.resid, o.dt); n_ok++; }
++        prev_at = at;
++        busy.store(false, std::memory_order_relaxed);
++        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
++        n++; ms_sum += ms; ms_max = std::max(ms_max, ms);
++        const uint64_t now = mono_us();
++        if (now - stat_from >= 10000000ULL) {
++            if (n) {
++                const race::FlightView v = fe.view(now);
++                printf("flow: %ld pictures in %.0f s (%.1f ms each, max %.1f), %ld with ground | height %s %.2f m (+-%.2f), "
++                       "speed %.1f m/s, %d taken in\n", n, (now - stat_from) / 1e6, ms_sum / n, ms_max, n_ok,
++                       v.hgt ? "" : "(not yet)", v.h_m, v.h_sig, v.spd_ms, v.flows);
++                fflush(stdout);
++            }
++            stat_from = now; n = n_ok = 0; ms_sum = ms_max = 0;
++        }
++    }
++}
++
++}  // namespace
++
++void flow_thread_start() {
++    std::thread([] { run(); }).detach();
++    detect::g_flow_offer.store(&offer);
++}
+diff --git a/app/flow_thread.hpp b/app/flow_thread.hpp
+new file mode 100644
+index 0000000..cdf1e73
+--- /dev/null
++++ b/app/flow_thread.hpp
+@@ -0,0 +1,6 @@
++#pragma once
++// PandoraOS 1.12-t10: the ground's flow in the picture (motion/ground_flow.hpp),
++// for the height and speed without GPS (race/flight_est.hpp). Some 33 pictures a
++// second while the quad is armed, each read small (320x180 grey) on a thread of
++// its own; nothing while disarmed.
++void flow_thread_start();
+diff --git a/app/main.cpp b/app/main.cpp
+index 6f7c77d..793d2bb 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -37,6 +37,7 @@
+ #include "web/settings.hpp"
+ #include "web/webstream.hpp"
+ #include "app/npu_detect.hpp"
++#include "app/flow_thread.hpp"
+ #include "base/detect.hpp"
+ 
+ // The settings file: loaded first thing in main(), and handed to each part
+@@ -283,6 +284,7 @@ int main(int argc, char **argv)
+         detect::set_wake([w] { if (auto o = w.lock()) o->signal_render(prof::kWakeOther); });
+     }
+     npu_detect_start();
++    flow_thread_start();   // 1.12-t10: the height without GPS
+ 
+ 
+     if (osd) {
+diff --git a/base/detect.cpp b/base/detect.cpp
+index 52d42ce..035cd6c 100644
+--- a/base/detect.cpp
++++ b/base/detect.cpp
+@@ -7,6 +7,7 @@ namespace detect {
+ std::atomic<int> g_mode{2};
+ std::atomic<bool> g_available{false};
+ std::atomic<OfferFn> g_offer{nullptr};
++std::atomic<OfferFn> g_flow_offer{nullptr};
+ 
+ namespace {
+ std::mutex m;
+diff --git a/base/detect.hpp b/base/detect.hpp
+index 7c1d105..9ecc416 100644
+--- a/base/detect.hpp
++++ b/base/detect.hpp
+@@ -39,8 +39,10 @@ extern std::atomic<bool> g_available;
+ // free and due. Cheap when it is not (a load and a compare).
+ using OfferFn = void (*)(const std::shared_ptr<DecodedUnit>&);
+ extern std::atomic<OfferFn> g_offer;
++extern std::atomic<OfferFn> g_flow_offer;   // 1.12-t10: the ground's flow (app/flow_thread.cpp)
+ inline void offer(const std::shared_ptr<DecodedUnit>& du) {
+     if (OfferFn f = g_offer.load(std::memory_order_relaxed)) f(du);
++    if (OfferFn g = g_flow_offer.load(std::memory_order_relaxed)) g(du);
+ }
+ 
+ void publish(const Result& r);
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index bb26ebc..84b035c 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -23,7 +23,7 @@ target_include_directories(kg_hal PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
+ target_link_libraries(kg_hal PUBLIC kg_base)
+ add_library(kg_region STATIC region/zones.cpp region/zones_data.cpp region/fpv_rules.cpp)
+ target_link_libraries(kg_region PUBLIC kg_base)
+-add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+ add_library(kg_msp STATIC msp/msp_osd.cpp msp/msp_telem.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion)
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index d20b133..d864c8e 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -65,7 +65,7 @@ target_link_libraries(kg_radio PUBLIC kg_hal kg_region)
+ if(AR8030_LIB)
+     target_link_libraries(kg_radio PUBLIC "${AR8030_LIB}" dl)
+ endif()
+-add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
++add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+ add_library(kg_msp STATIC msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion ${CAIRO_LIBRARIES})
+@@ -82,7 +82,7 @@ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/a
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+-    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
++    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+     hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index bc01a66..f2f1d16 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -4,7 +4,8 @@
+ // put there by the patcher from Uncrashed or by the track editor), each with
+ // its map or its preview picture, its race's name, gates and laps. OK picks
+ // one (or OFF); the race then starts where the quad is armed (race/race_mode).
+-// The choice is kept (race_track) and taken up again at the next start.
++// The choice is kept (race_track) - 1.12-t9: only as the list's cursor the next
++// time; every start begins with the race OFF, it is switched on by hand each time.
+ 
+ #include "hud/osd_detail.hpp"
+ #include "dvr/dvr_library.hpp"
+@@ -117,22 +118,9 @@ void OSD::race_sync() {
+     race_try_us_ = now + 2000000;
+     race::RaceMode::get().set_scale(settings_.get(hud::setting::race_scale));   // 1.12-t3
+     race::RaceMode::get().set_log_dir(dvr_lib::dir() + "/PandoraOS/RaceLogs");   // 1.12-t4
+-    const std::string id = settings_.get(hud::setting::race_track);
+-    if (id.empty()) { race_restored_ = true; return; }
+-    std::vector<race::Track> all = race::builtin_tracks();
+-    for (auto& t : race::card_tracks(tracks_dir())) all.push_back(std::move(t));
+-    for (const auto& t : all)
+-        if (t.id == id) {
+-            race::RaceMode::get().set_track(&t);
+-            race_id_ = id;
+-            race_restored_ = true;
+-            printf("race: track \"%s\" (%s) from the last start\n", t.name.c_str(), id.c_str());
+-            return;
+-        }
+-    if (now - race_first_try_us_ > 40000000ULL) {   // not there after 40 s: the card's gone or the file is
+-        race_restored_ = true;
+-        printf("race: the last track (%s) is not there - race off\n", id.c_str());
+-    }
++    // 1.12-t9: no race from the last start - always switched on by hand (the last track is
++    // only where the list's cursor stands when it is opened)
++    race_restored_ = true;
+ }
+ 
+ void OSD::race_page_open() {
+@@ -143,8 +131,10 @@ void OSD::race_page_open() {
+     race_bad_ = (int)bad.size();
+     race_best_load();
+     race_sel_ = 0;   // OFF
++    // the one on now, else (1.12-t9) the one chosen last time - OK switches it on
++    const std::string last = race::RaceMode::get().on() ? race_id_ : settings_.get(hud::setting::race_track);
+     for (int i = 0; i < (int)race_list_.size(); ++i)
+-        if (race_list_[i].id == race_id_ && race::RaceMode::get().on()) race_sel_ = i + 1;
++        if (!last.empty() && race_list_[i].id == last) race_sel_ = i + 1;
+     race_restored_ = true;   // what is chosen here stands
+     assist_page_ = 3;
+     menu_open = false;
+@@ -170,8 +160,8 @@ bool OSD::race_page_key(int key) {
+             race::RaceMode::get().set_track(&t);
+             race_id_ = t.id;
+             printf("race: track \"%s\" (%s, %zu gates, %d laps)\n", t.name.c_str(), t.id.c_str(), t.gates.size(), t.laps);
++            settings_.set(hud::setting::race_track, race_id_);   // 1.12-t9: the list's cursor next time, not switched on
+         }
+-        settings_.set(hud::setting::race_track, race_id_);
+         assist_page_ = 0;
+     } else if (key == kKeyBack) {
+         assist_page_ = 0;
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index be9729d..9901262 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -20,6 +20,7 @@
+ #include "base/time_util.h"
+ #include "motion/tricks.hpp"
+ #include "race/race_mode.hpp"
++#include "race/flight_est.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdarg>
+@@ -344,6 +345,9 @@ struct Dat {
+     struct Temp { const char* lbl; float c; int lvl; float hot; };
+     Temp t[3]; int nt = 0; int hot = -1;
+     bool alt = false; float alt_v = 0; bool spd = false; float spd_v = 0; bool vs = false; float vs_v = 0;
++    bool alt_fine = false;   // 1.12-t10: the height over the ground from the picture (low: a finer scale)
++    bool att_fine = false;   // 1.12-t10: the attitude smoothed with the gyro (race/flight_est.hpp)
++    float tilt = 0;          // 1.12-t10: the camera's tilt up (deg): JET's horizon on the real one
+     bool att = false; float pitch = 0, roll = 0;
+     bool hdg = false; float hdg_v = 0;
+     bool home = false; int home_d = 0, home_dir = 0;
+@@ -391,7 +395,11 @@ float row(Kit& k, const std::vector<Piece>& p, float x, float base, int align, i
+ // ============================================================================
+ // 01 JET
+ // ============================================================================
+-void tape(Kit& k, bool have, float val, float ax, bool left, const char* unit, float ppu, float minor, float major) {
++// 1.12-t10: the Lite+'s picture, half its width (fisheye, equidistant): 66 degrees, measured in flight against
++// the gyro (the picture turns 15 % more than 75 made it; 1.12-t9 and before: 75)
++constexpr float kLensHalfFovDeg = 66.0f;
++
++void tape(Kit& k, bool have, float val, float ax, bool left, const char* unit, float ppu, float minor, float major, int dec = 0) {
+     const C3 da = k.da;
+     const float dir = left ? -1.0f : 1.0f;
+     k.line(ax, k.yC(160), ax, k.yC(380), k.S(1.6f), da);
+@@ -412,7 +420,7 @@ void tape(Kit& k, bool have, float val, float ax, bool left, const char* unit, f
+     const float yt = k.yC(258), yb = k.yC(282), ym = k.yC(270);
+     k.fill({{b0, yt}, {b1, yt}, {tip, ym}, {b1, yb}, {b0, yb}}, k.gr, 0.72f);
+     k.polyline({{b0, yt}, {b1, yt}, {tip, ym}, {b1, yb}, {b0, yb}, {b0, yt}}, k.S(1.6f), da);
+-    k.text(kMono, have ? fmt("%.0f", val).c_str() : "--", ax + dir * k.S(34), k.yC(277), 18, 1, k.tx);
++    k.text(kMono, have ? (dec ? fmt("%.1f", val) : fmt("%.0f", val)).c_str() : "--", ax + dir * k.S(34), k.yC(277), 18, 1, k.tx);
+     k.text(kMono, unit, ax + dir * k.S(30), k.yC(400), 12, 1, da);
+ }
+ 
+@@ -449,16 +457,20 @@ void style_jet(Kit& k, const Dat& d, const float* vp, const float* mvp) {
+     else if (d.dist >= 0) k.text(kMono, fmt("DIST %dM", d.dist).c_str(), 0, k.yT(81), 12, 1, qu);
+ 
+     tape(k, d.spd, d.spd_v, k.xC(210), true, "KM/H", 4.4f, 2.5f, 10.0f);
+-    tape(k, d.alt, d.alt_v, k.xC(750), false, "M", 8.8f, 1.25f, 5.0f);
++    if (d.alt_fine) tape(k, d.alt, d.alt_v, k.xC(750), false, "M", 44.0f, 0.25f, 1.0f, 1);   // 1.12-t10: low, from the picture
++    else tape(k, d.alt, d.alt_v, k.xC(750), false, "M", 8.8f, 1.25f, 5.0f);
+ 
+     // The pitch ladder and the horizon, banked by the roll: on the screen,
+     // not on the HUD's own (Dynamic HUD) motion.
+     k.use(vp);
+     if (d.att) {
+         k.rot(0, 0, d.roll);
+-        const float ppd = 4.0f;
+-        for (int L = -90; L <= 90; L += 10) {
+-            const float y = (L - d.pitch) * ppd;
++        // 1.12-t10: on the real horizon - the lens' degrees (66 to half the picture's width, as the
++        // race's gates) and the camera's tilt up (asked when JET is first chosen); rungs every 5 degrees
++        const float ppd = k.fw / (kLensHalfFovDeg * 2.0f * k.u);   // design units a degree, whatever the HUD's size
++        const float cam_up = d.pitch + d.tilt;
++        for (int L = -90; L <= 90; L += 5) {
++            const float y = (L - cam_up) * ppd;
+             if (std::fabs(y) > 118.0f) continue;
+             const float fade = 1.0f - smooth(85.0f, 118.0f, std::fabs(y));
+             const float Y = k.S(y);
+@@ -2073,10 +2085,23 @@ void OSD::draw_hud_style(const StyleIn& si) {
+     // Betaflight's pitch is + with the nose DOWN (in ANGLE mode the stick forward tilts the
+     // nose down to a positive angle; its own OSD horizon bar goes up with it) - the ladder's
+     // is + nose up: turned round here (JET showed a dive as a climb).
+-    if (bf.have_att) { d.att = true; d.pitch = -bf.att_pitch_deg; d.roll = bf.att_roll_deg; }
++    // 1.12-t10: Betaflight's attitude turned on with the gyro between its readings (race/flight_est.hpp):
++    // they come ~43 a second and unevenly, the screen draws 100 - the horizon jerked
++    const race::FlightView fv = race::FlightEst::get().view(now);
++    d.tilt = (float)settings_.get(hud::setting::imu_cam_tilt_deg);
++    if (fv.att) { d.att = true; d.att_fine = true; d.pitch = -(float)fv.pitch; d.roll = (float)fv.roll; }
++    else if (bf.have_att) { d.att = true; d.pitch = -bf.att_pitch_deg; d.roll = bf.att_roll_deg; }
+     else { d.att = bf.have_pitch && bf.have_roll; d.pitch = -bf.pitch_deg; d.roll = bf.roll_deg; }
+     d.hdg = bf.have_course; d.hdg_v = bf.course_deg;
+-    if (!d.hdg && bf.have_heading) { d.hdg = true; d.hdg_v = bf.heading_deg; }   // 1.12-t8: no GPS: Betaflight's heading
++    if (!d.hdg && fv.att) { d.hdg = true; d.hdg_v = (float)fv.head; }
++    else if (!d.hdg && bf.have_heading) { d.hdg = true; d.hdg_v = bf.heading_deg; }   // 1.12-t8: no GPS: Betaflight's heading
++    // 1.12-t10: no GPS: the speed and the height over the ground from the picture (under 15 m)
++    if (!d.spd && fv.spd) { d.spd = true; d.spd_v = (float)(fv.spd_ms * 3.6); }
++    if (fv.hgt && fv.h_m < 15.0) {
++        d.alt = true; d.alt_fine = true;
++        d.alt_v = (float)std::max(0.0, fv.h_m - race::FlightEst::get().pad_height());
++        d.vs = true; d.vs_v = (float)fv.vz_ms;
++    }
+     d.home = bf.have_home; d.home_d = bf.home_dist_m; d.home_dir = bf.home_dir_deg;
+     d.dist = in.dist_m;
+     d.gps = bf.have_gps; d.sats = bf.sats;
+@@ -2282,7 +2307,6 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+ // ============================================================================
+ namespace {
+ 
+-constexpr float kLensHalfFovDeg = 75.0f;   // the Lite+'s picture, half its width (fisheye, equidistant)
+ const C3 kFaster{0.31f, 0.90f, 0.47f};
+ 
+ struct RaceProj {
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 71660f8..b4411d1 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -1,4 +1,6 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> de
++    {"Camera Tilt", "Kamera-Neigung"},
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "Wie weit die Kamera am Quad nach oben geneigt ist. Damit liegen der JET-Horizont und die Renntore auf dem echten Horizont. LINKS/RECHTS: ein Grad; OK: die Seite mit dem Horizont über dem Bild, um ihn mit dem Quad am Boden auszurichten."},
+     {"PandoraOS by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS von PandorasBuechse. Basiert auf fpvOS, freie Software unter der GPL v3: Der Quellcode liegt der Firmware bei."},
+     {"Language", "Sprache"},
+     {"The language of the VRX: menu, HUD, cards and the start screen.", "Die Sprache des VRX: Menü, HUD, Karten und Startbildschirm."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index e7fca3d..81ca1ca 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -1,4 +1,5 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> es
++    {"Camera Tilt", "Inclinación de cámara"},
+     {"Bind", "Emparejar"},
+     {"VRX Radio Firmware", "Firmware de radio del VRX"},
+     {"Channel", "Canal"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 7e39fe5..7679896 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -1,4 +1,5 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> it
++    {"Camera Tilt", "Inclinazione camera"},
+     {"Bind", "Abbina"},
+     {"VRX Radio Firmware", "Firmware radio del VRX"},
+     {"Channel", "Canale"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 6cadea1..edc43a5 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -1,4 +1,5 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> ja
++    {"Camera Tilt", "カメラ傾斜"},
+     {"Bind", "バインド"},
+     {"VRX Radio Firmware", "VRX 無線ファームウェア"},
+     {"Channel", "チャンネル"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 19f4757..8a65e5e 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -1,4 +1,5 @@
+ // PandoraOS 1.2: generated by tr_gen.py - English (or the HUD's German) -> zh
++    {"Camera Tilt", "相机倾角"},
+     {"Bind", "对频"},
+     {"VRX Radio Firmware", "VRX 无线固件"},
+     {"Channel", "频道"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 04b4df0..8efe922 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -836,10 +836,17 @@ class OSD : public display::VideoListener {
+         bool crash_active_ = false, crash_bbox_asked_ = false, crash_this_flight_ = false, crash_prompted_ = false;
+         uint64_t crash_loss_us_ = 0, crash_bad_since_us_ = 0, crash_good_since_us_ = 0;
+         int  crash_last_arm_ = -1;           // the arm state as last seen with the link up
+-        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores, 3 the race tracks (1.12), 4 the air unit out of date (1.12-t7)
++        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores, 3 the race tracks (1.12), 4 the air unit out of date (1.12-t7), 5 the camera's tilt (1.12-t10)
+         // 1.12-t7: the air unit older than the program this VRX carries for it - asked once a start
+         void air_prompt_key(int key);
+         void render_air_prompt(int W, int H);
++        // 1.12-t10: the camera's tilt (hud/osd_tilt_prompt.cpp) - assist page 5
++        void tilt_prompt_key(int key);
++        void render_tilt_prompt(int W, int H);
++        void tilt_prompt_open();             // from HUD > Camera Tilt
++        bool tilt_prompt_done_ = false;      // asked this start
++        bool tilt_from_menu_ = false;
++        int  tilt_edit_ = 0;
+         bool air_prompt_done_ = false;       // decided for this start
+         uint64_t air_seen_us_ = 0;           // the air unit's info there since
+         int  air_prompt_kind_ = 0;           // 1 over the link, 2 the Patcher first (its update check is too old), 3 not a PandoraOS Air
+@@ -905,7 +912,7 @@ class OSD : public display::VideoListener {
+         // HUD rows, in the order they are listed.
+         enum HudRow {
+             kHudRowStyle = 0, kHudRowBfOsd, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
+-            kHudRowBorder, kHudRowDebug,
++            kHudRowBorder, kHudRowDebug, kHudRowTilt,   // 1.12-t10: Camera Tilt
+             // PandoraOS 1.4: HUD EDITOR - a header, a row per block (hudlayout::Element), Reset Layout.
+             kHudRowEditHdr, kHudRowEl0, kHudRowElEnd = kHudRowEl0 + hudlayout::kCount, kHudRowEditReset = kHudRowElEnd
+         };
+@@ -1223,6 +1230,7 @@ class OSD : public display::VideoListener {
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         void assist_track(const CanopyIn& in);   // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp)
+         void air_prompt_track(const CanopyIn& in, uint64_t now);   // 1.12-t7 (hud/osd_air_prompt.cpp)
++        void tilt_prompt_track(const CanopyIn& in, uint64_t now);  // 1.12-t10 (hud/osd_tilt_prompt.cpp)
+         void draw_tricks(const CanopyIn& in, const float* mvp, float dim);
+         void draw_race(const CanopyIn& in, const float* mvp, float dim);   // 1.12: the virtual race (hud_styles.cpp)
+         void draw_assist_marks(const CanopyIn& in, const float* mvp, float dim);
+@@ -1585,6 +1593,7 @@ class OSD : public display::VideoListener {
+         // crash page, 5 the highscore page, 6 ARENA's result card, 0 all put away.
+         void test_assist(int what);
+         void test_air_prompt(int kind, const char* from, const char* to, int phase, int percent);   // 1.12-t7
++        void test_tilt_prompt(int deg);   // 1.12-t10: -1 closes
+         // PandoraOS 1.3, for hud_shot: a last GPS position (0,0: none), the WiFi antenna card.
+         void test_gps(double lat, double lon, int sats);   // osd.cpp
+         void test_wifi_card(bool on);                      // osd.cpp
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 6b52ab4..462e3cc 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -5,6 +5,7 @@
+ // in-flight drawing of these is hud/osd_assist_hud.inc (in draw_pandora_hud).
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
++#include "race/flight_est.hpp"
+ #include "base/assist.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/highlights.hpp"
+@@ -43,6 +44,7 @@ void OSD::assist_track(const CanopyIn& in) {
+     const int arm = in.bf.arm;
+     const bool good = in.link_up && !in.frozen && in.link_warn == 0 && in.quality >= 0.5f;
+     air_prompt_track(in, now);   // 1.12-t7: the air unit out of date (hud/osd_air_prompt.cpp)
++    tilt_prompt_track(in, now);  // 1.12-t10: the camera's tilt, once (hud/osd_tilt_prompt.cpp)
+     if (in.link_up && (arm == 0 || arm == 1)) crash_last_arm_ = arm;
+     // ---- the trick counter ----
+     motion::TrickCounter& T = motion::TrickCounter::get();
+@@ -54,6 +56,9 @@ void OSD::assist_track(const CanopyIn& in) {
+         if (msp_osd.cam_aircraft_rates(w)) T.sample(now, w, -1.0, 1);   // the camera's IMU, where the air unit has one
+     }
+     if (in.link_up && (arm == 0 || arm == 1)) T.set_armed(arm == 1, now);
++    // 1.12-t10: the height, the speed and the screen's attitude without GPS (race/flight_est.hpp)
++    race::FlightEst::get().set_tilt(settings_.get(hud::setting::imu_cam_tilt_deg));
++    if (in.link_up && (arm == 0 || arm == 1)) race::FlightEst::get().set_armed(arm == 1, now);
+     T.tick(now);
+     // 1.10-sq: SQUADDING QUADS speaks its own - English, loud: its pack in front
+     const bool sq_voice = hud_style == kHudSquad;
+@@ -314,6 +319,8 @@ bool OSD::assist_key(int key) {
+     }
+     if (assist_page_ == 3) {
+         race_page_key(key);   // 1.12: the race tracks
++    } else if (assist_page_ == 5) {
++        tilt_prompt_key(key);  // 1.12-t10: the camera's tilt
+     } else if (assist_page_ == 4) {
+         air_prompt_key(key);  // 1.12-t7: the air unit out of date
+     } else if (key == kKeyBack) {
+@@ -350,7 +357,7 @@ bool OSD::assist_key(int key) {
+ // ---- the pages, over the whole screen (as the game list) ----
+ bool OSD::render_assist_page(int W, int H) {
+     if (!assist_page_) return false;
+-    if ((assist_page_ == 2 || assist_page_ == 3 || assist_page_ == 4) && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
++    if ((assist_page_ == 2 || assist_page_ == 3 || assist_page_ == 4 || assist_page_ == 5) && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
+     const bool de = ui_lang() == 0;
+     const HudTheme& th = hud_theme_current();
+     const float ink[3] = {th.text[0], th.text[1], th.text[2]};
+@@ -383,6 +390,7 @@ bool OSD::render_assist_page(int W, int H) {
+     char b[160];
+     if (assist_page_ == 3) { render_race_page(W, H); return true; }   // 1.12
+     if (assist_page_ == 4) { render_air_prompt(W, H); return true; }  // 1.12-t7
++    if (assist_page_ == 5) { render_tilt_prompt(W, H); return true; }  // 1.12-t10
+     if (assist_page_ == 2) {
+         fill(0, 0, (float)W, (float)H, ground, 1.0f);
+         text("HIGHSCORES", x0, py + 140 * u, 64 * u, 0, ink, 1.0f);
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 48360de..c000365 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -688,6 +688,7 @@ void OSD::handle_key(int key) {
+                 }
+             } else if (menu_tab == 2) { // HUD - PandoraOS 1.4: the HUD editor's rows
+                 const int r = hud_row(menu_index);
++                if (r == kHudRowTilt) tilt_prompt_open();   // 1.12-t10: the page with the horizon
+                 if (r >= kHudRowEl0 && r < kHudRowElEnd) {
+                     const int e = r - kHudRowEl0;
+                     hudlayout::Entry& en = hud_layout_.el[e];
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 7f92e3a..8897eed 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -879,6 +879,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                  "freezes. Replaces the amber/red edge warning while on."},
+             {"Debug Info", 1, "A line of radio details under the right panel, for field "
+                               "tests: the radio's frame, and the mode it means."},
++            // 1.12-t10: hud/osd_tilt_prompt.cpp
++            {"Camera Tilt", 1, "How far the camera is tilted up on the quad. JET's horizon and the race's gates "
++                               "sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the "
++                               "horizon drawn over the picture, to line it up with the quad on the ground."},
+             // PandoraOS 1.4: the HUD editor - each block of the glass HUD shown,
+             // hidden or moved (hud/hud_layout.hpp). Order matches HudRow.
+             {"HUD EDITOR", 2},
+@@ -1609,6 +1613,10 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             // PandoraOS 1.4: a block's row - HIDDEN, SHOWN, MOVE (applied on OK, osd_keys.cpp).
+             const int e = hud_row(menu_index) - kHudRowEl0;
+             menu_hud_el_[e] = menu_step(menu_hud_el_[e], dir, 3);
++        } else if (hud_row(menu_index) == kHudRowTilt) {   // 1.12-t10
++            const int t = std::max(0, std::min(60, settings_.get(hud::setting::imu_cam_tilt_deg) + dir));
++            settings_.set(hud::setting::imu_cam_tilt_deg, t);
++            settings_.set(hud::setting::cam_tilt_asked, true);
+         } else if (hud_row(menu_index) == kHudRowDebug) {
+             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
+             if (!menu_stepping_) {
+@@ -2095,6 +2103,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", hud::kBorderLabels[m]);
+             } else if (hud_row(i) == kHudRowDebug) {
+                 snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
++            } else if (hud_row(i) == kHudRowTilt) {   // 1.12-t10
++                snprintf(val_buf, cap, "< %d\xC2\xB0 >", settings_.get(hud::setting::imu_cam_tilt_deg));
+             } else if (hud_row(i) >= kHudRowEl0 && hud_row(i) < kHudRowElEnd) {
+                 const int e = hud_row(i) - kHudRowEl0;
+                 static const char* kEl[3] = { "HIDDEN", "SHOWN", "MOVE" };
+diff --git a/hud/osd_tilt_prompt.cpp b/hud/osd_tilt_prompt.cpp
+new file mode 100644
+index 0000000..a62669f
+--- /dev/null
++++ b/hud/osd_tilt_prompt.cpp
+@@ -0,0 +1,174 @@
++// PandoraOS 1.12-t10: the camera's tilt up on the airframe - asked once, the
++// first time JET is the HUD or a race is chosen (both draw on the real
++// horizon: JET's ladder, the race's gates), and under HUD > Camera Tilt.
++// Without a camera IMU (the Lite+) the VRX cannot know it. The page leaves the
++// picture as it is and draws the horizon where that tilt puts it, with the
++// flight controller's attitude: the quad on the ground, LEFT/RIGHT move the
++// line onto the real horizon, OK keeps it. Measured on the user's whoop from
++// its gyro and its picture: about 6 degrees.
++#include "hud/osd_detail.hpp"
++#include "app/game_runner.hpp"
++#include "race/flight_est.hpp"
++#include "race/fc_imu.hpp"
++#include "race/race_mode.hpp"
++
++#include <linux/input.h>
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++namespace {
++constexpr double kHalfWidthDeg = 66.0;   // the Lite+'s lens: half the picture's width (hud_styles.cpp)
++constexpr int kTiltMax = 60;
++}  // namespace
++
++void OSD::tilt_prompt_track(const CanopyIn& in, uint64_t now) {
++    (void)now;
++    if (tilt_prompt_done_ || settings_.get(hud::setting::cam_tilt_asked)) return;
++    const bool wants = hud_style == kHudJet || race::RaceMode::get().on();
++    if (!wants) return;
++    if (in.bf.arm == 1 || arm_seen_ == 1) return;   // flying: after landing
++    if (menu_open || gallery_.active() || picker_open_ || assist_page_ || finder_open_ || kg::games().running()) return;
++    tilt_prompt_done_ = true;
++    tilt_from_menu_ = false;
++    tilt_edit_ = std::max(0, std::min(kTiltMax, settings_.get(hud::setting::imu_cam_tilt_deg)));
++    assist_page_ = 5;
++    render_requested = true;
++    hud_wake_.poke();
++    printf("tilt prompt: the camera's tilt asked for (%s)\n", hud_style == kHudJet ? "JET" : "a race");
++}
++
++void OSD::tilt_prompt_open() {
++    tilt_from_menu_ = true;
++    tilt_edit_ = std::max(0, std::min(kTiltMax, settings_.get(hud::setting::imu_cam_tilt_deg)));
++    assist_page_ = 5;
++    menu_open = false;
++    render_requested = true;
++    printf("menu: camera tilt page open\n");
++}
++
++// Under osd_mutex (assist_key).
++void OSD::tilt_prompt_key(int key) {
++    const bool enter = key == 13 || key == '\n';
++    const bool left = key == 'a' || key == 'A' || key == KEY_LEFT || key == 0x104;
++    const bool right = key == 'd' || key == 'D' || key == KEY_RIGHT || key == 0x103;
++    if (key == kKeyBack) {
++        assist_page_ = 0;
++        printf("tilt prompt: closed - %s\n", tilt_from_menu_ ? "unchanged" : "asked again at the next start");
++        return;
++    }
++    if (left) tilt_edit_ = std::max(0, tilt_edit_ - 1);
++    if (right) tilt_edit_ = std::min(kTiltMax, tilt_edit_ + 1);
++    if (enter) {
++        settings_.set(hud::setting::imu_cam_tilt_deg, tilt_edit_);
++        settings_.set(hud::setting::cam_tilt_asked, true);
++        race::FlightEst::get().set_tilt(tilt_edit_);
++        race::RaceMode::get().set_cam_tilt(tilt_edit_);
++        assist_page_ = 0;
++        printf("tilt prompt: the camera's tilt %d deg, saved\n", tilt_edit_);
++    }
++}
++
++void OSD::render_tilt_prompt(int W, int H) {
++    const bool de = ui_lang() == 0;
++    const HudTheme& th = hud_theme_current();
++    const float ink[3] = {th.text[0], th.text[1], th.text[2]};
++    const float quiet[3] = {th.quiet[0], th.quiet[1], th.quiet[2]};
++    const float accent[3] = {th.accent[0], th.accent[1], th.accent[2]};
++    const float data[3] = {th.data[0], th.data[1], th.data[2]};
++    const float ground[3] = {th.ground[0], th.ground[1], th.ground[2]};
++    const float amber[3] = {1.0f, 0.72f, 0.16f};
++    auto quad = [&](const float p[4][2], const float* c, float a) {   // p: a strip's corners, screen y down
++        const float v[] = {p[0][0], H - p[0][1], 0, 0, 0, p[1][0], H - p[1][1], 0, 1, 0,
++                           p[2][0], H - p[2][1], 0, 0, 1, p[3][0], H - p[3][1], 0, 1, 1};
++        const float sa = std::sqrt(a);
++        canvas_->solid_quad(v, c[0] * sa, c[1] * sa, c[2] * sa, sa);
++    };
++    auto fill = [&](float x, float y, float w, float h, const float* c, float a) {
++        const float p[4][2] = {{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}};
++        quad(p, c, a);
++    };
++    auto seg = [&](float x0, float y0, float x1, float y1, float t, const float* c, float a) {
++        const float dx = x1 - x0, dy = y1 - y0, n = std::sqrt(dx * dx + dy * dy);
++        if (n < 0.5f) return;
++        const float nx = -dy / n * t * 0.5f, ny = dx / n * t * 0.5f;
++        const float p[4][2] = {{x0 + nx, y0 + ny}, {x1 + nx, y1 + ny}, {x0 - nx, y0 - ny}, {x1 - nx, y1 - ny}};
++        quad(p, c, a);
++    };
++    auto text = [&](const std::string& str, float x, float baseline, float px, int align, const float* c, float a) {
++        if (str.empty()) return;
++        const float scale = px * 1.6f;
++        canvas_->text_quad(str.c_str(), x, H - (baseline + 0.25f * scale), scale, align, c, a);
++    };
++    int px = 0, py = 0, pw = W, ph = H;
++    if (dev) dev->picture_rect(W, H, px, py, pw, ph);
++    const float u = ph / 1080.0f;
++    const float cx = px + pw * 0.5f, cy = py + ph * 0.5f;
++
++    // The horizon where this tilt puts it: the flight controller's roll and pitch (on the ground: level)
++    const race::FlightView fv = race::FlightEst::get().view(get_time_us());
++    const double roll = fv.att ? fv.roll : 0.0, pitch = fv.att ? fv.pitch : 0.0;
++    const race::M3 Rbw = race::bf_attitude(roll * 10.0, pitch * 10.0, 0.0);   // body -> world (heading left out)
++    const double t = tilt_edit_ * race::kDeg, ct = std::cos(t), st = std::sin(t);
++    const double f = (pw * 0.5) / (kHalfWidthDeg * race::kDeg);
++    std::vector<std::pair<float, float>> pts;
++    auto flush = [&]() {
++        for (size_t i = 1; i < pts.size(); i++) {
++            seg(pts[i - 1].first, pts[i - 1].second, pts[i].first, pts[i].second, 9 * u, ground, 0.55f);
++        }
++        for (size_t i = 1; i < pts.size(); i++) {
++            seg(pts[i - 1].first, pts[i - 1].second, pts[i].first, pts[i].second, 4 * u, accent, 1.0f);
++        }
++        pts.clear();
++    };
++    for (int k = 0; k <= 720; k++) {
++        const double a = k * race::kPi / 360.0;
++        const race::V3 dw{std::cos(a), std::sin(a), 0};
++        const race::V3 db = race::mul_t(Rbw, dw);
++        // camera axes: x right = -y body, y down = (st, 0, -ct), z ahead = (ct, 0, st)
++        const double xc = -db.y, yc = st * db.x - ct * db.z, zc = ct * db.x + st * db.z;
++        const double th = std::acos(std::max(-1.0, std::min(1.0, zc))), r = std::hypot(xc, yc);
++        if (th > 85 * race::kDeg || r < 1e-9) { flush(); continue; }
++        const float x = (float)(cx + f * th * xc / r), y = (float)(cy + f * th * yc / r);
++        if (x < px - 50 || x > px + pw + 50 || y < py - 50 || y > py + ph + 50) { flush(); continue; }
++        pts.push_back({x, y});
++    }
++    flush();
++    // the picture's middle, for reference
++    seg(cx - 24 * u, cy, cx + 24 * u, cy, 3 * u, ink, 0.6f);
++    seg(cx, cy - 24 * u, cx, cy + 24 * u, 3 * u, ink, 0.6f);
++
++    // the card, low on the picture: the value and what to do
++    const float cw = 1300 * u, chh = 300 * u;
++    const float x0c = px + (pw - cw) * 0.5f, y0c = py + ph - chh - 60 * u;
++    fill(x0c, y0c, cw, chh, ground, 0.82f);
++    fill(x0c, y0c, cw, 6 * u, accent, 1.0f);
++    const float x0 = x0c + 50 * u;
++    float y = y0c + 78 * u;
++    text(de ? "KAMERA-NEIGUNG" : "CAMERA TILT", x0, y, 40 * u, 0, ink, 1.0f);
++    text(std::string("<  ") + std::to_string(tilt_edit_) + "\xC2\xB0  >", x0c + cw - 50 * u, y + 6 * u, 52 * u, 2, data, 1.0f);
++    y += 58 * u;
++    text(de ? "DROHNE GERADE HINSTELLEN. MIT LINKS/RECHTS DIE LINIE AUF DEN ECHTEN HORIZONT LEGEN."
++            : "SET THE QUAD DOWN LEVEL. USE LEFT/RIGHT TO PUT THE LINE ON THE REAL HORIZON.",
++         x0, y, 24 * u, 0, ink, 1.0f);
++    y += 40 * u;
++    text(de ? "DER WERT GILT FÜR DEN JET-HORIZONT UND DIE RENNTORE. ÄNDERN: HUD > KAMERA-NEIGUNG."
++            : "IT IS USED FOR JET'S HORIZON AND THE RACE GATES. CHANGE IT LATER: HUD > CAMERA TILT.",
++         x0, y, 22 * u, 0, quiet, 1.0f);
++    y += 38 * u;
++    if (!fv.att)
++        text(de ? "KEINE LAGE VOM FLUGCONTROLLER: DIE LINIE GILT FÜR EINE WAAGERECHTE DROHNE."
++                : "NO ATTITUDE FROM THE FLIGHT CONTROLLER: THE LINE ASSUMES A LEVEL QUAD.",
++             x0, y, 22 * u, 0, amber, 1.0f);
++    text(de ? "OK: SPEICHERN      BACK: SPÄTER" : "OK: SAVE      BACK: LATER", x0, y0c + chh - 28 * u, 24 * u, 0, quiet, 0.9f);
++}
++
++void OSD::test_tilt_prompt(int deg) {
++    pthread_mutex_lock(&osd_mutex);
++    tilt_edit_ = deg;
++    tilt_from_menu_ = false;
++    assist_page_ = deg >= 0 ? 5 : 0;
++    render_requested = true;
++    pthread_mutex_unlock(&osd_mutex);
++}
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 9dfbe4b..5a15d00 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -43,6 +43,7 @@ inline constexpr Setting<int> signal_border{"signal_border", 3};
+ // How far up the air unit's camera is tilted on the airframe, degrees: found
+ // at each arming, saved for the next flight.
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
++inline constexpr Setting<bool> cam_tilt_asked{"cam_tilt_asked", false};   // 1.12-t10: the tilt page shown and saved once (hud/osd_tilt_prompt.cpp)
+ // The clock: when it shows (clock_show, -1: not chosen yet) and in which
+ // format (clock_mode); older still, show_clock.
+ inline constexpr Setting<int> clock_show{"clock_show", -1};
+diff --git a/motion/ground_flow.cpp b/motion/ground_flow.cpp
+new file mode 100644
+index 0000000..e3c9d23
+--- /dev/null
++++ b/motion/ground_flow.cpp
+@@ -0,0 +1,273 @@
++#include "motion/ground_flow.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++
++namespace motion {
++
++namespace {
++constexpr int kLevels = 3;
++constexpr int kWin = 4;            // the window: 9x9
++constexpr int kIters = 8;
++constexpr int kGridX = 20, kGridY = 12;
++constexpr double kGroundSlope = 0.12;   // a ray this far down (sine) or more counts as ground
++constexpr double kPrior = 3.0;          // the gyro's turn against the points (per radian)
++
++bool solve6(double A[6][6], double b[6], double x[6]) {
++    double M[6][7];
++    for (int i = 0; i < 6; i++) { for (int j = 0; j < 6; j++) M[i][j] = A[i][j]; M[i][6] = b[i]; }
++    for (int c = 0; c < 6; c++) {
++        int p = c;
++        for (int r = c + 1; r < 6; r++) if (std::fabs(M[r][c]) > std::fabs(M[p][c])) p = r;
++        if (std::fabs(M[p][c]) < 1e-15) return false;
++        if (p != c) for (int k = 0; k < 7; k++) std::swap(M[p][k], M[c][k]);
++        for (int r = 0; r < 6; r++) {
++            if (r == c) continue;
++            const double f = M[r][c] / M[c][c];
++            for (int k = c; k < 7; k++) M[r][k] -= f * M[c][k];
++        }
++    }
++    for (int i = 0; i < 6; i++) x[i] = M[i][6] / M[i][i];
++    return true;
++}
++
++inline float at(const std::vector<float>& I, int w, float x, float y) {
++    const int x0 = (int)x, y0 = (int)y;
++    const float fx = x - x0, fy = y - y0;
++    const float* r0 = &I[(size_t)y0 * w + x0];
++    const float* r1 = r0 + w;
++    return (r0[0] * (1 - fx) + r0[1] * fx) * (1 - fy) + (r1[0] * (1 - fx) + r1[1] * fx) * fy;
++}
++}  // namespace
++
++FlowCam FlowCam::lite_plus(int w, int h, double half_width_deg) {
++    FlowCam c;
++    c.w = w; c.h = h;
++    c.cx = w * 0.5; c.cy = h * 0.5;
++    c.fx = c.fy = (w * 0.5) / (half_width_deg * M_PI / 180.0);
++    return c;
++}
++
++void GroundFlow::bearing(double px, double py, double b[3]) const {
++    const double x = (px - cam.cx) / cam.fx, y = (py - cam.cy) / cam.fy;
++    const double th = std::sqrt(x * x + y * y);
++    const double s = th > 1e-12 ? std::sin(th) / th : 1.0;
++    b[0] = x * s; b[1] = y * s; b[2] = std::cos(th);
++}
++
++void GroundFlow::build(const uint8_t* g, int stride, Pyr& p) {
++    p.resize(kLevels);
++    for (int l = 0; l < kLevels; l++) {
++        Level& L = p[l];
++        L.w = cam.w >> l; L.h = cam.h >> l;
++        L.I.resize((size_t)L.w * L.h);
++        if (l == 0) {
++            for (int y = 0; y < L.h; y++) {
++                const uint8_t* s = g + (size_t)y * stride;
++                float* o = &L.I[(size_t)y * L.w];
++                for (int x = 0; x < L.w; x++) o[x] = s[x];
++            }
++        } else {
++            const Level& U = p[l - 1];
++            for (int y = 0; y < L.h; y++) {
++                const float* a = &U.I[(size_t)(2 * y) * U.w];
++                const float* b = a + U.w;
++                float* o = &L.I[(size_t)y * L.w];
++                for (int x = 0; x < L.w; x++) o[x] = 0.25f * (a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1]);
++            }
++        }
++        L.Ix.assign(L.I.size(), 0.f);
++        L.Iy.assign(L.I.size(), 0.f);
++        for (int y = 1; y < L.h - 1; y++)
++            for (int x = 1; x < L.w - 1; x++) {
++                const size_t i = (size_t)y * L.w + x;
++                L.Ix[i] = 0.5f * (L.I[i + 1] - L.I[i - 1]);
++                L.Iy[i] = 0.5f * (L.I[i + L.w] - L.I[i - L.w]);
++            }
++    }
++}
++
++// The best point of texture in each cell of a 16x9 grid (Shi-Tomasi: the
++// smaller eigenvalue of the gradients over 5x5), inside the lens' circle.
++void GroundFlow::corners(const Level& L, const uint8_t* mask, std::vector<float>& pts) {
++    pts.clear();
++    const int w = L.w, h = L.h;
++    std::vector<float> xx((size_t)w * h, 0.f), yy((size_t)w * h, 0.f), xy((size_t)w * h, 0.f);
++    for (size_t i = 0; i < xx.size(); i++) { xx[i] = L.Ix[i] * L.Ix[i]; yy[i] = L.Iy[i] * L.Iy[i]; xy[i] = L.Ix[i] * L.Iy[i]; }
++    auto box = [&](std::vector<float>& a) {   // 5x5 sums, separable
++        std::vector<float> t(a.size(), 0.f);
++        for (int y = 0; y < h; y++)
++            for (int x = 2; x < w - 2; x++) {
++                const float* r = &a[(size_t)y * w + x];
++                t[(size_t)y * w + x] = r[-2] + r[-1] + r[0] + r[1] + r[2];
++            }
++        for (int y = 2; y < h - 2; y++)
++            for (int x = 0; x < w; x++) {
++                const size_t i = (size_t)y * w + x;
++                a[i] = t[i - 2 * w] + t[i - w] + t[i] + t[i + w] + t[i + 2 * w];
++            }
++    };
++    box(xx); box(yy); box(xy);
++    const int m = kWin + 3;
++    const double R = cam.edge * cam.w * 0.5;
++    float best_all = 0;
++    std::vector<float> best(kGridX * kGridY, 0.f);
++    std::vector<int> bi(kGridX * kGridY, -1);
++    for (int y = m; y < h - m; y++)
++        for (int x = m; x < w - m; x++) {
++            const size_t i = (size_t)y * w + x;
++            if (mask && mask[i]) continue;
++            const double dx = x - cam.cx, dy = (y - cam.cy) * cam.fx / cam.fy;
++            if (dx * dx + dy * dy > R * R) continue;
++            const float a = xx[i], c = yy[i], b = xy[i];
++            const float ev = 0.5f * (a + c - std::sqrt((a - c) * (a - c) + 4 * b * b));
++            const int cell = std::min(kGridY - 1, y * kGridY / h) * kGridX + std::min(kGridX - 1, x * kGridX / w);
++            if (ev > best[cell]) { best[cell] = ev; bi[cell] = (int)i; }
++            if (ev > best_all) best_all = ev;
++        }
++    const float th = std::max(0.02f * best_all, 25.f * 25.f);   // some texture: 25 grey levels' gradient over the window
++    for (int k = 0; k < kGridX * kGridY; k++)
++        if (bi[k] >= 0 && best[k] >= th) { pts.push_back((float)(bi[k] % w)); pts.push_back((float)(bi[k] / w)); }
++}
++
++// One point from picture A to picture B, coarse to fine; (gx, gy) the guess of its move (full size).
++bool GroundFlow::track(const Pyr& A, const Pyr& B, float x, float y, float gx, float gy, float* ox, float* oy) const {
++    float dx = gx / (1 << (kLevels - 1)), dy = gy / (1 << (kLevels - 1));
++    float pv[(2 * kWin + 1) * (2 * kWin + 1)], gxv[(2 * kWin + 1) * (2 * kWin + 1)], gyv[(2 * kWin + 1) * (2 * kWin + 1)];
++    for (int l = kLevels - 1; l >= 0; l--) {
++        const Level& La = A[l];
++        const Level& Lb = B[l];
++        const float s = 1.0f / (1 << l);
++        const float px = x * s, py = y * s;
++        if (px < kWin + 1 || py < kWin + 1 || px > La.w - kWin - 2 || py > La.h - kWin - 2) return false;
++        double G00 = 0, G01 = 0, G11 = 0;
++        int k = 0;
++        for (int j = -kWin; j <= kWin; j++)
++            for (int i = -kWin; i <= kWin; i++, k++) {
++                pv[k] = at(La.I, La.w, px + i, py + j);
++                gxv[k] = at(La.Ix, La.w, px + i, py + j);
++                gyv[k] = at(La.Iy, La.w, px + i, py + j);
++                G00 += gxv[k] * gxv[k]; G01 += gxv[k] * gyv[k]; G11 += gyv[k] * gyv[k];
++            }
++        const double det = G00 * G11 - G01 * G01;
++        if (det < 1e-3 || det < 1e-6 * (G00 + G11) * (G00 + G11)) return false;
++        for (int it = 0; it < kIters; it++) {
++            const float qx = px + dx, qy = py + dy;
++            if (qx < kWin + 1 || qy < kWin + 1 || qx > Lb.w - kWin - 2 || qy > Lb.h - kWin - 2) return false;
++            double b0 = 0, b1 = 0;
++            k = 0;
++            for (int j = -kWin; j <= kWin; j++)
++                for (int i = -kWin; i <= kWin; i++, k++) {
++                    const float e = pv[k] - at(Lb.I, Lb.w, qx + i, qy + j);
++                    b0 += e * gxv[k]; b1 += e * gyv[k];
++                }
++            const float sx = (float)((G11 * b0 - G01 * b1) / det), sy = (float)((G00 * b1 - G01 * b0) / det);
++            dx += sx; dy += sy;
++            if (sx * sx + sy * sy < 0.0009f) break;
++        }
++        if (l > 0) { dx *= 2; dy *= 2; }
++    }
++    *ox = x + dx; *oy = y + dy;
++    return true;
++}
++
++FlowOut GroundFlow::frame(const uint8_t* grey, int stride, double t_s, const double n[3], const double turn[3],
++                          bool have_turn, const uint8_t* mask) {
++    FlowOut out;
++    build(grey, stride, cur_);
++    if (have_prev_ && t_s > prev_t_ && t_s - prev_t_ < 0.2 && prev_pts_.size() >= 2 * 12) {
++        out.dt = t_s - prev_t_;
++        const size_t np = prev_pts_.size() / 2;
++        std::vector<double> B1, B2;
++        B1.reserve(np * 3); B2.reserve(np * 3);
++        for (size_t i = 0; i < np; i++) {
++            const float x = prev_pts_[2 * i], y = prev_pts_[2 * i + 1];
++            double b[3];
++            bearing(x, y, b);
++            // the guess: where the gyro's turn takes the ray (b + b x w)
++            float gx = 0, gy = 0;
++            if (have_turn) {
++                const double c[3] = {b[0] + b[1] * turn[2] - b[2] * turn[1], b[1] + b[2] * turn[0] - b[0] * turn[2],
++                                     b[2] + b[0] * turn[1] - b[1] * turn[0]};
++                const double nn = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
++                const double th = std::acos(std::max(-1.0, std::min(1.0, c[2] / nn))), r = std::hypot(c[0], c[1]);
++                if (r > 1e-9 && th < 1.5) {
++                    gx = (float)(cam.cx + cam.fx * th * c[0] / r - x);
++                    gy = (float)(cam.cy + cam.fy * th * c[1] / r - y);
++                }
++            }
++            float x2, y2, xb, yb;
++            if (!track(prev_, cur_, x, y, gx, gy, &x2, &y2)) continue;
++            if (!track(cur_, prev_, x2, y2, x - x2, y - y2, &xb, &yb)) continue;
++            if ((xb - x) * (xb - x) + (yb - y) * (yb - y) > 0.49f) continue;   // 0.7 pixels back
++            if (mask && mask[(size_t)std::min(cam.h - 1, std::max(0, (int)y2)) * cam.w + std::min(cam.w - 1, std::max(0, (int)x2))]) continue;
++            double b2[3];
++            bearing(x2, y2, b2);
++            B1.insert(B1.end(), b, b + 3);
++            B2.insert(B2.end(), b2, b2 + 3);
++        }
++        const int m = (int)(B1.size() / 3);
++        out.n_track = m;
++        if (m >= 12) {
++            std::vector<double> wgt(m, 1.0), r(m, 0.0), s(m);
++            std::vector<char> gnd(m);
++            for (int k = 0; k < m; k++) {
++                s[k] = B1[3 * k] * n[0] + B1[3 * k + 1] * n[1] + B1[3 * k + 2] * n[2];
++                gnd[k] = s[k] > kGroundSlope;
++            }
++            double x[6] = {0, 0, 0, 0, 0, 0}, scale = 1e-3;
++            for (int it = 0; it < 8; it++) {
++                double AtA[6][6] = {{0}}, Atd[6] = {0};
++                for (int k = 0; k < m; k++) {
++                    const double* b = &B1[3 * k];
++                    const double d[3] = {B2[3 * k] - b[0], B2[3 * k + 1] - b[1], B2[3 * k + 2] - b[2]};
++                    double A[3][6] = {{0, -b[2], b[1], 0, 0, 0}, {b[2], 0, -b[0], 0, 0, 0}, {-b[1], b[0], 0, 0, 0, 0}};
++                    if (gnd[k])
++                        for (int i = 0; i < 3; i++)
++                            for (int j = 0; j < 3; j++) A[i][3 + j] = -((i == j ? 1.0 : 0.0) - b[i] * b[j]) * s[k];
++                    const double wk = wgt[k] * wgt[k];
++                    for (int i = 0; i < 6; i++) {
++                        for (int j = 0; j < 6; j++) AtA[i][j] += wk * (A[0][i] * A[0][j] + A[1][i] * A[1][j] + A[2][i] * A[2][j]);
++                        Atd[i] += wk * (A[0][i] * d[0] + A[1][i] * d[1] + A[2][i] * d[2]);
++                    }
++                }
++                const double lam = have_turn ? kPrior : 0.05;
++                for (int i = 0; i < 3; i++) { AtA[i][i] += lam * lam; Atd[i] += lam * lam * (have_turn ? turn[i] : 0.0); }
++                if (!solve6(AtA, Atd, x)) break;
++                for (int k = 0; k < m; k++) {
++                    const double* b = &B1[3 * k];
++                    const double wx = b[1] * x[2] - b[2] * x[1], wy = b[2] * x[0] - b[0] * x[2], wz = b[0] * x[1] - b[1] * x[0];
++                    double e[3] = {B2[3 * k] - b[0] - wx, B2[3 * k + 1] - b[1] - wy, B2[3 * k + 2] - b[2] - wz};
++                    if (gnd[k]) {
++                        const double bu = b[0] * x[3] + b[1] * x[4] + b[2] * x[5];
++                        for (int i = 0; i < 3; i++) e[i] += (x[3 + i] - b[i] * bu) * s[k];
++                    }
++                    r[k] = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
++                }
++                std::vector<double> rs(r);
++                std::nth_element(rs.begin(), rs.begin() + m / 2, rs.end());
++                scale = std::max(1.4826 * rs[m / 2], 2e-4);
++                for (int k = 0; k < m; k++) {
++                    wgt[k] = 1.0 / std::max(1.0, r[k] / (1.5 * scale));
++                    if (!gnd[k]) wgt[k] *= 0.5;
++                }
++            }
++            std::vector<double> rg;
++            for (int k = 0; k < m; k++) if (gnd[k]) { rg.push_back(r[k]); if (r[k] < 2.5 * scale) out.n_ground++; }
++            if (!rg.empty()) {
++                std::nth_element(rg.begin(), rg.begin() + rg.size() / 2, rg.end());
++                out.resid = 1.4826 * rg[rg.size() / 2];
++            }
++            for (int i = 0; i < 3; i++) { out.w[i] = x[i] / out.dt; out.u[i] = x[3 + i] / out.dt; }
++            out.ok = out.n_ground >= 12;
++        }
++    }
++    corners(cur_[0], mask, prev_pts_);
++    std::swap(prev_, cur_);
++    prev_t_ = t_s;
++    have_prev_ = true;
++    return out;
++}
++
++}  // namespace motion
+diff --git a/motion/ground_flow.hpp b/motion/ground_flow.hpp
+new file mode 100644
+index 0000000..0a201e9
+--- /dev/null
++++ b/motion/ground_flow.hpp
+@@ -0,0 +1,67 @@
++#pragma once
++// PandoraOS 1.12-t10: how fast the ground goes by under the camera - from the
++// picture alone, for the height without GPS (race/flight_est.hpp).
++//
++// Each picture (grey, small: 320x180) is compared with the one before: points
++// with texture are followed (Lucas-Kanade over three sizes of the picture, each
++// one checked back the other way). A point's move is the camera's turn plus,
++// for the ground, its move over the ground divided by the height: a point at
++// depth d moves by the camera's move / d, and on flat ground below the
++// horizon d = height / (the ray's slope down). So the camera's turn (3) and
++// its move over its own height (3) come out of one fit, weighted against
++// points that are not ground (walls, bushes, the sky's edges): the turn from
++// every point, the move from those under the horizon. The gyro's turn holds
++// the fit where few points are left.
++//
++// The lens: the Lite+'s fisheye, equidistant (a ray's angle off the middle
++// grows with its distance from the middle), measured in flight against the
++// gyro: half the picture's width is 66 degrees (1.12-t10; 75 before).
++#include <cstdint>
++#include <vector>
++
++namespace motion {
++
++struct FlowCam {
++    int w = 320, h = 180;
++    double cx = 160, cy = 90;
++    double fx = 0, fy = 0;          // pixels per radian off the middle
++    double edge = 0.97;             // points this far out (of half the width) are not used
++    static FlowCam lite_plus(int w, int h, double half_width_deg = 66.0);
++};
++
++struct FlowOut {
++    bool ok = false;
++    double dt = 0;                  // s since the picture before
++    double u[3] = {0, 0, 0};        // the camera's move over its height, per second (camera axes: x right, y down, z ahead)
++    double w[3] = {0, 0, 0};        // its turn, rad/s
++    int n_track = 0, n_ground = 0;  // points followed; of them, on the ground and fitting
++    double resid = 0;               // the fit's spread (rad per picture)
++};
++
++class GroundFlow {
++public:
++    FlowCam cam;
++    explicit GroundFlow(const FlowCam& c = FlowCam::lite_plus(320, 180)) : cam(c) {}
++    // A picture: grey, cam.w x cam.h (stride bytes a row), taken at t_s. down_c: straight down in the
++    // camera's axes then (unit); turn_c: the gyro's turn since the last picture (rad, camera axes),
++    // have_turn false when not known. mask: optional, nonzero = do not use (cam.w x cam.h).
++    FlowOut frame(const uint8_t* grey, int stride, double t_s, const double down_c[3], const double turn_c[3],
++                  bool have_turn, const uint8_t* mask = nullptr);
++    void reset() { have_prev_ = false; }
++
++    // the ray through a pixel (unit, camera axes)
++    void bearing(double px, double py, double b[3]) const;
++
++private:
++    struct Level { int w = 0, h = 0; std::vector<float> I, Ix, Iy; };
++    using Pyr = std::vector<Level>;
++    void build(const uint8_t* g, int stride, Pyr& p);
++    void corners(const Level& L, const uint8_t* mask, std::vector<float>& pts);
++    bool track(const Pyr& A, const Pyr& B, float x, float y, float gx, float gy, float* ox, float* oy) const;
++    Pyr prev_, cur_;
++    std::vector<float> prev_pts_;
++    double prev_t_ = 0;
++    bool have_prev_ = false;
++};
++
++}  // namespace motion
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index ea8710f..4dbfe9e 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -4,6 +4,7 @@
+ #include "motion/tricks.hpp"
+ #include "motion/imu_stream.hpp"
+ #include "race/race_mode.hpp"
++#include "race/flight_est.hpp"
+ #include "base/time_util.h"
+ #include <cstdio>
+ #include <cstring>
+@@ -1164,6 +1165,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+             att_head_  = (int16_t)(payload[4] | (payload[5] << 8));
+             att_us_ = get_time_us();
+             if (fc_t >= 0) race::RaceMode::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_);
++            if (fc_t >= 0) race::FlightEst::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_, att_us_);   // 1.12-t10
+         }
+     } else if (function == 102) { // MSP_RAW_IMU
+         if (size >= 6) {
+@@ -1220,6 +1222,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     const double one_g = acc_1g_n_ >= 8 ? acc_1g_ : 2048.0;
+                     const double ag[3] = {ax / one_g, ay / one_g, az / one_g};
+                     race::RaceMode::get().fc_raw(fc_t, gd, ag, get_time_us());
++                    race::FlightEst::get().fc_raw(fc_t, gd, ag, get_time_us());   // 1.12-t10: JET, the height
+                 }
+                 // Turning at all is news for the reactive HUD, as with the camera's IMU.
+                 if (motion_wanted_ && (abs(fc_gyro_[0]) > 3 || abs(fc_gyro_[1]) > 3 || abs(fc_gyro_[2]) > 3))
+diff --git a/race/flight_est.cpp b/race/flight_est.cpp
+new file mode 100644
+index 0000000..166436b
+--- /dev/null
++++ b/race/flight_est.cpp
+@@ -0,0 +1,340 @@
++#include "race/flight_est.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++
++#include "race/race_mode.hpp"
++
++namespace race {
++
++namespace {
++constexpr double kG = 9.80665;
++// the height filter's noise (measured on the 1.12-t9 garden flight, tools/test/flight_est_replay)
++#ifndef FE_ACC
++#define FE_ACC 2.0
++#define FE_WALK 0.3
++#define FE_FLOW 0.25
++#define FE_DRAG 0.5
++#endif
++constexpr double kAcc = FE_ACC;       // m/s^2: the accelerometer through Betaflight's attitude
++constexpr double kWalk = FE_WALK;      // m per sqrt(s): the ground under the quad changes (slopes, steps)
++constexpr double kFlow = FE_FLOW;     // 1/s: the picture's speed over height
++constexpr double kDrag = FE_DRAG;      // m/s + 30 %: the drag's speed
++constexpr double kVz = 2.0;         // m/s: climbing and sinking stay under this, mostly
++constexpr double kAttTau = 0.04;    // s: a new attitude reading taken in over this
++
++DeadReckon::Config fc_cfg() {
++    DeadReckon::Config c;
++    c.accel_noise = 3.0;
++    c.tilt_sigma = 1.0 * kDeg;
++    c.tilt_walk = 3.0 * kDeg;
++    c.baro_sigma = 1.5;
++    return c;
++}
++
++double wrap180(double a) {
++    while (a > 180) a -= 360;
++    while (a < -180) a += 360;
++    return a;
++}
++
++// x += K (z - h), P = (I - K H) P for the 4 states and m <= 3 measurements; false when gated out
++bool kf_update(double x[4], double P[4][4], const double* z, const double* hz, const double (*H)[4], const double* r, int m,
++               double gate) {
++    double PHt[4][3] = {{0}}, S[3][3] = {{0}};
++    for (int i = 0; i < 4; i++)
++        for (int a = 0; a < m; a++) { double s = 0; for (int j = 0; j < 4; j++) s += P[i][j] * H[a][j]; PHt[i][a] = s; }
++    for (int a = 0; a < m; a++)
++        for (int b = 0; b < m; b++) { double s = 0; for (int j = 0; j < 4; j++) s += H[a][j] * PHt[j][b]; S[a][b] = s + (a == b ? r[a] : 0); }
++    double A[3][6] = {{0}};
++    for (int a = 0; a < m; a++) { for (int b = 0; b < m; b++) A[a][b] = S[a][b]; A[a][m + a] = 1; }
++    for (int c = 0; c < m; c++) {
++        int p = c;
++        for (int q = c + 1; q < m; q++) if (std::fabs(A[q][c]) > std::fabs(A[p][c])) p = q;
++        if (std::fabs(A[p][c]) < 1e-12) return false;
++        if (p != c) for (int k = 0; k < 2 * m; k++) std::swap(A[p][k], A[c][k]);
++        const double d = A[c][c];
++        for (int k = 0; k < 2 * m; k++) A[c][k] /= d;
++        for (int q = 0; q < m; q++) {
++            if (q == c) continue;
++            const double f = A[q][c];
++            for (int k = 0; k < 2 * m; k++) A[q][k] -= f * A[c][k];
++        }
++    }
++    double y[3];
++    for (int a = 0; a < m; a++) y[a] = z[a] - hz[a];
++    double d2 = 0;
++    for (int a = 0; a < m; a++) for (int b = 0; b < m; b++) d2 += y[a] * A[a][m + b] * y[b];
++    if (gate > 0 && d2 > gate) return false;
++    double K[4][3] = {{0}};
++    for (int i = 0; i < 4; i++)
++        for (int b = 0; b < m; b++) { double s = 0; for (int a = 0; a < m; a++) s += PHt[i][a] * A[a][m + b]; K[i][b] = s; }
++    for (int i = 0; i < 4; i++) for (int a = 0; a < m; a++) x[i] += K[i][a] * y[a];
++    double Pn[4][4];
++    for (int i = 0; i < 4; i++)
++        for (int j = 0; j < 4; j++) {
++            double s = P[i][j];
++            for (int a = 0; a < m; a++) s -= K[i][a] * PHt[j][a];
++            Pn[i][j] = s;
++        }
++    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) P[i][j] = 0.5 * (Pn[i][j] + Pn[j][i]);
++    return true;
++}
++}  // namespace
++
++FlightEst& FlightEst::get() {
++    static FlightEst e;
++    return e;
++}
++
++FlightEst::FlightEst() : dr_(fc_cfg()) { reset_filter(); }
++
++void FlightEst::set_tilt(double deg) {
++    std::lock_guard<std::mutex> l(mu_);
++    tilt_deg_ = deg;
++}
++
++M3 FlightEst::c2b() const {
++    const double t = tilt_deg_ * kDeg, ct = std::cos(t), st = std::sin(t);
++    M3 c;   // columns: the camera's x (right), y (down), z (ahead) in the body's axes (x ahead, y left, z up)
++    c.m[0][0] = 0;  c.m[0][1] = st;  c.m[0][2] = ct;
++    c.m[1][0] = -1; c.m[1][1] = 0;   c.m[1][2] = 0;
++    c.m[2][0] = 0;  c.m[2][1] = -ct; c.m[2][2] = st;
++    return c;
++}
++
++void FlightEst::reset_filter() {
++    std::memset(x_, 0, sizeof x_);
++    std::memset(P_, 0, sizeof P_);
++    x_[0] = pad_h_;
++    P_[0][0] = 0.02 * 0.02;
++    P_[1][1] = P_[2][2] = P_[3][3] = 0.05;
++    acc_w_ = {};
++    flow_us_ = 0; flows_ = 0; flow_rej_ = 0;
++}
++
++void FlightEst::set_armed(bool armed, uint64_t now_us) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (armed == armed_) return;
++    armed_ = armed;
++    armed_a_.store(armed, std::memory_order_relaxed);
++    if (armed) {
++        dr_ = DeadReckon(fc_cfg());
++        if (rest_n_ > 0) dr_.rest(rest_sum_ * (1.0 / rest_n_));
++        dr_.arm();
++        fus_.re_zero(rest_n_ > 0 ? rest_sum_ * (1.0 / rest_n_) : V3{0, 0, 1});
++        fc_t_ = -1; hint_t_ = -1;
++        reset_filter();
++        log_us_ = now_us;
++        still_us_ = 0; resting_ = false;
++    }
++    rest_sum_ = {}; rest_n_ = 0;
++}
++
++void FlightEst::fc_raw(double t, const double g[3], const double a_g[3], uint64_t now_us) {
++    std::string line;
++    {
++        std::lock_guard<std::mutex> l(mu_);
++        n_raw_++;
++        fus_.gyro(t, g);
++        const V3 w = V3{g[0], g[1], g[2]} * kDeg;
++        const V3 f = V3{a_g[0], a_g[1], a_g[2]} * kG;
++        // the screen's attitude: its rates now (Betaflight: x roll + right down, y pitch + nose down,
++        // z yaw + nose left; the Euler rates from the body's)
++        {
++            const double ph = att_[0] * kDeg, thu = -att_[1] * kDeg;
++            const double p = g[0], q = -g[1], r = -g[2];   // deg/s: roll right, pitch up, yaw right
++            const double ct = std::max(0.17, std::cos(thu));
++            rate_[0] = p + (q * std::sin(ph) + r * std::cos(ph)) * std::tan(thu) * (std::cos(thu) < 0.17 ? 0 : 1);
++            rate_[1] = -(q * std::cos(ph) - r * std::sin(ph));
++            rate_[2] = (q * std::sin(ph) + r * std::cos(ph)) / ct;
++            gyro_us_ = now_us;
++        }
++        Sample& s = hist_[hist_i_];
++        s.us = now_us; s.R = fus_.att(); s.w = w;
++        hist_i_ = (hist_i_ + 1) % kHist;
++        if (hist_n_ < kHist) hist_n_++;
++        if (!armed_) {
++            if (rest_n_ > 60) { rest_sum_ = rest_sum_ * 0.5; rest_n_ /= 2; }
++            rest_sum_ = rest_sum_ + f;
++            rest_n_++;
++            fc_t_ = t;
++            return;
++        }
++        if (fc_t_ >= 0 && t > fc_t_ && t - fc_t_ < 0.2) {
++            const double dt = t - fc_t_;
++            dr_.step(dt, fus_.att(), f);
++            if (hint_t_ < 0 || t - hint_t_ >= 0.1) { dr_.level_hint(3.0); }
++            // the height filter: on with the accelerometer
++            acc_w_ = mul(dr_.corrected(fus_.att()), f) + V3{0, 0, -kG};
++            const double a[3] = {acc_w_.x, acc_w_.y, acc_w_.z};
++            x_[0] += x_[3] * dt + 0.5 * a[2] * dt * dt;
++            for (int i = 0; i < 3; i++) x_[1 + i] += a[i] * dt;
++            // P = F P F^T + Q, F: dh/dvz = dt
++            for (int j = 0; j < 4; j++) P_[0][j] += dt * P_[3][j];
++            for (int i = 0; i < 4; i++) P_[i][0] += dt * P_[i][3];
++            P_[0][0] += kWalk * kWalk * dt + std::pow(kAcc * dt * dt * 0.5, 2);
++            for (int i = 1; i < 4; i++) P_[i][i] += kAcc * kAcc * dt;
++            // the drag's speed, loosely
++            const V3 vd = dr_.vel();
++            const double sd = kDrag + 0.3 * std::hypot(vd.x, vd.y);
++            const double z[2] = {vd.x, vd.y}, hz[2] = {x_[1], x_[2]}, H[2][4] = {{0, 1, 0, 0}, {0, 0, 1, 0}}, r[2] = {sd * sd, sd * sd};
++            kf_update(x_, P_, z, hz, H, r, 2, 4.0);   // within 2 sigma: the drag is wrong at times (a punch, a wall)
++            if (hint_t_ < 0 || t - hint_t_ >= 0.1) {
++                const double z1[1] = {0}, h1[1] = {x_[3]}, H1[1][4] = {{0, 0, 0, 1}}, r1[1] = {kVz * kVz};
++                kf_update(x_, P_, z1, h1, H1, r1, 1, 0);
++                hint_t_ = t;
++            }
++            // resting (on the ground, after a crash or a landing, still armed): Betaflight's attitude
++            // unchanged by half a degree for a second and the gyro quiet - no hover is that still
++            {
++                const double gm = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
++                bool moved = gm > 4.0;
++                for (int i = 0; i < 2; i++) if (std::fabs(att_[i] - still_att_[i]) > 0.5) moved = true;
++                if (moved || !still_us_) { still_us_ = now_us; still_att_[0] = att_[0]; still_att_[1] = att_[1]; }
++                resting_ = now_us - still_us_ > 1000000ULL;
++                if (resting_) {
++                    x_[0] = pad_h_; x_[1] = x_[2] = x_[3] = 0;
++                    std::memset(P_, 0, sizeof P_);
++                    P_[0][0] = 0.02 * 0.02; P_[1][1] = P_[2][2] = P_[3][3] = 0.01;
++                }
++            }
++            if (x_[0] < 0.03) { x_[0] = 0.03; if (x_[3] < 0) x_[3] = 0; }
++            if (x_[0] > 30) x_[0] = 30;
++            if (now_us - log_us_ >= 100000) {   // the race log, 10 a second
++                log_us_ = now_us;
++                char b[160];
++                snprintf(b, sizeof b, "E,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%d", t, x_[0], x_[1], x_[2], x_[3], std::sqrt(P_[0][0]), flows_);
++                line = b;
++            }
++        }
++        fc_t_ = t;
++    }
++    if (!line.empty()) log(line);
++}
++
++void FlightEst::fc_att(double t, int roll_dd, int pitch_dd, int head_deg, uint64_t now_us) {
++    std::lock_guard<std::mutex> l(mu_);
++    fus_.attitude(t, roll_dd, pitch_dd, head_deg);
++    const double na[3] = {roll_dd * 0.1, pitch_dd * 0.1, (double)head_deg};
++    if (have_att_) {
++        // where the screen has it now -> the jump to the new reading, taken in over kAttTau
++        const double age = std::min(0.06, std::max(0.0, (now_us - att_us_) * 1e-6));
++        const double fade = std::exp(-age / kAttTau);
++        for (int i = 0; i < 3; i++) {
++            const double shown = att_[i] + rate_[i] * age + off_[i] * fade;
++            off_[i] = i == 2 ? wrap180(shown - na[i]) : shown - na[i];
++            if (std::fabs(off_[i]) > 30) off_[i] = 0;   // a big jump (a flip's wrap): as it is
++        }
++    }
++    for (int i = 0; i < 3; i++) att_[i] = na[i];
++    att_us_ = now_us;
++    have_att_ = true;
++}
++
++bool FlightEst::R_at(uint64_t us, M3* R) const {
++    if (hist_n_ == 0) return false;
++    int best = -1;
++    uint64_t bd = ~0ULL;
++    for (int k = 0; k < hist_n_; k++) {
++        const Sample& s = hist_[(hist_i_ - 1 - k + kHist) % kHist];
++        const uint64_t d = s.us > us ? s.us - us : us - s.us;
++        if (d < bd) { bd = d; best = (hist_i_ - 1 - k + kHist) % kHist; }
++        if (s.us < us) break;
++    }
++    if (best < 0 || bd > 150000) return false;
++    *R = hist_[best].R;
++    return true;
++}
++
++bool FlightEst::cam_down(uint64_t at_us, double d[3]) const {
++    std::lock_guard<std::mutex> l(mu_);
++    M3 R;
++    if (!R_at(at_us, &R)) return false;
++    const V3 db = mul_t(R, V3{0, 0, -1});
++    const V3 dc = mul_t(c2b(), db);
++    d[0] = dc.x; d[1] = dc.y; d[2] = dc.z;
++    return true;
++}
++
++bool FlightEst::cam_turn(uint64_t a_us, uint64_t b_us, double tc[3]) const {
++    std::lock_guard<std::mutex> l(mu_);
++    if (hist_n_ < 2 || b_us <= a_us) return false;
++    // the gyro's samples between a and b, each holding until the next
++    V3 sum;
++    double covered = 0;
++    for (int k = 0; k < hist_n_ - 1; k++) {
++        const Sample& s1 = hist_[(hist_i_ - 1 - k + kHist) % kHist];
++        const Sample& s0 = hist_[(hist_i_ - 2 - k + kHist) % kHist];
++        if (s1.us <= a_us) break;
++        const uint64_t lo = std::max(s0.us, a_us), hi = std::min(s1.us, b_us);
++        if (hi > lo) { const double dt = (hi - lo) * 1e-6; sum = sum + (s0.w + s1.w) * (0.5 * dt); covered += dt; }
++    }
++    const double span = (b_us - a_us) * 1e-6;
++    if (covered < 0.5 * span) return false;
++    sum = sum * (span / covered);
++    const V3 c = mul_t(c2b(), sum);
++    tc[0] = c.x; tc[1] = c.y; tc[2] = c.z;
++    return true;
++}
++
++void FlightEst::flow(uint64_t at_us, const double u_c[3], int n_ground, double resid, double dt) {
++    std::string line;
++    {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!armed_ || fc_t_ < 0) return;
++        M3 R;
++        if (!R_at(at_us, &R)) return;
++        const V3 uw = mul(mul(dr_.corrected(R), c2b()), V3{u_c[0], u_c[1], u_c[2]});
++        const double h = std::max(0.03, x_[0]);
++        const double z[3] = {uw.x, uw.y, uw.z};
++        const double hz[3] = {x_[1] / h, x_[2] / h, x_[3] / h};
++        const double H[3][4] = {{-x_[1] / (h * h), 1 / h, 0, 0}, {-x_[2] / (h * h), 0, 1 / h, 0}, {-x_[3] / (h * h), 0, 0, 1 / h}};
++        const double rr = kFlow * kFlow + 0.05 * std::pow(resid / std::max(0.005, dt), 2);
++        const double r[3] = {rr, rr, rr};
++        if (kf_update(x_, P_, z, hz, H, r, 3, 25.0)) {
++            flows_++;
++            flow_us_ = at_us;
++        } else {
++            flow_rej_++;
++        }
++        if (x_[0] < 0.03) { x_[0] = 0.03; if (x_[3] < 0) x_[3] = 0; }
++        char b[160];
++        snprintf(b, sizeof b, "F,%llu,%.4f,%.4f,%.4f,%d,%.5f,%.4f", (unsigned long long)at_us, u_c[0], u_c[1], u_c[2], n_ground, resid, dt);
++        line = b;
++    }
++    log(line);
++}
++
++FlightView FlightEst::view(uint64_t now_us) const {
++    std::lock_guard<std::mutex> l(mu_);
++    FlightView v;
++    v.armed = armed_;
++    if (have_att_ && now_us >= att_us_ && now_us - att_us_ < 1500000ULL) {
++        const double age = std::min(0.06, (now_us - att_us_) * 1e-6);
++        const double fade = std::exp(-((now_us - att_us_) * 1e-6) / kAttTau);
++        const bool gyro_ok = gyro_us_ && now_us - gyro_us_ < 200000ULL;
++        v.att = true;
++        v.roll = wrap180(att_[0] + (gyro_ok ? rate_[0] * age : 0) + off_[0] * fade);
++        v.pitch = att_[1] + (gyro_ok ? rate_[1] * age : 0) + off_[1] * fade;
++        v.pitch = std::max(-180.0, std::min(180.0, v.pitch));
++        double hd = std::fmod(att_[2] + (gyro_ok ? rate_[2] * age : 0) + off_[2] * fade, 360.0);
++        v.head = hd < 0 ? hd + 360 : hd;
++    }
++    v.flows = flows_;
++    const bool fresh = armed_ && ((flow_us_ && now_us >= flow_us_ && now_us - flow_us_ < 1500000ULL && flows_ >= 5) || resting_);
++    if (fresh) {
++        v.hgt = true;
++        v.h_m = x_[0];
++        v.vz_ms = x_[3];
++        v.h_sig = std::sqrt(std::max(0.0, P_[0][0]));
++        v.spd = true;
++        v.spd_ms = std::hypot(x_[1], x_[2]);
++    }
++    return v;
++}
++
++void FlightEst::log(const std::string& s) const { RaceMode::get().log_extra(s); }
++
++}  // namespace race
+diff --git a/race/flight_est.hpp b/race/flight_est.hpp
+new file mode 100644
+index 0000000..0f2bb9c
+--- /dev/null
++++ b/race/flight_est.hpp
+@@ -0,0 +1,100 @@
++#pragma once
++// PandoraOS 1.12-t10: how high, how fast and how the quad lies - without GPS,
++// for the HUD (JET's tapes and horizon) and the race's gates.
++//
++// From the flight controller (PandoraOS Air polls it: gyro, accelerometer,
++// attitude some 43 times a second in flight) and the picture:
++//  - the attitude for the screen: Betaflight's, turned on with the gyro between
++//    its readings (they come unevenly, the screen draws 100 a second), each new
++//    one taken in over 40 ms instead of a jump;
++//  - the speed: the race's dead reckoning (the drag on the propellers,
++//    race/dead_reckon.hpp), on its own frame;
++//  - the height over the ground: the picture shows the ground going by at the
++//    speed over the height (motion/ground_flow.hpp). With the speed from the
++//    accelerometer and the drag, the height comes out; a small Kalman filter
++//    (height, velocity) takes the three in: the accelerometer between, the
++//    drag's speed (loosely: it is wrong at times), the picture's speed over
++//    height. No barometer (on a whoop 4 m off at full throttle).
++// Measured on a flight (1.12-t9, the garden): 0.7-1.3 m where the picture's
++// horizon says ~1 m, 0.05-0.3 m low over the grass and at the crash.
++#include <atomic>
++#include <cstdint>
++#include <mutex>
++#include <string>
++
++#include "race/dead_reckon.hpp"
++#include "race/fc_imu.hpp"
++
++namespace race {
++
++struct FlightView {
++    bool armed = false;
++    bool att = false;            // roll, pitch, heading: degrees, Betaflight's ways (roll + right down, pitch + nose down)
++    double roll = 0, pitch = 0, head = 0;
++    bool spd = false;            // over the ground, m/s (with the picture only)
++    double spd_ms = 0;
++    bool hgt = false;            // the camera over the ground, m (0 on the pad), and how sure (m)
++    double h_m = 0, vz_ms = 0, h_sig = 0;
++    int flows = 0;               // pictures taken in since arming
++};
++
++class FlightEst {
++public:
++    static FlightEst& get();
++    FlightEst();
++    void set_tilt(double deg);              // the camera's tilt up on the airframe
++    void set_armed(bool armed, uint64_t now_us);
++    // the flight controller's readings (t: FcClock s; now_us: when they came, CLOCK_MONOTONIC us)
++    void fc_raw(double t, const double gyro_dps[3], const double acc_g[3], uint64_t now_us);
++    void fc_att(double t, int roll_dd, int pitch_dd, int head_deg, uint64_t now_us);
++    // For the picture: straight down in the camera's axes at a moment, and the gyro's turn between two (rad,
++    // camera axes). False without the flight controller's readings around it.
++    bool cam_down(uint64_t at_us, double down_c[3]) const;
++    bool cam_turn(uint64_t a_us, uint64_t b_us, double turn_c[3]) const;
++    // A picture's ground flow (motion/ground_flow.hpp): u the camera's move over its height per second
++    // (camera axes) at at_us; n_ground points, resid the fit's spread (rad per picture), dt s between.
++    void flow(uint64_t at_us, const double u_c[3], int n_ground, double resid, double dt);
++    FlightView view(uint64_t now_us) const;
++    double pad_height() const { return pad_h_; }
++    bool armed() const { return armed_a_.load(std::memory_order_relaxed); }   // cheap, for the picture's offer
++
++private:
++    static constexpr int kHist = 128;
++    struct Sample { uint64_t us = 0; M3 R; V3 w; };
++    void reset_filter();
++    M3 c2b() const;                          // camera -> body
++    bool R_at(uint64_t us, M3* R) const;
++    void log(const std::string& s) const;
++
++    mutable std::mutex mu_;
++    double tilt_deg_ = 0;
++    double pad_h_ = 0.05;                    // the camera over the ground on the pad
++    bool armed_ = false;
++    std::atomic<bool> armed_a_{false};
++    FcFusion fus_;
++    DeadReckon dr_;
++    V3 rest_sum_; int rest_n_ = 0;
++    double fc_t_ = -1, hint_t_ = -1;
++    // the height filter: h, v (3, the fusion's frame), P
++    double x_[4] = {0, 0, 0, 0};
++    double P_[4][4] = {{0}};
++    V3 acc_w_;
++    uint64_t flow_us_ = 0;
++    int flows_ = 0, flow_rej_ = 0;
++    // the history for the pictures
++    Sample hist_[kHist];
++    int hist_i_ = 0, hist_n_ = 0;
++    // the screen's attitude
++    bool have_att_ = false;
++    double att_[3] = {0, 0, 0};              // the last reading: roll, pitch, heading (deg)
++    double rate_[3] = {0, 0, 0};             // their rates by the gyro (deg/s)
++    double off_[3] = {0, 0, 0};              // the jump taken in, at the reading
++    uint64_t att_us_ = 0, gyro_us_ = 0;
++    uint64_t log_us_ = 0;
++    uint64_t still_us_ = 0;                  // since when the attitude has not moved
++    double still_att_[2] = {0, 0};
++    bool resting_ = false;
++    long n_raw_ = 0;
++};
++
++}  // namespace race
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index db8b4d4..e18315c 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -1,4 +1,5 @@
+ #include "race/race_mode.hpp"
++#include "race/flight_est.hpp"
+ 
+ #include <algorithm>
+ #include <chrono>
+@@ -38,6 +39,7 @@ double g_baro_follow = 0.5;   // 1.12-t6: how far the height's zero follows a ga
+ // 1.12-t4: 4.1 deg mean; moved on to "now" it was 6.6), and a correction is taken in
+ // over 0.03 s instead of at once.
+ double g_view_lag = 0.03, g_view_tau = 0.03;
++bool g_own_height = true;   // 1.12-t10
+ double g_view_back = 0.05;   // 1.12-t6: how far the shown attitude may go back to the picture's moment
+ DeadReckon::Config fc_config() {
+     if (g_test_cfg) return *g_test_cfg;
+@@ -61,6 +63,7 @@ RaceMode& RaceMode::get() {
+ void RaceMode::test_fc_config(const DeadReckon::Config* c) { g_test_cfg = c; }
+ void RaceMode::test_baro_follow(double k) { g_baro_follow = k; }
+ void RaceMode::test_flat(bool on) { g_flat = on; }
++void RaceMode::test_own_height(bool on) { g_own_height = on; }
+ void RaceMode::test_view_back(double s) { g_view_back = s; }
+ void RaceMode::test_view(double lag_s, double tau_s) { g_view_lag = lag_s; g_view_tau = tau_s; }
+ 
+@@ -369,6 +372,11 @@ void RaceMode::fc_alt(double t, double alt_m) {
+     alt_prev_ = alt_m; alt_prev_t_ = t;
+ }
+ 
++void RaceMode::log_extra(const std::string& line) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (on_ && logging_) raw_line(line);
++}
++
+ void RaceMode::fc_log(uint64_t now_us) {
+     if (!fc_log_us_) { fc_log_us_ = now_us; fc_log_raw_ = fc_n_raw_; fc_log_att_ = fc_n_att_; return; }
+     if (now_us - fc_log_us_ < 10000000ULL) return;
+@@ -436,11 +444,15 @@ View RaceMode::view(uint64_t now_us) const {
+         v.p = disp_p_;
+     }
+     if (g_flat && !track_.gates.empty()) {
+-        // 1.12-t9: the next gate at the camera's height, eased over half a second when it changes
++        // 1.12-t9: the next gate at the camera's height, eased over half a second when it changes -
++        // 1.12-t10: or the camera's own height over the ground, from the picture (race/flight_est.hpp)
+         const int ng = std::max(0, std::min((int)track_.gates.size() - 1, core_.next_gate()));
+-        const double target = track_.gates[ng].c.z;
++        const FlightView fv = FlightEst::get().view(now_us);
++        const bool own = fv.hgt && armed_ && g_own_height;
++        const double target = own ? fv.h_m : track_.gates[ng].c.z;
+         const double dt = flat_us_ ? std::min(0.2, std::max(0.0, (double)(now_us - flat_us_) * 1e-6)) : 1.0;
+-        flat_z_ = flat_us_ ? flat_z_ + (target - flat_z_) * (1.0 - std::exp(-dt / 0.5)) : target;
++        flat_z_ = flat_us_ ? flat_z_ + (target - flat_z_) * (1.0 - std::exp(-dt / (own ? 0.3 : 0.5))) : target;
++        v.own_height = own;
+         flat_us_ = now_us;
+         v.p.z = flat_z_;
+     }
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index 442cad0..8e3819e 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -37,6 +37,7 @@ struct View {
+     Event last{Event::Start};
+     double last_age = 1e9;
+     bool nodata = false;      // 1.12-t9: no motion data at all (a stock air unit: no gyro from the FC)
++    bool own_height = false;  // 1.12-t10: the camera at its own height over the ground (the picture), not at the gate's
+ };
+ 
+ class RaceMode {
+@@ -63,12 +64,15 @@ public:
+     void fc_att(double t, int roll_dd, int pitch_dd, int head_deg);
+     // 1.12-t4: Betaflight's height (MSP_ALTITUDE, m; the barometer's, when it has one).
+     void fc_alt(double t, double alt_m);
++    // 1.12-t10: a line of race/flight_est.cpp's for the race log (while it is written)
++    void log_extra(const std::string& line);
+     // 1.12-t4: where each race's raw readings go (a folder on the card; "" none).
+     void set_log_dir(const std::string& dir);
+     // tools/test/race_replay: the race log's filter settings to try instead.
+     static void test_fc_config(const DeadReckon::Config* c);
+     static void test_baro_follow(double k);
+     static void test_flat(bool on);
++    static void test_own_height(bool on);   // 1.12-t10: the picture's height for the gates (default on)
+     static void test_view_back(double s);
+     static void test_view(double lag_s, double tau_s);
+     V3 test_pos() const { std::lock_guard<std::mutex> l(mu_); return dr_.pos(); }   // the filter's, unsmoothed
+diff --git a/tools/test/flight_est_replay.cpp b/tools/test/flight_est_replay.cpp
+new file mode 100644
+index 0000000..8349660
+--- /dev/null
++++ b/tools/test/flight_est_replay.cpp
+@@ -0,0 +1,79 @@
++// PandoraOS 1.12-t10: race/flight_est.cpp over a recorded flight - the race log's readings (K, R, A, M)
++// and the picture's flow: F lines in the log, or a file of tools/test/flow_video_test's output.
++//   flight_est_replay race-NNN.csv [flow.txt] [tilt]   prints t (s since arming), height, speed, vz, sigma
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "race/fc_imu.hpp"
++#include "race/flight_est.hpp"
++#include "race/race_mode.hpp"
++
++using namespace race;
++
++int main(int argc, char** argv) {
++    if (argc < 2) return 2;
++    struct Fl { uint64_t us; double u[3]; int n; double resid, dt; };
++    std::vector<Fl> flows;
++    if (argc >= 3) {
++        std::ifstream ff(argv[2]);
++        std::string l;
++        while (std::getline(ff, l)) {
++            double t, r, u0, u1, u2, w0, w1, w2, dt; int ok, nt, ng;
++            if (sscanf(l.c_str(), "%lf %d %d %d %lf %lf %lf %lf %lf %lf %lf %lf", &t, &ok, &nt, &ng, &r, &u0, &u1, &u2, &w0, &w1, &w2, &dt) == 12 && ok)
++                flows.push_back({(uint64_t)(t * 1e6), {u0, u1, u2}, ng, r, dt});
++        }
++    }
++    const double tilt = argc >= 4 ? atof(argv[3]) : 5.5;
++    FlightEst& fe = FlightEst::get();
++    fe.set_tilt(tilt);
++    FcClock clk;
++    std::ifstream f(argv[1]);
++    std::string line;
++    double t = 0, arm_t = -1, last_print = -1;
++    uint64_t now = 0, arm_us = 0;
++    size_t fi = 0;
++    printf("# t_since_arm  h  speed  vz  sigma  flows\n");
++    while (std::getline(f, line)) {
++        if (line.empty() || line[0] == '#') continue;
++        std::vector<std::string> p;
++        std::stringstream ss(line);
++        std::string x;
++        while (std::getline(ss, x, ',')) p.push_back(x);
++        const char k = p[0][0];
++        if (k == 'K' && p.size() >= 2) {
++            now = strtoull(p[1].c_str(), nullptr, 10);
++            t = clk.tick(now);
++        } else if (k == 'R' && p.size() >= 8) {
++            const double g[3] = {atof(p[1].c_str()), atof(p[2].c_str()), atof(p[3].c_str())};
++            const double a[3] = {atof(p[4].c_str()), atof(p[5].c_str()), atof(p[6].c_str())};
++            now = strtoull(p[7].c_str(), nullptr, 10);
++            fe.fc_raw(t, g, a, now);
++            while (fi < flows.size() && flows[fi].us <= now) {
++                fe.flow(flows[fi].us, flows[fi].u, flows[fi].n, flows[fi].resid, flows[fi].dt);
++                fi++;
++            }
++        } else if (k == 'A' && p.size() >= 4) {
++            fe.fc_att(t, atoi(p[1].c_str()), atoi(p[2].c_str()), atoi(p[3].c_str()), now);
++        } else if (k == 'F' && p.size() >= 8 && argc < 3) {
++            const double u[3] = {atof(p[2].c_str()), atof(p[3].c_str()), atof(p[4].c_str())};
++            fe.flow(strtoull(p[1].c_str(), nullptr, 10), u, atoi(p[5].c_str()), atof(p[6].c_str()), atof(p[7].c_str()));
++        } else if (k == 'M' && p.size() >= 3) {
++            const bool armed = p[1] == "1";
++            const uint64_t us = strtoull(p[2].c_str(), nullptr, 10);
++            fe.set_armed(armed, us);
++            if (armed) { arm_t = t; arm_us = us; }
++        }
++        if (arm_us && now > arm_us && (now - arm_us) * 1e-6 - last_print >= 0.5) {
++            last_print = (now - arm_us) * 1e-6;
++            const FlightView v = fe.view(now);
++            printf("%6.1f  %s %5.2f  %5.2f  %5.2f  %4.2f  %d   att %6.1f %6.1f %5.0f\n", last_print, v.hgt ? " " : "?", v.h_m, v.spd_ms, v.vz_ms, v.h_sig, v.flows,
++                   v.roll, v.pitch, v.head);
++        }
++    }
++    (void)arm_t;
++}
+diff --git a/tools/test/flow_video_test.cpp b/tools/test/flow_video_test.cpp
+new file mode 100644
+index 0000000..b1b75d8
+--- /dev/null
++++ b/tools/test/flow_video_test.cpp
+@@ -0,0 +1,27 @@
++// 1.12-t10: GroundFlow over a recorded flight's pictures (tools: /tmp/ht/export_frames.py writes
++// them: per picture t, down (3), the gyro's turn (3), have_turn, 320x180 grey, 320x180 mask).
++// Prints per picture: t ok n_track n_ground resid u(3) w(3) dt.
++#include "motion/ground_flow.hpp"
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++int main(int argc, char** argv) {
++    FILE* f = fopen(argc > 1 ? argv[1] : "/tmp/ht/frames320.bin", "rb");
++    if (!f) return 1;
++    double half = argc > 2 ? atof(argv[2]) : 66.0;
++    motion::GroundFlow gf(motion::FlowCam::lite_plus(320, 180, half));
++    std::vector<uint8_t> g(320 * 180), m(320 * 180);
++    double ms = 0; int n = 0;
++    for (;;) {
++        double t, d[3], tr[3]; int ht;
++        if (fread(&t, 8, 1, f) != 1 || fread(d, 8, 3, f) != 3 || fread(tr, 8, 3, f) != 3 || fread(&ht, 4, 1, f) != 1) break;
++        if (fread(g.data(), 1, g.size(), f) != g.size() || fread(m.data(), 1, m.size(), f) != m.size()) break;
++        auto a = std::chrono::steady_clock::now();
++        motion::FlowOut o = gf.frame(g.data(), 320, t, d, tr, ht != 0, m.data());
++        ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); n++;
++        printf("%.4f %d %d %d %.5f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", t, o.ok, o.n_track, o.n_ground, o.resid, o.u[0], o.u[1], o.u[2],
++               o.w[0], o.w[1], o.w[2], o.dt);
++    }
++    fprintf(stderr, "%d pictures, %.2f ms each\n", n, ms / n);
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9a2741d..40e34c5 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -386,6 +386,9 @@ int main(int argc, char** argv) {
+     if (const char* t = getenv("HUD_THEME")) settings.set(hud::setting::hud_theme, atoi(t));
+     if (const char* t = getenv("HUD_FX")) settings.set(hud::setting::hud_fx, atoi(t));
+     if (const char* t = getenv("HUD_ANIM")) settings.set(hud::setting::anim_level, atoi(t));   // 1.12: 0 the start screen standing still
++    // 1.12-t10: the camera's tilt page only when asked for (HUD_TILT_ASK); HUD_TILT the tilt (deg)
++    if (!getenv("HUD_TILT_ASK")) settings.set(hud::setting::cam_tilt_asked, true);
++    if (const char* t = getenv("HUD_TILT")) settings.set(hud::setting::imu_cam_tilt_deg, atoi(t));
+     zones::load(settings);
+ 
+     // A 1080p screen with nothing behind it: the OSD's frames are drawn into
+@@ -762,6 +765,20 @@ int main(int argc, char** argv) {
+                 for (int i = 0; i < 6; i++) { att(250, 80, 120); step(1); }
+                 named("jet_bank");
+                 osd.test_hud_style(1);
++            } else if (k == "tilt") {
++                // 1.12-t10: the camera's tilt page (hud/osd_tilt_prompt.cpp) over the picture, the quad level
++                // on the ground (MSP_ATTITUDE), at 6 and at 25 degrees
++                skip_png = true;
++                auto att = [&](int roll_dd, int pitch_dd, int head) {
++                    std::vector<uint8_t> p;
++                    auto le = [&](int x) { p.push_back((uint8_t)(x & 0xFF)); p.push_back((uint8_t)((x >> 8) & 0xFF)); };
++                    le(roll_dd); le(pitch_dd); le(head);
++                    r.msp(108, p);
++                };
++                for (int i = 0; i < 6; i++) { att(0, 0, 90); step(1); }
++                osd.test_tilt_prompt(6); step(6); named("tilt_6");
++                osd.test_tilt_prompt(25); step(6); named("tilt_25");
++                osd.test_tilt_prompt(-1); step(2);
+             } else if (k == "detect") {
+                 // 1.12-t8: the object warning's boxes (base/detect_track.hpp): a person and a car
+                 // found 25 a second as the NPU would publish them (25 ms late), fading in,
+-- 
+2.43.0
+

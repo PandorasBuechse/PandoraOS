@@ -1,0 +1,722 @@
+From 47f567aebac9f2924130da29233b75c8219b481c Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:04:29 +0100
+Subject: [PATCH 094/108] race 1.12-t4: Betaflight's height (MSP_ALTITUDE) into
+ the filter, else a level hint; the shown attitude for the picture's moment
+ and corrections taken in over 30 ms; FcClock's slot from the last 64 answers
+ (Air 1.12-t4's 100 a second in flight); the race log (PandoraOS/RaceLogs) and
+ tools/test/race_replay; track and size shown till the start
+
+---
+ hud/hud_race_page.cpp        |   1 +
+ hud/hud_styles.cpp           |   4 +-
+ msp/msp_osd.cpp              |   5 ++
+ race/dead_reckon.cpp         |  13 +++
+ race/dead_reckon.hpp         |   5 ++
+ race/fc_imu.hpp              |  30 ++++---
+ race/race_mode.cpp           | 152 +++++++++++++++++++++++++++++++++--
+ race/race_mode.hpp           |  26 ++++++
+ race/vec3.hpp                |  11 +++
+ tools/test/race_replay.cpp   | 104 ++++++++++++++++++++++++
+ tools/test/race_sim_test.cpp |  38 +++++++--
+ 11 files changed, 366 insertions(+), 23 deletions(-)
+ create mode 100644 tools/test/race_replay.cpp
+
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index 505ea28..f80151a 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -111,6 +111,7 @@ void OSD::race_sync() {
+     if (!race_first_try_us_) race_first_try_us_ = now;
+     race_try_us_ = now + 2000000;
+     race::RaceMode::get().set_scale(settings_.get(hud::setting::race_scale));   // 1.12-t3
++    race::RaceMode::get().set_log_dir(dvr_lib::dir() + "/PandoraOS/RaceLogs");   // 1.12-t4
+     const std::string id = settings_.get(hud::setting::race_track);
+     if (id.empty()) { race_restored_ = true; return; }
+     std::vector<race::Track> all = race::builtin_tracks();
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 1345aaa..7b1517f 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2403,7 +2403,9 @@ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     const float w = row_width(k, p) + k.S(30);
+     race_frame(k, L, 0, cy, w, h, k.da, 1.0f);
+     row(k, p, 0, cy - k.S(6), 1, L.shade);
+-    if (v.best > 0) {
++    if (!v.started) {   // 1.12-t4: which track, at which size - till the start gate
++        k.text(L.small, fmt("%s%s%d %%", v.track.name.c_str(), kMid, v.scale).c_str(), 0, cy - h * 0.5f - k.S(14), 9.5f, 1, k.tx, 0.85f, kSoft);
++    } else if (v.best > 0) {
+         std::string b = fmt(de ? "BESTE %s" : "BEST %s", race_time(v.best).c_str());
+         if (v.theo_best > 0 && v.theo_best < v.best - 0.005) b += fmt(de ? "   THEOR. %s" : "   THEO. %s", race_time(v.theo_best).c_str());
+         k.text(L.small, b.c_str(), 0, cy - h * 0.5f - k.S(14), 9.5f, 1, k.tx, 0.85f, kSoft);
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 23bcc83..ea8710f 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1151,6 +1151,11 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+             // This makes us immune to CLEAR packet loss
+             scrape_locked();
+         }
++    } else if (function == 109) { // MSP_ALTITUDE: 1.12-t4, the race's height (the barometer's)
++        if (size >= 4 && fc_t >= 0) {
++            const int32_t cm = (int32_t)(payload[0] | (payload[1] << 8) | (payload[2] << 16) | ((uint32_t)payload[3] << 24));
++            race::RaceMode::get().fc_alt(fc_t, cm / 100.0);
++        }
+     } else if (function == 108) { // MSP_ATTITUDE (PandoraOS 1.8.1-t3)
+         if (size >= 6) {
+             std::lock_guard<std::mutex> lock(mtx);
+diff --git a/race/dead_reckon.cpp b/race/dead_reckon.cpp
+index 3ccb01b..26b720a 100644
+--- a/race/dead_reckon.cpp
++++ b/race/dead_reckon.cpp
+@@ -132,6 +132,19 @@ void DeadReckon::baro(double alt) {
+     update(z, h, H, r, 1);
+ }
+ 
++void DeadReckon::level_hint(double sigma) {
++    double z[1] = {0}, h[1] = {x_[5]}, H[1][N] = {{0}};
++    H[0][5] = 1;
++    double r[1] = {sigma * sigma};
++    update(z, h, H, r, 1);
++    if (x_[2] < 0) { x_[2] = 0; if (x_[5] < 0) x_[5] = 0; }
++}
++
++M3 DeadReckon::corrected(const M3& att) const {
++    if (!(cfg_.tilt_walk > 0 || cfg_.tilt_sigma > 0)) return att;
++    return orthonormal(mul(rot_exp(V3{x_[10], x_[11], 0} * -1.0), att));
++}
++
+ void DeadReckon::anchor(const V3& at, double sigma) {
+     double z[3] = {at.x, at.y, at.z}, h[3] = {x_[0], x_[1], x_[2]}, H[3][N] = {{0}};
+     H[0][0] = H[1][1] = H[2][2] = 1;
+diff --git a/race/dead_reckon.hpp b/race/dead_reckon.hpp
+index 0e1d70e..35355da 100644
+--- a/race/dead_reckon.hpp
++++ b/race/dead_reckon.hpp
+@@ -59,6 +59,11 @@ public:
+     void baro(double alt_m);
+     // A gate was flown through: the quad was at `at` then (sigma: how sure, m).
+     void anchor(const V3& at, double sigma_m);
++    // 1.12-t4: with no height to go by, a hint that the quad climbs or sinks
++    // little (sigma m/s), and never under the ground.
++    void level_hint(double sigma_ms);
++    // A given attitude (body -> track) with the filter's lean taken out.
++    M3 corrected(const M3& att) const;
+ 
+     V3 pos() const { return {x_[0], x_[1], x_[2]}; }
+     V3 vel() const { return {x_[3], x_[4], x_[5]}; }
+diff --git a/race/fc_imu.hpp b/race/fc_imu.hpp
+index c479123..e63d0c7 100644
+--- a/race/fc_imu.hpp
++++ b/race/fc_imu.hpp
+@@ -35,24 +35,31 @@ public:
+     double tick(uint64_t rx_us) {
+         const double rx = rx_us * 1e-6;
+         if (n_ == 0 || rx - last_rx_ > 0.25 || rx < last_rx_ - 0.25) {
+-            t_ = rx; last_rx_ = rx; lag_min_ = 0; n_ = 1; win_rx_ = rx; win_n_ = 0; gaps_++;
++            t_ = rx; last_rx_ = rx; lag_min_ = 0; n_ = 1; gaps_++;
++            ring_n_ = 0; since_ = 0; push(rx);
+             return t_;
+         }
+         n_++;
+-        // the slot: arrivals over windows of 100 answers (a hole starts a new window)
+-        if (++win_n_ >= 100) {
+-            const double p = (rx - win_rx_) / win_n_;
+-            if (p > 0.002 && p < 0.1) slot_ += (p - slot_) * (n_ <= 101 ? 1.0 : 0.25);
+-            win_rx_ = rx; win_n_ = 0;
+-        }
+         last_rx_ = rx;
++        // 1.12-t4: the slot from the last 64 answers in a row, every 16 - quick enough for
++        // Air 1.12's table changing from 50 to 100 a second at arming (and back)
++        push(rx);
++        if (++since_ >= 16 && ring_n_ >= 32) {
++            since_ = 0;
++            const double oldest = ring_[(ring_i_ + kRing - ring_n_) % kRing];
++            const double p = (rx - oldest) / (ring_n_ - 1);
++            if (p > 0.002 && p < 0.1) {
++                const double dev = std::fabs(p - slot_) / slot_;
++                slot_ += (p - slot_) * (dev > 0.25 ? 1.0 : 0.3);
++            }
++        }
+         t_ += slot_;
+         double lag = rx - t_;
+         if (lag < 0) {                                      // ran ahead of the arrivals
+             t_ = rx; lag = 0;
+         } else if (lag > lag_min_ + kHoleSlots * slot_ + kHoleS) {   // answers went missing
+             t_ = rx - lag_min_; lag = lag_min_;
+-            win_rx_ = rx; win_n_ = 0;
++            ring_n_ = 0; since_ = 0; push(rx);
+         }
+         lag_min_ = lag < lag_min_ + 0.0002 ? lag : lag_min_ + 0.0002;
+         return t_;
+@@ -61,9 +68,12 @@ public:
+     long restarts() const { return gaps_; }
+ 
+ private:
+-    double t_ = 0, last_rx_ = 0, lag_min_ = 0, slot_ = 0.02, win_rx_ = 0;
++    static constexpr int kRing = 64;
++    void push(double rx) { ring_[ring_i_] = rx; ring_i_ = (ring_i_ + 1) % kRing; if (ring_n_ < kRing) ring_n_++; }
++    double t_ = 0, last_rx_ = 0, lag_min_ = 0, slot_ = 0.02;
++    double ring_[kRing] = {0};
++    int ring_n_ = 0, ring_i_ = 0, since_ = 0;
+     long n_ = 0, gaps_ = 0;
+-    int win_n_ = 0;
+ };
+ 
+ // Betaflight's attitude (MSP_ATTITUDE: roll and pitch in 0.1 deg, heading in
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index 0cc86a3..d7ada6d 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -4,6 +4,10 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstdio>
++#include <dirent.h>
++#include <sys/stat.h>
++#include <thread>
++#include <unistd.h>
+ 
+ namespace race {
+ 
+@@ -16,13 +20,28 @@ constexpr double kG = 9.80665;
+ // prediction from the accelerometer counts for less than the drag
+ // (tools/test/race_sim_test fcatt: with Air 1.10.1's 28 gyro and 5 attitude
+ // readings a second, the whoop circle counts 101 of 105 gates).
++// 1.12-t4: Betaflight's height (barometer) is far from exact - it drifts by a
++// metre or two in a flight - but it keeps the height from running away.
++const DeadReckon::Config* g_test_cfg = nullptr;
++// The picture on the screen is the camera's of about 33 ms ago (the link's latency), the
++// flight controller's readings arrive 15-35 ms after they were measured: the gates are
++// drawn for the readings' moment, moved on only by what is later than the picture's 30 ms
++// (tools/test/race_sim_test racemode: the shown attitude against the picture's, Air
++// 1.12-t4: 4.1 deg mean; moved on to "now" it was 6.6), and a correction is taken in
++// over 0.03 s instead of at once.
++double g_view_lag = 0.03, g_view_tau = 0.03;
+ DeadReckon::Config fc_config() {
++    if (g_test_cfg) return *g_test_cfg;
+     DeadReckon::Config c;
+     c.accel_noise = 3.0;
+     c.tilt_sigma = 1.0 * kDeg;
+     c.tilt_walk = 3.0 * kDeg;
++    c.baro_sigma = 1.5;
+     return c;
+ }
++uint64_t mono_us() {
++    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
+ }  // namespace
+ 
+ RaceMode& RaceMode::get() {
+@@ -30,6 +49,56 @@ RaceMode& RaceMode::get() {
+     return r;
+ }
+ 
++void RaceMode::test_fc_config(const DeadReckon::Config* c) { g_test_cfg = c; }
++void RaceMode::test_view(double lag_s, double tau_s) { g_view_lag = lag_s; g_view_tau = tau_s; }
++
++void RaceMode::set_log_dir(const std::string& dir) {
++    std::lock_guard<std::mutex> l(mu_);
++    log_dir_ = dir;
++}
++
++// The race log (PandoraOS/RaceLogs/race-NNN.csv): every polled answer's arrival (K), the
++// gyro and accelerometer (R), Betaflight's attitude (A) and height (H) as the race took
++// them, arming (M), and where the filter had the quad (P) - so a flight can be flown again
++// on a PC (tools/test/race_replay). From a few seconds before arming to disarming.
++void RaceMode::raw_line(const std::string& line) {
++    if (logging_) {
++        if (log_.size() < 6u * 1024 * 1024) { log_ += line; log_ += '\n'; }
++        return;
++    }
++    if (pre_.size() < 500) pre_.push_back(line);
++    else { pre_[pre_head_] = line; pre_head_ = (pre_head_ + 1) % pre_.size(); }
++}
++
++void RaceMode::raw_flush() {
++    if (log_.empty() || log_dir_.empty()) { log_.clear(); return; }
++    std::string text;
++    text.swap(log_);
++    const std::string dir = log_dir_;
++    std::thread([text, dir]() {   // the card may be slow: not here
++        mkdir(dir.c_str(), 0755);
++        int n = 0;
++        if (DIR* d = opendir(dir.c_str())) {
++            while (dirent* e = readdir(d)) {
++                int k = 0;
++                if (sscanf(e->d_name, "race-%d.csv", &k) == 1 && k > n) n = k;
++            }
++            closedir(d);
++        }
++        char path[512];
++        snprintf(path, sizeof path, "%s/race-%03d.csv", dir.c_str(), n + 1);
++        const std::string tmp = std::string(path) + ".part";
++        if (FILE* f = fopen(tmp.c_str(), "w")) {
++            const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
++            fflush(f);
++            fsync(fileno(f));
++            fclose(f);
++            if (ok) rename(tmp.c_str(), path);
++            std::printf("race: the flight's readings -> %s (%zu bytes)\n", path, text.size());
++        }
++    }).detach();
++}
++
+ void RaceMode::set_track(const Track* t) {
+     std::lock_guard<std::mutex> l(mu_);
+     on_ = t != nullptr;
+@@ -89,13 +158,33 @@ void RaceMode::set_armed(bool armed, uint64_t now_us) {
+         dr_.arm();
+         if (fc_) fus_.re_zero(rest_n_ > 0 ? rest_sum_ * (1.0 / rest_n_) : V3{0, 0, 1});
+         fc_t_ = -1;
++        hint_t_ = -1;
++        alt0_ = alt_;
++        disp_ok_ = false;
+         core_ = RaceCore(track_, 2.5);
+         evs_.clear();
+         have_last_ = false;
+         t0_ = now_us * 1e-6;
++        if (fc_) {   // the race log: from the readings of the last few seconds on
++            char h[512];
++            snprintf(h, sizeof h, "# PandoraOS race log 1 | track %s | size %d %% | camera tilt %.1f | height %s",
++                     track_.id.c_str(), scale_, tilt_deg_, have_alt_ ? "barometer" : "none");
++            log_ = h; log_ += '\n';
++            for (size_t i = 0; i < pre_.size(); ++i) { log_ += pre_[(pre_head_ + i) % pre_.size()]; log_ += '\n'; }
++            pre_.clear(); pre_head_ = 0;
++            logging_ = true;
++            char m[64]; snprintf(m, sizeof m, "M,1,%llu", (unsigned long long)now_us);
++            raw_line(m);
++        }
+         std::printf("race: armed on \"%s\" at %d %% - %s\n", track_.name.c_str(), scale_,
+                     fc_ ? "the flight controller's gyro, accelerometer and attitude (no camera IMU)" : "the camera's IMU");
+     }
++    if (!armed && logging_) {
++        char m[64]; snprintf(m, sizeof m, "M,0,%llu", (unsigned long long)now_us);
++        raw_line(m);
++        logging_ = false;
++        raw_flush();
++    }
+     rest_sum_ = {}; rest_n_ = 0;
+ }
+ 
+@@ -122,8 +211,7 @@ void RaceMode::advance(double t_s) {
+ 
+ void RaceMode::imu(int64_t t_us, const double w_cam[3], const double a_cam_g[3]) {
+     std::lock_guard<std::mutex> l(mu_);
+-    cam_us_ = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+-                  std::chrono::steady_clock::now().time_since_epoch()).count();
++    cam_us_ = mono_us();
+     if (!on_) return;
+     double w[3], a[3];
+     to_body(w_cam, w);
+@@ -146,6 +234,8 @@ void RaceMode::imu(int64_t t_us, const double w_cam[3], const double a_cam_g[3])
+ 
+ double RaceMode::fc_tick(uint64_t rx_us) {
+     std::lock_guard<std::mutex> l(mu_);
++    last_rx_ = rx_us;
++    if (on_) { char b[40]; snprintf(b, sizeof b, "K,%llu", (unsigned long long)rx_us); raw_line(b); }
+     return fclk_.tick(rx_us);
+ }
+ 
+@@ -155,6 +245,11 @@ void RaceMode::fc_raw(double t, const double g[3], const double a_g[3], uint64_t
+     fc_n_raw_++;
+     if (!on_) return;
+     if (cam_us_ && now_us - cam_us_ < 500000) return;   // the camera's IMU sends: that one
++    {
++        char b[160];
++        snprintf(b, sizeof b, "R,%.2f,%.2f,%.2f,%.4f,%.4f,%.4f,%llu", g[0], g[1], g[2], a_g[0], a_g[1], a_g[2], (unsigned long long)now_us);
++        raw_line(b);
++    }
+     fus_.gyro(t, g);
+     fc_w_ = V3{g[0], g[1], g[2]} * kDeg;
+     const V3 f = V3{a_g[0], a_g[1], a_g[2]} * kG;
+@@ -168,20 +263,42 @@ void RaceMode::fc_raw(double t, const double g[3], const double a_g[3], uint64_t
+     if (!fc_) return;
+     if (fc_t_ >= 0 && t > fc_t_) {
+         dr_.step(t - fc_t_, fus_.att(), f);
++        // 1.12-t4: no barometer: the height is only held from running away
++        if (!have_alt_ && (hint_t_ < 0 || t - hint_t_ >= 0.1)) { dr_.level_hint(3.0); hint_t_ = t; }
+         advance(t);
+     } else {
+         now_s_ = t;
+     }
+     fc_t_ = t;
++    {
++        const V3 p = dr_.pos(), v = dr_.vel(), ln = dr_.lean();
++        char b[200];
++        snprintf(b, sizeof b, "P,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.2f,%d,%d", t, p.x, p.y, p.z, v.x, v.y, v.z,
++                 ln.x / kDeg, ln.y / kDeg, dr_.k(), dr_.pos_sigma(), core_.next_gate(), core_.lap());
++        raw_line(b);
++    }
+     fc_log(now_us);
+ }
+ 
+ void RaceMode::fc_att(double t, int roll_dd, int pitch_dd, int head_deg) {
+     std::lock_guard<std::mutex> l(mu_);
+     fc_n_att_++;
++    if (on_) { char b[64]; snprintf(b, sizeof b, "A,%d,%d,%d", roll_dd, pitch_dd, head_deg); raw_line(b); }
+     fus_.attitude(t, roll_dd, pitch_dd, head_deg);
+ }
+ 
++void RaceMode::fc_alt(double t, double alt_m) {
++    std::lock_guard<std::mutex> l(mu_);
++    (void)t;
++    if (on_) { char b[48]; snprintf(b, sizeof b, "H,%.2f", alt_m); raw_line(b); }
++    // a flight controller without a barometer sends 0 always: that is no height
++    if (alt_n_ == 0) alt_first_ = alt_m;
++    alt_n_++;
++    if (!have_alt_ && std::fabs(alt_m - alt_first_) > 0.05) have_alt_ = true;
++    alt_ = alt_m;
++    if (on_ && armed_ && fc_ && have_alt_) dr_.baro(alt_m - alt0_);
++}
++
+ void RaceMode::fc_log(uint64_t now_us) {
+     if (!fc_log_us_) { fc_log_us_ = now_us; fc_log_raw_ = fc_n_raw_; fc_log_att_ = fc_n_att_; return; }
+     if (now_us - fc_log_us_ < 10000000ULL) return;
+@@ -219,11 +336,32 @@ View RaceMode::view(uint64_t now_us) const {
+     M3 att = dr_.att();
+     v.p = dr_.pos();
+     if (fc_ && armed_ && fc_rx_us_) {
+-        // the flight controller's readings come 28 a second: between them the
+-        // picture moves on with the last turn and speed (up to 60 ms)
+-        const double ahead = std::min(0.06, std::max(0.0, (double)(now_us - fc_rx_us_) * 1e-6));
+-        att = orthonormal(mul(att, rot_exp(fc_w_ * ahead)));
+-        v.p = v.p + dr_.vel() * ahead;
++        // the flight controller's readings come 28 a second (40 with Air 1.12-t4): between
++        // them the gates move on with the last turn and speed (up to 60 ms, g_view_lag) ...
++        const double ahead = std::min(0.06, std::max(0.0, (double)(now_us - fc_rx_us_) * 1e-6 - g_view_lag));
++        const M3 raw = orthonormal(mul(dr_.corrected(fus_.att()), rot_exp(fc_w_ * ahead)));
++        const V3 praw = v.p + dr_.vel() * ahead;
++        // ... and (1.12-t4) a correction - Betaflight's attitude, a gate flown through - does
++        // not jump: the shown attitude and place turn with the gyro and move with the speed
++        // at once, and take the correction in over g_view_tau.
++        const double dt = disp_ok_ ? std::min(0.1, std::max(0.0, (double)(now_us - disp_us_) * 1e-6)) : 0;
++        if (!disp_ok_) {
++            disp_R_ = raw; disp_p_ = praw; disp_ok_ = true;
++        } else {
++            const M3 pred = orthonormal(mul(disp_R_, rot_exp(fc_w_ * dt)));
++            M3 d;   // pred^T raw
++            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
++                double s = 0; for (int q = 0; q < 3; q++) s += pred.m[q][i] * raw.m[q][j]; d.m[i][j] = s;
++            }
++            const V3 e = rot_vec(d);
++            const double a = g_view_tau > 0 ? 1.0 - std::exp(-dt / g_view_tau) : 1.0;
++            disp_R_ = norm(e) > 0.8 ? raw : orthonormal(mul(pred, rot_exp(e * a)));   // over 45 degrees: as it is
++            const V3 pp = disp_p_ + dr_.vel() * dt;
++            disp_p_ = norm(praw - pp) > 8.0 ? praw : pp + (praw - pp) * a;
++        }
++        disp_us_ = now_us;
++        att = disp_R_;
++        v.p = disp_p_;
+     }
+     v.R_wc = mul(att, c2b);
+     v.next = core_.next_gate();
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index eee22b5..08091b7 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -10,6 +10,7 @@
+ // MSP_ATTITUDE, race/fc_imu.hpp); the camera's IMU wins while it sends.
+ #include <cstdint>
+ #include <mutex>
++#include <vector>
+ #include <string>
+ #include <vector>
+ 
+@@ -59,6 +60,14 @@ public:
+     double fc_tick(uint64_t rx_us);
+     void fc_raw(double t, const double gyro_dps[3], const double acc_g[3], uint64_t now_us);
+     void fc_att(double t, int roll_dd, int pitch_dd, int head_deg);
++    // 1.12-t4: Betaflight's height (MSP_ALTITUDE, m; the barometer's, when it has one).
++    void fc_alt(double t, double alt_m);
++    // 1.12-t4: where each race's raw readings go (a folder on the card; "" none).
++    void set_log_dir(const std::string& dir);
++    // tools/test/race_replay: the race log's filter settings to try instead.
++    static void test_fc_config(const DeadReckon::Config* c);
++    static void test_view(double lag_s, double tau_s);
++    V3 test_pos() const { std::lock_guard<std::mutex> l(mu_); return dr_.pos(); }   // the filter's, unsmoothed
+     // The size the tracks are flown at (percent of the file's).
+     void set_scale(int percent);
+ 
+@@ -72,6 +81,8 @@ private:
+     void to_body(const double c[3], double out[3]) const;
+     void advance(double t_s);   // the timing at a new position (both ways in)
+     void fc_log(uint64_t now_us);
++    void raw_line(const std::string& line);   // the race log (1.12-t4)
++    void raw_flush();
+     mutable std::mutex mu_;
+     bool on_ = false, armed_ = false;
+     Track track_;
+@@ -103,6 +114,21 @@ private:
+     long fc_n_raw_ = 0, fc_n_att_ = 0;
+     uint64_t fc_log_us_ = 0;
+     long fc_log_raw_ = 0, fc_log_att_ = 0;
++    // 1.12-t4: the height from Betaflight; the display's own attitude and place (smooth)
++    bool have_alt_ = false;     // the FC's height moves (it has a barometer)
++    double alt_ = 0, alt0_ = 0, alt_first_ = 0;
++    int alt_n_ = 0;
++    double hint_t_ = -1;
++    mutable bool disp_ok_ = false;
++    mutable M3 disp_R_;
++    mutable V3 disp_p_;
++    mutable uint64_t disp_us_ = 0;
++    // the race log: the readings as they came (replayable), a few seconds before arming
++    std::string log_dir_, log_;
++    std::vector<std::string> pre_;
++    size_t pre_head_ = 0;
++    bool logging_ = false;
++    uint64_t last_rx_ = 0;
+ };
+ 
+ }  // namespace race
+diff --git a/race/vec3.hpp b/race/vec3.hpp
+index 2aeed02..9b7a1cf 100644
+--- a/race/vec3.hpp
++++ b/race/vec3.hpp
+@@ -63,6 +63,17 @@ inline M3 orthonormal(const M3& a) {
+     return r;
+ }
+ inline M3 rot_z(double rad) { return rot_exp({0, 0, rad}); }
++// log of a rotation: its rotation vector (rad)
++inline V3 rot_vec(const M3& r) {
++    const double tr = r.m[0][0] + r.m[1][1] + r.m[2][2];
++    double c = (tr - 1) * 0.5;
++    c = c > 1 ? 1 : c < -1 ? -1 : c;
++    const double a = std::acos(c);
++    const V3 w{r.m[2][1] - r.m[1][2], r.m[0][2] - r.m[2][0], r.m[1][0] - r.m[0][1]};
++    if (a < 1e-9) return w * 0.5;
++    if (a > 3.14159265358979323846 - 1e-6) return V3{};   // half a turn: no single axis worth taking
++    return w * (a / (2 * std::sin(a)));
++}
+ 
+ constexpr double kPi = 3.14159265358979323846;
+ constexpr double kDeg = kPi / 180.0;
+diff --git a/tools/test/race_replay.cpp b/tools/test/race_replay.cpp
+new file mode 100644
+index 0000000..3152c90
+--- /dev/null
++++ b/tools/test/race_replay.cpp
+@@ -0,0 +1,104 @@
++// PandoraOS 1.12-t4: a race flown again from its race log (PandoraOS/RaceLogs/race-NNN.csv,
++// race/race_mode.cpp) through the VRX's own race code - for tuning the filter on real flights.
++//
++//   race_replay LOG [TRACKS_DIR]   prints the events and a line a tenth of a second:
++//                                  t, the replayed place (x y z), the logged one, next gate, lap
++// The filter's settings can be tried through the environment: DR_ACC (m/s^2), DR_DRAG,
++// DR_TILTW (deg/sqrt s), DR_TILT0 (deg), DR_BARO (m), DR_K0.
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "race/race_mode.hpp"
++
++using namespace race;
++
++static double envd(const char* k, double d) { const char* v = getenv(k); return v ? atof(v) : d; }
++
++int main(int argc, char** argv) {
++    if (argc < 2) { fprintf(stderr, "usage: %s race-NNN.csv [tracks dir]\n", argv[0]); return 2; }
++    std::ifstream f(argv[1]);
++    std::string line;
++    std::getline(f, line);
++    char id[128] = "";
++    int scale = 100;
++    double tilt = 20;
++    if (sscanf(line.c_str(), "# PandoraOS race log 1 | track %127s | size %d %% | camera tilt %lf", id, &scale, &tilt) < 2) {
++        fprintf(stderr, "not a race log: %s\n", line.c_str());
++        return 2;
++    }
++    std::vector<Track> all = builtin_tracks();
++    if (argc >= 3) for (auto& t : card_tracks(argv[2])) all.push_back(t);
++    const Track* trk = nullptr;
++    for (const auto& t : all) if (t.id == id) trk = &t;
++    if (!trk) { fprintf(stderr, "track %s not here (give the card's PandoraOS/Tracks)\n", id); return 2; }
++
++    DeadReckon::Config c;
++    c.accel_noise = envd("DR_ACC", 3.0);
++    c.drag_noise = envd("DR_DRAG", c.drag_noise);
++    c.tilt_walk = envd("DR_TILTW", 3.0) * kDeg;
++    c.tilt_sigma = envd("DR_TILT0", 1.0) * kDeg;
++    c.baro_sigma = envd("DR_BARO", 1.5);
++    c.k0 = envd("DR_K0", c.k0);
++    RaceMode::test_fc_config(&c);
++
++    RaceMode& rm = RaceMode::get();
++    rm.set_cam_tilt(tilt);
++    rm.set_scale(scale);
++    rm.set_track(trk);
++    double t = 0, last_print = -1;
++    uint64_t now = 0;
++    bool armed = false;
++    double lp[3] = {0, 0, 0};
++    int lnext = 0, llap = 0, prev_next = -1, prev_lap = -1;
++    double maxdiff = 0;
++    printf("# t  replay x y z  |  logged x y z  |  next lap\n");
++    while (std::getline(f, line)) {
++        if (line.empty() || line[0] == '#') continue;
++        std::vector<std::string> p;
++        std::stringstream ss(line);
++        std::string x;
++        while (std::getline(ss, x, ',')) p.push_back(x);
++        const char k = p[0][0];
++        if (k == 'K' && p.size() >= 2) {
++            t = rm.fc_tick(strtoull(p[1].c_str(), nullptr, 10));
++        } else if (k == 'R' && p.size() >= 8) {
++            const double g[3] = {atof(p[1].c_str()), atof(p[2].c_str()), atof(p[3].c_str())};
++            const double a[3] = {atof(p[4].c_str()), atof(p[5].c_str()), atof(p[6].c_str())};
++            now = strtoull(p[7].c_str(), nullptr, 10);
++            rm.fc_raw(t, g, a, now);
++        } else if (k == 'A' && p.size() >= 4) {
++            rm.fc_att(t, atoi(p[1].c_str()), atoi(p[2].c_str()), atoi(p[3].c_str()));
++        } else if (k == 'H' && p.size() >= 2) {
++            rm.fc_alt(t, atof(p[1].c_str()));
++        } else if (k == 'M' && p.size() >= 3) {
++            armed = p[1] == "1";
++            rm.set_armed(armed, strtoull(p[2].c_str(), nullptr, 10));
++            printf("%s at %.2f s\n", armed ? "ARMED" : "DISARMED", t);
++        } else if (k == 'P' && p.size() >= 14) {
++            lp[0] = atof(p[2].c_str()); lp[1] = atof(p[3].c_str()); lp[2] = atof(p[4].c_str());
++            lnext = atoi(p[12].c_str()); llap = atoi(p[13].c_str());
++            const View v = rm.view(now);
++            const V3 q = rm.test_pos();
++            const double d = std::sqrt((q.x - lp[0]) * (q.x - lp[0]) + (q.y - lp[1]) * (q.y - lp[1]) + (q.z - lp[2]) * (q.z - lp[2]));
++            if (d > maxdiff) maxdiff = d;
++            if (v.next != prev_next || v.lap != prev_lap) {
++                printf("  %.2f s: next gate %d, lap %d%s\n", t, v.next + 1, v.lap, v.finished ? " - FINISH" : "");
++                prev_next = v.next; prev_lap = v.lap;
++            }
++            if (armed && t - last_print >= 0.1) {
++                last_print = t;
++                printf("%.2f  %.2f %.2f %.2f  |  %.2f %.2f %.2f  |  %d %d\n", t, q.x, q.y, q.z, lp[0], lp[1], lp[2], lnext + 1, llap);
++            }
++        }
++    }
++    const View v = rm.view(now);
++    printf("# laps %zu, best %.2f s; largest difference to the logged place %.2f m (0 with the settings flown)\n",
++           v.laps.size(), v.best, maxdiff);
++    return 0;
++}
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+index e3305cf..5a10365 100644
+--- a/tools/test/race_sim_test.cpp
++++ b/tools/test/race_sim_test.cpp
+@@ -10,6 +10,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <algorithm>
+ #include <array>
+ #include <random>
+ #include <string>
+@@ -108,6 +109,7 @@ static double g_wind = 0;   // m/s, steady, from the side (+y)
+ // chunks (one arrival time for all in a chunk, every 16.7 ms, 6-20 ms late).
+ static int g_fc = 0;          // 2: the Lite+ way, MSP_RAW_IMU and MSP_ATTITUDE (race/fc_imu.hpp)
+ static double g_att_err_sum = 0, g_att_err_max = 0; static long g_att_err_n = 0;
++static std::vector<double> g_disp_err;   // racemode: the shown attitude's error (deg), every 10 ms
+ static double envd(const char* k, double d) { const char* v = getenv(k); return v ? atof(v) : d; }
+ static double g_fc_acc_lpf = 20;   // Hz, Betaflight's acc_lpf_hz (pt2)
+ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsigned seed, FILE* csv) {
+@@ -135,7 +137,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     // slot (S a second: MSP_RAW_IMU, MSP_ATTITUDE and the rest, kestrel-air's credit table),
+     // the answers come down in radio chunks; Betaflight's attitude is its Mahony filter at
+     // 500 Hz here, in a world of its own (it started facing elsewhere).
+-    struct Pending { double at, tt; double g[3], a[3]; int type = 0; M3 Rt; };
++    struct Pending { double at, tt; double g[3] = {0, 0, 0}, a[3] = {0, 0, 0}; int type = 0; M3 Rt; };
+     std::vector<Pending> pend;
+     V3 acc_lp1{0, 0, 9.80665}, acc_lp2{0, 0, 9.80665};
+     std::uniform_real_distribution<double> U01(0, 1);
+@@ -155,14 +157,16 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     int rm_next = 0, rm_gates = 0;
+     if (g_fc == 3) {
+         rm.set_armed(false, base_us);
++        if (getenv("SIM_RACELOG")) rm.set_log_dir(getenv("SIM_RACELOG"));
+         rm.set_scale(100);
+         rm.set_track(&trk);
+-        // on the pad: a second of the ground table's readings (12 a second), still
+-        for (int i = 0; i < 12; i++) {
+-            const uint64_t at = base_us + (uint64_t)(i * 83333);
++        // on the pad: the ground table (50 answers a second, the gyro 12 of them), still - the clock
++        // learns 20 ms there, and the flight's table (FC_SLOTS) comes at arming
++        for (int i = 0; i < 50; i++) {
++            const uint64_t at = base_us + (uint64_t)(i * 20000);
+             const double tt = rm.fc_tick(at);
+             const double g0[3] = {0, 0, 0}, a0[3] = {acc_bias.x / 9.80665, acc_bias.y / 9.80665, 1.0 + acc_bias.z / 9.80665};
+-            rm.fc_raw(tt, g0, a0, at);
++            if (i % 4 == 0) rm.fc_raw(tt, g0, a0, at);
+         }
+         rm.set_armed(true, base_us + 1000000);
+     }
+@@ -200,6 +204,8 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     path.push_back(ctrl.back());
+     size_t pi = 0;
+     double t_fin = -1;   // the estimate gets a moment after the true finish to see it too
++    std::vector<M3> hist;   // the true attitude, each step (racemode: the picture's lag)
++    if (g_fc == 3) RaceMode::test_view(envd("SIM_VIEW_LAG", 0.03), envd("SIM_VIEW_TAU", 0.03));
+     while (t < tmax && (t_fin < 0 || t < t_fin + 1.0)) {
+         if (t_fin < 0 && truth.finished()) t_fin = t;
+         // --- the pilot: to a point before the next gate, then through it ---
+@@ -275,6 +281,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+             if (tau > 0) { ws = ws + (w - ws) * std::min(1.0, dt / tau); w = ws; }
+         }
+         q.R = orthonormal(mul(q.R, rot_exp(w * dt)));
++        if (g_fc == 3) { hist.push_back(q.R); if (hist.size() > 200) hist.erase(hist.begin(), hist.begin() + 100); }
+         if (getenv("SIM_WSTAT")) {
+             static V3 wl; static double sw = 0, sdw = 0, mx = 0, ax = 0, ay = 0, az = 0; static long n = 0;
+             ax += std::fabs(w.x); ay += std::fabs(w.y); az += std::fabs(w.z);
+@@ -325,6 +332,10 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+                         pp.g[0] = std::lround(gd.x); pp.g[1] = std::lround(gd.y); pp.g[2] = std::lround(gd.z);
+                         const V3 ag = acc_lp2 * (1.0 / 9.80665);
+                         pp.a[0] = std::lround(ag.x * 2048) / 2048.0; pp.a[1] = std::lround(ag.y * 2048) / 2048.0; pp.a[2] = std::lround(ag.z * 2048) / 2048.0;
++                    } else if (best == 2) {   // the others; MSP_ALTITUDE (a barometer: noise, and a drift of a metre or two a minute)
++                        static int nth = 0;
++                        static const bool baro = envd("SIM_BARO", 0) > 0;
++                        if (baro && ++nth % 6 == 0) { pp.a[0] = 1; pp.g[0] = q.p.z + 0.4 * N01(rng) + 0.03 * t; }
+                     } else if (best == 1) {   // MSP_ATTITUDE: Betaflight's angles (imu.c), tenths of a degree, heading whole degrees
+                         const double roll = std::atan2(Rbf.m[2][1], Rbf.m[2][2]), pitch = std::asin(std::max(-1.0, std::min(1.0, -Rbf.m[2][0])));
+                         const double head = -std::atan2(Rbf.m[1][0], Rbf.m[0][0]);
+@@ -344,6 +355,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+                     const double tr = rm.fc_tick(at);
+                     if (pp.type == 1) rm.fc_att(tr, (int)pp.g[0], (int)pp.g[1], (int)pp.g[2]);
+                     else if (pp.type == 0) rm.fc_raw(tr, pp.g, pp.a, at);
++                    else if (pp.type == 2 && pp.a[0] > 0) rm.fc_alt(tr, pp.g[0]);
+                     continue;
+                 }
+                 double ta = clk.tick((uint64_t)std::llround(pp.at * 1e6));
+@@ -375,6 +387,15 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+         if (g_fc == 3) {
+             const View v = rm.view(base_us + 1000000 + (uint64_t)(t * 1e6));
+             est_p = v.p;
++            if (t > 1.5 && (int)std::lround(t / dt) % 5 == 0) {   // what the picture shows against the truth, every 10 ms
++                const double ct = std::cos(20 * kDeg), st = std::sin(20 * kDeg);
++                M3 c2b; c2b.m[0][0] = 0; c2b.m[0][1] = st; c2b.m[0][2] = ct; c2b.m[1][0] = -1; c2b.m[1][1] = 0; c2b.m[1][2] = 0;
++                c2b.m[2][0] = 0; c2b.m[2][1] = -ct; c2b.m[2][2] = st;
++                // against the picture: the camera as it was SIM_VIDEO_LAT ago (the video's own latency)
++                static const double vl = envd("SIM_VIDEO_LAT", 0.033);
++                const M3 Rt = hist.empty() ? q.R : hist[std::max(0, (int)hist.size() - 1 - (int)std::lround(vl / dt))];
++                g_disp_err.push_back(rot_angle(v.R_wc, mul(Rt, c2b)) / kDeg);
++            }
+             if (v.next != rm_next) { rm_gates++; rm_next = v.next; }
+             static bool fin = false;
+             if (rm_gates <= 1) fin = false;
+@@ -475,6 +496,13 @@ int main(int argc, char** argv) {
+             std::printf("  %s  Fehler am Tor: mittel %5.2f m, max %5.2f m | Tore geplant %3d, durchflogen %3d, gezaehlt %3d"
+                         " | Runden geplant %2d, geflogen %2d, gezaehlt %2d | Rundenzeit-Abweichung max %.2f s | k %.2f (wahr 0.45)\n",
+                         modes[m], em, ex, gp, gt, ge, lp, lt, le_n, le, k);
++            if (g_fc == 3 && !g_disp_err.empty()) {
++                std::sort(g_disp_err.begin(), g_disp_err.end());
++                double m = 0; for (double e : g_disp_err) m += e;
++                std::printf("      Lage im Bild: Fehler mittel %.1f Grad, 95 %% unter %.1f Grad, max %.1f Grad\n", m / g_disp_err.size(),
++                            g_disp_err[g_disp_err.size() * 95 / 100], g_disp_err.back());
++                g_disp_err.clear();
++            }
+             if (g_fc == 2 && g_att_err_n) { std::printf("      Lage-Fehler mittel %.1f Grad, max %.1f Grad\n", g_att_err_sum / g_att_err_n / kDeg, g_att_err_max / kDeg); g_att_err_sum = g_att_err_max = 0; g_att_err_n = 0; }
+         }
+     }
+-- 
+2.43.0
+

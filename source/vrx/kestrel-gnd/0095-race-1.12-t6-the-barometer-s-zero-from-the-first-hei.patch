@@ -1,0 +1,367 @@
+From 6aa1e95f12df2ad7fb1d35429224240567a9a650 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:28:11 +0100
+Subject: [PATCH 095/108] race 1.12-t6: the barometer's zero from the first
+ height after arming (Betaflight sets its height to 0 at arming - 1.12-t5 took
+ the 24 m from before, the gates went up); a height jump no quad flies is a
+ new zero; the zero follows each gate flown through by half (barometer drift);
+ the shown attitude may go back to the picture's moment (FC readings newer
+ than the picture); race log and race-best made lasting with syncfs;
+ race_sim_test: Betaflight's serial task (one MSP answer per run, its UART
+ buffer), MSP_MULTIPLE_MSP, barometer before arming/drift/stale, SIM_RUNS,
+ SIM_MODE_ONLY
+
+---
+ hud/hud_race_page.cpp        |  5 ++
+ race/race_mode.cpp           | 51 +++++++++++++++++--
+ race/race_mode.hpp           |  8 +++
+ tools/test/race_sim_test.cpp | 95 ++++++++++++++++++++++++++++--------
+ 4 files changed, 133 insertions(+), 26 deletions(-)
+
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index f80151a..bc01a66 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -10,6 +10,7 @@
+ #include "dvr/dvr_library.hpp"
+ #include "race/race_mode.hpp"
+ #include "hud/hud_theme.hpp"
++#include <fcntl.h>
+ #include <linux/input.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -98,6 +99,10 @@ void OSD::race_note(const race::View& v) {
+             fsync(fileno(f));
+             fclose(f);
+             if (ok) rename(tmp.c_str(), path.c_str());
++            // 1.12-t6: onto the card now (the new name too), the recordings' partition alone
++            const std::string dir = path.substr(0, path.rfind('/'));
++            const int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++            if (dfd >= 0) { syncfs(dfd); close(dfd); }
+         }
+     }).detach();
+ }
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index d7ada6d..140c79d 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -5,6 +5,7 @@
+ #include <cmath>
+ #include <cstdio>
+ #include <dirent.h>
++#include <fcntl.h>
+ #include <sys/stat.h>
+ #include <thread>
+ #include <unistd.h>
+@@ -23,6 +24,7 @@ constexpr double kG = 9.80665;
+ // 1.12-t4: Betaflight's height (barometer) is far from exact - it drifts by a
+ // metre or two in a flight - but it keeps the height from running away.
+ const DeadReckon::Config* g_test_cfg = nullptr;
++double g_baro_follow = 0.5;   // 1.12-t6: how far the height's zero follows a gate (test_baro_follow)
+ // The picture on the screen is the camera's of about 33 ms ago (the link's latency), the
+ // flight controller's readings arrive 15-35 ms after they were measured: the gates are
+ // drawn for the readings' moment, moved on only by what is later than the picture's 30 ms
+@@ -30,6 +32,7 @@ const DeadReckon::Config* g_test_cfg = nullptr;
+ // 1.12-t4: 4.1 deg mean; moved on to "now" it was 6.6), and a correction is taken in
+ // over 0.03 s instead of at once.
+ double g_view_lag = 0.03, g_view_tau = 0.03;
++double g_view_back = 0.05;   // 1.12-t6: how far the shown attitude may go back to the picture's moment
+ DeadReckon::Config fc_config() {
+     if (g_test_cfg) return *g_test_cfg;
+     DeadReckon::Config c;
+@@ -50,6 +53,8 @@ RaceMode& RaceMode::get() {
+ }
+ 
+ void RaceMode::test_fc_config(const DeadReckon::Config* c) { g_test_cfg = c; }
++void RaceMode::test_baro_follow(double k) { g_baro_follow = k; }
++void RaceMode::test_view_back(double s) { g_view_back = s; }
+ void RaceMode::test_view(double lag_s, double tau_s) { g_view_lag = lag_s; g_view_tau = tau_s; }
+ 
+ void RaceMode::set_log_dir(const std::string& dir) {
+@@ -94,6 +99,10 @@ void RaceMode::raw_flush() {
+             fsync(fileno(f));
+             fclose(f);
+             if (ok) rename(tmp.c_str(), path);
++            // 1.12-t6: onto the card now - fsync alone left the file out of the folder (exFAT,
++            // this kernel) when the VRX was switched off soon after; the recordings' partition alone
++            const int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++            if (dfd >= 0) { syncfs(dfd); close(dfd); }
+             std::printf("race: the flight's readings -> %s (%zu bytes)\n", path, text.size());
+         }
+     }).detach();
+@@ -159,7 +168,8 @@ void RaceMode::set_armed(bool armed, uint64_t now_us) {
+         if (fc_) fus_.re_zero(rest_n_ > 0 ? rest_sum_ * (1.0 / rest_n_) : V3{0, 0, 1});
+         fc_t_ = -1;
+         hint_t_ = -1;
+-        alt0_ = alt_;
++        alt0_ = 0; alt_ref_ = false; alt_prev_t_ = -1; alt_jumps_ = 0;   // 1.12-t6: from the next height on
++        arm_s_ = now_us * 1e-6;
+         disp_ok_ = false;
+         core_ = RaceCore(track_, 2.5);
+         evs_.clear();
+@@ -201,7 +211,14 @@ void RaceMode::advance(double t_s) {
+             double sd = dot(r, g.side()), u = dot(r, g.up());
+             sd = std::max(-g.w * 0.5, std::min(g.w * 0.5, sd));
+             u = std::max(-g.h * 0.5, std::min(g.h * 0.5, u));
+-            dr_.anchor(g.c + g.side() * sd + g.up() * u, 0.5);
++            const V3 at = g.c + g.side() * sd + g.up() * u;
++            dr_.anchor(at, 0.5);
++            // 1.12-t6: the barometer drifts (on the whoop 2 m in a flight): in the gate's opening
++            // the height is known to half its height - the zero follows half the way, a metre at most
++            if (have_alt_ && alt_ref_ && alt_prev_t_ >= 0 && t_s - alt_prev_t_ < 0.3 && g_baro_follow > 0) {
++                const double r = (alt_prev_ - alt0_) - at.z;
++                alt0_ += std::max(-1.0, std::min(1.0, r * g_baro_follow));
++            }
+         }
+         if (e.kind == Event::Split || e.kind == Event::Lap || e.kind == Event::Finish) {
+             last_ = e; have_last_ = true; last_us_ = (uint64_t)(t_s * 1e6);
+@@ -264,7 +281,7 @@ void RaceMode::fc_raw(double t, const double g[3], const double a_g[3], uint64_t
+     if (fc_t_ >= 0 && t > fc_t_) {
+         dr_.step(t - fc_t_, fus_.att(), f);
+         // 1.12-t4: no barometer: the height is only held from running away
+-        if (!have_alt_ && (hint_t_ < 0 || t - hint_t_ >= 0.1)) { dr_.level_hint(3.0); hint_t_ = t; }
++        if (!(have_alt_ && alt_ref_) && (hint_t_ < 0 || t - hint_t_ >= 0.1)) { dr_.level_hint(3.0); hint_t_ = t; }
+         advance(t);
+     } else {
+         now_s_ = t;
+@@ -296,7 +313,29 @@ void RaceMode::fc_alt(double t, double alt_m) {
+     alt_n_++;
+     if (!have_alt_ && std::fabs(alt_m - alt_first_) > 0.05) have_alt_ = true;
+     alt_ = alt_m;
+-    if (on_ && armed_ && fc_ && have_alt_) dr_.baro(alt_m - alt0_);
++    if (!(on_ && armed_ && fc_ && have_alt_)) { alt_prev_t_ = -1; return; }
++    if (!alt_ref_) {
++        // 1.12-t6: the first height since arming is where the quad is now (the filter's height:
++        // on the pad 0) - not the one from before arming, which Betaflight has set to 0 since
++        alt0_ = alt_m - dr_.pos().z;
++        alt_ref_ = true;
++        std::printf("race: the flight controller's height %.1f m %.2f s after arming taken as %.1f m\n",
++                    alt_m, t - arm_s_, dr_.pos().z);
++    } else if (alt_prev_t_ >= 0) {
++        // a jump no quad flies: the FC has a new zero (Betaflight at arming, if the height
++        // before arming still came after it) - the height goes on from where it was
++        const double d = alt_m - alt_prev_, dt = std::max(0.05, t - alt_prev_t_);
++        if (std::fabs(d) > 5.0 && std::fabs(d) / dt > 40.0) {
++            alt0_ += d;
++            alt_jumps_++;
++            std::printf("race: the flight controller's height jumped %.1f m in %.2f s - a new zero, taken over\n", d, dt);
++        } else {
++            dr_.baro(alt_m - alt0_);
++        }
++    } else {
++        dr_.baro(alt_m - alt0_);
++    }
++    alt_prev_ = alt_m; alt_prev_t_ = t;
+ }
+ 
+ void RaceMode::fc_log(uint64_t now_us) {
+@@ -338,7 +377,9 @@ View RaceMode::view(uint64_t now_us) const {
+     if (fc_ && armed_ && fc_rx_us_) {
+         // the flight controller's readings come 28 a second (40 with Air 1.12-t4): between
+         // them the gates move on with the last turn and speed (up to 60 ms, g_view_lag) ...
+-        const double ahead = std::min(0.06, std::max(0.0, (double)(now_us - fc_rx_us_) * 1e-6 - g_view_lag));
++        // 1.12-t6: and back as well - the FC's readings can be newer than the picture (it comes
++        // some 30 ms late): then the gates turn back to the picture's moment (to 50 ms)
++        const double ahead = std::min(0.06, std::max(-g_view_back, (double)(now_us - fc_rx_us_) * 1e-6 - g_view_lag));
+         const M3 raw = orthonormal(mul(dr_.corrected(fus_.att()), rot_exp(fc_w_ * ahead)));
+         const V3 praw = v.p + dr_.vel() * ahead;
+         // ... and (1.12-t4) a correction - Betaflight's attitude, a gate flown through - does
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index 08091b7..926ac9c 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -66,6 +66,8 @@ public:
+     void set_log_dir(const std::string& dir);
+     // tools/test/race_replay: the race log's filter settings to try instead.
+     static void test_fc_config(const DeadReckon::Config* c);
++    static void test_baro_follow(double k);
++    static void test_view_back(double s);
+     static void test_view(double lag_s, double tau_s);
+     V3 test_pos() const { std::lock_guard<std::mutex> l(mu_); return dr_.pos(); }   // the filter's, unsmoothed
+     // The size the tracks are flown at (percent of the file's).
+@@ -118,6 +120,12 @@ private:
+     bool have_alt_ = false;     // the FC's height moves (it has a barometer)
+     double alt_ = 0, alt0_ = 0, alt_first_ = 0;
+     int alt_n_ = 0;
++    // 1.12-t6: Betaflight sets its height to 0 at arming (it said 24 m on the pad before):
++    // the zero is the first height that comes after arming, and a jump no quad can fly
++    // (a new zero in the FC) moves it along
++    bool alt_ref_ = false;
++    double alt_prev_ = 0, alt_prev_t_ = -1, arm_s_ = 0;
++    int alt_jumps_ = 0;
+     double hint_t_ = -1;
+     mutable bool disp_ok_ = false;
+     mutable M3 disp_R_;
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+index 5a10365..799ded1 100644
+--- a/tools/test/race_sim_test.cpp
++++ b/tools/test/race_sim_test.cpp
+@@ -15,6 +15,7 @@
+ #include <random>
+ #include <string>
+ #include <vector>
++#include <deque>
+ 
+ #include "race/dead_reckon.hpp"
+ #include "race/fc_imu.hpp"
+@@ -107,6 +108,7 @@ static double g_wind = 0;   // m/s, steady, from the side (+y)
+ // accelerometer (1/2048 g), asked 50 times a second in 80 even slots
+ // (12.5 ms, so 12.5 or 25 ms apart), some lost, and brought down in radio
+ // chunks (one arrival time for all in a chunk, every 16.7 ms, 6-20 ms late).
++static long bf_lost = 0, bf_wait_n = 0; static double bf_wait_sum = 0;
+ static int g_fc = 0;          // 2: the Lite+ way, MSP_RAW_IMU and MSP_ATTITUDE (race/fc_imu.hpp)
+ static double g_att_err_sum = 0, g_att_err_max = 0; static long g_att_err_n = 0;
+ static std::vector<double> g_disp_err;   // racemode: the shown attitude's error (deg), every 10 ms
+@@ -139,6 +141,8 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     // 500 Hz here, in a world of its own (it started facing elsewhere).
+     struct Pending { double at, tt; double g[3] = {0, 0, 0}, a[3] = {0, 0, 0}; int type = 0; M3 Rt; };
+     std::vector<Pending> pend;
++    std::deque<int> bfq;
++    double next_bf = 0;
+     V3 acc_lp1{0, 0, 9.80665}, acc_lp2{0, 0, 9.80665};
+     std::uniform_real_distribution<double> U01(0, 1);
+     FcClock clk;
+@@ -167,6 +171,10 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+             const double tt = rm.fc_tick(at);
+             const double g0[3] = {0, 0, 0}, a0[3] = {acc_bias.x / 9.80665, acc_bias.y / 9.80665, 1.0 + acc_bias.z / 9.80665};
+             if (i % 4 == 0) rm.fc_raw(tt, g0, a0, at);
++            // 1.12-t6: Betaflight's height on the pad before arming - since it was switched on,
++            // SIM_BARO_PRE metres (the VRX saw 24 m); it is set to 0 at arming
++            static const double pre = envd("SIM_BARO_PRE", 0);
++            if (envd("SIM_BARO", 0) > 0 && i % 25 == 3) rm.fc_alt(tt, pre + 0.4 * N01(rng));
+         }
+         rm.set_armed(true, base_us + 1000000);
+     }
+@@ -205,6 +213,8 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     size_t pi = 0;
+     double t_fin = -1;   // the estimate gets a moment after the true finish to see it too
+     std::vector<M3> hist;   // the true attitude, each step (racemode: the picture's lag)
++    if (g_fc == 3 && getenv("SIM_VIEW_BACK")) RaceMode::test_view_back(envd("SIM_VIEW_BACK", 0.05));
++    if (g_fc == 3 && getenv("SIM_BARO_FOLLOW")) RaceMode::test_baro_follow(envd("SIM_BARO_FOLLOW", 0.5));
+     if (g_fc == 3) RaceMode::test_view(envd("SIM_VIEW_LAG", 0.03), envd("SIM_VIEW_TAU", 0.03));
+     while (t < tmax && (t_fin < 0 || t < t_fin + 1.0)) {
+         if (t_fin < 0 && truth.finished()) t_fin = t;
+@@ -320,31 +330,67 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+                 }
+                 Rbf = orthonormal(mul(Rbf, rot_exp((wb + corr) * dt)));
+             }
++            // one answer as the FC has it at time t (MSP_RAW_IMU 0, MSP_ATTITUDE 1, the others 2)
++            auto answer = [&](int type, double ready) {
++                Pending pp; pp.type = type; pp.tt = t; pp.Rt = q.R;
++                if (type == 0) {   // MSP_RAW_IMU: whole deg/s, 1/2048 g
++                    const V3 gd = gyro * (1.0 / kDeg);
++                    pp.g[0] = std::lround(gd.x); pp.g[1] = std::lround(gd.y); pp.g[2] = std::lround(gd.z);
++                    const V3 ag = acc_lp2 * (1.0 / 9.80665);
++                    pp.a[0] = std::lround(ag.x * 2048) / 2048.0; pp.a[1] = std::lround(ag.y * 2048) / 2048.0; pp.a[2] = std::lround(ag.z * 2048) / 2048.0;
++                } else if (type == 2) {   // the others; MSP_ALTITUDE (a barometer: noise, and a drift of a metre or two a minute)
++                    static int nth = 0;
++                    static const bool baro = envd("SIM_BARO", 0) > 0;
++                    static const double drift = envd("SIM_BARO_DRIFT", 0.03), pre = envd("SIM_BARO_PRE", 0);
++                    static const bool stale = envd("SIM_BARO_STALE", 0) > 0;   // the first one after arming still from before
++                    static unsigned stale_run = 0;
++                    if (baro && ++nth % 6 == 0) {
++                        pp.a[0] = 1; pp.g[0] = q.p.z + 0.4 * N01(rng) + drift * t;
++                        if (stale && stale_run != seed) { stale_run = seed; pp.g[0] = pre + 0.4 * N01(rng); }
++                    }
++                } else {   // MSP_ATTITUDE: Betaflight's angles (imu.c), tenths of a degree, heading whole degrees
++                    const double roll = std::atan2(Rbf.m[2][1], Rbf.m[2][2]), pitch = std::asin(std::max(-1.0, std::min(1.0, -Rbf.m[2][0])));
++                    const double head = -std::atan2(Rbf.m[1][0], Rbf.m[0][0]);
++                    pp.g[0] = std::lround(roll / kDeg * 10); pp.g[1] = std::lround(pitch / kDeg * 10);
++                    double hd = std::lround(head / kDeg); if (hd < 0) hd += 360; pp.g[2] = hd;
++                }
++                pp.at = fc_chunk > 0 ? std::ceil(ready / fc_chunk) * fc_chunk : t;   // the next radio chunk
++                pend.push_back(pp);
++            };
++            // 1.12-t6: Betaflight answers one MSP request each run of its serial task (100 a second,
++            // low priority: FC_BF_SKIP of the runs come too late); the rest waits in its UART buffer
++            // (FC_BF_BUF requests), a full one loses them. FC_BF_HZ=0: answered at once (as before).
++            // FC_MULTI: MSP_MULTIPLE_MSP - one request, the gyro and the attitude together.
++            static const double bf_hz = envd("FC_BF_HZ", 0), bf_skip = envd("FC_BF_SKIP", 0.2);
++            static const int bf_buf = (int)envd("FC_BF_BUF", 42);
++            static const bool multi = envd("FC_MULTI", 0) > 0;
+             if (t >= next_slot) {
+                 next_slot += 1.0 / S;
+                 int best = 0;
+-                for (int i = 0; i < 3; i++) { credit[i] += (i == 2 ? S - rate_raw - rate_att : i == 0 ? rate_raw : rate_att); if (credit[i] > credit[best]) best = i; }
++                const int ra = multi ? 0 : rate_att;
++                for (int i = 0; i < 3; i++) { credit[i] += (i == 2 ? S - rate_raw - ra : i == 0 ? rate_raw : ra); if (credit[i] > credit[best]) best = i; }
+                 credit[best] -= S;
+                 if (U01(rng) > fc_loss) {
+-                    Pending pp; pp.type = best; pp.tt = t; pp.Rt = q.R;
+-                    if (best == 0) {   // MSP_RAW_IMU: whole deg/s, 1/2048 g
+-                        const V3 gd = gyro * (1.0 / kDeg);
+-                        pp.g[0] = std::lround(gd.x); pp.g[1] = std::lround(gd.y); pp.g[2] = std::lround(gd.z);
+-                        const V3 ag = acc_lp2 * (1.0 / 9.80665);
+-                        pp.a[0] = std::lround(ag.x * 2048) / 2048.0; pp.a[1] = std::lround(ag.y * 2048) / 2048.0; pp.a[2] = std::lround(ag.z * 2048) / 2048.0;
+-                    } else if (best == 2) {   // the others; MSP_ALTITUDE (a barometer: noise, and a drift of a metre or two a minute)
+-                        static int nth = 0;
+-                        static const bool baro = envd("SIM_BARO", 0) > 0;
+-                        if (baro && ++nth % 6 == 0) { pp.a[0] = 1; pp.g[0] = q.p.z + 0.4 * N01(rng) + 0.03 * t; }
+-                    } else if (best == 1) {   // MSP_ATTITUDE: Betaflight's angles (imu.c), tenths of a degree, heading whole degrees
+-                        const double roll = std::atan2(Rbf.m[2][1], Rbf.m[2][2]), pitch = std::asin(std::max(-1.0, std::min(1.0, -Rbf.m[2][0])));
+-                        const double head = -std::atan2(Rbf.m[1][0], Rbf.m[0][0]);
+-                        pp.g[0] = std::lround(roll / kDeg * 10); pp.g[1] = std::lround(pitch / kDeg * 10);
+-                        double hd = std::lround(head / kDeg); if (hd < 0) hd += 360; pp.g[2] = hd;
++                    if (bf_hz <= 0) {
++                        const double ready = t + 0.006 + 0.014 * U01(rng);
++                        answer(best, ready);
++                        if (multi && best == 0) answer(1, ready);
++                    } else if ((int)bfq.size() < bf_buf) {
++                        bfq.push_back(best);
++                    } else {
++                        bf_lost++;
+                     }
+-                    const double ready = t + 0.006 + 0.014 * U01(rng);
+-                    pp.at = fc_chunk > 0 ? std::ceil(ready / fc_chunk) * fc_chunk : t;   // the next radio chunk
+-                    pend.push_back(pp);
++                }
++            }
++            if (bf_hz > 0 && t >= next_bf) {
++                next_bf += 1.0 / bf_hz;
++                if (!bfq.empty() && U01(rng) > bf_skip) {
++                    const int type = bfq.front();
++                    bfq.pop_front();
++                    const double ready = t + 0.002 + 0.002 * U01(rng);   // the answer on the UART, the air's radio
++                    answer(type, ready);
++                    if (multi && type == 0) answer(1, ready);
++                    bf_wait_sum += bfq.size() / bf_hz; bf_wait_n++;
+                 }
+             }
+             size_t used = 0;
+@@ -352,7 +398,11 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+                 const Pending& pp = pend[used];
+                 if (g_fc == 3) {
+                     const uint64_t at = base_us + 1000000 + (uint64_t)std::llround(pp.at * 1e6);
+-                    const double tr = rm.fc_tick(at);
++                    double tr = rm.fc_tick(at);
++                    // SIM_EXACT: the air's own time of each answer (as it came off the UART, ~1 ms
++                    // after Betaflight read it), on the VRX's clock - instead of the slot clock's guess
++                    static const bool exact = getenv("SIM_EXACT") != nullptr;
++                    if (exact) tr = (base_us + 1000000) * 1e-6 + pp.tt + 0.001;
+                     if (pp.type == 1) rm.fc_att(tr, (int)pp.g[0], (int)pp.g[1], (int)pp.g[2]);
+                     else if (pp.type == 0) rm.fc_raw(tr, pp.g, pp.a, at);
+                     else if (pp.type == 2 && pp.a[0] > 0) rm.fc_alt(tr, pp.g[0]);
+@@ -479,9 +529,10 @@ int main(int argc, char** argv) {
+         const double sp = tr.id == "builtin-whoop" ? 4 : 12;
+         std::printf("\n%s (%.0f m je Runde, %d Runden, %.0f m/s)\n", tr.name.c_str(), tr.length_m(), tr.laps, sp);
+         for (int m = 0; m < 3; m++) {
++            if (getenv("SIM_MODE_ONLY") && m != (int)envd("SIM_MODE_ONLY", 2)) continue;
+             double em = 0, ex = 0, le = 0, k = 0; int gt = 0, ge = 0, lt = 0, le_n = 0;
+             // planned: every gate of every lap and the start, in every run (a run is one race of tr.laps laps)
+-            const int runs = 5;
++            const int runs = (int)envd("SIM_RUNS", 5);
+             for (unsigned s = 1; s <= (unsigned)runs; s++) {
+                 Result r = run(tr, m >= 1, m >= 2, sp, s, nullptr);
+                 if (getenv("RACE_RUNS")) std::printf("    Lauf %u: Tore %d/%d, Runden %d/%d, Fehler mittel %.2f max %.2f\n", s, r.gates_est, r.gates_true, r.laps_est, r.laps_true, r.err_mean, r.err_max);
+@@ -502,6 +553,8 @@ int main(int argc, char** argv) {
+                 std::printf("      Lage im Bild: Fehler mittel %.1f Grad, 95 %% unter %.1f Grad, max %.1f Grad\n", m / g_disp_err.size(),
+                             g_disp_err[g_disp_err.size() * 95 / 100], g_disp_err.back());
+                 g_disp_err.clear();
++                if (bf_wait_n) std::printf("      Betaflight: Anfragen wartend im Schnitt %.0f ms, verloren %ld\n", 1e3 * bf_wait_sum / bf_wait_n, bf_lost);
++                bf_wait_sum = 0; bf_wait_n = 0; bf_lost = 0;
+             }
+             if (g_fc == 2 && g_att_err_n) { std::printf("      Lage-Fehler mittel %.1f Grad, max %.1f Grad\n", g_att_err_sum / g_att_err_n / kDeg, g_att_err_max / kDeg); g_att_err_sum = g_att_err_max = 0; g_att_err_n = 0; }
+         }
+-- 
+2.43.0
+

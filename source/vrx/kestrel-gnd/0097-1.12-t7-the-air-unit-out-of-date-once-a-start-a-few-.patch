@@ -1,0 +1,562 @@
+From bf2a3b80cb34d328533bfad107779df8c5bd8dde Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:46:13 +0100
+Subject: [PATCH 097/108] 1.12-t7: the air unit out of date - once a start, a
+ few seconds after its info, the VRX compares the air unit's version with the
+ program it carries (base/assist air_ver_cmp); older: a page asks to update it
+ over the link (OK, its progress there; BACK later), or, where its own update
+ check is too old (up to Air 1.12-t4: air_ota_takes_ours) or it is no
+ PandoraOS Air, says to flash it once with the Patcher; never while armed.
+ INFO > Air Update: a word after OK when nothing happens (ALREADY UP TO DATE
+ ...), PATCHER FIRST for the old check; help: Air 1.12. hud_shot airprompt,
+ tools/test/air_ver_test
+
+---
+ CMakeLists.txt              |   2 +-
+ base/assist.cpp             |  53 ++++++++++
+ base/assist.hpp             |  10 ++
+ cmake/pandora_soft.cmake    |   2 +-
+ hud/lang_de.inc             |   2 +-
+ hud/osd.hpp                 |  16 ++-
+ hud/osd_air_prompt.cpp      | 198 ++++++++++++++++++++++++++++++++++++
+ hud/osd_assist.cpp          |  23 ++++-
+ hud/osd_menu_rows.cpp       |   5 +-
+ tools/test/air_ver_test.cpp |  42 ++++++++
+ tools/test/hud_shot.cpp     |  13 +++
+ 11 files changed, 356 insertions(+), 10 deletions(-)
+ create mode 100644 hud/osd_air_prompt.cpp
+ create mode 100644 tools/test/air_ver_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2a5ba0c..4518a36 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -208,7 +208,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+             dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+-            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp
++            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+diff --git a/base/assist.cpp b/base/assist.cpp
+index 492bb23..617b5ab 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -3,6 +3,9 @@
+ 
+ #include <unistd.h>
+ 
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
+ #include <fstream>
+ 
+ namespace kg {
+@@ -14,4 +17,54 @@ std::string air_ota_payload_version() {
+     while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
+     return v;
+ }
++
++namespace {
++struct Ver {
++    bool ok = false;
++    int n[3] = {0, 0, 0};
++    int test = -1;   // -1 a release (no ending), N for "-tN", -2 another ending
++};
++Ver parse(const std::string& s) {
++    Ver v;
++    size_t i = s.rfind("pandora-", 0) == 0 ? 8 : 0;
++    for (int k = 0; k < 3; k++) {
++        if (i >= s.size() || !isdigit((unsigned char)s[i])) { if (k == 0) return v; break; }
++        int x = 0;
++        while (i < s.size() && isdigit((unsigned char)s[i])) x = x * 10 + (s[i++] - '0');
++        v.n[k] = x;
++        if (i < s.size() && s[i] == '.') { i++; continue; }
++        break;
++    }
++    v.ok = true;
++    if (i >= s.size()) return v;
++    if (s[i] != '-') { v.test = -2; return v; }
++    const std::string e = s.substr(i + 1);
++    if (e.size() >= 2 && e[0] == 't' && std::all_of(e.begin() + 1, e.end(), [](char c) { return isdigit((unsigned char)c); }))
++        v.test = atoi(e.c_str() + 1);
++    else
++        v.test = -2;
++    return v;
++}
++}  // namespace
++
++int air_ver_cmp(const std::string& a, const std::string& b) {
++    if (a == b) return 0;
++    const Ver x = parse(a), y = parse(b);
++    if (!x.ok || !y.ok) return 2;
++    for (int k = 0; k < 3; k++)
++        if (x.n[k] != y.n[k]) return x.n[k] < y.n[k] ? -1 : 1;
++    if (x.test == -2 || y.test == -2) return 2;
++    if (x.test == y.test) return 0;
++    if (x.test == -1) return 1;    // the release after its test builds
++    if (y.test == -1) return -1;
++    return x.test < y.test ? -1 : 1;
++}
++
++bool air_ota_takes_ours(const std::string& air_ver) {
++    const Ver v = parse(air_ver);
++    if (!v.ok) return false;
++    const int key = v.n[0] * 10000 + v.n[1] * 100 + v.n[2];
++    if (key != 11200) return key > 11200;
++    return v.test == -1 || v.test >= 5;   // 1.12, or its test build 5 on (Air 1.12-t5 has the fix)
++}
+ }  // namespace kg
+diff --git a/base/assist.hpp b/base/assist.hpp
+index 5aed232..7879ba6 100644
+--- a/base/assist.hpp
++++ b/base/assist.hpp
+@@ -50,4 +50,14 @@ inline AirOtaLink& air_ota_link() { static AirOtaLink o; return o; }
+ inline const char* air_ota_payload() { return "/usr/share/pandora/air-ota/kestrel-air"; }
+ std::string air_ota_payload_version();
+ 
++// PandoraOS 1.12-t7: what two air versions ("pandora-1.12-t6", "pandora-1.10.1",
++// "pandora-1.10.1-fs3") say against each other: -1 a is older than b, 0 the same,
++// 1 a is newer, 2 not to tell (another kind of build). The numbers first, then a
++// test build -tN before its release; other endings only when the numbers differ.
++int air_ver_cmp(const std::string& a, const std::string& b);
++// Whether the air unit's own update check takes this VRX's program over the link:
++// up to Air 1.12-t4 it refused every real kestrel-air (built position-independent,
++// it took only the older kind) - those need the Patcher once.
++bool air_ota_takes_ours(const std::string& air_ver);
++
+ }  // namespace kg
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 332eb9b..d20b133 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -82,7 +82,7 @@ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/a
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+-    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
++    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+     hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 1fa5217..71660f8 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -248,5 +248,5 @@
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Wenn das Bild im Flug schwach wird: ein Pfeil zurück dorthin, wo das Signal zuletzt gut war, und wie weit du drehen musst. Mit GPS zeigt er auf diesen Ort, ohne GPS zurück auf dem Weg, den du gekommen bist. Braucht PandoraOS Air 1.9 (Kurs vom Flugcontroller); mit einer älteren wird das Gyro aufsummiert."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion. With Auto Record off it records each flight for that and deletes the recording when nothing happened. Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab. Bei Auto-Aufnahme AUS nimmt er dafür jeden Flug auf und löscht die Aufnahme, wenn nichts passiert ist. Black Box: PandoraOS Air 1.9."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "Die Seite des Crash-Assistenten: der letzte Crash seit dem Start, die ausgelesene Black Box, die Wiederholung und der Drohnenfinder."},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.9 from the Patcher. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Beim ersten Mal braucht die Air Unit PandoraOS Air 1.9 aus dem Patcher. Die Air Unit startet einmal neu."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Beim ersten Mal braucht die Air Unit PandoraOS Air 1.12 aus dem Patcher (ältere nehmen es nicht an). Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Zurück zum Air-Programm vor dem letzten Update (liegt auf der Air Unit). Nicht scharf; die Air Unit startet neu."},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 1aee748..04b4df0 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -836,7 +836,19 @@ class OSD : public display::VideoListener {
+         bool crash_active_ = false, crash_bbox_asked_ = false, crash_this_flight_ = false, crash_prompted_ = false;
+         uint64_t crash_loss_us_ = 0, crash_bad_since_us_ = 0, crash_good_since_us_ = 0;
+         int  crash_last_arm_ = -1;           // the arm state as last seen with the link up
+-        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores, 3 the race tracks (1.12)
++        int  assist_page_ = 0;               // 0 none, 1 the crash assistant, 2 the highscores, 3 the race tracks (1.12), 4 the air unit out of date (1.12-t7)
++        // 1.12-t7: the air unit older than the program this VRX carries for it - asked once a start
++        void air_prompt_key(int key);
++        void render_air_prompt(int W, int H);
++        bool air_prompt_done_ = false;       // decided for this start
++        uint64_t air_seen_us_ = 0;           // the air unit's info there since
++        int  air_prompt_kind_ = 0;           // 1 over the link, 2 the Patcher first (its update check is too old), 3 not a PandoraOS Air
++        bool air_prompt_unsure_ = false;     // the versions do not tell which is newer
++        bool air_prompt_started_ = false;
++        uint64_t air_prompt_end_us_ = 0;     // done: the page closes a little later
++        std::string air_prompt_from_, air_prompt_to_;
++        std::string air_menu_note_;          // the menu's row: a short word after OK (ALREADY UP TO DATE)
++        uint64_t air_menu_note_us_ = 0;
+         // 1.12: the race tracks page (hud/hud_race_page.cpp)
+         void race_sync();
+         void race_page_open();
+@@ -1210,6 +1222,7 @@ class OSD : public display::VideoListener {
+         // PandoraOS 1.1 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         void assist_track(const CanopyIn& in);   // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp)
++        void air_prompt_track(const CanopyIn& in, uint64_t now);   // 1.12-t7 (hud/osd_air_prompt.cpp)
+         void draw_tricks(const CanopyIn& in, const float* mvp, float dim);
+         void draw_race(const CanopyIn& in, const float* mvp, float dim);   // 1.12: the virtual race (hud_styles.cpp)
+         void draw_assist_marks(const CanopyIn& in, const float* mvp, float dim);
+@@ -1571,6 +1584,7 @@ class OSD : public display::VideoListener {
+         // 1 trick counter on, 2 the Signal Compass, 3 the crash call, 4 the
+         // crash page, 5 the highscore page, 6 ARENA's result card, 0 all put away.
+         void test_assist(int what);
++        void test_air_prompt(int kind, const char* from, const char* to, int phase, int percent);   // 1.12-t7
+         // PandoraOS 1.3, for hud_shot: a last GPS position (0,0: none), the WiFi antenna card.
+         void test_gps(double lat, double lon, int sats);   // osd.cpp
+         void test_wifi_card(bool on);                      // osd.cpp
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+new file mode 100644
+index 0000000..ed14cfa
+--- /dev/null
++++ b/hud/osd_air_prompt.cpp
+@@ -0,0 +1,198 @@
++// PandoraOS 1.12-t7: the air unit out of date. Every VRX build carries the air
++// program it was built with (/usr/share/pandora/air-ota, base/assist.hpp), so a
++// card patched with a new VRX build has the new air program on it too. Once a
++// start, a few seconds after the air unit's info has come, the two versions are
++// compared; is the air unit's older, a page asks: update it over the link now
++// (the same update as INFO > Air Update), or - where its own update check is too
++// old to take it - flash it once with the Patcher. BACK: later (the next start
++// asks again). Never while armed; it waits for the menu, a game, the gallery.
++#include "hud/osd_detail.hpp"
++#include "base/assist.hpp"
++#include "app/game_runner.hpp"
++
++#include <algorithm>
++#include <cmath>
++
++namespace {
++std::string short_ver(const std::string& v) { return v.rfind("pandora-", 0) == 0 ? v.substr(8) : v; }
++bool de_lang() { return ui_lang() == 0; }
++}  // namespace
++
++void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
++    if (air_prompt_done_) return;
++    kg::AirOtaLink& O = kg::air_ota_link();
++    const std::string av = O.get_air_ver();
++    if (!in.link_up || av.empty() || osd_vars.radio_link.state != 2) { air_seen_us_ = 0; return; }
++    if (!air_seen_us_) { air_seen_us_ = now; return; }
++    if (now - air_seen_us_ < 4000000ULL) return;   // the info settled, the link a few seconds up
++    if (in.bf.arm == 1 || arm_seen_ == 1) return;   // flying: after landing
++    const int ph = O.phase.load();
++    if (ph != kg::AirOtaLink::kIdle && ph != kg::AirOtaLink::kFailed) { air_prompt_done_ = true; return; }   // one under way already
++    if (menu_open || gallery_.active() || picker_open_ || assist_page_ || finder_open_ || kg::games().running()) return;   // later
++    air_prompt_done_ = true;
++    const std::string pv = kg::air_ota_payload_version();
++    if (pv.empty() || av == pv) return;
++    const bool ours = av.rfind("pandora-", 0) == 0;
++    const int c = ours ? kg::air_ver_cmp(av, pv) : -1;
++    if (c == 0 || c == 1) {
++        printf("air prompt: the air unit has %s, this VRX carries %s - nothing to do\n", av.c_str(), pv.c_str());
++        return;
++    }
++    air_prompt_from_ = av;
++    air_prompt_to_ = pv;
++    air_prompt_unsure_ = c == 2;
++    air_prompt_kind_ = !ours ? 3 : (O.air_ota.load() && kg::air_ota_takes_ours(av)) ? 1 : 2;
++    air_prompt_started_ = false;
++    air_prompt_end_us_ = 0;
++    assist_page_ = 4;
++    render_requested = true;
++    hud_wake_.poke();
++    printf("air prompt: the air unit has %s, this VRX carries %s - %s\n", av.c_str(), pv.c_str(),
++           air_prompt_kind_ == 1 ? "the update over the link offered" : "the Patcher needed once");
++}
++
++// Under osd_mutex (assist_key).
++void OSD::air_prompt_key(int key) {
++    kg::AirOtaLink& O = kg::air_ota_link();
++    const bool enter = key == 13 || key == '\n';
++    const int ph = O.phase.load();
++    if (key == kKeyBack) {
++        assist_page_ = 0;
++        printf("air prompt: closed%s\n", air_prompt_started_ ? " (the update goes on, INFO > Air Update)" : " - later");
++        return;
++    }
++    if (!enter) return;
++    if (air_prompt_kind_ != 1) { assist_page_ = 0; return; }   // the Patcher: OK closes too
++    if (air_prompt_started_ && ph == kg::AirOtaLink::kDone) { assist_page_ = 0; return; }
++    const bool busy = ph == kg::AirOtaLink::kSending || ph == kg::AirOtaLink::kChecking || ph == kg::AirOtaLink::kRestarting ||
++                      ph == kg::AirOtaLink::kWaitTrial || ph == kg::AirOtaLink::kConfirming || ph == kg::AirOtaLink::kBack;
++    if (busy) return;
++    if (arm_seen_ == 1) return;
++    if (osd_vars.radio_link.state != 2 || kg::air_ota_payload_version().empty()) return;
++    air_prompt_started_ = true;
++    air_prompt_end_us_ = 0;
++    O.request.store(1);
++    printf("air prompt: air update to %s asked for\n", air_prompt_to_.c_str());
++}
++
++void OSD::render_air_prompt(int W, int H) {
++    const bool de = de_lang();
++    const HudTheme& th = hud_theme_current();
++    const float ink[3] = {th.text[0], th.text[1], th.text[2]};
++    const float quiet[3] = {th.quiet[0], th.quiet[1], th.quiet[2]};
++    const float accent[3] = {th.accent[0], th.accent[1], th.accent[2]};
++    const float data[3] = {th.data[0], th.data[1], th.data[2]};
++    const float ground[3] = {th.ground[0], th.ground[1], th.ground[2]};
++    const float amber[3] = {1.0f, 0.72f, 0.16f}, red[3] = {1.0f, 0.27f, 0.25f}, green[3] = {0.35f, 0.92f, 0.55f};
++    auto fill = [&](float x, float y, float w, float h, const float* c, float a) {
++        const float gy = H - (y + h);
++        const float v[] = {x, gy, 0, 0, 0, x + w, gy, 0, 1, 0, x, gy + h, 0, 0, 1, x + w, gy + h, 0, 1, 1};
++        const float sa = std::sqrt(a);
++        canvas_->solid_quad(v, c[0] * sa, c[1] * sa, c[2] * sa, sa);
++    };
++    auto text = [&](const std::string& str, float x, float baseline, float px, int align, const float* c, float a) {
++        if (str.empty()) return;
++        const float scale = px * 1.6f;
++        canvas_->text_quad(str.c_str(), x, H - (baseline + 0.25f * scale), scale, align, c, a);
++    };
++    int px = 0, py = 0, pw = W, ph = H;
++    if (dev) dev->picture_rect(W, H, px, py, pw, ph);
++    const float u = ph / 1080.0f;
++    kg::AirOtaLink& O = kg::air_ota_link();
++    const int phase = O.phase.load();
++    const uint64_t now = get_time_us();
++    if (air_prompt_started_ && phase == kg::AirOtaLink::kDone) {
++        if (!air_prompt_end_us_) air_prompt_end_us_ = now;
++        if (now - air_prompt_end_us_ > 5000000ULL) { assist_page_ = 0; return; }   // closes by itself
++    }
++
++    // the picture dimmed, a card in the middle
++    fill(0, 0, (float)W, (float)H, ground, 0.72f);
++    const float cw = 1240 * u, ch = 560 * u;
++    const float cx = px + (pw - cw) * 0.5f, cy = py + (ph - ch) * 0.5f;
++    fill(cx, cy, cw, ch, ground, 1.0f);
++    const float* mark = air_prompt_kind_ == 1 ? accent : amber;
++    fill(cx, cy, cw, 8 * u, mark, 1.0f);
++    const float x0 = cx + 70 * u, x1 = cx + cw - 70 * u;
++    float y = cy + 120 * u;
++    const char* title = air_prompt_unsure_ ? (de ? "AIR UNIT HAT EINE ANDERE VERSION" : "THE AIR UNIT HAS ANOTHER VERSION")
++                                           : (de ? "AIR UNIT IST VERALTET" : "AIR UNIT IS OUT OF DATE");
++    if (air_prompt_kind_ == 3) title = de ? "AIR UNIT OHNE PANDORAOS AIR" : "AIR UNIT WITHOUT PANDORAOS AIR";
++    text(title, x0, y, 52 * u, 0, ink, 1.0f);
++    y += 34 * u;
++    fill(x0, y, 120 * u, 5 * u, mark, 1.0f);
++    y += 78 * u;
++    text(de ? "AUF DER AIR UNIT" : "ON THE AIR UNIT", x0, y, 26 * u, 0, quiet, 1.0f);
++    text(short_ver(air_prompt_from_), x0 + 460 * u, y, 30 * u, 0, air_prompt_kind_ == 1 ? amber : red, 1.0f);
++    y += 52 * u;
++    text(de ? "DIESER VRX HAT" : "THIS VRX CARRIES", x0, y, 26 * u, 0, quiet, 1.0f);
++    text(short_ver(air_prompt_to_), x0 + 460 * u, y, 30 * u, 0, data, 1.0f);
++    y += 86 * u;
++
++    std::string foot;
++    if (air_prompt_kind_ != 1) {
++        // its own update check takes no program over the link (up to Air 1.12-t4), or no PandoraOS Air at all
++        text(air_prompt_kind_ == 3 ? (de ? "ÜBER FUNK GEHT DAS NICHT." : "THIS CANNOT GO OVER THE LINK.")
++                                   : (de ? "DIESE AIR-VERSION NIMMT KEIN UPDATE ÜBER FUNK AN."
++                                         : "THIS AIR VERSION TAKES NO UPDATE OVER THE LINK."),
++             x0, y, 30 * u, 0, ink, 1.0f);
++        y += 52 * u;
++        const std::string file = "PandoraOS-Air-" + short_ver(air_prompt_to_) + ".pandora";
++        text((de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN: " : "PLEASE FLASH IT ONCE WITH THE PATCHER: ") + file,
++             x0, y, 24 * u, 0, quiet, 1.0f);
++        y += 40 * u;
++        text(de ? "DANACH GEHEN UPDATES ÜBER FUNK." : "AFTER THAT, UPDATES GO OVER THE LINK.", x0, y, 24 * u, 0, quiet, 1.0f);
++        foot = de ? "OK / BACK: SCHLIESSEN" : "OK / BACK: CLOSE";
++    } else if (!air_prompt_started_) {
++        text(de ? "JETZT ÜBER FUNK AKTUALISIEREN?" : "UPDATE IT OVER THE LINK NOW?", x0, y, 34 * u, 0, ink, 1.0f);
++        y += 52 * u;
++        text(de ? "DIE DROHNE BLEIBT DISARMED, DIE AIR UNIT STARTET EINMAL NEU (CA. 1 MINUTE)."
++                : "KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE).",
++             x0, y, 24 * u, 0, quiet, 1.0f);
++        foot = de ? "OK: JA, AKTUALISIEREN      BACK: SPÄTER" : "OK: YES, UPDATE      BACK: LATER";
++    } else {
++        const std::string st = assist_menu_status("Air Update");
++        const bool failed = phase == kg::AirOtaLink::kFailed, done = phase == kg::AirOtaLink::kDone;
++        text(done ? (de ? "FERTIG: DIE AIR UNIT IST AKTUELL" : "DONE: THE AIR UNIT IS UP TO DATE") : st, x0, y, 34 * u, 0,
++             failed ? red : done ? green : ink, 1.0f);
++        y += 40 * u;
++        if (phase == kg::AirOtaLink::kSending) {
++            const uint32_t sz = O.size.load(), hv = O.have.load();
++            const float f = sz ? std::min(1.0f, (float)hv / sz) : 0.0f;
++            fill(x0, y, x1 - x0, 14 * u, quiet, 0.35f);
++            fill(x0, y, (x1 - x0) * f, 14 * u, accent, 1.0f);
++        }
++        y += 50 * u;
++        if (failed)
++            text(O.get_msg().find("NOT FOR THIS") != std::string::npos
++                     ? (de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN." : "PLEASE FLASH IT ONCE WITH THE PATCHER.")
++                     : (de ? "NOCHMAL VERSUCHEN ODER SPÄTER UNTER INFO > AIR-UPDATE." : "TRY AGAIN, OR LATER IN INFO > AIR UPDATE."),
++                 x0, y, 24 * u, 0, quiet, 1.0f);
++        else if (!done)
++            text(de ? "DIE DROHNE BLEIBT DISARMED. DAS BILD IST KURZ WEG, WENN DIE AIR UNIT NEU STARTET."
++                    : "KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS.",
++                 x0, y, 24 * u, 0, quiet, 1.0f);
++        foot = failed ? (de ? "OK: NOCHMAL      BACK: SCHLIESSEN" : "OK: AGAIN      BACK: CLOSE")
++             : done   ? (de ? "OK / BACK: SCHLIESSEN" : "OK / BACK: CLOSE")
++                      : (de ? "BACK: SCHLIESSEN (DAS UPDATE LÄUFT WEITER)" : "BACK: CLOSE (THE UPDATE GOES ON)");
++    }
++    text(foot, x0, cy + ch - 50 * u, 24 * u, 0, quiet, 0.9f);
++}
++
++void OSD::test_air_prompt(int kind, const char* from, const char* to, int phase, int percent) {
++    pthread_mutex_lock(&osd_mutex);
++    kg::AirOtaLink& O = kg::air_ota_link();
++    air_prompt_kind_ = kind;
++    air_prompt_from_ = from;
++    air_prompt_to_ = to;
++    air_prompt_unsure_ = false;
++    air_prompt_started_ = phase > 0;
++    air_prompt_end_us_ = 0;
++    O.phase.store(phase > 0 ? phase : kg::AirOtaLink::kIdle);
++    O.size.store(1000);
++    O.have.store((uint32_t)(10 * percent));
++    O.set_msg(phase == kg::AirOtaLink::kFailed ? "NOT FOR THIS AIR UNIT" : "");
++    assist_page_ = kind ? 4 : 0;
++    render_requested = true;
++    pthread_mutex_unlock(&osd_mutex);
++}
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 7681a99..6b52ab4 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -42,6 +42,7 @@ void OSD::assist_track(const CanopyIn& in) {
+     const uint64_t now = get_time_us();
+     const int arm = in.bf.arm;
+     const bool good = in.link_up && !in.frozen && in.link_warn == 0 && in.quality >= 0.5f;
++    air_prompt_track(in, now);   // 1.12-t7: the air unit out of date (hud/osd_air_prompt.cpp)
+     if (in.link_up && (arm == 0 || arm == 1)) crash_last_arm_ = arm;
+     // ---- the trick counter ----
+     motion::TrickCounter& T = motion::TrickCounter::get();
+@@ -313,6 +314,8 @@ bool OSD::assist_key(int key) {
+     }
+     if (assist_page_ == 3) {
+         race_page_key(key);   // 1.12: the race tracks
++    } else if (assist_page_ == 4) {
++        air_prompt_key(key);  // 1.12-t7: the air unit out of date
+     } else if (key == kKeyBack) {
+         assist_page_ = 0;
+     } else if (assist_page_ == 1 && enter) {
+@@ -347,7 +350,7 @@ bool OSD::assist_key(int key) {
+ // ---- the pages, over the whole screen (as the game list) ----
+ bool OSD::render_assist_page(int W, int H) {
+     if (!assist_page_) return false;
+-    if ((assist_page_ == 2 || assist_page_ == 3) && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
++    if ((assist_page_ == 2 || assist_page_ == 3 || assist_page_ == 4) && arm_seen_ == 1) { assist_page_ = 0; return false; }   // armed: the picture
+     const bool de = ui_lang() == 0;
+     const HudTheme& th = hud_theme_current();
+     const float ink[3] = {th.text[0], th.text[1], th.text[2]};
+@@ -379,6 +382,7 @@ bool OSD::render_assist_page(int W, int H) {
+     const float x0 = px + pw * 0.12f, x1 = px + pw * 0.88f;
+     char b[160];
+     if (assist_page_ == 3) { render_race_page(W, H); return true; }   // 1.12
++    if (assist_page_ == 4) { render_air_prompt(W, H); return true; }  // 1.12-t7
+     if (assist_page_ == 2) {
+         fill(0, 0, (float)W, (float)H, ground, 1.0f);
+         text("HIGHSCORES", x0, py + 140 * u, 64 * u, 0, ink, 1.0f);
+@@ -521,10 +525,12 @@ std::string OSD::assist_menu_status(const char* L) {
+             case kg::AirOtaLink::kBack: return de ? "ZUR\xC3\x9C" "CK ..." : "GOING BACK ...";
+             default: break;
+         }
++        if (!air_menu_note_.empty() && get_time_us() - air_menu_note_us_ < 3000000ULL) return air_menu_note_;   // 1.12-t7
+         if (pv.empty()) return de ? "KEINE AIR-DATEI IM VRX" : "NO AIR FILE IN THE VRX";
+         if (osd_vars.radio_link.state != 2) return de ? "KEIN LINK" : "NO LINK";
+-        if (!O.air_ota.load()) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
+         if (av == pv) return de ? "AKTUELL" : "UP TO DATE";
++        // 1.12-t7: up to Air 1.12-t4 its own check refused every real program: the Patcher, once
++        if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
+         return pv;
+     }
+     if (!strcmp(L, "Previous Air")) {
+@@ -545,8 +551,17 @@ void OSD::assist_menu_enter(const char* L) {
+     if (arm_seen_ == 1) { O.set_msg(ui_lang() == 0 ? "ERST DISARMEN" : "DISARM FIRST"); O.phase.store(kg::AirOtaLink::kFailed); return; }
+     if (!strcmp(L, "Air Update")) {
+         const std::string pv = kg::air_ota_payload_version();
+-        if (pv.empty() || osd_vars.radio_link.state != 2 || !O.air_ota.load()) return;
+-        if (O.get_air_ver() == pv && ph != kg::AirOtaLink::kFailed) return;
++        const std::string av = O.get_air_ver();
++        const bool de = ui_lang() == 0;
++        // 1.12-t7: a word when OK does nothing - it did not look like anything happened
++        auto note = [&](const char* d, const char* e) { air_menu_note_ = de ? d : e; air_menu_note_us_ = get_time_us(); };
++        if (pv.empty()) { note("KEINE AIR-DATEI IM VRX", "NO AIR FILE IN THE VRX"); return; }
++        if (osd_vars.radio_link.state != 2) { note("ERST DROHNE EINSCHALTEN", "SWITCH THE QUAD ON FIRST"); return; }
++        if (av == pv && ph != kg::AirOtaLink::kFailed) { note("SCHON AKTUELL", "ALREADY UP TO DATE"); return; }
++        if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) {
++            note("GEHT NUR PER PATCHER", "ONLY WITH THE PATCHER");
++            return;
++        }
+         O.request.store(1);
+         printf("menu: air update to %s asked for\n", pv.c_str());
+     } else if (!strcmp(L, "Previous Air")) {
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 75eeec6..7f92e3a 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1000,8 +1000,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             items.push_back({"Air Update", 3, "Puts the air program this VRX was built with onto the air unit, over the "
+                                               "link: disarmed, no cable. Only the program goes, checked, and is kept only "
+                                               "once the VRX has had its picture from it; the one before stays, to go back "
+-                                              "to. The first time, the air unit needs PandoraOS Air 1.9 from the "
+-                                              "Patcher. The air unit restarts once.", "ENTER: UPDATE"});
++                                              "to. The first time, the air unit needs PandoraOS Air 1.12 from the "
++                                              "Patcher (older ones refuse it). At each start the VRX asks by itself when "
++                                              "the air unit is out of date. The air unit restarts once.", "ENTER: UPDATE"});
+             if (!kg::air_ota_link().get_air_prev().empty())
+                 items.push_back({"Previous Air", 3, "Back to the air program before the last update (kept on the air "
+                                                     "unit). Disarmed; the air unit restarts.", "ENTER: GO BACK"});
+diff --git a/tools/test/air_ver_test.cpp b/tools/test/air_ver_test.cpp
+new file mode 100644
+index 0000000..24026a2
+--- /dev/null
++++ b/tools/test/air_ver_test.cpp
+@@ -0,0 +1,42 @@
++// PandoraOS 1.12-t7: base/assist.cpp's air versions against each other.
++// g++ -std=c++17 -I. tools/test/air_ver_test.cpp base/assist.cpp -o /tmp/air_ver_test
++#include <cstdio>
++
++#include "base/assist.hpp"
++
++static int fails = 0;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++int main() {
++    using kg::air_ver_cmp;
++    CHECK(air_ver_cmp("pandora-1.12-t5", "pandora-1.12-t6") == -1);
++    CHECK(air_ver_cmp("pandora-1.12-t6", "pandora-1.12-t5") == 1);
++    CHECK(air_ver_cmp("pandora-1.12-t6", "pandora-1.12-t6") == 0);
++    CHECK(air_ver_cmp("pandora-1.12-t9", "pandora-1.12-t10") == -1);
++    CHECK(air_ver_cmp("pandora-1.12-t6", "pandora-1.12") == -1);     // the release after its tests
++    CHECK(air_ver_cmp("pandora-1.12", "pandora-1.12-t6") == 1);
++    CHECK(air_ver_cmp("pandora-1.10.1", "pandora-1.12-t6") == -1);
++    CHECK(air_ver_cmp("pandora-1.10.1-fs3", "pandora-1.12-t6") == -1);
++    CHECK(air_ver_cmp("pandora-1.6.1-test8c", "pandora-1.12") == -1);
++    CHECK(air_ver_cmp("pandora-1.13", "pandora-1.12-t6") == 1);
++    CHECK(air_ver_cmp("pandora-1.12", "pandora-1.12.1") == -1);
++    CHECK(air_ver_cmp("pandora-1.10.1-fs3", "pandora-1.10.1-fs4") == 2);   // not to tell
++    CHECK(air_ver_cmp("pandora-1.10.1-fs4", "pandora-1.10.1") == 2);
++    CHECK(air_ver_cmp("v0.9.2", "pandora-1.12") == 2 || air_ver_cmp("v0.9.2", "pandora-1.12") == -1);
++    CHECK(air_ver_cmp("", "pandora-1.12") == 2);
++    CHECK(air_ver_cmp("kestrel", "pandora-1.12") == 2);
++    using kg::air_ota_takes_ours;
++    CHECK(!air_ota_takes_ours("pandora-1.10.1"));
++    CHECK(!air_ota_takes_ours("pandora-1.10.1-fs4"));
++    CHECK(!air_ota_takes_ours("pandora-1.9"));
++    CHECK(!air_ota_takes_ours("pandora-1.12-t4"));
++    CHECK(air_ota_takes_ours("pandora-1.12-t5"));
++    CHECK(air_ota_takes_ours("pandora-1.12-t6"));
++    CHECK(air_ota_takes_ours("pandora-1.12"));
++    CHECK(air_ota_takes_ours("pandora-1.12.1"));
++    CHECK(air_ota_takes_ours("pandora-1.13-t1"));
++    CHECK(!air_ota_takes_ours("pandora-1.12-x"));
++    CHECK(!air_ota_takes_ours(""));
++    std::printf("air_ver_test: %s\n", fails ? "FAILED" : "all passed");
++    return fails ? 1 : 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9f7b4f0..6f1a8b1 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -744,6 +744,19 @@ int main(int argc, char** argv) {
+                 osd.test_assist(4); step(14);                   // the crash page
+                 osd.test_assist(5); step(14);                   // the highscore page
+                 osd.test_assist(0); step(4);
++            } else if (k == "airprompt") {
++                // 1.12-t7: the air unit out of date (hud/osd_air_prompt.cpp): asked, sending,
++                // done, failed, and one whose own update check is too old (the Patcher)
++                skip_png = true;
++                step(8);
++                osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t6", 0, 0); step(6); named("air_ask");
++                osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t6", 1, 42); step(6); named("air_sending");
++                osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t6", 4, 100); step(6); named("air_trial");
++                osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t6", 6, 100); step(6); named("air_done");
++                osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t6", 7, 0); step(6); named("air_failed");
++                osd.test_air_prompt(2, "pandora-1.10.1", "pandora-1.12-t6", 0, 0); step(6); named("air_patcher");
++                osd.test_air_prompt(3, "v0.9.4", "pandora-1.12-t6", 0, 0); step(6); named("air_other");
++                osd.test_air_prompt(0, "", "", 0, 0); step(2);
+             } else if (k == "extras") {
+                 // PandoraOS 1.8.1-t3: SYSTEM > EXTRAS (trick counter, highscores,
+                 // compass, crash assistant) and INFO > UPDATE, named pictures.
+-- 
+2.43.0
+

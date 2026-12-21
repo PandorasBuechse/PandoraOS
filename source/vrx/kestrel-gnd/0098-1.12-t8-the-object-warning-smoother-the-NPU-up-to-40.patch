@@ -1,0 +1,674 @@
+From 2c71383676669c270f836ec885e62bc97d4a3323 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:15:00 +0100
+Subject: [PATCH 098/108] 1.12-t8: the object warning smoother - the NPU up to
+ 40 pictures a second (was 20; one takes ~25 ms); base/detect_track.hpp:
+ Tracker (ids, alpha-beta place and speed of each box, matched where it has
+ moved to, 1.6's showing rules, ~0.25 s of misses) and View (the HUD each
+ frame: boxes moved on with their speed to the picture on screen, eased, faded
+ in/out, speeds under the finding's noise not used); hud_detect.cpp draws the
+ View; tools/test/detect_smooth_test.cpp (turning: middle off 5.9 -> 2.0 % of
+ the width, jumps 3.7 -> 0.4 % of frames, shown 84 -> 95 %; hovering as steady
+ as before); hud_shot detect clip
+
+---
+ app/npu_detect.cpp                |  54 ++-----
+ base/detect.hpp                   |  10 +-
+ base/detect_track.hpp             | 231 ++++++++++++++++++++++++++++++
+ hud/hud_detect.cpp                |  20 +--
+ tools/test/detect_smooth_test.cpp | 176 +++++++++++++++++++++++
+ tools/test/hud_shot.cpp           |  27 ++++
+ 6 files changed, 463 insertions(+), 55 deletions(-)
+ create mode 100644 base/detect_track.hpp
+ create mode 100644 tools/test/detect_smooth_test.cpp
+
+diff --git a/app/npu_detect.cpp b/app/npu_detect.cpp
+index 219a2c1..db7aff6 100644
+--- a/app/npu_detect.cpp
++++ b/app/npu_detect.cpp
+@@ -1,6 +1,7 @@
+ #include "app/npu_detect.hpp"
+ 
+ #include "base/detect.hpp"
++#include "base/detect_track.hpp"
+ #include "hal/picture.hpp"
+ 
+ #include <atomic>
+@@ -164,7 +165,7 @@ std::shared_ptr<DecodedUnit> job;
+ std::shared_ptr<void> job_hold;
+ std::atomic<bool> busy{false};
+ std::atomic<uint64_t> last_take_us{0};
+-constexpr uint64_t kEveryUs = 50000;   // 20 a second at most
++constexpr uint64_t kEveryUs = 25000;   // 1.12-t8: 40 a second at most (a picture takes ~25 ms: some 35); was 20
+ 
+ uint64_t mono_us() {
+     timespec ts;
+@@ -327,14 +328,7 @@ void run() {
+     std::vector<double> t_prep, t_run, t_all;
+     uint64_t n_pics = 0, n_person = 0, n_vehicle = 0, stat_from = mono_us();
+     float best_person = 0, best_vehicle = 0;
+-    struct Track { detect::Box b{}; float score = 0; int hits = 0, miss = 0; bool shown = false; };
+-    std::vector<Track> tracks;
+-    auto box_iou = [](const detect::Box& a, const detect::Box& b) {
+-        const float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
+-        const float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
+-        const float I = ix * iy, U = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I;
+-        return U > 0 ? I / U : 0.f;
+-    };
++    detect::Tracker tracker;   // 1.12-t8: ids, and how fast each box moves (base/detect_track.hpp)
+     int last_n = 0;
+     for (;;) {
+         std::shared_ptr<DecodedUnit> du;
+@@ -343,7 +337,7 @@ void run() {
+             std::unique_lock<std::mutex> lk(job_m);
+             if (!job_cv.wait_for(lk, std::chrono::seconds(1), [] { return job != nullptr; })) {
+                 if (last_n) { detect::publish(detect::Result{}); last_n = 0; }   // the video stopped
+-                tracks.clear();
++                tracker.clear();
+                 continue;
+             }
+             du.swap(job);
+@@ -367,8 +361,8 @@ void run() {
+         // 1.6: a small tracker instead of "2 of 3". Every detection from
+         // 0.25 feeds a track (same kind, overlapping); a track goes up only
+         // after 3 hits with its smoothed score over 0.40 (people) / 0.35
+-        // (vehicles), and then stays up - box smoothed - until its score
+-        // falls under 0.25 or it is missed 5 pictures running (~0.3 s).
++        // (vehicles), and then stays up until its score falls under 0.25 or
++        // it is missed 5 pictures running (~0.15 s at 35 a second).
+         // Boxes under 0.15 % or over 60 % of the picture never count: tiny
+         // ones are mostly noise, huge ones a wall or the ground.
+         std::vector<Det> d = mode > 0 ? infer(false, mode >= 2, 0.25f, &tr) : std::vector<Det>{};
+@@ -392,38 +386,10 @@ void run() {
+             bx.kind = k;
+             cand.push_back(bx);
+         }
+-        std::vector<bool> used(cand.size(), false);
+-        for (Track& t : tracks) {
+-            int bi = -1; float bv = 0.3f;
+-            for (size_t i = 0; i < cand.size(); ++i) {
+-                if (used[i] || cand[i].kind != t.b.kind) continue;
+-                const float v = box_iou(t.b, cand[i]);
+-                if (v >= bv) { bv = v; bi = (int)i; }
+-            }
+-            if (bi < 0) { t.miss++; t.score *= 0.85f; continue; }
+-            used[bi] = true;
+-            const detect::Box& c = cand[bi];
+-            t.b.x0 = 0.5f * t.b.x0 + 0.5f * c.x0; t.b.x1 = 0.5f * t.b.x1 + 0.5f * c.x1;
+-            t.b.y0 = 0.5f * t.b.y0 + 0.5f * c.y0; t.b.y1 = 0.5f * t.b.y1 + 0.5f * c.y1;
+-            t.score = 0.6f * t.score + 0.4f * c.p;
+-            t.hits++; t.miss = 0;
+-        }
+-        for (size_t i = 0; i < cand.size(); ++i)
+-            if (!used[i] && tracks.size() < 32) { Track t; t.b = cand[i]; t.score = cand[i].p; t.hits = 1; tracks.push_back(t); }
+-        for (Track& t : tracks) {
+-            const float on = t.b.kind == detect::kPerson ? 0.40f : 0.35f;
+-            if (!t.shown && t.hits >= 3 && t.score >= on) t.shown = true;
+-            if (t.shown && (t.score < 0.25f || t.miss >= 5)) t.shown = false, t.miss = 99;
+-        }
+-        tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [](const Track& t) {
+-            return t.miss >= (t.shown ? 5 : 2);
+-        }), tracks.end());
+-        for (const Track& t : tracks) {
+-            if (!t.shown || res.n >= 16) continue;
+-            detect::Box bx = t.b; bx.p = t.score;
+-            res.b[res.n++] = bx;
+-            (bx.kind == detect::kPerson ? person : vehicle) = true;
+-        }
++        // 1.12-t8: matched where each track has moved to by this picture's time, its
++        // speed kept (base/detect_track.hpp); the showing rules as 1.6's
++        tracker.update(cand, res.at_us * 1e-6, res);
++        for (int i = 0; i < res.n; i++) (res.b[i].kind == detect::kPerson ? person : vehicle) = true;
+         detect::publish(res);
+         last_n = res.n;
+         busy.store(false, std::memory_order_relaxed);
+diff --git a/base/detect.hpp b/base/detect.hpp
+index 05c4199..7c1d105 100644
+--- a/base/detect.hpp
++++ b/base/detect.hpp
+@@ -15,9 +15,13 @@ namespace detect {
+ enum Kind { kPerson = 0, kVehicle = 1 };
+ 
+ struct Box {
+-    float x0, y0, x1, y1;   // 0..1 of the picture, y down
+-    float p;
+-    int kind;
++    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // 0..1 of the picture, y down
++    float p = 0;
++    int kind = 0;
++    // 1.12-t8 (base/detect_track.hpp): the track it belongs to, and how fast its
++    // middle moves and its size changes (picture widths/heights a second)
++    int id = 0;
++    float vx = 0, vy = 0, vw = 0, vh = 0;
+ };
+ 
+ struct Result {
+diff --git a/base/detect_track.hpp b/base/detect_track.hpp
+new file mode 100644
+index 0000000..b2e79a6
+--- /dev/null
++++ b/base/detect_track.hpp
+@@ -0,0 +1,231 @@
++#pragma once
++// PandoraOS 1.12-t8: the object warning made smooth.
++//
++// Tracker (in the NPU's thread, app/npu_detect.cpp): what the NPU found in each
++// picture it looked at (some 30 a second) becomes tracks - each with an id, its
++// box and how fast the box moves and grows. A box is predicted to the new
++// picture's time before it is matched (a quick turn of the quad moves things
++// across the picture fast), then pulled towards what was found (alpha-beta: a
++// part of the difference to the place, a smaller part to the speed). The
++// rules for showing are 1.6's: 3 hits with the score over 0.40 (people) /
++// 0.35 (vehicles); gone under 0.25 or some 0.25 s missed (8 pictures; 1.6: 5
++// at 18 a second).
++//
++// View (in the HUD, each frame - 100 or 120 a second): the boxes drawn for
++// the picture now on screen, not the one the NPU looked at 25-60 ms ago -
++// moved on with their speed, eased (no jump when the next finding comes), faded
++// in and out instead of popping up and away.
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++#include "base/detect.hpp"
++
++namespace detect {
++
++struct TrackCfg {
++    float a_pos = 0.55f, b_pos = 0.25f;    // place: part of the difference to it, to its speed
++    float a_size = 0.35f, b_size = 0.08f;  // the box's size, steadier
++    float v_max = 3.0f;                    // picture widths/heights a second at most
++    float coast = 0.6f;                    // the speed kept for each picture missed
++    int miss_shown = 8;                    // pictures missed before a shown box goes (~0.25 s at 35 a second)
++};
++
++class Tracker {
++public:
++    explicit Tracker(TrackCfg c = TrackCfg()) : c_(c) {}
++    void clear() { tracks_.clear(); }
++
++    // cand: this picture's findings (x0..y1, p, kind); t: the picture's time (s).
++    // Out: the boxes to show (id, place and speed at t).
++    void update(const std::vector<Box>& cand, double t, Result& res) {
++        // predicted to t
++        for (T& k : tracks_) {
++            const float dt = (float)std::max(0.0, std::min(0.25, t - k.t));
++            k.cx += k.vx * dt; k.cy += k.vy * dt; k.w += k.vw * dt; k.h += k.vh * dt;
++            k.w = std::max(0.005f, k.w); k.h = std::max(0.005f, k.h);
++            k.dt = dt;
++            k.t = t;
++        }
++        std::vector<bool> used(cand.size(), false);
++        // the surest tracks pick first
++        std::vector<size_t> order(tracks_.size());
++        for (size_t i = 0; i < order.size(); i++) order[i] = i;
++        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return tracks_[a].score > tracks_[b].score; });
++        for (size_t oi : order) {
++            T& k = tracks_[oi];
++            int bi = -1; float bv = 0.3f;
++            const Box kb = k.box();
++            for (size_t i = 0; i < cand.size(); ++i) {
++                if (used[i] || cand[i].kind != k.kind) continue;
++                const float v = iou(kb, cand[i]);
++                if (v >= bv) { bv = v; bi = (int)i; }
++            }
++            if (bi < 0) {
++                k.miss++; k.score *= 0.85f;
++                k.vx *= c_.coast; k.vy *= c_.coast; k.vw *= c_.coast; k.vh *= c_.coast;
++                continue;
++            }
++            used[bi] = true;
++            const Box& m = cand[bi];
++            const float mcx = 0.5f * (m.x0 + m.x1), mcy = 0.5f * (m.y0 + m.y1), mw = m.x1 - m.x0, mh = m.y1 - m.y0;
++            const float rx = mcx - k.cx, ry = mcy - k.cy, rw = mw - k.w, rh = mh - k.h;
++            const float dt = std::max(0.01f, k.dt);
++            if (k.hits == 1) {
++                // the second sighting: the speed from the two
++                k.vx = rx / dt; k.vy = ry / dt; k.vw = 0.5f * rw / dt; k.vh = 0.5f * rh / dt;
++                k.cx = mcx; k.cy = mcy; k.w = mw; k.h = mh;
++            } else {
++                k.cx += c_.a_pos * rx; k.cy += c_.a_pos * ry; k.w += c_.a_size * rw; k.h += c_.a_size * rh;
++                k.vx += c_.b_pos * rx / dt; k.vy += c_.b_pos * ry / dt;
++                k.vw += c_.b_size * rw / dt; k.vh += c_.b_size * rh / dt;
++            }
++            k.vx = clampv(k.vx); k.vy = clampv(k.vy); k.vw = clampv(k.vw); k.vh = clampv(k.vh);
++            k.score = 0.6f * k.score + 0.4f * m.p;
++            k.hits++; k.miss = 0;
++        }
++        for (size_t i = 0; i < cand.size(); ++i)
++            if (!used[i] && tracks_.size() < 32) {
++                const Box& m = cand[i];
++                T k;
++                k.id = ++next_id_;
++                k.kind = m.kind;
++                k.cx = 0.5f * (m.x0 + m.x1); k.cy = 0.5f * (m.y0 + m.y1); k.w = m.x1 - m.x0; k.h = m.y1 - m.y0;
++                k.score = m.p; k.hits = 1; k.t = t;
++                tracks_.push_back(k);
++            }
++        for (T& k : tracks_) {
++            const float on = k.kind == kPerson ? 0.40f : 0.35f;
++            if (!k.shown && k.hits >= 3 && k.score >= on) k.shown = true;
++            if (k.shown && (k.score < 0.25f || k.miss >= c_.miss_shown)) k.shown = false, k.miss = 99;
++        }
++        const int ms = c_.miss_shown;
++        tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
++                                     [ms](const T& k) { return k.miss >= (k.shown ? ms : 2); }),
++                      tracks_.end());
++        res.n = 0;
++        for (const T& k : tracks_) {
++            if (!k.shown || res.n >= 16) continue;
++            Box b = k.box();
++            b.p = k.score;
++            res.b[res.n++] = b;
++        }
++    }
++
++    static float iou(const Box& a, const Box& b) {
++        const float ix = std::max(0.f, std::min(a.x1, b.x1) - std::max(a.x0, b.x0));
++        const float iy = std::max(0.f, std::min(a.y1, b.y1) - std::max(a.y0, b.y0));
++        const float I = ix * iy, U = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - I;
++        return U > 0 ? I / U : 0.f;
++    }
++
++private:
++    struct T {
++        int id = 0, kind = 0, hits = 0, miss = 0;
++        bool shown = false;
++        float cx = 0, cy = 0, w = 0, h = 0, vx = 0, vy = 0, vw = 0, vh = 0, score = 0, dt = 0;
++        double t = 0;
++        Box box() const {
++            Box b;
++            b.x0 = cx - 0.5f * w; b.x1 = cx + 0.5f * w; b.y0 = cy - 0.5f * h; b.y1 = cy + 0.5f * h;
++            b.p = score; b.kind = kind; b.id = id;
++            b.vx = vx; b.vy = vy; b.vw = vw; b.vh = vh;
++            return b;
++        }
++    };
++    float clampv(float v) const { return std::max(-c_.v_max, std::min(c_.v_max, v)); }
++    TrackCfg c_;
++    std::vector<T> tracks_;
++    int next_id_ = 0;
++};
++
++struct ViewCfg {
++    float show_lag = 0.008f;   // s: the picture on screen is this much younger than now
++    float ahead_max = 0.15f;   // s: moved on with its speed at most this far
++    float tau = 0.045f;        // s: easing towards where the finding says
++    float fade_in = 0.12f, fade_out = 0.22f;
++    float stale = 0.30f;       // s: a finding older than this is no finding
++    // speeds this small are the finding's own noise, not motion: not moved on by
++    // them (a person standing still while the quad hovers stays put), fully from v_full
++    float v_still = 0.15f, v_full = 0.40f;
++};
++
++struct Shown { Box b; float alpha; };
++
++class View {
++public:
++    explicit View(ViewCfg c = ViewCfg()) : c_(c) {}
++    void clear() { s_.clear(); last_us_ = 0; }
++
++    // Each frame: r the newest finding (r.at_us the picture's time), now_us the clock.
++    const std::vector<Shown>& step(const Result& r, uint64_t now_us) {
++        const float dt = last_us_ ? std::min(0.1f, (float)((double)(now_us - last_us_) * 1e-6)) : 0.0f;
++        last_us_ = now_us;
++        const double age_s = r.at_us ? (double)((int64_t)(now_us - r.at_us)) * 1e-6 : 1e9;
++        const bool fresh = age_s < c_.stale;
++        const float ahead = (float)std::max(-0.05, std::min((double)c_.ahead_max, age_s - c_.show_lag));
++        for (S& s : s_) s.seen = false;
++        if (fresh)
++            for (int i = 0; i < r.n; i++) {
++                const Box& b = r.b[i];
++                Box t = b;   // where it is now, by its speed
++                const float sp = still(b);
++                t.vx *= sp; t.vy *= sp; t.vw *= sp; t.vh *= sp;
++                const float cx = 0.5f * (b.x0 + b.x1) + t.vx * ahead, cy = 0.5f * (b.y0 + b.y1) + t.vy * ahead;
++                const float w = std::max(0.005f, (b.x1 - b.x0) + t.vw * ahead), h = std::max(0.005f, (b.y1 - b.y0) + t.vh * ahead);
++                t.x0 = cx - 0.5f * w; t.x1 = cx + 0.5f * w; t.y0 = cy - 0.5f * h; t.y1 = cy + 0.5f * h;
++                S* s = find(b.id);
++                if (!s) {
++                    S n; n.b = t; n.alpha = 0; n.id = b.id;
++                    s_.push_back(n);
++                    s = &s_.back();
++                } else {
++                    // on with its speed, then eased towards the target
++                    move(s->b, dt);
++                    const float a = c_.tau > 0 ? 1.0f - std::exp(-dt / c_.tau) : 1.0f;
++                    s->b.x0 += (t.x0 - s->b.x0) * a; s->b.x1 += (t.x1 - s->b.x1) * a;
++                    s->b.y0 += (t.y0 - s->b.y0) * a; s->b.y1 += (t.y1 - s->b.y1) * a;
++                    s->b.vx = t.vx; s->b.vy = t.vy; s->b.vw = t.vw; s->b.vh = t.vh;
++                    s->b.p = t.p; s->b.kind = t.kind;
++                }
++                s->seen = true;
++                s->alpha = std::min(1.0f, s->alpha + (c_.fade_in > 0 ? dt / c_.fade_in : 1.0f));
++            }
++        for (S& s : s_)
++            if (!s.seen) {   // gone: it fades, moving on more and more slowly
++                move(s.b, dt);
++                const float k = std::exp(-dt / 0.15f);
++                s.b.vx *= k; s.b.vy *= k; s.b.vw *= k; s.b.vh *= k;
++                s.alpha -= c_.fade_out > 0 ? dt / c_.fade_out : 1.0f;
++            }
++        s_.erase(std::remove_if(s_.begin(), s_.end(), [](const S& s) { return s.alpha <= 0.0f && !s.seen; }), s_.end());
++        out_.clear();
++        for (const S& s : s_)
++            if (s.alpha > 0.0f) out_.push_back({s.b, std::min(1.0f, s.alpha)});
++        return out_;
++    }
++
++private:
++    struct S { Box b; float alpha = 0; int id = 0; bool seen = false; };
++    float still(const Box& b) const {
++        const float v = std::sqrt(b.vx * b.vx + b.vy * b.vy);
++        if (c_.v_full <= c_.v_still) return 1.0f;
++        return std::max(0.0f, std::min(1.0f, (v - c_.v_still) / (c_.v_full - c_.v_still)));
++    }
++    S* find(int id) {
++        for (S& s : s_) if (s.id == id) return &s;
++        return nullptr;
++    }
++    static void move(Box& b, float dt) {
++        const float cx = 0.5f * (b.x0 + b.x1) + b.vx * dt, cy = 0.5f * (b.y0 + b.y1) + b.vy * dt;
++        const float w = std::max(0.005f, (b.x1 - b.x0) + b.vw * dt), h = std::max(0.005f, (b.y1 - b.y0) + b.vh * dt);
++        b.x0 = cx - 0.5f * w; b.x1 = cx + 0.5f * w; b.y0 = cy - 0.5f * h; b.y1 = cy + 0.5f * h;
++    }
++    ViewCfg c_;
++    std::vector<S> s_;
++    std::vector<Shown> out_;
++    uint64_t last_us_ = 0;
++};
++
++}  // namespace detect
+diff --git a/hud/hud_detect.cpp b/hud/hud_detect.cpp
+index 359f27b..56c9f48 100644
+--- a/hud/hud_detect.cpp
++++ b/hud/hud_detect.cpp
+@@ -7,17 +7,20 @@
+ #include "hud/osd_detail.hpp"
+ 
+ #include "base/detect.hpp"
++#include "base/detect_track.hpp"
+ 
+ #include <algorithm>
+ #include <cstdio>
+ 
+ void OSD::draw_detections(Frame& f) {
++    static detect::View view;   // the render thread's own
+     const int mode = detect::g_mode.load(std::memory_order_relaxed);
+-    if (mode <= 0 || !f.video_active || menu_open) return;
++    if (mode <= 0 || !f.video_active || menu_open) { view.clear(); return; }
+     detect::Result r;
+-    if (!detect::latest(r) || r.n <= 0) return;
++    detect::latest(r);
+     const uint64_t now = get_time_us();
+-    if (now > r.at_us + 250000ULL) return;
++    const std::vector<detect::Shown>& shown = view.step(r, now);
++    if (shown.empty()) return;
+     const float fw = f.frustum_w, fh = f.frustum_h;
+     canvas_->set_transform(f.mvp_c);
+     canvas_->set_feather(0.0f);
+@@ -35,11 +38,12 @@ void OSD::draw_detections(Frame& f) {
+     };
+     bool person = false, vehicle = false;
+     const float t = 3.0f * k;   // line width
+-    for (int i = 0; i < r.n; i++) {
+-        const detect::Box& b = r.b[i];
++    for (const detect::Shown& sh : shown) {
++        const detect::Box& b = sh.b;
+         if (b.kind == detect::kVehicle && mode < 2) continue;
+         const bool p = b.kind == detect::kPerson;
+-        (p ? person : vehicle) = true;
++        if (sh.alpha >= 0.5f) (p ? person : vehicle) = true;
++        const float fa = sh.alpha;   // 1.12-t8: faded in and out
+         const float cr = 1.0f, cg = p ? 0.55f : 0.85f, cb = p ? 0.10f : 0.15f;
+         const float x0 = X(b.x0), x1 = X(b.x1), y0 = Y(b.y0), y1 = Y(b.y1);   // y0 top (larger)
+         const float w = x1 - x0, h = y0 - y1;
+@@ -47,7 +51,7 @@ void OSD::draw_detections(Frame& f) {
+         const float lx = std::min(w * 0.3f, 40.0f * k), ly = std::min(h * 0.3f, 40.0f * k);
+         // Dark under-stroke first, so the frame reads on bright and dark ground.
+         for (int pass = 0; pass < 2; pass++) {
+-            const float e = pass ? 0.0f : k, a = pass ? 0.95f : 0.45f;
++            const float e = pass ? 0.0f : k, a = (pass ? 0.95f : 0.45f) * fa;
+             const float R = pass ? cr : 0, G = pass ? cg : 0, B = pass ? cb : 0;
+             quad(x0 - e, y0 + e, x0 + lx + e, y0 - t - e, a, R, G, B);
+             quad(x0 - e, y0 + e, x0 + t + e, y0 - ly - e, a, R, G, B);
+@@ -58,7 +62,7 @@ void OSD::draw_detections(Frame& f) {
+             quad(x1 - lx - e, y1 + t + e, x1 + e, y1 - e, a, R, G, B);
+             quad(x1 - t - e, y1 + ly + e, x1 + e, y1 - e, a, R, G, B);
+         }
+-        if (h > 40.0f * k) text(tr(p ? "PERSON" : "VEHICLE"), x0 + t + 3 * k, y0 - t - 18 * k, 13, 0, cr, cg, cb);
++        if (h > 40.0f * k && fa >= 0.5f) text(tr(p ? "PERSON" : "VEHICLE"), x0 + t + 3 * k, y0 - t - 18 * k, 13, 0, cr, cg, cb);
+     }
+     if (person || vehicle) {
+         const char* what = person && vehicle ? tr("PERSON + VEHICLE") : person ? tr("PERSON") : tr("VEHICLE");
+diff --git a/tools/test/detect_smooth_test.cpp b/tools/test/detect_smooth_test.cpp
+new file mode 100644
+index 0000000..c96e424
+--- /dev/null
++++ b/tools/test/detect_smooth_test.cpp
+@@ -0,0 +1,176 @@
++// PandoraOS 1.12-t8: the object warning's boxes, before and after, on the PC.
++// g++ -O2 -std=c++17 -I. tools/test/detect_smooth_test.cpp -o /tmp/detect_smooth_test
++//
++// A person in the picture moves the way things do when the quad turns: back and
++// forth (0.2 picture widths, 0.5 Hz), now and then a quick turn (1.5 widths a
++// second for 0.2 s), coming closer. The decoder gives 100 pictures a second; the
++// NPU takes one when it is free and due, needs 22-28 ms, finds the box with a
++// little noise and misses it now and then. The HUD draws 120 frames a second
++// for the picture then on screen (8 ms old).
++//   before (1.12-t7): 20 a second at most, the box half-way to each finding, drawn as it came
++//   after (1.12-t8):  40 a second at most, base/detect_track.hpp's Tracker and View
++// Error: the drawn box's middle against where the person really is in the
++// picture on screen (% of the picture's width). Jumps: frames where the box
++// moves more than 1 % of the width further than the person did.
++#include <cmath>
++#include <cstdio>
++#include <deque>
++#include <random>
++#include <vector>
++
++#include "base/detect_track.hpp"
++
++#include <cstdlib>
++static float envf(const char* n, float d) { const char* v = getenv(n); return v ? (float)atof(v) : d; }
++
++namespace {
++struct Truth { double cx, cy, w, h; };
++bool g_static = false;
++Truth truth(double t) {
++    if (g_static) return {0.5, 0.55, 0.07, 0.2};   // a person standing, the quad hovering
++    double cx = 0.45 + 0.2 * std::sin(2 * M_PI * 0.5 * t);
++    // a quick turn every 4 s: 1.5 widths a second for 0.2 s, and back over a second
++    const double ph = std::fmod(t, 4.0);
++    if (ph > 1.0 && ph < 1.2) cx += 1.5 * (ph - 1.0);
++    else if (ph >= 1.2 && ph < 2.2) cx += 0.3 * (1.0 - (ph - 1.2));
++    const double cy = 0.55 + 0.05 * std::sin(2 * M_PI * 0.7 * t);
++    const double s = 1.0 + 0.3 * std::fmod(t, 4.0) / 4.0;   // closer and closer
++    return {cx, cy, 0.07 * s, 0.2 * s};
++}
++
++struct Stats {
++    double err = 0, err95 = 0, jumps = 0, wobble = 0;
++    int shown = 0, frames = 0;
++};
++
++Stats run(bool after, unsigned seed, double secs) {
++    std::mt19937 rng(seed);
++    std::normal_distribution<double> N(0, 1);
++    std::uniform_real_distribution<double> U(0, 1);
++    const double every = after ? envf("EVERY", 0.025f) : 0.05;
++    detect::TrackCfg tc;
++    tc.a_pos = envf("A_POS", tc.a_pos); tc.b_pos = envf("B_POS", tc.b_pos);
++    tc.a_size = envf("A_SIZE", tc.a_size); tc.b_size = envf("B_SIZE", tc.b_size);
++    detect::ViewCfg vc;
++    vc.tau = envf("TAU", vc.tau); vc.show_lag = envf("SHOW_LAG", vc.show_lag);
++    vc.v_still = envf("V_STILL", vc.v_still); vc.v_full = envf("V_FULL", vc.v_full);
++    detect::Tracker tracker(tc);
++    detect::View view(vc);
++    // before: 1.6's tracker, a box half-way to each finding
++    struct Old { detect::Box b{}; float score = 0; int hits = 0, miss = 0; bool shown = false; };
++    std::vector<Old> old;
++    detect::Result published;
++    struct Pend { double at; detect::Result r; };
++    std::deque<Pend> pend;
++    double last_take = -1, busy_until = -1;
++    std::vector<double> errs;
++    Stats st;
++    double prev_x = -1, prev_true = -1;
++    const double dt_pic = 0.01, dt_frame = 1.0 / 120;
++    double next_pic = 0, next_frame = 0;
++    for (double t = 0; t < secs; t += 0.0005) {
++        if (t >= next_pic) {   // a decoded picture
++            next_pic += dt_pic;
++            if (t >= busy_until && t - last_take >= every) {
++                last_take = t;
++                const double proc = 0.022 + 0.006 * U(rng);
++                busy_until = t + proc;
++                std::vector<detect::Box> cand;
++                const Truth tr = truth(t);
++                if (U(rng) > 0.05) {
++                    detect::Box b;
++                    const double cx = tr.cx + 0.006 * N(rng), cy = tr.cy + 0.006 * N(rng);
++                    const double w = tr.w * (1 + 0.06 * N(rng)), h = tr.h * (1 + 0.06 * N(rng));
++                    b.x0 = (float)(cx - w / 2); b.x1 = (float)(cx + w / 2); b.y0 = (float)(cy - h / 2); b.y1 = (float)(cy + h / 2);
++                    b.p = 0.7f; b.kind = detect::kPerson;
++                    cand.push_back(b);
++                }
++                detect::Result res;
++                res.at_us = (uint64_t)(t * 1e6) + 1000000;
++                if (after) {
++                    tracker.update(cand, t, res);
++                } else {
++                    std::vector<bool> used(cand.size(), false);
++                    for (Old& k : old) {
++                        int bi = -1; float bv = 0.3f;
++                        for (size_t i = 0; i < cand.size(); ++i)
++                            if (!used[i] && detect::Tracker::iou(k.b, cand[i]) >= bv) { bv = detect::Tracker::iou(k.b, cand[i]); bi = (int)i; }
++                        if (bi < 0) { k.miss++; k.score *= 0.85f; continue; }
++                        used[bi] = true;
++                        const detect::Box& c = cand[bi];
++                        k.b.x0 = 0.5f * k.b.x0 + 0.5f * c.x0; k.b.x1 = 0.5f * k.b.x1 + 0.5f * c.x1;
++                        k.b.y0 = 0.5f * k.b.y0 + 0.5f * c.y0; k.b.y1 = 0.5f * k.b.y1 + 0.5f * c.y1;
++                        k.score = 0.6f * k.score + 0.4f * c.p; k.hits++; k.miss = 0;
++                    }
++                    for (size_t i = 0; i < cand.size(); ++i)
++                        if (!used[i]) { Old k; k.b = cand[i]; k.score = cand[i].p; k.hits = 1; old.push_back(k); }
++                    for (Old& k : old) {
++                        if (!k.shown && k.hits >= 3 && k.score >= 0.40f) k.shown = true;
++                        if (k.shown && (k.score < 0.25f || k.miss >= 5)) k.shown = false, k.miss = 99;
++                    }
++                    old.erase(std::remove_if(old.begin(), old.end(), [](const Old& k) { return k.miss >= (k.shown ? 5 : 2); }), old.end());
++                    res.n = 0;
++                    for (const Old& k : old) if (k.shown && res.n < 16) res.b[res.n++] = k.b;
++                }
++                pend.push_back({busy_until, res});
++            }
++        }
++        while (!pend.empty() && pend.front().at <= t) { published = pend.front().r; pend.pop_front(); }
++        if (t >= next_frame) {   // the HUD's frame
++            next_frame += dt_frame;
++            const uint64_t now = (uint64_t)(t * 1e6) + 1000000;
++            const Truth tr = truth(t - 0.008);   // the picture on screen
++            double x = -1;
++            if (after) {
++                const auto& v = view.step(published, now);
++                for (const auto& s : v) if (s.alpha > 0.5f) x = 0.5 * (s.b.x0 + s.b.x1);
++            } else if (published.n > 0 && now <= published.at_us + 250000) {
++                x = 0.5 * (published.b[0].x0 + published.b[0].x1);
++            }
++            st.frames++;
++            if (x >= 0 && t > 1.0) {
++                st.shown++;
++                const double e = std::fabs(x - tr.cx) * 100;
++                errs.push_back(e);
++                if (prev_x >= 0) {
++                    const double moved = std::fabs(x - prev_x), should = std::fabs(tr.cx - prev_true);
++                    if (moved > should + 0.01) st.jumps++;
++                    st.wobble += std::fabs(moved - should) * 100;
++                }
++                prev_x = x; prev_true = tr.cx;
++            } else {
++                prev_x = -1;
++            }
++        }
++    }
++    std::sort(errs.begin(), errs.end());
++    for (double e : errs) st.err += e;
++    if (!errs.empty()) { st.err /= errs.size(); st.err95 = errs[errs.size() * 95 / 100]; }
++    return st;
++}
++}  // namespace
++
++int main() {
++    int fails = 0;
++    for (int scene = 0; scene <= 1; scene++) {
++    g_static = scene == 1;
++    std::printf(scene ? "standing still (hovering):\n" : "moving (turning):\n");
++    for (int after = 0; after <= 1; after++) {
++        Stats sum;
++        double e95 = 0;
++        const int runs = 20;
++        for (int s = 1; s <= runs; s++) {
++            const Stats st = run(after, s, 20.0);
++            sum.err += st.err / runs; e95 += st.err95 / runs; sum.jumps += st.jumps; sum.shown += st.shown; sum.frames += st.frames;
++            sum.wobble += st.wobble;
++        }
++        std::printf("  %s  box middle off by %.2f %% of the width on average, 95 %% under %.2f %%; jumps in %.1f %% of the frames;"
++                    " wobble %.3f %% a frame; shown in %.0f %% of the frames\n",
++                    after ? "after  (1.12-t8)" : "before (1.12-t7)", sum.err, e95, 100.0 * sum.jumps / std::max(1, sum.shown),
++                    sum.wobble / std::max(1, sum.shown), 100.0 * sum.shown / std::max(1, sum.frames));
++        if (after && (sum.err > 3.0 || 100.0 * sum.jumps / std::max(1, sum.shown) > 2.0)) fails++;
++    }
++    }
++    std::printf("detect_smooth_test: %s\n", fails ? "FAILED" : "passed");
++    return fails ? 1 : 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 6f1a8b1..e151e29 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -75,6 +75,7 @@ const char kestrel_gnd_git_hash[]   = "0000000";
+ // are captured frame by frame however slow the software renderer is.
+ #include <sys/syscall.h>
+ #include "base/lat_test.hpp"
++#include "base/detect.hpp"
+ #include "hal/hdmi_beep.hpp"
+ static std::atomic<int64_t> g_fake_mono_us{0};   // 0: the real clock
+ extern "C" int clock_gettime(clockid_t id, struct timespec* ts) {
+@@ -744,6 +745,32 @@ int main(int argc, char** argv) {
+                 osd.test_assist(4); step(14);                   // the crash page
+                 osd.test_assist(5); step(14);                   // the highscore page
+                 osd.test_assist(0); step(4);
++            } else if (k == "detect") {
++                // 1.12-t8: the object warning's boxes (base/detect_track.hpp): a person and a car
++                // found 25 a second as the NPU would publish them (25 ms late), fading in,
++                // moving, fading out when the findings stop
++                skip_png = true;
++                step(8);
++                detect::g_mode.store(2);
++                auto pub = [&](double s) {
++                    detect::Result res;
++                    res.at_us = (uint64_t)(clk - 25000);
++                    detect::Box a; a.id = 1; a.kind = detect::kPerson; a.p = 0.8f;
++                    const float cx = 0.30f + 0.25f * (float)s, cy = 0.55f;
++                    a.x0 = cx - 0.04f; a.x1 = cx + 0.04f; a.y0 = cy - 0.12f; a.y1 = cy + 0.12f; a.vx = 0.25f;
++                    detect::Box c; c.id = 2; c.kind = detect::kVehicle; c.p = 0.7f;
++                    c.x0 = 0.62f; c.x1 = 0.80f; c.y0 = 0.58f; c.y1 = 0.72f;
++                    res.b[0] = a; res.b[1] = c; res.n = 2;
++                    detect::publish(res);
++                };
++                for (int i = 0; i < 2; i++) { pub(i * 0.04); step(1); }
++                named("det_fadein");
++                for (int i = 2; i < 30; i++) { pub(i * 0.04); step(1); }
++                named("det_on");
++                detect::publish(detect::Result{});
++                step(3); named("det_fadeout");
++                step(10); named("det_gone");
++                detect::g_mode.store(0);
+             } else if (k == "airprompt") {
+                 // 1.12-t7: the air unit out of date (hud/osd_air_prompt.cpp): asked, sending,
+                 // done, failed, and one whose own update check is too old (the Patcher)
+-- 
+2.43.0
+
