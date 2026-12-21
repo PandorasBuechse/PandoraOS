@@ -1011,3 +1011,78 @@ async function sdFormat() {
 }
 $('sd-format').onclick = sdFormat;
 settingsList();
+
+
+// ------------------------------------------------- 1.12: race tracks ----
+// Uncrashed maps found on this PC, each with its name, its race and its
+// preview; one click writes it as a PandoraOS track onto the card.
+const esc2 = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+async function trkThumb(id, el) {
+  try {
+    const r = await api(`/api/uncrashed/thumb?id=${encodeURIComponent(id)}`, { raw: true });
+    const url = URL.createObjectURL(await r.blob());
+    el.style.backgroundImage = `url("${url}")`;
+    el.textContent = '';
+  } catch { el.textContent = T('kein Vorschaubild'); }
+}
+async function trkScan(dir) {
+  status('trk', T('Suche Uncrashed-Strecken …'));
+  try {
+    const r = await api('/api/uncrashed/list', { body: dir ? { dir } : {} });
+    const list = $('trk-list');
+    list.innerHTML = '';
+    if (!r.maps.length) {
+      status('trk', T('Keine Uncrashed-Strecken gefunden. Liegen sie woanders, den Ordner oben angeben.'));
+      return;
+    }
+    // the maps with a race first; the others (freestyle maps: no checkpoints) after them, dimmed
+    const maps = r.maps.filter((m) => !m.problem).concat(r.maps.filter((m) => m.problem));
+    for (const m of maps) {
+      const tile = document.createElement('div');
+      tile.className = 'trk-tile' + (m.problem ? ' off' : '');
+      const whose = m.workshop ? (m.own ? T('von dir, im Workshop') : `Workshop ${esc2(m.workshop)}`) : (m.own ? T('von dir') : T('eigene Datei'));
+      tile.innerHTML = `<div class="pic">${T('lädt …')}</div><div class="txt"><b>${esc2(m.name)}</b>`
+        + (m.race ? `<span class="race">${esc2(m.race)}</span>` : '')
+        + `<span class="meta">${m.problem ? '' : T(`${m.gates} Tore · ${m.laps} Runden · `)}${whose}</span>`
+        + (m.problem ? `<span class="warn">${m.problem === 'weniger als 2 Checkpoints' ? T('Kein Rennen in dieser Map (keine Checkpoints).') : esc2(T(m.problem))}</span>` : '')
+        + (!m.problem && !m.own && m.workshop ? `<span class="warn">${T('Strecke eines anderen Piloten: nur für dich, nicht weitergeben.')}</span>` : '')
+        + `<a href="#" class="dir">${T('Ordner öffnen')}</a>`
+        + `</div>` + (m.problem ? '' : `<div class="tinfo" hidden></div><button class="btn small">${T('Auf die SD-Karte')}</button>`);
+      list.appendChild(tile);
+      if (m.thumb) trkThumb(m.id, tile.querySelector('.pic')); else tile.querySelector('.pic').textContent = T('kein Vorschaubild');
+      tile.querySelector('.dir').onclick = (ev) => { ev.preventDefault(); api('/api/uncrashed/open', { body: { id: m.id } }).catch(() => {}); };
+      if (m.problem) continue;
+      // what happened shows on the tile itself, where the button was pressed
+      const info = tile.querySelector('.tinfo');
+      const btn = tile.querySelector('button');
+      const say = (html, kind) => { info.hidden = false; info.className = `tinfo ${kind || ''}`; info.innerHTML = html; };
+      btn.onclick = async () => {
+        const d = disks.find((x) => String(x.number) === $('disk').value);
+        if (!d) { say(`✖ ${T('Bitte oben unter „SD-Karte“ eine Karte auswählen.')}`, 'err'); return; }
+        btn.disabled = true;
+        say(T('Wird auf die Karte kopiert …'));
+        try {
+          const c = await api('/api/uncrashed/copy', { body: { id: m.id, disk: d.number, serial: d.serial, size: d.size } });
+          say(`✔ ${T('Auf der Karte:')} <span class="mono">${esc2(c.file)}</span>${c.preview ? ` ${T('mit Vorschaubild')}` : ''}.<br>${T('Am VRX: Tricks & Rennen › Rennstrecken.')}`, 'done');
+          tile.classList.add('copied');
+          btn.textContent = T('Nochmal auf die Karte');
+        } catch (e) {
+          say(`✖ ${T(e.message)}`, 'err');
+        }
+        btn.disabled = false;
+      };
+    }
+    const n = r.maps.filter((m) => !m.problem).length;
+    status('trk', `${r.maps.length} ${T('Map(s) gefunden, davon mit Rennen:')} ${n}`);
+  } catch (e) { status('trk', `✖ ${e.message}`, 'err'); }
+}
+$('trk-scan').onclick = () => trkScan('');
+$('trk-add').onclick = () => { const v = $('trk-dir').value.trim(); if (v) trkScan(v); };
+$('trk-card').onclick = async () => {
+  const d = disks.find((x) => String(x.number) === $('disk').value);
+  if (!d) { status('trk', T('Bitte oben unter „SD-Karte“ eine Karte auswählen.'), 'err'); return; }
+  try {
+    const r = await api('/api/tracks/card', { body: { disk: d.number, serial: d.serial, size: d.size } });
+    status('trk', r.tracks.length ? `${T('Auf der Karte:')} ${r.tracks.map(esc2).join(', ')}` : T('Noch keine Strecken auf der Karte.'));
+  } catch (e) { status('trk', `✖ ${e.message}`, 'err'); }
+};

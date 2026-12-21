@@ -201,6 +201,11 @@ export const ITEMS_EN = {
     description: 'How much moves in the menu, the cards and the start screen. FULL everything, LIGHT without shine and glitch, OFF nothing. In flight only what matters moves anyway (warnings). In the menu: SYSTEM > Animations.',
     options: {},
   },
+  season_greet: {
+    label: 'Holiday greeting',
+    description: "At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving, quads write a greeting into the sky on the start screen, with a matching font and decorations (Santa hat, Easter eggs, pumpkin, fireworks ...). The VRX has no clock of its own: it gets the date from your phone whenever you open the VRX's web page, and from the patcher when it puts something on the card.",
+    options: { 1: ON, 0: OFF },
+  },
   volt_mode: {
     label: 'Battery display',
     description: "Whether the GLASS HUD shows the battery's voltage per cell or for the whole pack. The warnings (3.6 V / 3.5 V per cell) always count per cell. In the menu: HUD > Canopy Voltage.",
@@ -227,13 +232,18 @@ export const ITEMS_EN = {
   },
   trick_counter: {
     label: 'Trick counter',
-    description: 'Counts tricks in flight and gives points: flips, rolls, Rubik\'s cube, juicy flip, power loop, split-S and yaw spins. Each trick shows up briefly, in the look of the HUD style; a trick you land for the first time gets a "NEW!". A flight\'s score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and every flight with tricks is kept in PandoraOS/Flights for the online highscores. Best with PandoraOS Air 1.9 or newer. In the menu: SYSTEM > EXTRAS > Trick Counter.',
+    description: 'Counts tricks in flight and gives points: flips, rolls, Rubik\'s cube, juicy flip, power loop, split-S and yaw spins. Each trick shows up briefly, in the look of the HUD style; a trick you land for the first time gets a "NEW!". A flight\'s score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and every flight with tricks is kept in PandoraOS/Flights for the online highscores. Best with PandoraOS Air 1.9 or newer. In the menu: TRICKS & RACE > Trick Counter.',
     options: { 0: OFF, 1: ON },
   },
   highlight_clips: {
     label: 'Highlight clips',
-    description: 'After a recording with tricks, a short clip with just the tricks appears next to it (…_highlights.mp4, in the gallery too): a few seconds before each trick until just after it, a minute at most. The picture is only copied, not encoded again. Needs the trick counter. In the menu: SYSTEM > EXTRAS > Highlight Clips.',
+    description: 'After a recording with tricks, a short clip with just the tricks appears next to it (…_highlights.mp4, in the gallery too): a few seconds before each trick until just after it, a minute at most. The picture is only copied, not encoded again. Needs the trick counter. In the menu: TRICKS & RACE > Highlight Clips.',
     options: { 1: ON, 0: OFF },
+  },
+  race_scale: {
+    label: 'Track size',
+    description: 'How big the race tracks are flown: 100 % as in the file, smaller for little room (a garden, indoors). The gates shrink less, never under 0.8 m. In the menu: TRICKS & RACE > Track Size.',
+    options: {},
   },
   signal_compass: {
     label: 'Signal compass',
