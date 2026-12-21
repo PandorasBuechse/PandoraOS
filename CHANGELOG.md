@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.12 (VRX Pro) + Air 1.12 (Ascent Lite+) + Patcher 1.12
+Virtuelle Rennstrecken im Bild, ganz ohne GPS. Dazu ein repariertes JET-HUD, eine flüssigere KI-Erkennung und Air-Updates über Funk.
+
+**Neu in 1.12 (VRX Pro)**
+- **Virtuelle Rennstrecken (frühes Stadium)**: Tore im Bild, Rundenzeiten, Zwischenzeiten, Abstand zur besten Runde und eine Linie zum nächsten Tor. Ohne GPS: Die Strecke beginnt dort, wo die Drohne beim Armen steht, in ihrer Blickrichtung. Wo die Drohne ist, rechnet der VRX aus Gyro, Beschleunigung und dem Bild.
+  - Fünf Strecken sind eingebaut: ERSTE RUNDE, ACHT, SLALOM + DIVE, SPRINT und WHOOP-KREIS, jede in 100, 75, 50, 35, 25 und 15 % Größe.
+  - **Eigene Strecken aus Uncrashed**: Der Patcher holt Rennen aus Uncrashed auf die Karte. Das geht mit Community-Maps aus dem Steam Workshop genauso wie mit Maps, die du selbst im Editor von Uncrashed baust.
+  - Die besten Zeiten jeder Strecke und Größe stehen auf der Karte. Rennzeiten auf der Online-Bestenliste kommen mit einem späteren Update (nur bei 100 %).
+  - **Noch früh:** Die Position verschiebt sich mit der Zeit um ein paar Meter, Wind verfälscht sie, und das Dive-Tor bei SLALOM + DIVE wird noch nicht zuverlässig gezählt. Die Strecke weiß nicht, wo bei dir Bäume oder Wände stehen: Such dir eine freie Fläche und eine passende Größe. Am besten fängst du mit WHOOP-KREIS (6 × 4 m) an.
+  - So geht's: **TRICKS & RENNEN › Rennstrecken**, Strecke wählen, Drohne auf den Startplatz, armen. Der Rennmodus muss jedes Mal von Hand eingeschaltet werden. Braucht PandoraOS Air 1.12.
+- **Höhe und Geschwindigkeit aus dem Bild**: Aus der Bewegung des Bodens im Bild und dem Beschleunigungssensor rechnet der VRX Höhe über dem Boden und Geschwindigkeit, ohne GPS. Das JET-HUD zeigt beides, die Rennstrecken nutzen die Geschwindigkeit.
+- **Kamera-Neigung**: Beim ersten JET-HUD oder Rennen fragt der VRX, wie weit die Kamera nach oben geneigt ist. Ab Werk steht sie auf AUTO, dann misst der VRX sie im Flug selbst. Ändern unter **HUD › Kamera-Neigung**.
+- **JET-HUD repariert**: Der Horizont kommt jetzt direkt aus der Lage von Betaflight, ohne Pitch- und Roll-Elemente im Betaflight-OSD. Er steht richtig herum (ein Sturzflug sah vorher wie ein Steigflug aus), läuft flüssig mit, steht schon am Boden und passt zur echten Linse. Kompass, Geschwindigkeit und Höhe gehen ohne GPS.
+- **KI-Erkennung flüssiger**: bis 40 statt 20 Bilder pro Sekunde. Jeder Kasten wird verfolgt und gleitet mit, statt zu springen. Im Test mit Kurven lag ein Kasten im Schnitt 2,0 % der Bildbreite neben dem Objekt (vorher 5,9 %) und war in 95 % der Bilder zu sehen (vorher 84 %).
+- **Air Unit veraltet?** Nach dem Verbinden vergleicht der VRX die Version der Air Unit mit der, die er dabeihat. Ist sie älter, bietet er das Update über Funk an, nie im Flug.
+- **Feiertagsgruß im Startbild**: Weihnachten, Neujahr, Ostern, Halloween, 4th of July und Thanksgiving, von Drohnen geschrieben. Abschalten unter SYSTEM › Feiertagsgruß.
+- **Eigener Menüpunkt TRICKS & RENNEN**: Trick-Zähler, Highlight-Clips, Highscores und Rennstrecken stehen jetzt dort statt unter SYSTEM › EXTRAS.
+
+**Air 1.12 (Ascent Lite+)**
+- **Updates über Funk, ohne Kabel**: Air 1.12 einmal mit dem Patcher per USB aufspielen. Danach bringt der VRX neue Air-Versionen selbst über Funk auf die Air Unit (INFO › Air-Update, oder die Abfrage nach dem Verbinden). Bis Air 1.10.1 hat das Update über Funk jedes echte Programm abgelehnt, darum braucht es dieses eine Mal das Kabel.
+- Liest Gyro und Lage vom Flugcontroller öfter (beides 43-mal pro Sekunde, vorher 28- und 5-mal), für die Rennstrecken, und die Lage auch am Boden, für den JET-Horizont.
+
+**Patcher 1.12**
+- **Rennstrecken aus Uncrashed**: Der Patcher sucht Uncrashed-Maps auf dem PC (Steam Workshop und eigene), zeigt sie mit Vorschaubild und kopiert die gewählten als Strecke auf die Karte. Maps ohne Rennen sind ausgegraut.
+- Die Karte ist direkt nach dem Patchen am PC nutzbar: Der Patcher legt den Bereich für die Aufnahmen gleich selbst an.
+- Das leere Explorer-Fenster nach dem Patchen geht von selbst wieder zu.
+- Patcher 1.11 bietet das Update beim Start selbst an.
+
 ## 1.11 (VRX Pro) + Patcher 1.11, Air 1.10.1 (Ascent Lite+) unverändert
 Die Online-Bestenliste für den Trick-Zähler, und der VRX wertet Flüge jetzt genauso wie sie. Dafür reicht es, die SD-Karte neu zu patchen.
 - **Online-Bestenliste** ([pandorasbuechse.github.io/PandoraOS/highscores](https://pandorasbuechse.github.io/PandoraOS/highscores/)): den Ordner `PandoraOS/Flights` von der SD-Karte hochladen, die Liste zeigt die beste Minute jedes Piloten. Ein Klick auf einen Flug zeigt jeden Trick mit Zeit, Punkten, Combo und Abzug. Dazu Listen für den besten Trick, die längste Combo und die meisten verschiedenen Tricks, jeweils für alle Zeit und für diese Woche.

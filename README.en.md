@@ -4,7 +4,30 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.11** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) and **Patcher 1.11**.
+Current: **PandoraOS 1.12** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) and **Patcher 1.12**.
+
+<a id="new-112"></a>
+## 🏁 New in 1.12: race tracks in your view *(early stage)*
+
+Virtual gates, lap times and a line to the next gate, right in your FPV view. No GPS: the track starts where your quad sits when you arm.
+
+![A virtual gate in the FPV view over a lawn, the lap time at the top](docs/media/rennstrecke.jpg)
+
+- **Five tracks built in**: ERSTE RUNDE, ACHT, SLALOM + DIVE, SPRINT and WHOOP-KREIS, each in six sizes from 100 down to 15 %. To start with: WHOOP-KREIS (6 × 4 m).
+- **Your own tracks from Uncrashed**: the patcher puts Uncrashed races on the card, community maps from the Steam Workshop as well as maps you build yourself in the Uncrashed editor.
+- **Lap and split times**, the gap to your best lap and each track's best times on the card. Race times on the online highscore page come with a later update.
+- **Still early**: the position comes from the gyro, the accelerometer and the picture and drifts a few metres over time. Wind throws it off, and the dive gate on SLALOM + DIVE isn't counted reliably yet. The track doesn't know where your trees and walls are: pick open space.
+
+**How:** patch the SD card to 1.12 and the air unit once by USB to Air 1.12. On the VRX open **TRICKS & RACE › Race Tracks**, pick a track, put the quad on the start pad and arm. Race mode has to be switched on by hand each time.
+
+**Also new in 1.12:**
+- **JET HUD fixed**: the horizon comes straight from Betaflight's attitude, no Betaflight OSD elements needed. It's the right way up, moves smoothly, is already there on the bench and matches the real lens. Heading, speed and height work without GPS.
+- **Height and speed from the picture**: from how the ground moves in the picture and the accelerometer, without GPS. The VRX asks for the camera tilt the first time; AUTO measures it in flight (**HUD › Camera Tilt**).
+- **Smoother object detection**: up to 40 instead of 20 frames a second, the boxes glide instead of jumping.
+- **Air updates over the radio**: flash Air 1.12 once by USB, after that the VRX brings new air versions to the air unit itself, no cable. If the air unit is older, the VRX asks after connecting.
+- **Holiday greetings on the start screen** and a menu section of its own, **TRICKS & RACE**, for the trick counter, highlight clips, highscores and race tracks.
+
+Everything in the [changelog](CHANGELOG.md).
 
 <a id="new-111"></a>
 ## 🏆 New in 1.11: online highscores
@@ -18,7 +41,7 @@ Current: **PandoraOS 1.11** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) a
 - **Only real flights**: every flight file is signed with your VRX's own key (`PandoraOS/pilot.key`). The server checks the signature and the gyro data and scores everything again. A flight in the top 10 also needs its highlight clip, which a program compares with the gyro data.
 - **Click a flight** to see every trick with its time, points, combo and deduction. There are also lists for the best trick, the longest combo and the most different tricks, for all time and for this week.
 
-**How:** patch the SD card to 1.11, turn on **SYSTEM › EXTRAS › Trick Counter** on the VRX and set your name under **SYSTEM › Pilot Name**, then fly. Afterwards put the card in your PC and upload the folder `PandoraOS/Flights` on the [highscores page](https://pandorasbuechse.github.io/PandoraOS/en/highscores/). The file `pilot.key` is your ID: don't delete it and don't give it to anyone. On a new card, just copy it over.
+**How:** patch the SD card to 1.11 or newer, turn on **TRICKS & RACE › Trick Counter** on the VRX and set your name under **SYSTEM › Pilot Name**, then fly. Afterwards put the card in your PC and upload the folder `PandoraOS/Flights` on the [highscores page](https://pandorasbuechse.github.io/PandoraOS/en/highscores/). The file `pilot.key` is your ID: don't delete it and don't give it to anyone. On a new card, just copy it over.
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
@@ -27,24 +50,25 @@ Current: **PandoraOS 1.11** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) a
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
 
-1. [**Online highscores**](#new-111) – upload your flights and compare your best trick minute with other pilots. Every flight is scored again with the VRX's own code. *(new in 1.11)*
-2. [**SQUADDING QUADS and games**](#new-1101) – a comic HUD with "SEND IT!" and its own voice callouts, plus DOOM, arcade games and your own NES and Game Boy games on the VRX. *(new in 1.10.1)*
-3. [**Voice prompts and highlight clips**](#voice) – the VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
-4. [**Trick counter**](#tricks) – the VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. Each HUD style has its own look for it. *(new in 1.9)*
-5. [**Signal Compass and crash assistant**](#assistants) – an arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
-6. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
-7. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
-8. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
-9. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
-10. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-11. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
-12. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
-13. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
-14. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-15. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-16. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
-17. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
-18. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
+1. [**Race tracks in your view**](#new-112) – gates, lap and split times without GPS, your own tracks from Uncrashed. Still an early stage. *(new in 1.12)*
+2. [**Online highscores**](#new-111) – upload your flights and compare your best trick minute with other pilots. Every flight is scored again with the VRX's own code. *(new in 1.11)*
+3. [**SQUADDING QUADS and games**](#new-1101) – a comic HUD with "SEND IT!" and its own voice callouts, plus DOOM, arcade games and your own NES and Game Boy games on the VRX. *(new in 1.10.1)*
+4. [**Voice prompts and highlight clips**](#voice) – the VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
+5. [**Trick counter**](#tricks) – the VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. Each HUD style has its own look for it. *(new in 1.9)*
+6. [**Signal Compass and crash assistant**](#assistants) – an arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
+7. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
+8. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
+9. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
+10. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
+11. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
+12. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+13. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
+14. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
+15. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
+16. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
+17. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
+18. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
+19. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
 
@@ -64,7 +88,7 @@ Also new in 1.10.1: TELEMETRY shows the VRX, VTX and FC temperatures and the VRX
 
 **Voice prompts** (SYSTEM › Voice, default OFF): the VRX tells you things over the goggle's HDMI audio, in English or German like your menu. **IMPORTANT** says battery low and critical, weak signal, picture lost and back, recording on and off, no data from the flight controller and arming blocked. **EXTENDED** also says armed and disarmed, each trick (a plain roll only the first time), crash, a new high score and every minute of flight. This only works if your goggle plays HDMI audio.
 
-**Highlight clips** (SYSTEM › EXTRAS › Highlight Clips, default ON): after a recording with tricks, you get a short clip of just the tricks next to it (`…_highlights.mp4`, in the gallery too): a few seconds before each trick to just after it, at most a minute. The picture is only copied, not re-encoded. The bottom of the screen shows how far along it is. If you switch the VRX off first, it finishes the clip at the next start. Needs the trick counter.
+**Highlight clips** (TRICKS & RACE › Highlight Clips, default ON): after a recording with tricks, you get a short clip of just the tricks next to it (`…_highlights.mp4`, in the gallery too): a few seconds before each trick to just after it, at most a minute. The picture is only copied, not re-encoded. The bottom of the screen shows how far along it is. If you switch the VRX off first, it finishes the clip at the next start. Needs the trick counter.
 
 **Why won't it arm?**: when Betaflight blocks arming and you flip the arm switch, a card shows up to three reasons in plain words and what to do, for example "Throttle not all the way down" or "Prearm missing".
 
@@ -81,7 +105,7 @@ It knows front and back flips, double and triple flips, rolls, double and triple
 
 After landing, the flight report shows the points, the best trick and every trick with how often you did it. The ten best flights by their best minute go on the highscore list on the SD card, and every flight with tricks is kept as a flight file in `PandoraOS/Flights`. The list from before 1.11 is renamed `highscores-bis-1.10.txt`. Patching again keeps all of it. The patcher only clears it when you tick **Reset highscores** on its settings page.
 
-Menu: **SYSTEM › EXTRAS › Trick Counter** (default OFF) and **Highscores**. Nothing to set in Betaflight. Works best with PandoraOS Air 1.9, which reads the gyro 28 times a second in flight.
+Menu: **TRICKS & RACE › Trick Counter** (default OFF) and **Highscores**. Nothing to set in Betaflight. Works best with PandoraOS Air 1.9, which reads the gyro 28 times a second in flight.
 
 ![Trick counter in a real flight](docs/media/trick-counter.gif)
 
@@ -296,7 +320,9 @@ New menu with animations (in flight only warnings move), HUD editor to show, hid
 
 One Windows program writes the SD card and flashes the Ascent Lite+. Before that you pick the profile and settings. There are no Caddx files in the download: the patcher fetches the original Caddx firmware and Rockchip's AI runtime and builds the image on your PC, checked bit for bit. If you want, it backs up the old card, verifies the new one and has brick protection for the air unit. Since 1.6 it can format a card for the original firmware, and for "Back to Caddx firmware" it fetches the air unit's original firmware from Caddx itself. Since 1.7 it checks at start whether there is a new version and updates itself with one click.
 
-**Air update over the link** *(new in 1.9)*: from Air 1.9 on, the VRX can also put the air unit's program on over the radio, no cable (**INFO › Air Update**, quad disarmed). The new program is checked and only kept once the VRX gets a picture from it; otherwise the air unit starts the old one again. The first time, Air 1.9 has to go on with the patcher. It becomes really useful with the next air version.
+**Race tracks from Uncrashed** *(new in 1.12)*: the patcher finds Uncrashed maps on your PC (Steam Workshop and your own), shows them with a preview and copies the ones you pick to the card as tracks. Since 1.12 it also sets up the recordings area right away, so the card works on the PC at once.
+
+**Air update over the radio** (**INFO › Air Update**, quad disarmed): Air 1.12 has to go on once by USB with the patcher. After that the VRX brings new air versions to the air unit itself, no cable. The new program is checked and only kept once the VRX gets a picture from it; otherwise the air unit starts the old one again. Up to Air 1.10.1 the update over the radio refused every real program, hence the cable this one time.
 
 ![PandoraOS Patcher](docs/media/patcher-en.jpg)
 
@@ -316,4 +342,4 @@ What exactly changed on which chip (radio, encoder, decoder, healing, NPU, radio
 
 GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/), rebuild steps in [source/README.md](source/README.md). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
-PandoraOS is a private hobby project and is not affiliated with Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
+PandoraOS is a private hobby project and is not affiliated with Uncrashed, Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
