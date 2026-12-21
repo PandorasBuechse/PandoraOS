@@ -22,7 +22,7 @@ Aktuell: **PandoraOS 1.11** (VRX Pro), **PandoraOS Air 1.10.1** (Ascent Lite+) u
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
-![Startbildschirm](docs/media/startbildschirm.png)
+![Startbildschirm](docs/media/start-christmas.gif)
 
 <a id="uebersicht"></a>
 ## Was ändert sich gegenüber der Caddx-Firmware?
