@@ -106,6 +106,39 @@ func formatDisk(n int) error {
 	return nil
 }
 
+// 1.12-t3: the new recordings partition (dvrpart.go) - Windows reads the
+// table again, formats it exFAT "dvr" (unless it already holds recordings),
+// and it gets a drive letter. Found by its offset, not its number.
+func formatDvr(n int, p dvrPart) error {
+	fresh := "$false"
+	if p.Fresh {
+		fresh = "$true"
+	}
+	_, err := powershell(fmt.Sprintf(`$n=%d; $off=%d; $fresh=%s
+Update-Disk -Number $n -ErrorAction SilentlyContinue
+$p=$null
+for ($i=0; $i -lt 30 -and -not $p; $i++) {
+  $p = Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { $_.Offset -eq $off }
+  if (-not $p) { Start-Sleep -Milliseconds 500; Update-Disk -Number $n -ErrorAction SilentlyContinue }
+}
+if (-not $p) { throw 'die neue Partition taucht in Windows nicht auf' }
+if ($fresh) { $p | Format-Volume -FileSystem exFAT -NewFileSystemLabel dvr -Confirm:$false -Force -ErrorAction Stop | Out-Null }
+Set-Partition -DiskNumber $n -PartitionNumber $p.PartitionNumber -NoDefaultDriveLetter $false -ErrorAction SilentlyContinue
+$p = Get-Partition -DiskNumber $n -PartitionNumber $p.PartitionNumber
+if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) { Add-PartitionAccessPath -DiskNumber $n -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction SilentlyContinue }`, n, p.Offset, fresh))
+	return err
+}
+
+const ioctlDiskUpdateProperties = 0x70140
+
+// refreshDisk: Windows reads the card's partition table again.
+func refreshDisk(dev Device) {
+	if d, ok := dev.(*winDisk); ok {
+		var ret uint32
+		windows.DeviceIoControl(d.h, ioctlDiskUpdateProperties, nil, 0, nil, 0, &ret, nil)
+	}
+}
+
 type winDisk struct {
 	h    windows.Handle
 	size int64

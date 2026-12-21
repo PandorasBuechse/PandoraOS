@@ -39,6 +39,9 @@ func prepareDisk(n int) error { return nil }
 
 func formatDisk(n int) error { return nil } // the test card: only cleared
 
+func formatDvr(n int, p dvrPart) error { return nil } // the test card: the table only
+func refreshDisk(dev Device)           {}
+
 type fileDisk struct {
 	*os.File
 	size int64

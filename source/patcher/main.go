@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "1.11"
+const version = "1.12"
 
 // 1.8-avrx4: the standard Ascent VRX (ohne Pro) is still in test. The patcher
 // for everyone shows its card greyed out ("MOMENTAN IM TEST"); the testers'
@@ -138,6 +138,7 @@ func main() {
 		fmt.Println("fertig:", args[2])
 		return
 	}
+	autoplayRelease() // 1.12-t7: a patcher closed while it wrote a card left AutoPlay off: back as it was
 	fmt.Printf("PANDORA//OS Patcher %s\n", version)
 	lang := uiLang()
 	if lang == "de" {
@@ -216,6 +217,11 @@ func routes(port int) http.Handler {
 	api("/api/vrx/file", avrxOnly(apiVrxFile))            // 1.8-avrx1
 	api("/api/selfupdate", apiSelfUpdate)                 // 1.7
 	api("/api/lang", apiLang)                             // 1.11: English, or German when chosen
+	api("/api/uncrashed/list", apiUncrashedList)          // 1.12: race tracks from Uncrashed
+	api("/api/uncrashed/thumb", apiUncrashedThumb)
+	api("/api/uncrashed/copy", apiUncrashedCopy)
+	api("/api/uncrashed/open", apiUncrashedOpen)            // 1.12-t2: the map's folder in Explorer
+	api("/api/tracks/card", apiTracksCard)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -744,6 +750,46 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	j.Phase = "uac"
+	// 1.12-t7: no AutoPlay window for the card's new partitions (autoplay_windows.go) -
+	// as it was again 10 s after the job is done (or 35 min, whatever happens).
+	// 1.12-t8: and the Explorer window Windows opens for the new recordings' area all
+	// the same, closed as it comes (explorer_windows.go) - until 30 s after the job.
+	autoplayHold()
+	go autoplayNotify()
+	ew := explorerWatchStart()
+	go func() {
+		var doneAt time.Time
+		var letters []string
+		released := false
+		for i := 0; i < 35*60*8; i++ {
+			time.Sleep(125 * time.Millisecond)
+			if doneAt.IsZero() {
+				mu.Lock()
+				done := j.Finished || job != j
+				mu.Unlock()
+				if done {
+					doneAt = time.Now()
+					if d, err := findDisk(q.Disk, q.Serial, q.Size); err == nil {
+						letters = d.Letters
+					}
+				}
+			}
+			for _, t := range ew.closeNew(letters) {
+				log.Printf("patcher: closed the Explorer window Windows opened for the card (%q)", t)
+			}
+			if !doneAt.IsZero() && !released && time.Since(doneAt) > 10*time.Second {
+				autoplayRelease()
+				go autoplayNotify()
+				released = true
+			}
+			if !doneAt.IsZero() && time.Since(doneAt) > 30*time.Second {
+				break
+			}
+		}
+		if !released {
+			autoplayRelease()
+		}
+	}()
 	if q.Format {
 		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Format: true}
 	} else {
@@ -836,6 +882,7 @@ func apiSettingsRestore(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := copyFile(src, p, func(int64) {}); err != nil {
 		return nil, err
 	}
+	writeCardDate(filepath.Dir(p))   // PandoraOS/date.txt next to settings.yaml (1.12)
 	return map[string]string{"path": p}, nil
 }
 
@@ -965,6 +1012,23 @@ func runHelper(port int, tok string) {
 	msg := "Fertig: PandoraOS ist auf der Karte"
 	if t.Verify {
 		msg += " und geprüft"
+	}
+	// 1.12-t3: the recordings partition right away (dvrpart.go), so the card
+	// takes race tracks and settings on the PC before its first start in the VRX.
+	if p, err := addDvrPartition(dev); err == nil {
+		refreshDisk(dev)
+		dev.Close()
+		report(Job{Phase: "write", Text: "Lege den Aufnahme-Bereich an (exFAT)", Done: n, Total: n}, true)
+		if err := formatDvr(t.Disk, p); err != nil {
+			log.Printf("dvr partition: %v", err)
+			msg += ". Den Aufnahme-Bereich richtet der VRX beim ersten Start ein"
+		} else if p.Fresh {
+			msg += ", Aufnahme-Bereich (exFAT) angelegt"
+		} else {
+			msg += ", die Aufnahmen auf der Karte sind geblieben"
+		}
+	} else if !errors.Is(err, errNotVrxPro) && !errors.Is(err, errHasDvr) {
+		log.Printf("dvr partition: %v", err)
 	}
 	report(Job{Phase: "done", Text: msg, Done: n, Total: n, Finished: true, Result: "ok"}, true)
 }
