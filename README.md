@@ -4,7 +4,13 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.12** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) und **Patcher 1.12**.
+Aktuell: **PandoraOS 1.12.1** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) und **Patcher 1.12**.
+
+**Neu in 1.12.1:** ein ruhigeres Bild und eine Kamera-Neigung, die stimmt. Dafür reicht es, die SD-Karte neu zu patchen.
+- **Kein Ruckeln mehr durch die Bildauswertung**: Seit 1.12 lief die Auswertung für Höhe und Geschwindigkeit in jedem Flug mit, auch wenn das HUD diese Werte gar nicht zeigt. Der VRX hat dadurch doppelt so viele Bilder ausgelassen wie mit 1.11, und das Bild kam etwa 7 ms später. Jetzt läuft sie nur noch beim JET-, ANALOG- und TAKTIK-HUD und bei Rennen, und nur noch 20-mal pro Sekunde. Im Test ist das Bild wieder so ruhig wie mit 1.11 (etwa 27 ms), auch mit dem JET-HUD.
+- **Kamera-Neigung AUTO misst richtig**: Bei schnellen, tiefen Flügen über freier Fläche kam der Winkel bisher viel zu groß heraus (am PC nachgestellt: 13 bis 32° statt 8°). Jetzt rechnet der VRX die Bewegung der Drohne heraus. Im Flug: 8,2 bis 8,7° bei einer Kamera mit 8°.
+- **Mehr Bilder mit Boden**: Ein Baum oder eine Kante vor dem Himmel kostet keine Bodenpunkte mehr. Das hilft Höhe und Geschwindigkeit im Garten und im Park.
+- Bekannt: Nach dem Patchen kann Windows noch ein Explorer-Fenster für die Karte öffnen. Das kannst du einfach schließen, daran arbeite ich.
 
 <a id="neu112"></a>
 ## 🏁 Neu in 1.12: Rennstrecken im Bild *(frühes Stadium)*

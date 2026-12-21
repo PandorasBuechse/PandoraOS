@@ -4,7 +4,13 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.12** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) and **Patcher 1.12**.
+Current: **PandoraOS 1.12.1** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) and **Patcher 1.12**.
+
+**New in 1.12.1:** a smoother picture and a camera tilt that's right. Re-patching the SD card is all it takes.
+- **No more stutter from the picture analysis**: Since 1.12 the height and speed from the picture were worked out in every flight, even when the HUD doesn't show them. The VRX skipped twice as many pictures as with 1.11, and the picture came about 7 ms later. Now this only runs with the JET, ANALOG and TACTICAL HUD and in races, and only 20 times a second. In testing the picture is as smooth as with 1.11 again (about 27 ms), with the JET HUD too.
+- **Camera tilt AUTO measures right**: On fast, low flights over open ground the angle came out far too big (on the PC: 13 to 32° instead of 8°). Now the VRX takes the quad's own movement out. In flight: 8.2 to 8.7° with a camera at 8°.
+- **More pictures with ground**: A tree or an edge against the sky no longer costs ground points. That helps height and speed in a garden or a park.
+- Known: after patching, Windows may still open an Explorer window for the card. Just close it, I'm working on it.
 
 <a id="new-112"></a>
 ## 🏁 New in 1.12: race tracks in your view *(early stage)*
