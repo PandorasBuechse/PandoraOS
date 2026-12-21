@@ -1,0 +1,571 @@
+From 86303d11c4cd67262ff4992226a9ee4db56aa357 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 18:54:20 +0100
+Subject: [PATCH 109/111] 1.12.1-t1: the camera's tilt AUTO without the quad's
+ own move - every point may move along the line from where the camera goes
+ (depth not needed), the way t from the ground's fit; the ground's points get
+ their own spread (a tree against the sky no longer costs ground points); the
+ points' slopes from down at the picture before; the log shows the 1.12 way
+ beside it (made-up flights, true 8 deg: the 1.12 way 13-32 deg in long turns
+ over open ground, now 7.4-9.0)
+
+---
+ app/flow_thread.cpp            |  16 ++-
+ motion/ground_flow.cpp         | 199 ++++++++++++++++++++++--------
+ motion/ground_flow.hpp         |   7 +-
+ tools/test/flow_tilt_synth.cpp | 216 +++++++++++++++++++++++++++++++++
+ 4 files changed, 383 insertions(+), 55 deletions(-)
+ create mode 100644 tools/test/flow_tilt_synth.cpp
+
+diff --git a/app/flow_thread.cpp b/app/flow_thread.cpp
+index ea10e3a..0b33ee7 100644
+--- a/app/flow_thread.cpp
++++ b/app/flow_thread.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <condition_variable>
+ #include <cstdio>
+ #include <cstring>
+@@ -79,6 +80,8 @@ void run() {
+     std::vector<uint8_t> grey((size_t)kW * kH);
+     uint64_t prev_at = 0, stat_from = mono_us();
+     long n = 0, n_ok = 0;
++    double far_num = 0, far_den = 0;   // 1.12.1: the tilt the old way, for the log
++    int far_n = 0;
+     double ms_sum = 0, ms_max = 0, ema = 5.0, rd_sum = 0;
+     bool was_armed = false;
+     for (;;) {
+@@ -124,6 +127,13 @@ void run() {
+         if (o.w_img_ok && o.dt > 0 && prev_at && fe.body_turn(prev_at, at, tb)) {
+             const double wb[3] = {tb[0] / o.dt, tb[1] / o.dt, tb[2] / o.dt};
+             fe.tilt_sample(o.w_img, wb);
++            // 1.12.1, for the log: the tilt the 1.12-t11..t13 way, to compare in the same flight
++            const double wn = std::sqrt(wb[0] * wb[0] + wb[1] * wb[1] + wb[2] * wb[2]);
++            if (o.w_far_ok && wn > 1.0 && wn < 20.0) {
++                far_num += o.w_far[1] * wb[0] + o.w_far[2] * wb[2];
++                far_den += -o.w_far[1] * wb[2] + o.w_far[2] * wb[0];
++                far_n++;
++            }
+         }
+         prev_at = at;
+         busy.store(false, std::memory_order_relaxed);
+@@ -138,9 +148,9 @@ void run() {
+                 double tm = 0; int tn = 0;
+                 const bool th = fe.measured_tilt(&tm, &tn);
+                 printf("flow: %ld pictures in %.0f s (%.1f ms each, max %.1f; reading %.1f), %ld with ground | height %s %.2f m (+-%.2f), "
+-                       "speed %.1f m/s, %d taken in | camera tilt measured %s%.1f deg (%d turns)\n", n, (now - stat_from) / 1e6,
+-                       ms_sum / n, ms_max, rd_sum / n, n_ok, v.hgt ? "" : "(not yet)", v.h_m, v.h_sig, v.spd_ms, v.flows,
+-                       th ? "" : "(not yet) ", th ? tm : 0.0, tn);
++                       "speed %.1f m/s, %d taken in | camera tilt measured %s%.1f deg (%d turns; the 1.12 way %.1f deg, %d)\n", n,
++                       (now - stat_from) / 1e6, ms_sum / n, ms_max, rd_sum / n, n_ok, v.hgt ? "" : "(not yet)", v.h_m, v.h_sig, v.spd_ms,
++                       v.flows, th ? "" : "(not yet) ", th ? tm : 0.0, tn, far_n ? std::atan2(far_num, far_den) * 180.0 / M_PI : 0.0, far_n);
+                 fflush(stdout);
+             }
+             stat_from = now; n = n_ok = 0; ms_sum = ms_max = rd_sum = 0;
+diff --git a/motion/ground_flow.cpp b/motion/ground_flow.cpp
+index 024ebba..061a809 100644
+--- a/motion/ground_flow.cpp
++++ b/motion/ground_flow.cpp
+@@ -33,6 +33,20 @@ bool solve6(double A[6][6], double b[6], double x[6]) {
+     return true;
+ }
+ 
++double det3(const double A[3][3]) {
++    return A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
++           A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
++}
++bool solve3(const double A[3][3], const double b[3], double x[3]) {   // Cramer
++    const double d = det3(A);
++    if (!(std::fabs(d) > 1e-40)) return false;
++    for (int c = 0; c < 3; c++) {
++        double M[3][3];
++        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) M[i][j] = j == c ? b[i] : A[i][j];
++        x[c] = det3(M) / d;
++    }
++    return true;
++}
+ inline float at(const std::vector<float>& I, int w, float x, float y) {
+     const int x0 = (int)x, y0 = (int)y;
+     const float fx = x - x0, fy = y - y0;
+@@ -233,10 +247,11 @@ FlowOut GroundFlow::frame(const uint8_t* grey, int stride, double t_s, const dou
+         }
+         const int m = (int)(B1.size() / 3);
+         out.n_track = m;
+-        if (m >= 20) {   // 1.12-t11: the turn from the points alone (rotation only, robust) - for the camera's tilt
++        if (m >= 20) {   // for the log only (1.12.1): the turn as 1.12-t11..t13 took it for the tilt - all points as if far away
+             std::vector<double> wr(m, 1.0), rr(m);
+             double x3[3] = {0, 0, 0};
+-            for (int it = 0; it < 5; it++) {
++            bool good = true;
++            for (int it = 0; it < 5 && good; it++) {
+                 double A3[3][3] = {{0}}, b3[3] = {0};
+                 for (int k = 0; k < m; k++) {
+                     const double* b = &B1[3 * k];
+@@ -248,15 +263,7 @@ FlowOut GroundFlow::frame(const uint8_t* grey, int stride, double t_s, const dou
+                         b3[i] += wk * (A[0][i] * d[0] + A[1][i] * d[1] + A[2][i] * d[2]);
+                     }
+                 }
+-                const double det = A3[0][0] * (A3[1][1] * A3[2][2] - A3[1][2] * A3[2][1]) - A3[0][1] * (A3[1][0] * A3[2][2] - A3[1][2] * A3[2][0]) +
+-                                   A3[0][2] * (A3[1][0] * A3[2][1] - A3[1][1] * A3[2][0]);
+-                if (std::fabs(det) < 1e-18) break;
+-                for (int c = 0; c < 3; c++) {   // Cramer
+-                    double M[3][3];
+-                    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) M[i][j] = j == c ? b3[i] : A3[i][j];
+-                    x3[c] = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+-                             M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])) / det;
+-                }
++                if (!solve3(A3, b3, x3)) { good = false; break; }
+                 for (int k = 0; k < m; k++) {
+                     const double* b = &B1[3 * k];
+                     const double e0 = B2[3 * k] - b[0] - (b[1] * x3[2] - b[2] * x3[1]);
+@@ -269,66 +276,158 @@ FlowOut GroundFlow::frame(const uint8_t* grey, int stride, double t_s, const dou
+                 const double sc = std::max(1.4826 * rs[m / 2], 2e-4);
+                 for (int k = 0; k < m; k++) wr[k] = 1.0 / std::max(1.0, rr[k] / (1.5 * sc));
+             }
+-            for (int i = 0; i < 3; i++) out.w_img[i] = x3[i] / out.dt;
+-            out.w_img_ok = true;
++            if (good) { for (int i = 0; i < 3; i++) out.w_far[i] = x3[i] / out.dt; out.w_far_ok = true; }
+         }
+         if (m >= 12) {
+-            std::vector<double> wgt(m, 1.0), r(m, 0.0), s(m);
++            std::vector<double> s(m);
+             std::vector<char> gnd(m);
++            // a point's slope down where it was (the picture before: its ray is B1 - 1.12-t10..t13 took down at this
++            // picture, wrong by the turn in between)
++            const double* pn = prev_n_;
+             for (int k = 0; k < m; k++) {
+-                s[k] = B1[3 * k] * n[0] + B1[3 * k + 1] * n[1] + B1[3 * k + 2] * n[2];
++                s[k] = B1[3 * k] * pn[0] + B1[3 * k + 1] * pn[1] + B1[3 * k + 2] * pn[2];
+                 gnd[k] = s[k] > kGroundSlope;
+             }
+-            double x[6] = {0, 0, 0, 0, 0, 0}, scale = 1e-3;
+-            for (int it = 0; it < 8; it++) {
+-                double AtA[6][6] = {{0}}, Atd[6] = {0};
+-                for (int k = 0; k < m; k++) {
+-                    const double* b = &B1[3 * k];
+-                    const double d[3] = {B2[3 * k] - b[0], B2[3 * k + 1] - b[1], B2[3 * k + 2] - b[2]};
+-                    double A[3][6] = {{0, -b[2], b[1], 0, 0, 0}, {b[2], 0, -b[0], 0, 0, 0}, {-b[1], b[0], 0, 0, 0, 0}};
+-                    if (gnd[k])
+-                        for (int i = 0; i < 3; i++)
+-                            for (int j = 0; j < 3; j++) A[i][3 + j] = -((i == j ? 1.0 : 0.0) - b[i] * b[j]) * s[k];
+-                    const double wk = wgt[k] * wgt[k];
+-                    for (int i = 0; i < 6; i++) {
+-                        for (int j = 0; j < 6; j++) AtA[i][j] += wk * (A[0][i] * A[0][j] + A[1][i] * A[1][j] + A[2][i] * A[2][j]);
+-                        Atd[i] += wk * (A[0][i] * d[0] + A[1][i] * d[1] + A[2][i] * d[2]);
++            // the camera's turn (3) and its move over its height (3) in one fit, weighted against points that do
++            // not fit. lam: the pull towards prior (the gyro's turn, or none). 1.12.1: the ground's points and the
++            // others each get their own spread - points far away (the sky's edges, a tree against the sky) fit the
++            // turn alone very closely and made the ground's points look bad (VERDACHT 2 of 21.12.)
++            auto fit = [&](double lam, const double* prior, double x[6], std::vector<double>& r, double* sc_g) {
++                std::vector<double> wgt(m, 1.0);
++                for (int i = 0; i < 6; i++) x[i] = 0;
++                r.assign(m, 0.0);
++                double scg = 1e-3, sco = 1e-3;
++                for (int it = 0; it < 8; it++) {
++                    double AtA[6][6] = {{0}}, Atd[6] = {0};
++                    for (int k = 0; k < m; k++) {
++                        const double* b = &B1[3 * k];
++                        const double d[3] = {B2[3 * k] - b[0], B2[3 * k + 1] - b[1], B2[3 * k + 2] - b[2]};
++                        double A[3][6] = {{0, -b[2], b[1], 0, 0, 0}, {b[2], 0, -b[0], 0, 0, 0}, {-b[1], b[0], 0, 0, 0, 0}};
++                        if (gnd[k])
++                            for (int i = 0; i < 3; i++)
++                                for (int j = 0; j < 3; j++) A[i][3 + j] = -((i == j ? 1.0 : 0.0) - b[i] * b[j]) * s[k];
++                        const double wk = wgt[k] * wgt[k];
++                        for (int i = 0; i < 6; i++) {
++                            for (int j = 0; j < 6; j++) AtA[i][j] += wk * (A[0][i] * A[0][j] + A[1][i] * A[1][j] + A[2][i] * A[2][j]);
++                            Atd[i] += wk * (A[0][i] * d[0] + A[1][i] * d[1] + A[2][i] * d[2]);
++                        }
+                     }
+-                }
+-                const double lam = have_turn ? g_flow_prior : 0.05;
+-                for (int i = 0; i < 3; i++) { AtA[i][i] += lam * lam; Atd[i] += lam * lam * (have_turn ? turn[i] : 0.0); }
+-                if (!solve6(AtA, Atd, x)) break;
+-                for (int k = 0; k < m; k++) {
+-                    const double* b = &B1[3 * k];
+-                    const double wx = b[1] * x[2] - b[2] * x[1], wy = b[2] * x[0] - b[0] * x[2], wz = b[0] * x[1] - b[1] * x[0];
+-                    double e[3] = {B2[3 * k] - b[0] - wx, B2[3 * k + 1] - b[1] - wy, B2[3 * k + 2] - b[2] - wz};
+-                    if (gnd[k]) {
+-                        const double bu = b[0] * x[3] + b[1] * x[4] + b[2] * x[5];
+-                        for (int i = 0; i < 3; i++) e[i] += (x[3 + i] - b[i] * bu) * s[k];
++                    for (int i = 0; i < 3; i++) { AtA[i][i] += lam * lam; Atd[i] += lam * lam * (prior ? prior[i] : 0.0); }
++                    if (!solve6(AtA, Atd, x)) break;
++                    std::vector<double> rg, ro;
++                    for (int k = 0; k < m; k++) {
++                        const double* b = &B1[3 * k];
++                        const double wx = b[1] * x[2] - b[2] * x[1], wy = b[2] * x[0] - b[0] * x[2], wz = b[0] * x[1] - b[1] * x[0];
++                        double e[3] = {B2[3 * k] - b[0] - wx, B2[3 * k + 1] - b[1] - wy, B2[3 * k + 2] - b[2] - wz};
++                        if (gnd[k]) {
++                            const double bu = b[0] * x[3] + b[1] * x[4] + b[2] * x[5];
++                            for (int i = 0; i < 3; i++) e[i] += (x[3 + i] - b[i] * bu) * s[k];
++                        }
++                        r[k] = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
++                        (gnd[k] ? rg : ro).push_back(r[k]);
++                    }
++                    std::vector<double> ra(r);
++                    std::nth_element(ra.begin(), ra.begin() + m / 2, ra.end());
++                    const double sca = std::max(1.4826 * ra[m / 2], 2e-4);
++                    auto spread = [&](std::vector<double>& v) {
++                        if (v.size() < 8) return sca;   // too few for their own: the whole's
++                        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
++                        return std::max(1.4826 * v[v.size() / 2], 2e-4);
++                    };
++                    scg = spread(rg); sco = spread(ro);
++                    for (int k = 0; k < m; k++) {
++                        wgt[k] = 1.0 / std::max(1.0, r[k] / (1.5 * (gnd[k] ? scg : sco)));
++                        if (!gnd[k]) wgt[k] *= 0.5;
+                     }
+-                    r[k] = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+-                }
+-                std::vector<double> rs(r);
+-                std::nth_element(rs.begin(), rs.begin() + m / 2, rs.end());
+-                scale = std::max(1.4826 * rs[m / 2], 2e-4);
+-                for (int k = 0; k < m; k++) {
+-                    wgt[k] = 1.0 / std::max(1.0, r[k] / (1.5 * scale));
+-                    if (!gnd[k]) wgt[k] *= 0.5;
+                 }
+-            }
++                *sc_g = scg;
++            };
++            double x[6], scg = 1e-3;
++            std::vector<double> r;
++            fit(have_turn ? g_flow_prior : 0.05, have_turn ? turn : nullptr, x, r, &scg);
+             std::vector<double> rg;
+-            for (int k = 0; k < m; k++) if (gnd[k]) { rg.push_back(r[k]); if (r[k] < 2.5 * scale) out.n_ground++; }
++            for (int k = 0; k < m; k++) if (gnd[k]) { rg.push_back(r[k]); if (r[k] < 2.5 * scg) out.n_ground++; }
+             if (!rg.empty()) {
+                 std::nth_element(rg.begin(), rg.begin() + rg.size() / 2, rg.end());
+                 out.resid = 1.4826 * rg[rg.size() / 2];
+             }
+             for (int i = 0; i < 3; i++) { out.w[i] = x[i] / out.dt; out.u[i] = x[3 + i] / out.dt; }
+             out.ok = out.n_ground >= 12;
++            // the turn for the camera's tilt (1.12.1). 1.12-t11..t13 took it from all points as if all were far away -
++            // but close under a fast, low quad the ground's points move by the quad's own move too, and the tilt came
++            // out far too big where nothing stood on the horizon (VERDACHT 1 of 21.12.: 19-31 deg instead of 8; on
++            // made-up flights 13-32 deg in long turns). Now: after the turn, every point - near or far, ground, fence
++            // or tree - may only move along the line from where the camera goes (its depth is not needed):
++            // (b x t) . (d - b x w) = 0. The turn w and the way t are found in turns, t starting from the ground's fit
++            // above (without the gyro, whose turn depends on the tilt). Made-up flights: 7.4-9.0 deg for 8.
++            // Not taken: pictures where the ground under the quad moved more than 0.3 of the height, or where the ground's
++            // points scatter more than 0.03 (about 4 pixels) - the points are lost or wrong there (50 km/h at 60 cm).
++            if (m >= 20) {
++                double xi[6], sgi = 1e-3;
++                std::vector<double> ri;
++                fit(0.05, nullptr, xi, ri, &sgi);
++                double tw[3] = {xi[3], xi[4], xi[5]};
++                const double mv = std::sqrt(tw[0] * tw[0] + tw[1] * tw[1] + tw[2] * tw[2]);
++                if (mv <= 0.3 && sgi <= 0.03) {
++                    if (mv > 1e-9) for (int i = 0; i < 3; i++) tw[i] /= mv;
++                    else { tw[0] = 0; tw[1] = 0; tw[2] = 1; }
++                    double w3[3] = {xi[0], xi[1], xi[2]};
++                    std::vector<double> wr(m, 1.0), rr(m);
++                    bool good = true;
++                    for (int it = 0; it < 10 && good; it++) {
++                        // the turn: (b x t).d = w . (t - (b.t) b) for every point
++                        double A3[3][3] = {{0}}, b3[3] = {0};
++                        for (int k = 0; k < m; k++) {
++                            const double* b = &B1[3 * k];
++                            const double d[3] = {B2[3 * k] - b[0], B2[3 * k + 1] - b[1], B2[3 * k + 2] - b[2]};
++                            const double bt = b[0] * tw[0] + b[1] * tw[1] + b[2] * tw[2];
++                            const double a[3] = {tw[0] - bt * b[0], tw[1] - bt * b[1], tw[2] - bt * b[2]};
++                            const double c[3] = {b[1] * tw[2] - b[2] * tw[1], b[2] * tw[0] - b[0] * tw[2], b[0] * tw[1] - b[1] * tw[0]};
++                            const double y = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
++                            const double wk = wr[k] * wr[k];
++                            for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) A3[i][j] += wk * a[i] * a[j]; b3[i] += wk * a[i] * y; }
++                        }
++                        for (int i = 0; i < 3; i++) A3[i][i] += 1e-6;
++                        if (!solve3(A3, b3, w3)) { good = false; break; }
++                        // each point's miss, the weights; the way: the direction least crossed by what is left of the moves
++                        double S[3][3] = {{0}};
++                        for (int k = 0; k < m; k++) {
++                            const double* b = &B1[3 * k];
++                            const double e[3] = {B2[3 * k] - b[0] - (b[1] * w3[2] - b[2] * w3[1]), B2[3 * k + 1] - b[1] - (b[2] * w3[0] - b[0] * w3[2]),
++                                                 B2[3 * k + 2] - b[2] - (b[0] * w3[1] - b[1] * w3[0])};
++                            const double c[3] = {e[1] * b[2] - e[2] * b[1], e[2] * b[0] - e[0] * b[2], e[0] * b[1] - e[1] * b[0]};
++                            rr[k] = std::fabs(c[0] * tw[0] + c[1] * tw[1] + c[2] * tw[2]);
++                            const double wk = wr[k] * wr[k];
++                            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) S[i][j] += wk * c[i] * c[j];
++                        }
++                        std::vector<double> rs(rr);
++                        std::nth_element(rs.begin(), rs.begin() + m / 2, rs.end());
++                        const double sc = std::max(1.4826 * rs[m / 2], 2e-5);
++                        for (int k = 0; k < m; k++) wr[k] = 1.0 / std::max(1.0, rr[k] / (1.5 * sc));
++                        if (it == 0) continue;   // the first turn with the ground's way, then both
++                        double v[3] = {tw[0], tw[1], tw[2]};
++                        for (int q = 0; q < 6; q++) {   // inverse iteration: S's smallest eigenvector, from the way so far
++                            double nv[3];
++                            if (!solve3(S, v, nv)) break;
++                            const double nn = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
++                            if (!(nn > 0)) break;
++                            for (int i = 0; i < 3; i++) v[i] = nv[i] / nn;
++                        }
++                        if (v[0] * tw[0] + v[1] * tw[1] + v[2] * tw[2] < 0) for (int i = 0; i < 3; i++) v[i] = -v[i];
++                        for (int i = 0; i < 3; i++) tw[i] = v[i];
++                    }
++                    if (good && std::isfinite(w3[0]) && std::isfinite(w3[1]) && std::isfinite(w3[2])) {
++                        for (int i = 0; i < 3; i++) out.w_img[i] = w3[i] / out.dt;
++                        out.w_img_ok = true;
++                    }
++                }
++            }
+         }
+     }
+     corners(cur_[1], mask, prev_pts_, 2);   // 1.12-t11: on the half size (a quarter of the work), in full-size pixels
+     std::swap(prev_, cur_);
+     prev_t_ = t_s;
++    for (int i = 0; i < 3; i++) prev_n_[i] = n[i];
+     have_prev_ = true;
+     return out;
+ }
+diff --git a/motion/ground_flow.hpp b/motion/ground_flow.hpp
+index 4093883..952d503 100644
+--- a/motion/ground_flow.hpp
++++ b/motion/ground_flow.hpp
+@@ -36,8 +36,10 @@ struct FlowOut {
+     double dt = 0;                  // s since the picture before
+     double u[3] = {0, 0, 0};        // the camera's move over its height, per second (camera axes: x right, y down, z ahead)
+     double w[3] = {0, 0, 0};        // its turn, rad/s
+-    double w_img[3] = {0, 0, 0};    // 1.12-t11: its turn from the points alone (no gyro, no ground): for the tilt
+-    bool w_img_ok = false;
++    double w_img[3] = {0, 0, 0};    // its turn from the points alone (no gyro): for the tilt (1.12.1: each point may also move
++    bool w_img_ok = false;          // along the line from where the camera goes - no more "every point far away")
++    double w_far[3] = {0, 0, 0};    // 1.12.1, for the log only: the turn the 1.12-t11..t13 way (every point far away)
++    bool w_far_ok = false;
+     int n_track = 0, n_ground = 0;  // points followed; of them, on the ground and fitting
+     double resid = 0;               // the fit's spread (rad per picture)
+ };
+@@ -65,6 +67,7 @@ private:
+     Pyr prev_, cur_;
+     std::vector<float> prev_pts_;
+     double prev_t_ = 0;
++    double prev_n_[3] = {0, 0, 0};   // 1.12.1: down at the picture before (its points' slopes)
+     bool have_prev_ = false;
+ };
+ 
+diff --git a/tools/test/flow_tilt_synth.cpp b/tools/test/flow_tilt_synth.cpp
+new file mode 100644
+index 0000000..939cead
+--- /dev/null
++++ b/tools/test/flow_tilt_synth.cpp
+@@ -0,0 +1,216 @@
++// 1.12.1: the camera's tilt AUTO on made-up flights (no hardware): a fisheye picture of textured ground
++// (and, if asked, a far tree line or a near fence) seen from a quad flying turns low and fast. The pictures
++// go through GroundFlow, its turn and the quad's gyro into the same sums as FlightEst::tilt_sample.
++// Prints the tilt measured against the true one. The Pruefer's case of 21.12. (only ground, nothing on the
++// horizon) gave 19-31 deg instead of 8 with 1.12-t11..t13.
++//
++// build: g++ -O3 -march=native -std=c++17 -I. tools/test/flow_tilt_synth.cpp motion/ground_flow.cpp -o flow_tilt_synth
++// flow_tilt_synth <true tilt deg> <speed m/s> <height m> <scene: ground|trees|fence|all> [seconds] [start tilt deg]
++#include "motion/ground_flow.hpp"
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace {
++constexpr double kDeg = M_PI / 180.0;
++struct M3 { double m[3][3]; };
++M3 mul(const M3& a, const M3& b) {
++    M3 c{};
++    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) c.m[i][j] += a.m[i][k] * b.m[k][j];
++    return c;
++}
++M3 tr(const M3& a) { M3 c{}; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) c.m[i][j] = a.m[j][i]; return c; }
++void mv(const M3& a, const double v[3], double o[3]) { for (int i = 0; i < 3; i++) o[i] = a.m[i][0] * v[0] + a.m[i][1] * v[1] + a.m[i][2] * v[2]; }
++// body (x ahead, y left, z up) to world (x north, y west, z up): yaw about z, pitch about y (nose down = +), roll about x
++M3 att(double roll, double pitch, double yaw) {
++    const double cr = cos(roll), sr = sin(roll), cp = cos(pitch), sp = sin(pitch), cy = cos(yaw), sy = sin(yaw);
++    M3 Rz{{{cy, -sy, 0}, {sy, cy, 0}, {0, 0, 1}}}, Ry{{{cp, 0, sp}, {0, 1, 0}, {-sp, 0, cp}}}, Rx{{{1, 0, 0}, {0, cr, -sr}, {0, sr, cr}}};
++    return mul(Rz, mul(Ry, Rx));
++}
++// the camera's axes (x right, y down, z ahead) in the body's, as columns - FlightEst::c2b
++M3 c2b(double tilt_deg) {
++    const double t = tilt_deg * kDeg, ct = cos(t), st = sin(t);
++    return M3{{{0, st, ct}, {-1, 0, 0}, {0, -ct, st}}};
++}
++uint32_t hsh(int x, int y, int s) {
++    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)s * 2246822519u;
++    h = (h ^ (h >> 13)) * 1274126177u;
++    return h ^ (h >> 16);
++}
++double vnoise(double x, double y, int s) {
++    const int x0 = (int)floor(x), y0 = (int)floor(y);
++    double fx = x - x0, fy = y - y0;
++    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
++    auto v = [&](int a, int b) { return (hsh(a, b, s) & 0xffff) / 65535.0; };
++    return (v(x0, y0) * (1 - fx) + v(x0 + 1, y0) * fx) * (1 - fy) + (v(x0, y0 + 1) * (1 - fx) + v(x0 + 1, y0 + 1) * fx) * fy;
++}
++double tex(double u, double v, int s) {   // grass-like: patches and blades, in metres
++    return 0.40 * vnoise(u / 1.3, v / 1.3, s) + 0.30 * vnoise(u / 0.35, v / 0.35, s + 1) + 0.20 * vnoise(u / 0.11, v / 0.11, s + 2) +
++           0.10 * vnoise(u / 0.04, v / 0.04, s + 3);
++}
++struct Scene { bool trees = false, fence = false; };
++double g_flicker = 0;   // FLICKER: the grass changes a little from picture to picture (wind, blur) - the ground's points fit less well
++int g_frame = 0;
++double g_tree_r = 70;
++// the grey a ray from p in world direction d sees
++double shade(const Scene& sc, const double p[3], const double d[3]) {
++    double best = 1e9, g = 0.80;   // sky: plain bright, nothing to follow
++    if (d[2] < -1e-6) {
++        const double t = -p[2] / d[2];
++        if (t < best) {
++            best = t;
++            g = 0.15 + 0.55 * tex(p[0] + t * d[0], p[1] + t * d[1], 1);
++            if (g_flicker > 0) g += g_flicker * ((int)(hsh((int)(1e4 * d[0]), (int)(1e4 * d[1]), g_frame) & 1023) / 1023.0 - 0.5);   // grass that moves
++        }
++    }
++    if (sc.fence && fabs(d[1]) > 1e-6) {   // a fence 4 m to the left of the start line, 1.8 m high, along x (and repeating every 30 m)
++        for (double y0 : {4.0, -26.0, 34.0}) {
++            const double t = (y0 - p[1]) / d[1];
++            if (t > 0 && t < best) {
++                const double z = p[2] + t * d[2], x = p[0] + t * d[0];
++                if (z > 0 && z < 1.8) { best = t; g = 0.10 + 0.6 * tex(x * 2, z * 2, 7); }
++            }
++        }
++    }
++    if (sc.trees) {   // a tree line all around, 70 m out, 6-16 m high
++        const double a = d[0] * d[0] + d[1] * d[1];
++        if (a > 1e-9) {
++            const double b = 2 * (p[0] * d[0] + p[1] * d[1]), c = p[0] * p[0] + p[1] * p[1] - g_tree_r * g_tree_r;
++            const double t = (-b + sqrt(b * b - 4 * a * c)) / (2 * a);
++            if (t > 0 && t < best) {
++                const double x = p[0] + t * d[0], y = p[1] + t * d[1], z = p[2] + t * d[2];
++                const double ang = atan2(y, x) * g_tree_r;
++                const double top = 6 + 10 * vnoise(ang / 6.0, 0, 9);
++                if (z > 0 && z < top) { best = t; g = 0.08 + 0.4 * tex(ang, z, 11); }
++            }
++        }
++    }
++    return g;
++}
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc < 5) { fprintf(stderr, "usage: tilt speed height ground|trees|fence|all [seconds] [start tilt]\n"); return 2; }
++    const double T = atof(argv[1]), V = atof(argv[2]), H = atof(argv[3]);
++    const std::string what = argv[4];
++    const double secs = argc > 5 ? atof(argv[5]) : 30.0;
++    double t_assumed = argc > 6 ? atof(argv[6]) : 0.0;
++    Scene sc;
++    if (getenv("FLICKER")) g_flicker = atof(getenv("FLICKER"));
++    if (getenv("TREE_R")) g_tree_r = atof(getenv("TREE_R"));
++    sc.trees = what == "trees" || what == "all";
++    sc.fence = what == "fence" || what == "all";
++    const int W = 320, Hh = 180;
++    motion::GroundFlow gf(motion::FlowCam::lite_plus(W, Hh, 66.0));
++    // rays of every sample (2x2 a pixel), camera axes
++    std::vector<double> rays((size_t)W * Hh * 4 * 3);
++    for (int y = 0; y < Hh; y++)
++        for (int x = 0; x < W; x++)
++            for (int s = 0; s < 4; s++) {
++                double b[3];
++                gf.bearing(x + 0.25 + 0.5 * (s & 1), y + 0.25 + 0.5 * (s >> 1), b);
++                memcpy(&rays[(((size_t)y * W + x) * 4 + s) * 3], b, sizeof b);
++            }
++    const M3 C = c2b(T);
++    const double fps = 35.0, dt = 1.0 / fps, g = 9.81;
++    // the path: yaw rate weaving (turns both ways), banked as the turn needs, nose down for the speed, plus wobble
++    // MODE: weave (turns both ways, banked), straight (rolls and pitches, hardly a turn), orbit (one long banked turn)
++    const std::string mode = getenv("MODE") ? getenv("MODE") : "weave";
++    auto pose = [&](double t, double* yaw, double* roll, double* pitch) {
++        double yr;
++        if (mode == "straight") {
++            yr = 0.15 * sin(2 * M_PI * t / 5.0);
++            *yaw = -0.15 * 5.0 / (2 * M_PI) * cos(2 * M_PI * t / 5.0);
++            *roll = 0.45 * sin(2 * M_PI * t / 1.7) + 0.2 * sin(2 * M_PI * t / 0.7);
++            *pitch = atan(0.06 * V * V / g) + 0.25 * sin(2 * M_PI * t / 1.3 + 0.4);
++            return;
++        }
++        if (mode == "orbit") {
++            yr = 0.9;
++            *yaw = 0.9 * t + 0.1 * sin(2 * M_PI * t / 1.9);
++            *roll = atan(0.7 * V * yr / g) + 0.12 * sin(2 * M_PI * t / 0.9);
++            *pitch = atan(0.06 * V * V / g) + 0.08 * sin(2 * M_PI * t / 1.1 + 0.4);
++            return;
++        }
++        yr = 1.1 * sin(2 * M_PI * t / 3.7) + 0.5 * sin(2 * M_PI * t / 1.3 + 1);
++        *yaw = -1.1 * 3.7 / (2 * M_PI) * cos(2 * M_PI * t / 3.7) - 0.5 * 1.3 / (2 * M_PI) * cos(2 * M_PI * t / 1.3 + 1);
++        *roll = atan(0.7 * V * yr / g) + 0.15 * sin(2 * M_PI * t / 0.9);
++        *pitch = atan(0.06 * V * V / g) + 0.10 * sin(2 * M_PI * t / 1.1 + 0.4);
++    };
++    std::vector<uint8_t> img((size_t)W * Hh);
++    double px = 0, py = 0;   // position (world), integrated along the heading
++    double num = 0, den = 0;
++    int n = 0, ok = 0, frames = 0;
++    long ng_sum = 0;
++    for (double t = 0; t < secs; t += dt, frames++) {
++        double yaw, roll, pitch;
++        pose(t, &yaw, &roll, &pitch);
++        const M3 R = att(roll, pitch, yaw);
++        // the quad goes where its heading points (a little drift sideways in the turns)
++        px += V * dt * cos(yaw);
++        py += V * dt * sin(yaw);
++        const double hz = H + 0.3 * sin(2 * M_PI * t / 2.3);
++        const double p[3] = {px, py, hz};
++        const M3 Rc = mul(R, C);   // camera axes in world
++        g_frame = frames;
++        for (int i = 0; i < W * Hh; i++) {
++            double acc = 0;
++            for (int s = 0; s < 4; s++) {
++                const double* b = &rays[((size_t)i * 4 + s) * 3];
++                double d[3];
++                mv(Rc, b, d);
++                acc += shade(sc, p, d);
++            }
++            img[i] = (uint8_t)std::max(0.0, std::min(255.0, acc / 4 * 255.0));
++        }
++        // the gyro: the turn since the picture before, body axes (numeric from the attitudes)
++        double ya, ra, pa;
++        pose(t - dt, &ya, &ra, &pa);
++        const M3 Rp = att(ra, pa, ya);
++        const M3 dR = mul(tr(Rp), R);   // body before -> body now
++        const double tb[3] = {(dR.m[2][1] - dR.m[1][2]) / 2, (dR.m[0][2] - dR.m[2][0]) / 2, (dR.m[1][0] - dR.m[0][1]) / 2};
++        // what the VRX gives the flow: down and the turn in the camera's axes - with the tilt it believes
++        const double geo = n >= 150 ? std::max(0.0, std::min(60.0, atan2(num, den) / kDeg)) : t_assumed;
++        const M3 Ca = c2b(geo);
++        const double dw[3] = {0, 0, -1};
++        double db[3], dc[3], tc[3];
++        mv(tr(R), dw, db);
++        mv(tr(Ca), db, dc);
++        mv(tr(Ca), tb, tc);
++        const motion::FlowOut o = gf.frame(img.data(), W, t, dc, tc, frames > 0);
++        if (o.ok) ok++;
++        ng_sum += o.n_ground;
++        if (getenv("DBG") && o.w_img_ok) {
++            double tt[3]; mv(tr(C), tb, tt);
++            static FILE* df = fopen(getenv("DBG"), "w");
++            fprintf(df, "%.4f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %d %d %.3f %.3f %.3f %.4f %.6f\n", t, tt[0], tt[1], tt[2],
++                    o.w_img[0] * o.dt, o.w_img[1] * o.dt, o.w_img[2] * o.dt, o.w[0] * o.dt, o.w[1] * o.dt, o.w[2] * o.dt, tb[0], tb[1], tb[2], o.n_track, o.n_ground, roll / kDeg, pitch / kDeg, hz, sqrt(o.u[0] * o.u[0] + o.u[1] * o.u[1] + o.u[2] * o.u[2]) * o.dt, o.resid);
++        }
++        if (o.w_img_ok && o.dt > 0) {
++            const double wb[3] = {tb[0] / o.dt, tb[1] / o.dt, tb[2] / o.dt};
++            const double wn = sqrt(wb[0] * wb[0] + wb[1] * wb[1] + wb[2] * wb[2]);
++            if (wn > 1.0 && wn < 20.0) {
++                const double* wc = o.w_img;
++                const double k = n >= 2000 ? 0.9995 : 1.0;
++                num = num * k + (wc[1] * wb[0] + wc[2] * wb[2]);
++                den = den * k + (-wc[1] * wb[2] + wc[2] * wb[0]);
++                n++;
++            }
++        }
++        if (getenv("SAVE") && frames % 35 == 0) {
++            char fn[128];
++            snprintf(fn, sizeof fn, "%s_%03d.pgm", getenv("SAVE"), frames / 35);
++            FILE* f = fopen(fn, "wb");
++            fprintf(f, "P5\n%d %d\n255\n", W, Hh);
++            fwrite(img.data(), 1, img.size(), f);
++            fclose(f);
++        }
++    }
++    printf("true %.1f  measured %.1f deg  (%d turns, %d/%d pictures with ground, %.1f ground points)  speed %.0f m/s height %.1f m scene %s start %.0f %s\n", T,
++           atan2(num, den) / kDeg, n, ok, frames, frames ? (double)ng_sum / frames : 0.0, V, H, what.c_str(), t_assumed, mode.c_str());
++}
+-- 
+2.43.0
+

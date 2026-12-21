@@ -1,0 +1,117 @@
+From 123d8b5e100821e197191403f2475d608ba6031b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 19:34:23 +0100
+Subject: [PATCH 110/111] 1.12.1-t2: the ground's flow only when something
+ needs it (the JET, ANALOG or TAKTIK HUD, or a race) and at a low priority -
+ in 1.12 it ran in every flight and the screen skipped twice the pictures of
+ 1.11 (1.12.1-t1's flight: 6-8 a second, 1.8/1.11: 3; latency 33-35 ms against
+ 27)
+
+---
+ app/flow_thread.cpp |  4 ++++
+ app/flow_thread.hpp |  3 ++-
+ base/detect.cpp     |  1 +
+ base/detect.hpp     |  4 ++++
+ hud/osd_assist.cpp  | 10 ++++++++++
+ 5 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/app/flow_thread.cpp b/app/flow_thread.cpp
+index 0b33ee7..f982b3d 100644
+--- a/app/flow_thread.cpp
++++ b/app/flow_thread.cpp
+@@ -16,6 +16,7 @@
+ #include <mutex>
+ #include <sys/ioctl.h>
+ #include <thread>
++#include <sys/resource.h>
+ #include <time.h>
+ #include <vector>
+ 
+@@ -39,6 +40,7 @@ uint64_t mono_us() {
+ }
+ 
+ void offer(const std::shared_ptr<DecodedUnit>& du) {
++    if (!detect::g_flow_wanted.load(std::memory_order_relaxed)) return;   // 1.12.1-t2: only when shown or raced
+     if (!race::FlightEst::get().armed()) return;
+     if (busy.load(std::memory_order_relaxed)) return;
+     const uint64_t now = mono_us();
+@@ -76,6 +78,8 @@ void shrink(const DecodedUnit& f, uint8_t* g) {
+ }
+ 
+ void run() {
++    // 1.12.1-t2: behind everything that makes the picture (decoder, screen, HUD) when a core is busy
++    setpriority(PRIO_PROCESS, 0, 10);   // this thread only, on Linux
+     motion::GroundFlow gf(motion::FlowCam::lite_plus(kW, kH, 66.0));
+     std::vector<uint8_t> grey((size_t)kW * kH);
+     uint64_t prev_at = 0, stat_from = mono_us();
+diff --git a/app/flow_thread.hpp b/app/flow_thread.hpp
+index cdf1e73..fc5627c 100644
+--- a/app/flow_thread.hpp
++++ b/app/flow_thread.hpp
+@@ -2,5 +2,6 @@
+ // PandoraOS 1.12-t10: the ground's flow in the picture (motion/ground_flow.hpp),
+ // for the height and speed without GPS (race/flight_est.hpp). Some 33 pictures a
+ // second while the quad is armed, each read small (320x180 grey) on a thread of
+-// its own; nothing while disarmed.
++// its own; nothing while disarmed. 1.12.1-t2: only while something needs it
++// (detect::g_flow_wanted: the JET, ANALOG or TAKTIK HUD, or a race), at a low priority.
+ void flow_thread_start();
+diff --git a/base/detect.cpp b/base/detect.cpp
+index 035cd6c..6fac5b6 100644
+--- a/base/detect.cpp
++++ b/base/detect.cpp
+@@ -8,6 +8,7 @@ std::atomic<int> g_mode{2};
+ std::atomic<bool> g_available{false};
+ std::atomic<OfferFn> g_offer{nullptr};
+ std::atomic<OfferFn> g_flow_offer{nullptr};
++std::atomic<bool> g_flow_wanted{false};
+ 
+ namespace {
+ std::mutex m;
+diff --git a/base/detect.hpp b/base/detect.hpp
+index 9ecc416..fb79fb6 100644
+--- a/base/detect.hpp
++++ b/base/detect.hpp
+@@ -40,6 +40,10 @@ extern std::atomic<bool> g_available;
+ using OfferFn = void (*)(const std::shared_ptr<DecodedUnit>&);
+ extern std::atomic<OfferFn> g_offer;
+ extern std::atomic<OfferFn> g_flow_offer;   // 1.12-t10: the ground's flow (app/flow_thread.cpp)
++// 1.12.1-t2: something on screen needs the ground's flow (JET, ANALOG or TAKTIK show height and
++// speed from it, a race steers by it) - set by the HUD. Off, the flow takes no pictures: in 1.12 it ran
++// in every flight and the screen skipped twice as many pictures as in 1.11.
++extern std::atomic<bool> g_flow_wanted;
+ inline void offer(const std::shared_ptr<DecodedUnit>& du) {
+     if (OfferFn f = g_offer.load(std::memory_order_relaxed)) f(du);
+     if (OfferFn g = g_flow_offer.load(std::memory_order_relaxed)) g(du);
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 61e927f..55bda1e 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -6,7 +6,9 @@
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "race/flight_est.hpp"
++#include "race/race_mode.hpp"
+ #include "base/assist.hpp"
++#include "base/detect.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/highlights.hpp"
+ #include "motion/imu_stream.hpp"
+@@ -58,6 +60,14 @@ void OSD::assist_track(const CanopyIn& in) {
+     if (in.link_up && (arm == 0 || arm == 1)) T.set_armed(arm == 1, now);
+     // 1.12-t10: the height, the speed and the screen's attitude without GPS (race/flight_est.hpp)
+     race::FlightEst::get().set_tilt(cam_tilt_effective());   // 1.12-t12
++    {   // 1.12.1-t2: the ground's flow only for what shows or uses it (base/detect.hpp)
++        const bool want = hud_style == kHudJet || hud_style == kHudAnalog || hud_style == kHudTaktik || race::RaceMode::get().on();
++        if (want != detect::g_flow_wanted.load(std::memory_order_relaxed)) {
++            detect::g_flow_wanted.store(want, std::memory_order_relaxed);
++            printf("flow: %s\n", want ? "on - the HUD shows height and speed from the picture, or a race is on"
++                                       : "off - nothing on screen needs the height and speed from the picture");
++        }
++    }
+     {   // 1.12-t11: the tilt measured in flight - kept on the card, taken back at the next start
+         static bool loaded = false;
+         race::FlightEst& fe = race::FlightEst::get();
+-- 
+2.43.0
+

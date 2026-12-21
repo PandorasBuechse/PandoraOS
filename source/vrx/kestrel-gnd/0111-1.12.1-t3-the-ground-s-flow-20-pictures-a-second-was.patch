@@ -1,0 +1,92 @@
+From 6c702a1c6253eced40d5d8875c8eddfef1a3c8a3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:01:15 +0100
+Subject: [PATCH 111/111] 1.12.1-t3: the ground's flow 20 pictures a second
+ (was 35; 15 when slow) - with the flow on (JET), 1.12.1-t2 still skipped 5
+ pictures a second against 3 without; the tilt's own pictures up to a move of
+ 0.45 of the height (was 0.3; made-up flights at 20 a second: 7.2-7.9 deg for
+ 8)
+
+---
+ app/flow_thread.cpp            | 6 ++++--
+ app/flow_thread.hpp            | 2 +-
+ motion/ground_flow.cpp         | 7 ++++---
+ tools/test/flow_tilt_synth.cpp | 2 +-
+ 4 files changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/app/flow_thread.cpp b/app/flow_thread.cpp
+index f982b3d..cbb1698 100644
+--- a/app/flow_thread.cpp
++++ b/app/flow_thread.cpp
+@@ -23,7 +23,9 @@
+ namespace {
+ 
+ constexpr int kW = 320, kH = 180;
+-std::atomic<uint64_t> g_every_us{28000};   // ~35 a second at most; 20 when a picture takes over 12 ms
++// 1.12.1-t3: ~20 a second at most (was 35), 15 when a picture takes over 12 ms (was 20): while the flow ran, the
++// screen skipped more pictures (1.12.1-t2 with JET: 5 a second against 3 without the flow) - half the work, half that
++std::atomic<uint64_t> g_every_us{50000};
+ constexpr uint64_t kBeforeRecv = 8000;    // the picture was taken this long before its first byte came
+ 
+ std::mutex job_m;
+@@ -144,7 +146,7 @@ void run() {
+         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+         n++; ms_sum += ms; ms_max = std::max(ms_max, ms);
+         ema = ema * 0.95 + ms * 0.05;
+-        g_every_us.store(ema > 12.0 ? 50000 : 28000, std::memory_order_relaxed);   // never more than ~25 % of a core
++        g_every_us.store(ema > 12.0 ? 66000 : 50000, std::memory_order_relaxed);   // never more than ~15 % of a core
+         const uint64_t now = mono_us();
+         if (now - stat_from >= 10000000ULL) {
+             if (n) {
+diff --git a/app/flow_thread.hpp b/app/flow_thread.hpp
+index fc5627c..aadfb01 100644
+--- a/app/flow_thread.hpp
++++ b/app/flow_thread.hpp
+@@ -1,6 +1,6 @@
+ #pragma once
+ // PandoraOS 1.12-t10: the ground's flow in the picture (motion/ground_flow.hpp),
+-// for the height and speed without GPS (race/flight_est.hpp). Some 33 pictures a
++// for the height and speed without GPS (race/flight_est.hpp). Some 20 pictures a
+ // second while the quad is armed, each read small (320x180 grey) on a thread of
+ // its own; nothing while disarmed. 1.12.1-t2: only while something needs it
+ // (detect::g_flow_wanted: the JET, ANALOG or TAKTIK HUD, or a race), at a low priority.
+diff --git a/motion/ground_flow.cpp b/motion/ground_flow.cpp
+index 061a809..3d45f56 100644
+--- a/motion/ground_flow.cpp
++++ b/motion/ground_flow.cpp
+@@ -360,15 +360,16 @@ FlowOut GroundFlow::frame(const uint8_t* grey, int stride, double t_s, const dou
+             // or tree - may only move along the line from where the camera goes (its depth is not needed):
+             // (b x t) . (d - b x w) = 0. The turn w and the way t are found in turns, t starting from the ground's fit
+             // above (without the gyro, whose turn depends on the tilt). Made-up flights: 7.4-9.0 deg for 8.
+-            // Not taken: pictures where the ground under the quad moved more than 0.3 of the height, or where the ground's
+-            // points scatter more than 0.03 (about 4 pixels) - the points are lost or wrong there (50 km/h at 60 cm).
++            // Not taken: pictures where the ground under the quad moved more than 0.45 of the height (1.12.1-t3, with 20
++            // pictures a second; 0.3 at 35), or where the ground's points scatter more than 0.03 (about 4 pixels) - the
++            // points are lost or wrong there (50 km/h at 60 cm). Made-up flights at 20 a second: 7.2-7.9 deg for 8.
+             if (m >= 20) {
+                 double xi[6], sgi = 1e-3;
+                 std::vector<double> ri;
+                 fit(0.05, nullptr, xi, ri, &sgi);
+                 double tw[3] = {xi[3], xi[4], xi[5]};
+                 const double mv = std::sqrt(tw[0] * tw[0] + tw[1] * tw[1] + tw[2] * tw[2]);
+-                if (mv <= 0.3 && sgi <= 0.03) {
++                if (mv <= 0.45 && sgi <= 0.03) {
+                     if (mv > 1e-9) for (int i = 0; i < 3; i++) tw[i] /= mv;
+                     else { tw[0] = 0; tw[1] = 0; tw[2] = 1; }
+                     double w3[3] = {xi[0], xi[1], xi[2]};
+diff --git a/tools/test/flow_tilt_synth.cpp b/tools/test/flow_tilt_synth.cpp
+index 939cead..95d0f68 100644
+--- a/tools/test/flow_tilt_synth.cpp
++++ b/tools/test/flow_tilt_synth.cpp
+@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
+                 memcpy(&rays[(((size_t)y * W + x) * 4 + s) * 3], b, sizeof b);
+             }
+     const M3 C = c2b(T);
+-    const double fps = 35.0, dt = 1.0 / fps, g = 9.81;
++    const double fps = getenv("FPS") ? atof(getenv("FPS")) : 35.0, dt = 1.0 / fps, g = 9.81;
+     // the path: yaw rate weaving (turns both ways), banked as the turn needs, nose down for the speed, plus wobble
+     // MODE: weave (turns both ways, banked), straight (rolls and pitches, hardly a turn), orbit (one long banked turn)
+     const std::string mode = getenv("MODE") ? getenv("MODE") : "weave";
+-- 
+2.43.0
+
