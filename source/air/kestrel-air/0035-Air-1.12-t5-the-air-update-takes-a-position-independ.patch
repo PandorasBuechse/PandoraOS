@@ -1,0 +1,57 @@
+From 8ad5d938188daf9124fa132a3874559f7a2cdfff Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:56:15 +0100
+Subject: [PATCH 35/38] Air 1.12-t5: the air update takes a
+ position-independent kestrel-air (ET_DYN) - the way it is built; 1.10.1
+ refused every real one as NOT FOR THIS AIR UNIT (its test used ET_EXEC)
+
+---
+ src/ground/ota.c     | 5 ++++-
+ tests/ota/test_ota.c | 8 ++++++++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/ground/ota.c b/src/ground/ota.c
+index a7687e9..aa3191a 100644
+--- a/src/ground/ota.c
++++ b/src/ground/ota.c
+@@ -164,6 +164,8 @@ static void fail_locked(int e, const char *why) {
+ static uint32_t u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+ 
+ // An executable for this CPU: the same ELF class and machine as the one running.
++// 1.12-t5: a position-independent one too (ET_DYN, 3) - kestrel-air is built so (-pie),
++// and Air 1.10.1 refused its own kind (only ET_EXEC, 2): "NOT FOR THIS AIR UNIT".
+ static int elf_like_ours(const char *p) {
+     uint8_t a[20], b[20];
+     FILE *f = fopen(p, "rb");
+@@ -175,7 +177,8 @@ static int elf_like_ours(const char *p) {
+     if (!f) return 0;
+     ok = ok && fread(b, 1, 20, f) == 20;
+     fclose(f);
+-    return ok && !memcmp(a, "\x7f" "ELF", 4) && a[4] == b[4] && a[5] == b[5] && a[16] == 2 && a[18] == b[18] && a[19] == b[19];
++    return ok && !memcmp(a, "\x7f" "ELF", 4) && a[4] == b[4] && a[5] == b[5] && (a[16] == 2 || a[16] == 3) && a[17] == 0 &&
++           a[18] == b[18] && a[19] == b[19];
+ }
+ 
+ #ifndef OTA_TEST
+diff --git a/tests/ota/test_ota.c b/tests/ota/test_ota.c
+index 0a2ebf5..4b7e018 100644
+--- a/tests/ota/test_ota.c
++++ b/tests/ota/test_ota.c
+@@ -95,6 +95,14 @@ int main(void) {
+     begin(img, 180000, "pandora-arm64"); send_all(img, 180000); step(3);
+     CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_NOT_ELF);
+     img[18] = save2;
++    // 1.12-t5: kestrel-air as it is really built, position-independent (ET_DYN): taken
++    // (Air 1.10.1 refused it, "NOT FOR THIS AIR UNIT"); a relocatable object (ET_REL) is not
++    img[16] = 3;
++    begin(img, 180000, "pandora-pie"); send_all(img, 180000); step(3); CHECK(st() == KA_OTA_ST_READY);
++    img[16] = 1;
++    begin(img, 180000, "pandora-obj"); send_all(img, 180000); step(3);
++    CHECK(st() == KA_OTA_ST_ERROR && ota_test_last[2] == KA_OTA_E_NOT_ELF);
++    img[16] = 2;
+ 
+     // again, good, then started on trial (as run-kestrel-air.sh would, after a restart)
+     begin(img, 180000, "pandora-new"); send_all(img, 180000); step(3); CHECK(st() == KA_OTA_ST_READY);
+-- 
+2.43.0
+

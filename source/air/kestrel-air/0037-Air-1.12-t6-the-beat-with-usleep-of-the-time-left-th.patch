@@ -1,0 +1,30 @@
+From f698de6e6e0016380b2368cfc37a3fabe293639e Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:29:31 +0100
+Subject: [PATCH 37/38] Air 1.12-t6: the beat with usleep of the time left -
+ the air's musl 1.2.3 has no __clock_nanosleep_time64 (the toolchain's name
+ for clock_nanosleep): kestrel-air would not have started; no symbol beyond
+ 1.12-t5's
+
+---
+ src/unit/fc.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index edf55d3..5d90515 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -346,7 +346,9 @@ static void *poll_thread(void *arg) {
+         clock_gettime(CLOCK_MONOTONIC, &now);
+         const long long late = (long long)(now.tv_sec - next.tv_sec) * 1000000000LL + (now.tv_nsec - next.tv_nsec);
+         if (late > 2LL * period) next = now;   // held up (a stall): no burst to catch up
+-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
++        // the time left to the beat (usleep: the air's musl has no clock_nanosleep with
++        // 64-bit time, the toolchain's name for it) - a sleep that ends late makes the next shorter
++        else if (late < 0) usleep((useconds_t)(-late / 1000));
+     }
+     return NULL;
+ }
+-- 
+2.43.0
+

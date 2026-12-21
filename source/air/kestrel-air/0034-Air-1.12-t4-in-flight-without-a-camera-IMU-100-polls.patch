@@ -1,0 +1,187 @@
+From 553b6623cbb0ef541fdd67f298b66e9631b64979 Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 08:57:33 +0100
+Subject: [PATCH 34/38] Air 1.12-t4: in flight without a camera IMU 100 polls a
+ second (10 ms): MSP_ATTITUDE 40 a second (was 5) and MSP_RAW_IMU 40 (was 28),
+ the height 4 - for the VRX's virtual race; fcpoll_slots, the poll's sleep per
+ table
+
+---
+ src/unit/fc.c       |  4 ++--
+ src/unit/fcpoll.c   | 34 ++++++++++++++++++++++++++--------
+ src/unit/fcpoll.h   |  4 +++-
+ tests/test_fcpoll.c | 33 +++++++++++++++++++--------------
+ 4 files changed, 50 insertions(+), 25 deletions(-)
+
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index 42ba8b6..ddf042b 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -268,7 +268,7 @@ static void *poll_thread(void *arg) {
+     (void)arg;
+     fcpoll_t poll;
+     fcpoll_init(&poll, fc_imu);
+-    if (fc_imu) puts("fc: polling the flight controller's IMU (MSP_RAW_IMU, 20 a second)");
++    if (fc_imu) puts("fc: polling the flight controller's IMU (MSP_RAW_IMU and MSP_ATTITUDE, 40 a second each in flight)");
+     for (;;) {
+         fcpoll_set_armed(&poll, flying);   // 1.7: the channels more often on the ground
+         uint8_t cmd = fcpoll_next(&poll);
+@@ -276,7 +276,7 @@ static void *poll_thread(void *arg) {
+         pthread_mutex_lock(&uart_mtx);
+         if (write(fd, req, 6) < 0) { /* the FC is not there: keep polling */ }
+         pthread_mutex_unlock(&uart_mtx);
+-        usleep(20000);
++        usleep(1000000 / fcpoll_slots(&poll));   // 1.12: 10 ms in flight without a camera IMU, else 20
+     }
+     return NULL;
+ }
+diff --git a/src/unit/fcpoll.c b/src/unit/fcpoll.c
+index a435372..6140101 100644
+--- a/src/unit/fcpoll.c
++++ b/src/unit/fcpoll.c
+@@ -24,13 +24,19 @@ static const row_t rows_cam_imu[] = {
+ // the VRX's trick counter, and the attitude 5 a second (its heading: the Signal Compass,
+ // the crash assistant); the versions and the mode names, which do not change in flight,
+ // only on the ground.
++// 1.12: twice the slots in flight (100 a second, one every 10 ms) for the VRX's virtual
++// race (kestrel-gnd race/fc_imu.hpp): Betaflight's attitude 40 a second instead of 5 -
++// between two the race turns its attitude on with the coarse gyro, and the gates stood
++// still in the picture only as well as that - the gyro 40, the height 4 (its barometer:
++// the race's height), the rest as before. A question is 6 bytes, the answers 12 to 24:
++// some 3 KB a second each way on the 115200 baud UART, a quarter of it.
+ static const row_t rows_fc_imu[] = {
+-    { FCP_MSP_RAW_IMU,       28 },
+-    { FCP_MSP_ATTITUDE,       5 },
+-    { FCP_MSP_STATUS,         5 },
++    { FCP_MSP_RAW_IMU,       40 },
++    { FCP_MSP_ATTITUDE,      40 },
++    { FCP_MSP_STATUS,         6 },
+     { FCP_MSP_RC,             4 },   // 1.7: the radio as the VRX's remote
+     { FCP_MSP_BATTERY_STATE,  3 },
+-    { FCP_MSP_ALTITUDE,       2 },
++    { FCP_MSP_ALTITUDE,       4 },
+     { FCP_MSP_RAW_GPS,        1 },
+     { FCP_MSP_COMP_GPS,       1 },
+     { FCP_MSP_ANALOG,         1 },
+@@ -77,19 +83,31 @@ void fcpoll_set_armed(fcpoll_t *p, int armed) {
+     memset(p->credit, 0, sizeof(p->credit));
+ }
+ 
++static const row_t *table(const fcpoll_t *p, int *n) {
++    if (p->armed) { *n = p->fc_imu ? N(rows_fc_imu) : N(rows_cam_imu); return p->fc_imu ? rows_fc_imu : rows_cam_imu; }
++    *n = p->fc_imu ? N(rows_fc_imu_ground) : N(rows_cam_imu_ground);
++    return p->fc_imu ? rows_fc_imu_ground : rows_cam_imu_ground;
++}
++
++// 1.12: the slots a second of the table now (50; 100 in flight without a camera IMU).
++int fcpoll_slots(const fcpoll_t *p) {
++    int n, s = 0;
++    const row_t *rows = table(p, &n);
++    for (int i = 0; i < n; i++) s += rows[i].per_sec;
++    return s;
++}
++
+ // Each slot every row earns its rate in credit; the one with the most is asked and
+ // pays a whole second's worth of slots. Rates that sum to the slots in a second keep
+ // every credit bounded, and a row asked n times a second is asked every 1/n.
+ uint8_t fcpoll_next(fcpoll_t *p) {
+-    const row_t *rows;
+     int n;
+-    if (p->armed) { rows = p->fc_imu ? rows_fc_imu : rows_cam_imu; n = p->fc_imu ? N(rows_fc_imu) : N(rows_cam_imu); }
+-    else { rows = p->fc_imu ? rows_fc_imu_ground : rows_cam_imu_ground; n = p->fc_imu ? N(rows_fc_imu_ground) : N(rows_cam_imu_ground); }
++    const row_t *rows = table(p, &n);
+     int best = 0;
+     for (int i = 0; i < n; i++) {
+         p->credit[i] += rows[i].per_sec;
+         if (p->credit[i] > p->credit[best]) best = i;
+     }
+-    p->credit[best] -= FCPOLL_SLOTS_PER_SEC;
++    p->credit[best] -= fcpoll_slots(p);
+     return rows[best].cmd;
+ }
+diff --git a/src/unit/fcpoll.h b/src/unit/fcpoll.h
+index 7261a42..b44cb3d 100644
+--- a/src/unit/fcpoll.h
++++ b/src/unit/fcpoll.h
+@@ -17,7 +17,8 @@ enum {
+ };
+ 
+ // One request every 20 ms (50 a second), spread evenly: no request waits for a burst
+-// of the others. Each is asked for as often as its row in fcpoll.c says.
++// of the others. Each is asked for as often as its row in fcpoll.c says. 1.12: in
++// flight without a camera IMU 100 a second, every 10 ms (fcpoll_slots).
+ #define FCPOLL_SLOTS_PER_SEC 50
+ 
+ typedef struct { int credit[16]; int fc_imu; int armed; } fcpoll_t;
+@@ -30,3 +31,4 @@ typedef struct { int credit[16]; int fc_imu; int armed; } fcpoll_t;
+ void    fcpoll_init(fcpoll_t *p, int fc_imu);
+ void    fcpoll_set_armed(fcpoll_t *p, int armed);   // MSP_STATUS's armed bit
+ uint8_t fcpoll_next(fcpoll_t *p);   // the MSP command for this slot
++int     fcpoll_slots(const fcpoll_t *p);   // 1.12: slots a second of the table now
+diff --git a/tests/test_fcpoll.c b/tests/test_fcpoll.c
+index 5839cca..33c38b1 100644
+--- a/tests/test_fcpoll.c
++++ b/tests/test_fcpoll.c
+@@ -9,27 +9,29 @@ static void fc_imu_table(void) {
+     fcpoll_set_armed(&p, 1);                        // in flight
+     int count[256] = { 0 }, last[256], gap_max[256] = { 0 };
+     memset(last, -1, sizeof(last));
+-    for (int slot = 0; slot < 10 * FCPOLL_SLOTS_PER_SEC; slot++) {
++    // 1.12: 100 slots a second in flight without a camera IMU (10 ms each)
++    CHECK(fcpoll_slots(&p) == 100);
++    for (int slot = 0; slot < 10 * 100; slot++) {
+         uint8_t c = fcpoll_next(&p);
+         count[c]++;
+         if (last[c] >= 0 && slot - last[c] > gap_max[c]) gap_max[c] = slot - last[c];
+         last[c] = slot;
+     }
+-    // Without a camera IMU: the FC's, 28 a second and evenly (never more than 2 slots, 40 ms, apart).
+-    CHECK(count[FCP_MSP_RAW_IMU] == 280);
+-    CHECK(gap_max[FCP_MSP_RAW_IMU] <= 2);
+-    // 1.8.1-t3: the attitude (heading) 5 a second, never more than 13 slots apart.
+-    CHECK(count[FCP_MSP_ATTITUDE] == 50);
+-    CHECK(gap_max[FCP_MSP_ATTITUDE] <= 13);
+-    CHECK(count[FCP_MSP_STATUS] == 50 && count[FCP_MSP_BATTERY_STATE] == 30);
++    // Without a camera IMU: the FC's, 40 a second and evenly (never more than 3 slots, 30 ms, apart).
++    CHECK(count[FCP_MSP_RAW_IMU] == 400);
++    CHECK(gap_max[FCP_MSP_RAW_IMU] <= 3);
++    // 1.12: the attitude 40 a second too (the race), never more than 3 slots apart.
++    CHECK(count[FCP_MSP_ATTITUDE] == 400);
++    CHECK(gap_max[FCP_MSP_ATTITUDE] <= 3);
++    CHECK(count[FCP_MSP_STATUS] == 60 && count[FCP_MSP_BATTERY_STATE] == 30 && count[FCP_MSP_ALTITUDE] == 40);
+     CHECK(count[FCP_MSP_FC_VERSION] == 0 && count[FCP_MSP_FC_VARIANT] == 0);
+-    // 1.7: the radio's channels, now 4 a second, never more than 15 slots (300 ms) apart.
++    // 1.7: the radio's channels, 4 a second, never more than 30 slots (300 ms) apart.
+     CHECK(count[FCP_MSP_RC] == 40);
+-    CHECK(gap_max[FCP_MSP_RC] <= 15);
+-    CHECK(gap_max[FCP_MSP_STATUS] <= 13);
++    CHECK(gap_max[FCP_MSP_RC] <= 30);
++    CHECK(gap_max[FCP_MSP_STATUS] <= 21);           // disarming seen within 210 ms (as 260 before)
+     int total = 0;
+     for (int i = 0; i < 256; i++) total += count[i];
+-    CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
++    CHECK(total == 10 * 100);
+ }
+ 
+ // 1.7: on the ground the channels about 20 times a second, evenly, and nothing left out.
+@@ -54,12 +56,15 @@ static void ground_tables(void) {
+         int total = 0;
+         for (int i = 0; i < 256; i++) total += count[i];
+         CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
+-        // armed: the flight table at once, and back
++        // armed: the flight table at once, and back (1.12: a second of it is 100 slots without a camera IMU)
+         fcpoll_set_armed(&p, 1);
++        CHECK(fcpoll_slots(&p) == (fc_imu ? 100 : 50));
+         memset(count, 0, sizeof(count));
+-        for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
++        for (int slot = 0; slot < fcpoll_slots(&p); slot++) count[fcpoll_next(&p)]++;
+         CHECK(count[FCP_MSP_RC] == (fc_imu ? 4 : 10));
++        CHECK(count[FCP_MSP_ATTITUDE] == (fc_imu ? 40 : 3));
+         fcpoll_set_armed(&p, 0);
++        CHECK(fcpoll_slots(&p) == 50);
+         memset(count, 0, sizeof(count));
+         for (int slot = 0; slot < FCPOLL_SLOTS_PER_SEC; slot++) count[fcpoll_next(&p)]++;
+         CHECK(count[FCP_MSP_RC] == (fc_imu ? 18 : 20));
+-- 
+2.43.0
+

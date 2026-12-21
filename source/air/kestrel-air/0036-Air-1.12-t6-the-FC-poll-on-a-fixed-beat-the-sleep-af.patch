@@ -1,0 +1,468 @@
+From d41734e6b7816859172123b8ed892ea4ad96b63e Mon Sep 17 00:00:00 2001
+From: Daniel Obermaier <pandoraos@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:28:20 +0100
+Subject: [PATCH 36/38] Air 1.12-t6: the FC poll on a fixed beat (the sleep
+ after each request made 13.3 ms of 10); in flight without a camera IMU 60
+ requests a second, MSP_RAW_IMU and MSP_ATTITUDE together in one
+ MSP_MULTIPLE_MSP (43 a second) - Betaflight answers one request per serial
+ task run (100 a second at most): 100 would pile up; its answer split into the
+ two frames as Betaflight sends them alone; an error answer ($M!) or none: one
+ by one; tests/fc/test_fc_multi.c against a fake Betaflight on a pty
+
+---
+ Makefile                 |   4 +
+ src/unit/fc.c            |  78 ++++++++++++++++-
+ src/unit/fcpoll.c        |  15 ++--
+ src/unit/fcpoll.h        |   9 +-
+ tests/fc/test_fc_multi.c | 183 +++++++++++++++++++++++++++++++++++++++
+ tests/test_fcpoll.c      |  34 ++++----
+ 6 files changed, 295 insertions(+), 28 deletions(-)
+ create mode 100644 tests/fc/test_fc_multi.c
+
+diff --git a/Makefile b/Makefile
+index 74d39e2..e6c4414 100644
+--- a/Makefile
++++ b/Makefile
+@@ -131,6 +131,10 @@ test: tests/run
+ 	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -DOTA_TEST -DBB_NO_SEND -Isrc -Iprotocol tests/ota/test_ota.c \
+ 		src/ground/ota.c src/unit/blackbox.c src/common/sha256.c -o .build/tests/ota -lpthread
+ 	./.build/tests/ota
++	# PandoraOS Air 1.12-t6: the poll's beat and MSP_MULTIPLE_MSP against a fake Betaflight
++	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -pthread -Isrc -Iprotocol tests/fc/test_fc_multi.c \
++		src/unit/fcpoll.c src/common/crc.c -o .build/tests/fc_multi
++	./.build/tests/fc_multi
+ 
+ clean:
+ 	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) tests/run
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index ddf042b..edf55d3 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -126,7 +126,49 @@ static void displayport(const uint8_t *pl, int n) {
+ 
+ // ---- responses ------------------------------------------------------------
+ 
++// Air 1.12-t6: the gyro and the attitude in one request (MSP_MULTIPLE_MSP, fcpoll.h).
++// 0: not known yet, 1: the flight controller answers it, -1: it does not (one by one).
++static volatile int multi_state;
++static volatile int multi_unanswered;           // requests since its last answer, while not known
++static const uint8_t multi_cmds[2] = { FCP_MSP_RAW_IMU, FCP_MSP_ATTITUDE };
++
++static void on_response(int cmd, const uint8_t *pl, int n, const uint8_t *raw, uint32_t raw_len);
++
++// Its answer: each one's length and its payload, in the order asked. Each goes on as
++// the frame Betaflight sends when asked for it alone - the ground sees no difference.
++static void multi_split(const uint8_t *pl, int n) {
++    int off = 0, k = 0;
++    while (k < 2 && off < n) {
++        const int len = pl[off++];
++        if (len > n - off) break;
++        uint8_t f[6 + 192];
++        uint8_t x = (uint8_t)len ^ multi_cmds[k];
++        f[0] = '$'; f[1] = 'M'; f[2] = '>'; f[3] = (uint8_t)len; f[4] = multi_cmds[k];
++        for (int i = 0; i < len; i++) { f[5 + i] = pl[off + i]; x ^= pl[off + i]; }
++        f[5 + len] = x;
++        on_response(multi_cmds[k], pl + off, len, f, (uint32_t)(6 + len));
++        off += len;
++        k++;
++    }
++    if (k == 2) {
++        if (multi_state != 1) puts("fc: MSP_MULTIPLE_MSP answered - the gyro and the attitude in one request");
++        multi_state = 1;
++        multi_unanswered = 0;
++    } else {
++        printf("fc: MSP_MULTIPLE_MSP answer with %d of 2 (%d bytes)\n", k, n);
++    }
++}
++
++// An error answer ($M! / $X!): Betaflight does not know the command.
++static void on_error(int cmd) {
++    if (cmd == FCP_MSP_MULTI_IMU && multi_state != -1) {
++        multi_state = -1;
++        puts("fc: the flight controller has no MSP_MULTIPLE_MSP - the gyro and the attitude asked one by one");
++    }
++}
++
+ static void on_response(int cmd, const uint8_t *pl, int n, const uint8_t *raw, uint32_t raw_len) {
++    if (cmd == FCP_MSP_MULTI_IMU) { multi_split(pl, n); return; }
+     // PandoraOS Air 1.8.1-t3: the crash assistant's black box keeps what tells what the quad
+     // did, and the link's ups and downs (seen here, 50 times a second).
+     {
+@@ -188,6 +230,7 @@ static void *rx_thread(void *arg) {
+                 break;
+             case 2: case 3:
+                 if (b == '<' || b == '>') { dir = b == '>'; state = state == 2 ? 4 : 10; }
++                else if (b == '!') { dir = 2; state = state == 2 ? 4 : 10; }   // 1.12-t6: an error answer
+                 else err = state == 2 ? 2 : 3;
+                 break;
+             case 4:                                         // v1 size, cmd
+@@ -230,6 +273,7 @@ static void *rx_thread(void *arg) {
+                 state = 0;
+             } else if (complete) {
+                 if (dir == 1) on_response((int16_t)cmd, pl, size, raw, raw_len);
++                else if (dir == 2) on_error(cmd);
+                 state = 0;
+             }
+         }
+@@ -268,15 +312,41 @@ static void *poll_thread(void *arg) {
+     (void)arg;
+     fcpoll_t poll;
+     fcpoll_init(&poll, fc_imu);
+-    if (fc_imu) puts("fc: polling the flight controller's IMU (MSP_RAW_IMU and MSP_ATTITUDE, 40 a second each in flight)");
++    if (fc_imu) puts("fc: polling the flight controller's IMU (MSP_RAW_IMU and MSP_ATTITUDE together, 43 a second in flight)");
++    // 1.12-t6: on a fixed beat - a sleep after each request took 3.3 ms more each time
++    struct timespec next;
++    clock_gettime(CLOCK_MONOTONIC, &next);
++    int one_by_one = 0;
+     for (;;) {
+         fcpoll_set_armed(&poll, flying);   // 1.7: the channels more often on the ground
+         uint8_t cmd = fcpoll_next(&poll);
+-        uint8_t req[6] = { '$', 'M', '<', 0, cmd, cmd };
++        uint8_t req[8];
++        int len;
++        if (cmd == FCP_MSP_MULTI_IMU && multi_state >= 0) {
++            req[0] = '$'; req[1] = 'M'; req[2] = '<'; req[3] = 2; req[4] = FCP_MSP_MULTI_IMU;
++            req[5] = multi_cmds[0]; req[6] = multi_cmds[1];
++            req[7] = (uint8_t)(2 ^ FCP_MSP_MULTI_IMU ^ multi_cmds[0] ^ multi_cmds[1]);
++            len = 8;
++            if (multi_state == 0 && ++multi_unanswered > 50) {
++                multi_state = -1;
++                puts("fc: MSP_MULTIPLE_MSP not answered - the gyro and the attitude asked one by one");
++            }
++        } else {
++            if (cmd == FCP_MSP_MULTI_IMU) cmd = (one_by_one ^= 1) ? FCP_MSP_RAW_IMU : FCP_MSP_ATTITUDE;
++            req[0] = '$'; req[1] = 'M'; req[2] = '<'; req[3] = 0; req[4] = cmd; req[5] = cmd;
++            len = 6;
++        }
+         pthread_mutex_lock(&uart_mtx);
+-        if (write(fd, req, 6) < 0) { /* the FC is not there: keep polling */ }
++        if (write(fd, req, (size_t)len) < 0) { /* the FC is not there: keep polling */ }
+         pthread_mutex_unlock(&uart_mtx);
+-        usleep(1000000 / fcpoll_slots(&poll));   // 1.12: 10 ms in flight without a camera IMU, else 20
++        const long period = 1000000000L / fcpoll_slots(&poll);   // 1.12-t6: 60 a second in flight without a camera IMU, else 50
++        next.tv_nsec += period;
++        while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
++        struct timespec now;
++        clock_gettime(CLOCK_MONOTONIC, &now);
++        const long long late = (long long)(now.tv_sec - next.tv_sec) * 1000000000LL + (now.tv_nsec - next.tv_nsec);
++        if (late > 2LL * period) next = now;   // held up (a stall): no burst to catch up
++        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
+     }
+     return NULL;
+ }
+diff --git a/src/unit/fcpoll.c b/src/unit/fcpoll.c
+index 6140101..91ed379 100644
+--- a/src/unit/fcpoll.c
++++ b/src/unit/fcpoll.c
+@@ -30,13 +30,16 @@ static const row_t rows_cam_imu[] = {
+ // still in the picture only as well as that - the gyro 40, the height 4 (its barometer:
+ // the race's height), the rest as before. A question is 6 bytes, the answers 12 to 24:
+ // some 3 KB a second each way on the 115200 baud UART, a quarter of it.
++// 1.12-t6: Betaflight answers one MSP request per run of its serial task, 100 a second
++// at most (fewer when it is busy) - 100 questions a second would pile up in its UART
++// and come back late. 60 now, and the gyro and the attitude in one of them
++// (MSP_MULTIPLE_MSP): 43 of each a second, the height 3.
+ static const row_t rows_fc_imu[] = {
+-    { FCP_MSP_RAW_IMU,       40 },
+-    { FCP_MSP_ATTITUDE,      40 },
+-    { FCP_MSP_STATUS,         6 },
++    { FCP_MSP_MULTI_IMU,     43 },   // 1.12-t6: MSP_RAW_IMU and MSP_ATTITUDE together, 43 a second
++    { FCP_MSP_STATUS,         5 },
+     { FCP_MSP_RC,             4 },   // 1.7: the radio as the VRX's remote
+-    { FCP_MSP_BATTERY_STATE,  3 },
+-    { FCP_MSP_ALTITUDE,       4 },
++    { FCP_MSP_ALTITUDE,       3 },
++    { FCP_MSP_BATTERY_STATE,  2 },
+     { FCP_MSP_RAW_GPS,        1 },
+     { FCP_MSP_COMP_GPS,       1 },
+     { FCP_MSP_ANALOG,         1 },
+@@ -89,7 +92,7 @@ static const row_t *table(const fcpoll_t *p, int *n) {
+     return p->fc_imu ? rows_fc_imu_ground : rows_cam_imu_ground;
+ }
+ 
+-// 1.12: the slots a second of the table now (50; 100 in flight without a camera IMU).
++// 1.12: the slots a second of the table now (50; 60 in flight without a camera IMU, 1.12-t6).
+ int fcpoll_slots(const fcpoll_t *p) {
+     int n, s = 0;
+     const row_t *rows = table(p, &n);
+diff --git a/src/unit/fcpoll.h b/src/unit/fcpoll.h
+index b44cb3d..02c40ae 100644
+--- a/src/unit/fcpoll.h
++++ b/src/unit/fcpoll.h
+@@ -14,11 +14,18 @@ enum {
+     FCP_MSP_ANALOG = 110,           // RSSI
+     FCP_MSP_BOXIDS = 119,           // which modes the mode flags are, bit by bit
+     FCP_MSP_BATTERY_STATE = 130,    // cells, voltage, current, mAh drawn
++    // Air 1.12-t6: MSP_MULTIPLE_MSP with MSP_RAW_IMU and MSP_ATTITUDE in one request -
++    // Betaflight answers one request per run of its serial task (100 a second), this one
++    // both; fc.c splits the answer into the two as Betaflight would send them, and asks
++    // for them one by one if the flight controller does not know it.
++    FCP_MSP_MULTI_IMU = 230,
+ };
+ 
+ // One request every 20 ms (50 a second), spread evenly: no request waits for a burst
+ // of the others. Each is asked for as often as its row in fcpoll.c says. 1.12: in
+-// flight without a camera IMU 100 a second, every 10 ms (fcpoll_slots).
++// flight without a camera IMU 100 a second, every 10 ms (fcpoll_slots). 1.12-t6: 60,
++// the gyro and the attitude together (FCP_MSP_MULTI_IMU) - and on a fixed beat: the
++// sleep after each request made 13.3 ms of 10 (75 a second) and 23.3 of 20.
+ #define FCPOLL_SLOTS_PER_SEC 50
+ 
+ typedef struct { int credit[16]; int fc_imu; int armed; } fcpoll_t;
+diff --git a/tests/fc/test_fc_multi.c b/tests/fc/test_fc_multi.c
+new file mode 100644
+index 0000000..9bd5ab0
+--- /dev/null
++++ b/tests/fc/test_fc_multi.c
+@@ -0,0 +1,183 @@
++// PandoraOS Air 1.12-t6: the poll on a fixed beat and MSP_MULTIPLE_MSP, against a
++// fake Betaflight on a pseudo terminal - fc.c as it is, its radio side stubbed.
++#define _GNU_SOURCE
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <termios.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "../../src/unit/fc.c"
++
++void blackbox_link(uint32_t t, int up) { (void)t; (void)up; }
++void blackbox_msp(uint32_t t, int cmd, const uint8_t *pl, int n) { (void)t; (void)cmd; (void)pl; (void)n; }
++void board_trigger_pairing(void) {}
++int ground_send(const uint8_t *payload, int len) { (void)payload; (void)len; return 0; }
++int radio_connected(void) { return 1; }
++int video_tune_armed(void) { return 0; }
++
++static int failed, checks;
++#define CHECK(c) do { checks++; if (!(c)) { failed++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++static int master = -1;
++static volatile int bf_mode;          // 0 answers MSP_MULTIPLE_MSP, 1 an error answer, 2 no answer
++static volatile int req_count[256], req_bad;
++
++static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
++
++static void reply(uint8_t cmd, const uint8_t *pl, int n, char dir) {
++    uint8_t f[256];
++    uint8_t x = (uint8_t)n ^ cmd;
++    f[0] = '$'; f[1] = 'M'; f[2] = (uint8_t)dir; f[3] = (uint8_t)n; f[4] = cmd;
++    for (int i = 0; i < n; i++) { f[5 + i] = pl[i]; x ^= pl[i]; }
++    f[5 + n] = x;
++    if (write(master, f, (size_t)(6 + n)) != 6 + n) {}
++}
++
++// Betaflight: reads requests, answers each (MSP_RAW_IMU 18 bytes, MSP_ATTITUDE 6, others 4)
++static void *fake_bf(void *arg) {
++    (void)arg;
++    uint8_t b[512];
++    int st = 0, n = 0, i = 0, cmd = 0;
++    uint8_t pl[64], x = 0;
++    for (;;) {
++        const int got = (int)read(master, b, sizeof(b));
++        if (got <= 0) { usleep(1000); continue; }
++        for (int k = 0; k < got; k++) {
++            const uint8_t c = b[k];
++            switch (st) {
++            case 0: if (c == '$') st = 1; break;
++            case 1: st = c == 'M' ? 2 : 0; break;
++            case 2: st = c == '<' ? 3 : 0; break;
++            case 3: n = c; x = c; i = 0; st = 4; break;
++            case 4: cmd = c; x ^= c; st = n ? 5 : 6; break;
++            case 5: pl[i++] = c; x ^= c; if (i == n) st = 6; break;
++            case 6:
++                st = 0;
++                if (c != x) { req_bad++; break; }
++                req_count[cmd]++;
++                if (cmd == 230) {
++                    if (bf_mode == 1) { reply(230, NULL, 0, '!'); break; }
++                    if (bf_mode == 2) break;
++                    uint8_t out[64]; int o = 0;
++                    for (int q = 0; q < n; q++) {
++                        const int len = pl[q] == 102 ? 18 : pl[q] == 108 ? 6 : 0;
++                        out[o++] = (uint8_t)len;
++                        for (int z = 0; z < len; z++) out[o++] = (uint8_t)(pl[q] + z);
++                    }
++                    reply(230, out, o, '>');
++                } else {
++                    const int len = cmd == 102 ? 18 : cmd == 108 ? 6 : 4;
++                    uint8_t out[32];
++                    for (int z = 0; z < len; z++) out[z] = (uint8_t)(cmd + z);
++                    reply((uint8_t)cmd, out, len, '>');
++                }
++                break;
++            }
++        }
++    }
++    return NULL;
++}
++
++// The frames fc.c put in its ring for the ground: count them by command, check each.
++static int fwd_count[256], fwd_bad;
++static void drain_ring(void) {
++    while (rd != wr) {
++        uint8_t f[256]; uint32_t k = 0;
++        // frames are whole in the ring: $ M > len cmd payload ck
++        f[k++] = ring[rd++ % sizeof(ring)];
++        if (f[0] != '$') { fwd_bad++; continue; }
++        for (int q = 0; q < 4; q++) f[k++] = ring[rd++ % sizeof(ring)];
++        const int len = f[3];
++        for (int q = 0; q < len + 1; q++) f[k++] = ring[rd++ % sizeof(ring)];
++        uint8_t x = f[3] ^ f[4];
++        for (int q = 0; q < len; q++) x ^= f[5 + q];
++        if (x != f[5 + len] || f[2] != '>') { fwd_bad++; continue; }
++        if (f[4] == 102) { if (len != 18 || f[5] != 102 || f[5 + 17] != 102 + 17) fwd_bad++; }
++        if (f[4] == 108) { if (len != 6 || f[5] != 108 || f[5 + 5] != 108 + 5) fwd_bad++; }
++        fwd_count[f[4]]++;
++    }
++}
++
++// waits ms, taking the frames off the ring meanwhile (the radio's part, fwd_thread)
++static void wait_draining(int ms) {
++    for (int i = 0; i < ms / 10; i++) { usleep(10000); drain_ring(); }
++}
++
++static void reset_counts(void) {
++    memset((void *)req_count, 0, sizeof(req_count));
++    memset(fwd_count, 0, sizeof(fwd_count));
++}
++
++int main(void) {
++    master = posix_openpt(O_RDWR | O_NOCTTY);
++    grantpt(master); unlockpt(master);
++    fd = open(ptsname(master), O_RDWR | O_NOCTTY);
++    struct termios t;
++    tcgetattr(master, &t); cfmakeraw(&t); tcsetattr(master, TCSANOW, &t);
++    tcgetattr(fd, &t); cfmakeraw(&t); tcsetattr(fd, TCSANOW, &t);
++    fc_imu = 1;
++    pthread_t a, b, c;
++    pthread_create(&a, NULL, fake_bf, NULL);
++    pthread_create(&b, NULL, rx_thread, NULL);
++
++    // on the ground: 50 requests a second, on the beat
++    pthread_create(&c, NULL, poll_thread, NULL);
++    usleep(300000);
++    reset_counts();
++    double t0 = now_s();
++    usleep(2000000);
++    double s = now_s() - t0;
++    int total = 0;
++    for (int i = 0; i < 256; i++) total += req_count[i];
++    printf("ground: %.1f requests a second\n", total / s);
++    CHECK(total / s > 48 && total / s < 52);
++    CHECK(req_count[230] == 0);
++
++    // armed, Betaflight with MSP_MULTIPLE_MSP: 60 a second, 43 of them both
++    flying = 1;
++    wait_draining(300);
++    reset_counts();
++    t0 = now_s();
++    wait_draining(3000);
++    s = now_s() - t0;
++    wait_draining(50);
++    total = 0;
++    for (int i = 0; i < 256; i++) total += req_count[i];
++    printf("flight: %.1f requests a second, MSP_MULTIPLE_MSP %.1f, forwarded gyro %.1f attitude %.1f, multi state %d\n",
++           total / s, req_count[230] / s, fwd_count[102] / s, fwd_count[108] / s, multi_state);
++    CHECK(total / s > 58 && total / s < 62);
++    CHECK(req_count[230] / s > 41 && req_count[230] / s < 45);
++    CHECK(req_count[102] == 0 && req_count[108] == 0);
++    CHECK(fwd_count[102] >= req_count[230] - 2 && fwd_count[108] >= req_count[230] - 2);
++    CHECK(fwd_count[230] == 0);
++    CHECK(multi_state == 1);
++    CHECK(fwd_bad == 0 && req_bad == 0);
++
++    // a flight controller without it (an error answer): one by one at once
++    multi_state = 0; multi_unanswered = 0; bf_mode = 1;
++    wait_draining(300);
++    CHECK(multi_state == -1);
++    reset_counts();
++    t0 = now_s();
++    wait_draining(2000);
++    s = now_s() - t0;
++    wait_draining(50);
++    printf("no MSP_MULTIPLE_MSP: gyro asked %.1f, attitude %.1f a second, MSP_MULTIPLE_MSP %d\n",
++           req_count[102] / s, req_count[108] / s, req_count[230]);
++    CHECK(req_count[230] == 0);
++    CHECK(req_count[102] / s > 20 && req_count[108] / s > 20);
++    CHECK(fwd_count[102] >= req_count[102] - 2 && fwd_count[108] >= req_count[108] - 2);
++
++    // one that does not answer it at all: one by one after 50
++    multi_state = 0; multi_unanswered = 0; bf_mode = 2;
++    usleep(1600000);
++    CHECK(multi_state == -1);
++    printf("not answered: multi state %d after 1.6 s\n", multi_state);
++
++    printf("%d checks, %d failed\n", checks, failed);
++    return failed ? 1 : 0;
++}
+diff --git a/tests/test_fcpoll.c b/tests/test_fcpoll.c
+index 33c38b1..cab2542 100644
+--- a/tests/test_fcpoll.c
++++ b/tests/test_fcpoll.c
+@@ -9,29 +9,28 @@ static void fc_imu_table(void) {
+     fcpoll_set_armed(&p, 1);                        // in flight
+     int count[256] = { 0 }, last[256], gap_max[256] = { 0 };
+     memset(last, -1, sizeof(last));
+-    // 1.12: 100 slots a second in flight without a camera IMU (10 ms each)
+-    CHECK(fcpoll_slots(&p) == 100);
+-    for (int slot = 0; slot < 10 * 100; slot++) {
++    // 1.12-t6: 60 slots a second in flight without a camera IMU (Betaflight answers 100 at most)
++    CHECK(fcpoll_slots(&p) == 60);
++    for (int slot = 0; slot < 10 * 60; slot++) {
+         uint8_t c = fcpoll_next(&p);
+         count[c]++;
+         if (last[c] >= 0 && slot - last[c] > gap_max[c]) gap_max[c] = slot - last[c];
+         last[c] = slot;
+     }
+-    // Without a camera IMU: the FC's, 40 a second and evenly (never more than 3 slots, 30 ms, apart).
+-    CHECK(count[FCP_MSP_RAW_IMU] == 400);
+-    CHECK(gap_max[FCP_MSP_RAW_IMU] <= 3);
+-    // 1.12: the attitude 40 a second too (the race), never more than 3 slots apart.
+-    CHECK(count[FCP_MSP_ATTITUDE] == 400);
+-    CHECK(gap_max[FCP_MSP_ATTITUDE] <= 3);
+-    CHECK(count[FCP_MSP_STATUS] == 60 && count[FCP_MSP_BATTERY_STATE] == 30 && count[FCP_MSP_ALTITUDE] == 40);
++    // Without a camera IMU: the FC's gyro and attitude in one request (MSP_MULTIPLE_MSP),
++    // 43 a second and evenly (never more than 2 slots, 33 ms, apart); not asked alone.
++    CHECK(count[FCP_MSP_MULTI_IMU] == 430);
++    CHECK(gap_max[FCP_MSP_MULTI_IMU] <= 2);
++    CHECK(count[FCP_MSP_RAW_IMU] == 0 && count[FCP_MSP_ATTITUDE] == 0);
++    CHECK(count[FCP_MSP_STATUS] == 50 && count[FCP_MSP_BATTERY_STATE] == 20 && count[FCP_MSP_ALTITUDE] == 30);
+     CHECK(count[FCP_MSP_FC_VERSION] == 0 && count[FCP_MSP_FC_VARIANT] == 0);
+-    // 1.7: the radio's channels, 4 a second, never more than 30 slots (300 ms) apart.
++    // 1.7: the radio's channels, 4 a second, never more than 20 slots (333 ms) apart.
+     CHECK(count[FCP_MSP_RC] == 40);
+-    CHECK(gap_max[FCP_MSP_RC] <= 30);
+-    CHECK(gap_max[FCP_MSP_STATUS] <= 21);           // disarming seen within 210 ms (as 260 before)
++    CHECK(gap_max[FCP_MSP_RC] <= 20);
++    CHECK(gap_max[FCP_MSP_STATUS] <= 14);           // disarming seen within 233 ms
+     int total = 0;
+     for (int i = 0; i < 256; i++) total += count[i];
+-    CHECK(total == 10 * 100);
++    CHECK(total == 10 * 60);
+ }
+ 
+ // 1.7: on the ground the channels about 20 times a second, evenly, and nothing left out.
+@@ -56,13 +55,14 @@ static void ground_tables(void) {
+         int total = 0;
+         for (int i = 0; i < 256; i++) total += count[i];
+         CHECK(total == 10 * FCPOLL_SLOTS_PER_SEC);
+-        // armed: the flight table at once, and back (1.12: a second of it is 100 slots without a camera IMU)
++        // armed: the flight table at once, and back (1.12-t6: a second of it is 60 slots without a camera IMU)
+         fcpoll_set_armed(&p, 1);
+-        CHECK(fcpoll_slots(&p) == (fc_imu ? 100 : 50));
++        CHECK(fcpoll_slots(&p) == (fc_imu ? 60 : 50));
+         memset(count, 0, sizeof(count));
+         for (int slot = 0; slot < fcpoll_slots(&p); slot++) count[fcpoll_next(&p)]++;
+         CHECK(count[FCP_MSP_RC] == (fc_imu ? 4 : 10));
+-        CHECK(count[FCP_MSP_ATTITUDE] == (fc_imu ? 40 : 3));
++        CHECK(count[FCP_MSP_ATTITUDE] == (fc_imu ? 0 : 3));
++        CHECK(count[FCP_MSP_MULTI_IMU] == (fc_imu ? 43 : 0));
+         fcpoll_set_armed(&p, 0);
+         CHECK(fcpoll_slots(&p) == 50);
+         memset(count, 0, sizeof(count));
+-- 
+2.43.0
+
