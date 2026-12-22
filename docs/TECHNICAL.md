@@ -56,7 +56,7 @@ The air unit's original configuration files are never changed. What PandoraOS ch
 ## 3. Radio (AR8030, Open8030)
 
 **Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS sets this to 3 (up to 1.5.2: 2). At the edge that gives about 25 ms, but now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
-- Setting: RADIO › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1 or later.
+- Setting: LINK › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1 or later.
 - The value is written to a copy of the radio configuration in the air unit's RAM and applies after the air unit's next power cycle.
 - Safety net: if the air unit finds no VRX for 2 minutes with OFF, it goes back to 3. If the radio chip doesn't come up with the new value, the air unit starts with the original configuration.
 
@@ -169,7 +169,7 @@ The recording is the picture as it reaches the screen, with the HUD, up to 1080p
 - **Radio:** kestrel-air codes each block as IMA ADPCM (4 bits per sample, a little over 32 kbit/s) and sends it between two picture strips. It only sends while the VRX asks for sound (command `0x4D`).
 - **VRX:** The VRX takes the sound packets out of the video stream and places each block next to the picture by its capture time. For screen recordings, what counts is when the picture was on the screen. The clocks of air unit and VRX are matched all the time. Gaps (no link, recording started before the link) are filled with silence. The MP4 gets an AAC track (8 kHz, mono, 32 kbit/s). Cut-short recordings (battery pulled, say) are repaired by the VRX, sound included.
 - **Measured:** clapping in front of the camera, picture and sound at most 20 ms apart, in flight every block in the recording. The Caddx firmware was about 0.4 s behind in the same test.
-- **Menu:** DVR › Sound (ON / OFF, default ON). Takes effect with the next recording.
+- **Menu:** RECORDING › Sound (ON / OFF, default ON). Takes effect with the next recording.
 
 [↑ Back to contents](#contents)
 
@@ -215,7 +215,7 @@ SYSTEM › RADIO CONTROL: Night Switch, Record Switch (each OFF or AUX1–AUX12)
 
 All settings live in `/etc/kestrel/kestrel-gnd.yaml`. After every change the VRX writes a copy to `PandoraOS/settings-backup.yaml` on the card. After a fresh flash it restores it on first boot.
 
-**Profiles** (RADIO › Profile) set several values at once:
+**Profiles** (LINK › Profile) set several values at once:
 
 | Profile | link profile, bandwidth, radio frame, encoder, heal speed, retries, smoothing, missing strips |
 |---|---|

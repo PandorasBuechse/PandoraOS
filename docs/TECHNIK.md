@@ -56,7 +56,7 @@ Die Original-Konfigurationsdateien der Air Unit werden nie verändert. Was Pando
 ## 3. Funk (AR8030, Open8030)
 
 **Wiederholungen.** Ab Werk sendet die Air Unit ein verlorenes Videopaket bis zu 100-mal neu. Am Rand der Reichweite kommt das Bild dadurch über eine halbe Sekunde zu spät an (gemessen ca. 600 ms). PandoraOS setzt den Wert auf 3 (bis 1.5.2: 2). Am Rand sind es dann ca. 25 ms, dafür fehlen ab und zu Bildstreifen, die der VRX repariert (siehe [Heilung](#6-heilung-fehlender-streifen)).
-- Einstellung: RADIO › Funk-Wiederholungen: AUS (0, experimentell), WENIG (2), 3 (Standard, BALANCED), 6, 12, NORMAL (100). 3, 6 und 12 brauchen Air 1.4.1 oder neuer.
+- Einstellung: LINK › Funk-Wiederholungen: AUS (0, experimentell), WENIG (2), 3 (Standard, BALANCED), 6, 12, NORMAL (100). 3, 6 und 12 brauchen Air 1.4.1 oder neuer.
 - Der Wert wird in eine Kopie der Funk-Konfiguration im RAM der Air Unit geschrieben und gilt nach dem nächsten Einschalten der Air Unit.
 - Sicherheitsnetz: Findet die Air Unit mit AUS 2 Minuten lang keinen VRX, geht sie zurück auf 3. Startet der Funkchip mit dem neuen Wert nicht, startet die Air Unit mit der Original-Konfiguration.
 
@@ -215,7 +215,7 @@ SYSTEM › FUNKE: Nachtmodus-Schalter, Aufnahme-Schalter (je AUS oder AUX1–AUX
 
 Alle Einstellungen stehen in `/etc/kestrel/kestrel-gnd.yaml`. Nach jeder Änderung schreibt der VRX eine Kopie nach `PandoraOS/settings-backup.yaml` auf die Karte. Nach einem frischen Flashen übernimmt er sie beim ersten Start.
 
-**Profile** (RADIO › Profil) setzen mehrere Werte auf einmal:
+**Profile** (LINK › Profil) setzen mehrere Werte auf einmal:
 
 | Profil | Link-Profil, Bandbreite, Funk-Frame, Encoder, Heil-Tempo, Wiederholungen, Glättung, Fehlende Streifen |
 |---|---|
