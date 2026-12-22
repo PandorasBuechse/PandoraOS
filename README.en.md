@@ -38,7 +38,7 @@ Everything in the [changelog](CHANGELOG.md).
 <a id="new-111"></a>
 ## 🏆 New in 1.11: online highscores
 
-**[Open the highscores](https://pandorasbuechse.github.io/PandoraOS/en/highscores/)** – compare your tricks with other pilots. Every flight is scored again online, with exactly the code that runs on the VRX.
+**[Open the highscores](https://pandorasbuechse.github.io/PandoraOS/en/highscores/)**: Compare your tricks with other pilots. Every flight is scored again online, with exactly the code that runs on the VRX.
 
 [![The online highscores with one flight open](docs/media/highscores-online.jpg)](https://pandorasbuechse.github.io/PandoraOS/en/highscores/)
 
@@ -56,25 +56,25 @@ Everything in the [changelog](CHANGELOG.md).
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
 
-1. [**Race tracks in your view**](#new-112) – gates, lap and split times without GPS, your own tracks from Uncrashed. Still an early stage. *(new in 1.12)*
-2. [**Online highscores**](#new-111) – upload your flights and compare your best trick minute with other pilots. Every flight is scored again with the VRX's own code. *(new in 1.11)*
-3. [**SQUADDING QUADS and games**](#new-1101) – a comic HUD with "SEND IT!" and its own voice callouts, plus DOOM, arcade games and your own NES and Game Boy games on the VRX. *(new in 1.10.1)*
-4. [**Voice prompts and highlight clips**](#voice) – the VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
-5. [**Trick counter**](#tricks) – the VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. Each HUD style has its own look for it. *(new in 1.9)*
-6. [**Signal Compass and crash assistant**](#assistants) – an arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
-7. [**HUD styles and colour effects**](#hud-styles) – 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
-8. [**Camera sync**](#camera-sync) – the air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
-9. [**Your radio as a remote**](#radio) – night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
-10. [**Night mode with a noise filter**](#night) – the camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
-11. [**Object warning**](#object-warning) – the AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
-12. [**Current at the edge**](#edge) – 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
-13. [**Healing**](#healing) – lost picture strips are filled in from the picture before.
-14. [**Profiles**](#profiles) – five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
-15. [**Smoothing**](#smoothing) – when two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
-16. [**Flight report, drone finder with GPS QR code, antenna check**](#tools) – right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
-17. [**Recording with sound**](#recording) – sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
-18. [**6 languages instead of 2**](#interface) – arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
-19. [**Runs from the SD card**](#patcher) – without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
+1. [**Race tracks in your view**](#new-112): Gates, lap and split times without GPS, your own tracks from Uncrashed. Still an early stage. *(new in 1.12)*
+2. [**Online highscores**](#new-111): Upload your flights and compare your best trick minute with other pilots. Every flight is scored again with the VRX's own code. *(new in 1.11)*
+3. [**SQUADDING QUADS and games**](#new-1101): A comic HUD with "SEND IT!" and its own voice callouts, plus DOOM, arcade games and your own NES and Game Boy games on the VRX. *(new in 1.10.1)*
+4. [**Voice prompts and highlight clips**](#voice): The VRX tells you battery, signal, recording and tricks over the HDMI audio, and after the flight you get a short clip of just the tricks. *(new in 1.10)*
+5. [**Trick counter**](#tricks): The VRX spots flips, rolls, power loops and more, gives points and keeps a highscore list. How it looks depends on the HUD style. *(new in 1.9)*
+6. [**Signal Compass and crash assistant**](#assistants): An arrow back to good signal, and after the picture goes, the VRX shows what the quad did after it. *(new in 1.9)*
+7. [**HUD styles and colour effects**](#hud-styles): 14 new HUD styles, from a fighter jet HUD to pixel type, plus 20 moving colours like rainbow, pulse or fire. *(new in 1.8)*
+8. [**Camera sync**](#camera-sync): The air unit's camera runs in step with the screen: about 4 ms less latency, without touching the HDMI signal. *(new in 1.7.2)*
+9. [**Your radio as a remote**](#radio): Night mode and recording on a switch, the VRX menu with the sticks. No backpack. *(new in 1.7)*
+10. [**Night mode with a noise filter**](#night): The camera filters the noise before the picture is compressed. S/W (black and white) is much calmer. *(new in 1.7)*
+11. [**Object warning**](#object-warning): The AI chip in the VRX, which Caddx doesn't use, puts a frame around people and vehicles. *(new in 1.5)*
+12. [**Current at the edge**](#edge): 3 retries instead of up to 100: the picture stays in real time instead of lagging half a second behind.
+13. [**Healing**](#healing): Lost picture strips are filled in from the picture before.
+14. [**Profiles**](#profiles): Five profiles instead of three modes, each sets radio, encoder and picture repair together. *(new in 1.5)*
+15. [**Smoothing**](#smoothing): When two pictures arrive close together, the VRX shows both instead of only the newer one. *(new in 1.5)*
+16. [**Flight report, drone finder with GPS QR code, antenna check**](#tools): Right on the VRX. After disarming, the air unit keeps full power for 15 s. *(new in 1.5.1)*
+17. [**Recording with sound**](#recording): Sound from the air unit's microphone, in sync with the picture. Plus a GPS track (.gpx) and the HUD in the video. *(sound new in 1.6)*
+18. [**6 languages instead of 2**](#interface): Arrange the HUD freely, now with the temperatures of VRX, air unit and flight controller. *(temperatures new in 1.7)*
+19. [**Runs from the SD card**](#patcher): Without the card the VRX boots the original firmware. The patcher does card and air unit in one program and can also take both back to Caddx.
 
 ---
 
@@ -105,7 +105,7 @@ Also new in 1.10: TELEMETRY is the default HUD style for a new install, and a VR
 <a id="tricks"></a>
 ### Trick counter
 
-The VRX spots your tricks from the flight controller's gyro and gives points. Each trick shows up for a moment, in every HUD style with its own look. When you land a trick for the first time, it says **NEU!** (new). A trick within 2.5 s of the last one is a combo: each one after it gives 25 % more points, up to double. A crash is no trick. Since 1.11 a flight's score is its **best minute**, and the same trick within a minute gives less: 100, 75, 50, then 25 %. The [online highscores](#new-111) count the same way.
+The VRX spots your tricks from the flight controller's gyro and gives points. Each trick shows up for a moment. When you land a trick for the first time, it says **NEU!** (new). A trick within 2.5 s of the last one is a combo: each one after it gives 25 % more points, up to double. A crash is no trick. Since 1.11 a flight's score is its **best minute**, and the same trick within a minute gives less: 100, 75, 50, then 25 %. The [online highscores](#new-111) count the same way.
 
 It knows front and back flips, double and triple flips, rolls, double and triple rolls, power loops, split-S, matty flips, juicy flips, corkscrews, the Rubik's cube, yaw spins, double yaw spins and the tornado.
 
@@ -137,7 +137,7 @@ Shown on a PC with sample figures.
 <a id="hud-styles"></a>
 ### HUD styles and colour effects
 
-Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to pixel type, and since 1.10.1 SQUADDING QUADS. Each shows the important values its own way: battery, link, flight time, flight mode, temperatures, recording. Warnings, flight report and drone finder look the same in every style. The colours come from **DISPLAY › Accent**, so every colour scheme works with every style. Menu: **HUD › HUD Style**, also on the patcher's settings page.
+Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to pixel type, and since 1.10.1 SQUADDING QUADS. All of them show battery, link, flight time, flight mode, temperatures and recording. Warnings, flight report and drone finder look the same in every style. The colours come from **DISPLAY › Accent**, so every colour scheme works with every style. Menu: **HUD › HUD Style**, also on the patcher's settings page.
 
 | Style | What it looks like |
 |---|---|
@@ -241,7 +241,7 @@ Instead of lots of single switches you pick a profile under **LINK › Profile**
 | Profile | For |
 |---|---|
 | LATENCY | As little delay as possible. No radio retries, no smoothing. |
-| **BALANCED** | The everyday default. 40 MHz, good bitrate (up to 25 Mbit since Air 1.7.3), 3 radio retries, smoothing on. |
+| **BALANCED** | The default. 40 MHz, good bitrate (up to 25 Mbit since Air 1.7.3), 3 radio retries, smoothing on. |
 | QUALITY | The best picture close in. |
 | RANGE | Furthest, with less bitrate. |
 | CADDX ORIGINAL | Like the stock firmware. |
@@ -256,7 +256,7 @@ Since PandoraOS Air 1.7.3 the video may use up to 25 instead of 20 Mbit. That is
 <a id="smoothing"></a>
 ### Smoothing
 
-Radio never arrives perfectly even. When two pictures land on the same screen refresh, the VRX without smoothing shows only the newer one. The older one is lost and you see a small stutter, even with a good signal. With smoothing the VRX shows both, one after the other. That costs about 3 ms on average. In the LATENCY profile it is off. With camera sync (since 1.7.2) the pictures arrive evenly, and smoothing catches up after 30 ms instead of 250 ms.
+Pictures never arrive at an even pace over the radio. When two pictures land on the same screen refresh, the VRX without smoothing shows only the newer one. The older one is lost and you see a small stutter, even with a good signal. With smoothing the VRX shows both, one after the other. That costs about 3 ms on average. In the LATENCY profile it is off. With camera sync (since 1.7.2) the pictures arrive evenly, and smoothing catches up after 30 ms instead of 250 ms.
 
 ![Smoothing](docs/media/chart-smoothing-en.svg)
 
@@ -349,5 +349,7 @@ What exactly changed on which chip (radio, encoder, decoder, healing, NPU, radio
 GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/), rebuild steps in [source/README.md](source/README.md). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
 **Code from others that PandoraOS uses:** [fpvOS](https://github.com/gehee/fpvOS) by gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). On the VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) for track files, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) to sign the flight files, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) for warning tones and voice prompts over HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) and [stb_image](https://github.com/nothings/stb) (public domain / MIT) for recordings and pictures, Project Nayuki's [QR code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT), the Khronos Group's EGL and OpenGL ES headers (Apache-2.0 / MIT), and the Hershey fonts (A. V. Hershey, public domain) via [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) for the holiday greeting. Games: [doomgeneric](https://github.com/ozkl/doomgeneric), the OPL music of [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with Nuked OPL3, [Freedoom](https://freedoom.github.io/), the libretro cores [QuickNES](https://github.com/libretro/QuickNES_Core) and [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Voice prompts made with [Piper](https://github.com/rhasspy/piper), voices: Thorsten (CC0), LJ Speech and John (public domain). In the patcher: [Go](https://go.dev/) with [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 or later), [modernc.org/libc and libz](https://gitlab.com/cznic), golang.org/x/sys and their small helper packages (BSD / MIT). Highscores: [OpenCV](https://opencv.org/) and [NumPy](https://numpy.org/) for the video check, the server runs on Cloudflare Workers.
+
+**Thanks** to Phosporite (tester), above all for the good ideas.
 
 PandoraOS is a private hobby project and is not affiliated with Uncrashed, Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
