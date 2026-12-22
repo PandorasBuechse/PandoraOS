@@ -4,8 +4,9 @@
    Bleibt die Maus 12 s stehen oder verlässt sie das Fenster, fliegt die Drohne zurück.
    Esc oder ein Klick auf die kleine Büchse oben schickt sie zurück oder holt sie wieder.
    Dazu eine Strecke aus kleinen Toren bis ans Seitenende: durchfliegen gibt Punkte und scrollt weiter, schnell hintereinander mehr, mit einer Rolle
-   (Klick) extra. Der Punktestand gilt nur, solange die Seite offen ist. Das x daneben räumt die Tore weg,
-   der Lautsprecher schaltet den Motorsound ein (am Anfang aus, im Browser erzeugt, keine Datei). */
+   (Klick) extra. Der Punktestand steht oben, sobald die Drohne fliegt, und gilt nur, solange die Seite offen ist. Das x daneben räumt die Tore weg,
+   der Lautsprecher schaltet den Motorsound ein (am Anfang aus, im Browser erzeugt, keine Datei).
+   Einmal je Besuch bilden kleine Drohnen aus der Büchse einen Pfeil zum Lautsprecher. */
 (function () {
   'use strict';
   var d = document, w = window, root = d.documentElement;
@@ -38,6 +39,8 @@
     '.pb-score u{position:absolute;left:0;bottom:0;height:2px;width:100%;background:#ff2bd6;transform:scaleX(0);transform-origin:left}' +
     '.pb-score button{pointer-events:auto;cursor:pointer;width:26px;height:26px;padding:0;border:0;background:none;color:#b9b2e0;font:inherit;font-size:18px;line-height:1}' +
     '.pb-score button:hover,.pb-score .pb-snd[aria-pressed=true]{color:#fff}.pb-score .pb-snd{margin-right:-8px}.pb-score .pb-snd svg{display:block;margin:auto}' +
+    '.pb-hint{position:fixed;left:0;top:0;width:0;height:0;z-index:41;pointer-events:none}.pb-hint svg{position:absolute;left:0;top:0;overflow:visible;opacity:0}' +
+    '.pb-hint span{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;letter-spacing:.06em;color:#eef7ff;text-shadow:0 1px 4px #000,0 0 10px #000;opacity:0}' +
     '.pb-snd .w{display:none}.pb-snd[aria-pressed=true] .w{display:inline}.pb-snd[aria-pressed=true] .m{display:none}';
   d.head.appendChild(css);
 
@@ -115,39 +118,72 @@
   // --- the sound: four motors out of the browser's own synthesizer, off until asked for ---
   var snd = null, sndOn = false;
   var AC = w.AudioContext || w.webkitAudioContext;
+  var HOVER = 158;   // turns per second in the hover; a three-blade prop sounds at three times that
   var makeSound = function () {
-    var a = new AC(), out = a.createGain(), low = a.createBiquadFilter(), pan = a.createStereoPanner ? a.createStereoPanner() : null, i;
-    out.gain.value = 0; low.type = 'lowpass'; low.frequency.value = 1500; low.Q.value = 0.8;
-    // the blades' note and its overtones; a plain sawtooth buzzes like a bee
-    var im = new Float32Array([0, 1, 0.55, 0.62, 0.3, 0.26, 0.2, 0.1, 0.09, 0.05]), wave = a.createPeriodicWave(new Float32Array(im.length), im);
-    var mot = [-1, 1, -1, 1].map(function (side, n) {
-      var o = a.createOscillator(), g = a.createGain();
-      o.setPeriodicWave(wave); o.frequency.value = 190; o.detune.value = [-9, 6, 13, -4][n]; g.gain.value = 0.2;
-      o.connect(g); g.connect(low); o.start();
-      return { o: o, side: side, front: n > 1 ? 1 : -1 };
-    });
-    // the air
-    var buf = a.createBuffer(1, a.sampleRate, a.sampleRate), ch = buf.getChannelData(0);
+    var a = new AC(), out = a.createGain(), low = a.createBiquadFilter(), body = a.createBiquadFilter(), press = a.createDynamicsCompressor(), pan = a.createStereoPanner ? a.createStereoPanner() : null, i;
+    out.gain.value = 0; low.type = 'lowpass'; low.frequency.value = 2600; low.Q.value = 0.5;
+    body.type = 'peaking'; body.frequency.value = 900; body.gain.value = 4; body.Q.value = 0.8;
+    press.threshold.value = -20; press.ratio.value = 3; press.attack.value = 0.004; press.release.value = 0.09;
+    var buf = a.createBuffer(1, a.sampleRate * 2, a.sampleRate), ch = buf.getChannelData(0);
     for (i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
-    var air = a.createBufferSource(), band = a.createBiquadFilter(), ag = a.createGain();
-    air.buffer = buf; air.loop = true; band.type = 'bandpass'; band.frequency.value = 1400; band.Q.value = 0.6; ag.gain.value = 0.05;
-    air.connect(band); band.connect(ag); ag.connect(out); air.start();
-    low.connect(out);
-    if (pan) { out.connect(pan); pan.connect(a.destination); } else out.connect(a.destination);
-    return { a: a, out: out, low: low, pan: pan, mot: mot, air: ag };
-  };
-  // every picture: more thrust, a higher note; in a turn the outer motors run faster than the inner ones
-  var hum = function () {
-    if (!snd || !sndOn) return;
-    var n = snd.a.currentTime, v = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
-    var push = Math.min(1, Math.sqrt(p.ax * p.ax + (p.ay - 500) * (p.ay - 500)) / 4200 + v / 2600 + (flip > 0 ? 0.45 : 0));
-    snd.mot.forEach(function (m) {
-      m.o.frequency.setTargetAtTime(170 + 270 * push - m.side * att.roll * 26 + m.front * att.pitch * 16, n, 0.045);
+    var air = a.createBufferSource(), band = a.createBiquadFilter();
+    air.buffer = buf; air.loop = true; band.type = 'bandpass'; band.frequency.value = 1900; band.Q.value = 0.45; air.connect(band); air.start();
+    // the overtones count from the shaft: every third is the blades, the seventh and fourteenth the motor's magnets
+    var amp = [0, 0.2, 0.1, 1, 0.09, 0.07, 0.5, 0.17, 0.05, 0.3, 0.04, 0.04, 0.2, 0.03, 0.13, 0.12, 0, 0, 0.08, 0, 0, 0.07, 0, 0, 0.04, 0, 0, 0.03];
+    // right rear, right front, left rear, left front; the diagonals turn the same way
+    var mot = [[1, -1, 1], [1, 1, -1], [-1, -1, -1], [-1, 1, 1]].map(function (m, n) {
+      var re = new Float32Array(amp.length), im = new Float32Array(amp.length), k, ph, v;
+      for (k = 1; k < amp.length; k++) { ph = (k * k * 2.4 + n * 1.7 * k) % 6.283; v = amp[k] * (1 + 0.25 * Math.sin(k * 5.1 + n * 2.3)); re[k] = v * Math.cos(ph); im[k] = v * Math.sin(ph); }
+      var o = a.createOscillator(), g = a.createGain(), wash = a.createGain(), chop = a.createGain();
+      o.setPeriodicWave(a.createPeriodicWave(re, im)); o.frequency.value = HOVER; g.gain.value = 0.1; wash.gain.value = 0.02; chop.gain.value = 0.02;
+      o.connect(g); g.connect(low); o.start();
+      // the air each prop throws, chopped by its blades
+      band.connect(wash); wash.connect(low); o.connect(chop); chop.connect(wash.gain);
+      return { o: o, g: g, wash: wash, chop: chop, side: m[0], front: m[1], spin: m[2], f: HOVER, off: 1 + [0.004, -0.007, 0.009, -0.003][n], n: 0 };
     });
-    snd.low.frequency.setTargetAtTime(1100 + 2600 * push, n, 0.06);
-    snd.air.gain.setTargetAtTime(0.04 + 0.22 * push, n, 0.08);
-    snd.out.gain.setTargetAtTime(scale * (0.15 + 0.24 * push), n, 0.06);
-    if (snd.pan) snd.pan.pan.setTargetAtTime(Math.max(-0.7, Math.min(0.7, (p.x / innerWidth - 0.5) * 1.4)), n, 0.08);
+    low.connect(body); body.connect(press); press.connect(out);
+    if (pan) { out.connect(pan); pan.connect(a.destination); } else out.connect(a.destination);
+    return { a: a, out: out, low: low, pan: pan, mot: mot, r: 0, q: 0, y: 0, wr: 0, wq: 0, wy: 0, wash: 0 };
+  };
+  // every picture: what a flight controller would ask of each motor to fly just this way
+  var lim = function (v, m) { return Math.max(-m, Math.min(m, v)); };
+  var hum = function (dt) {
+    if (!snd || !sndOn) return;
+    var S = snd, n = S.a.currentTime, G = 1500, v = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+    // thrust: carry the weight, push into the turn, fight the air
+    var need = Math.sqrt(p.ax * p.ax + (p.ay - G) * (p.ay - G)) / G + v * v / 3.2e6;
+    var turn = v > 60 ? Math.abs(p.vx * p.ay - p.vy * p.ax) / v / G : 0;   // sideways g's
+    var base = HOVER * Math.sqrt(Math.max(0.3, Math.min(6.2, need + turn * 0.35)));
+    // turning into the bank and out of it again: one side speeds up, the other lets go
+    var roll = att.roll + flipDir * (flip > 0 ? (1 - Math.cos((1 - flip) * Math.PI)) / 2 : 0) * 6.28319;
+    if (!flip && Math.abs(roll - S.r) > 3) S.r = roll;   // a roll is over, the same attitude again
+    var f = Math.min(1, dt * 22), wr = (roll - S.r) / dt, wq = (att.pitch - S.q) / dt, wy = (att.yaw - S.y) / dt;
+    S.r = roll; S.q = att.pitch; S.y = att.yaw;
+    var ar = lim((wr - S.wr) / 0.09, 160), aq = lim((wq - S.wq) / 0.09, 160);
+    S.wr += (wr - S.wr) * f; S.wq += (wq - S.wq) * f; S.wy += (wy - S.wy) * f;
+    var mr = lim(S.wr * 0.022 + ar * 0.0032, 0.3), mq = lim(S.wq * 0.022 + aq * 0.0032, 0.2);
+    var my = lim(S.wy * 0.035 + (p.vx < 0 ? -1 : 1) * Math.min(0.09, turn * 0.045), 0.14);   // the nose is pulled round: the diagonals part
+    // braking or sinking into its own air: the motors start to stutter
+    var brake = v > 200 ? Math.max(0, -(p.vx * p.ax + p.vy * p.ay) / v / G - 0.5) : 0;
+    var dirty = Math.min(1, brake * 0.45 + Math.max(0, p.vy - 250) / 1600 + Math.max(0, turn - 1) * 0.25);
+    S.wash += (dirty - S.wash) * Math.min(1, dt * (dirty > S.wash ? 12 : 4));
+    // past the listener in the middle of the page
+    var dx = p.x - innerWidth / 2, dy = p.y - innerHeight / 2, far = Math.sqrt(dx * dx + dy * dy + 490000);
+    var dop = 1 - lim((dx * p.vx + dy * p.vy) / far / 15000, 0.12), near = 700 / far;
+    S.mot.forEach(function (m) {
+      m.n += (Math.random() * 2 - 1 - m.n) * Math.min(1, dt * 45);
+      var to = base * m.off * (1 - m.side * mr - m.front * mq + m.spin * my + m.n * (0.008 + 0.11 * S.wash));
+      to = Math.max(70, Math.min(430, to));
+      var up = to > m.f; m.f += (to - m.f) * (1 - Math.exp(-dt / (up ? 0.028 : 0.055)));   // props spin up faster than they run down
+      var l = Math.min(2.6, Math.pow(m.f / HOVER, 1.7));
+      m.o.frequency.setTargetAtTime(m.f * dop, n, 0.012);
+      m.g.gain.setTargetAtTime(0.085 * l, n, 0.02);
+      m.wash.gain.setTargetAtTime((0.02 + 0.075 * S.wash) * l, n, 0.03);
+      m.chop.gain.setTargetAtTime(0.02 * l, n, 0.03);
+    });
+    S.low.frequency.setTargetAtTime(1500 + 2300 * Math.min(2.4, base / HOVER - 0.4), n, 0.04);
+    S.out.gain.setTargetAtTime(scale * near * 0.27, n, 0.05);
+    if (S.pan) S.pan.pan.setTargetAtTime(lim((p.x / innerWidth - 0.5) * 1.5, 0.75), n, 0.05);
   };
   var hush = function () { if (snd) snd.out.gain.setTargetAtTime(0, snd.a.currentTime, 0.05); };
   var ding = function (notes) {
@@ -160,29 +196,65 @@
   };
   var setSound = function (on) {
     if (on && !snd) { try { snd = makeSound(); } catch (e) { return; } }
-    sndOn = on;
+    sndOn = on; hinted = true; hintEnd();
     if (on) snd.a.resume(); else { hush(); setTimeout(function () { if (!sndOn) snd.a.suspend(); }, 300); }
     var b = board.querySelector('.pb-snd'), x = on ? (EN ? 'Sound off' : 'Ton aus') : (EN ? 'Sound on' : 'Ton an');
     b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.title = x;
   };
   d.addEventListener('visibilitychange', function () { if (d.hidden) hush(); });
+  // --- a hint, once: small drones come out of the box and line up as an arrow to the loudspeaker ---
+  var hint = null, hinted = false;
+  var ARROW = [[0, 0], [-21, 15], [21, 15], [-42, 30], [42, 30], [0, 27], [0, 51], [0, 75]];
+  var hintStart = function () {
+    if (hinted || hint || sndOn || !AC || !board) return;
+    var e = d.createElement('div'); e.className = 'pb-hint'; e.setAttribute('aria-hidden', 'true');
+    var c = function (n) { return 'rgb(' + (n % 2 ? PK : CY) + ')'; };
+    e.innerHTML = ARROW.map(function (o, n) {
+      return '<svg width="26" height="14" viewBox="-13 -7 26 14" fill="none" stroke="' + c(n) + '" stroke-width="1.3"><path d="M-8 -1.5L-3 1H3L8 -1.5" /><ellipse cx="-8" cy="-2.5" rx="4.6" ry="1.6"/><ellipse cx="8" cy="-2.5" rx="4.6" ry="1.6"/><rect x="-3" y="-1" width="6" height="4" fill="#0b0716"/></svg>';
+    }).join('') + '<span>' + (EN ? 'Sound?' : 'Ton an?') + '</span>';
+    d.body.appendChild(e);
+    var h = home();
+    hint = { el: e, t: 0, out: 0, x: h.x, y: h.y, svg: [].slice.call(e.querySelectorAll('svg')), txt: e.querySelector('span') };
+    hinted = true;
+  };
+  var hintEnd = function (now) { if (!hint) return; if (now) { hint.el.remove(); hint = null; } else if (!hint.out) hint.out = hint.t; };
+  var hintStep = function (dt) {
+    if (!hint) return;
+    hint.t += dt;
+    var b = board.querySelector('.pb-snd').getBoundingClientRect(), tx = b.left + b.width / 2, ty = b.bottom + 24 + Math.sin(hint.t * 4) * 3;
+    if (!hint.out && hint.t > 8) hint.out = hint.t;
+    var gone = hint.out ? hint.t - hint.out : 0;
+    hint.svg.forEach(function (e, n) {
+      var k = Math.max(0, Math.min(1, (hint.t - n * 0.13) / 1.25)), q = 1 - Math.pow(1 - k, 3), o = ARROW[n];
+      var side = n % 2 ? 1 : -1, arc = Math.sin(q * Math.PI) * 70 * side;
+      var x = hint.x + (tx + o[0] - hint.x) * q + arc, y = hint.y + (ty + o[1] - hint.y) * q - Math.sin(q * Math.PI) * 30;
+      var u = Math.max(0, gone - n * 0.04); x += side * u * u * 420; y -= u * u * 520;   // and off they go
+      var tilt = (Math.cos(q * Math.PI) * 25 * side * (k < 1 ? 1 : 0)) + side * Math.min(30, u * 90);
+      e.style.transform = 'translate(' + (x - 13).toFixed(1) + 'px,' + (y - 7).toFixed(1) + 'px) rotate(' + tilt.toFixed(1) + 'deg) scale(' + (0.35 + 0.65 * q).toFixed(2) + ')';
+      e.style.opacity = (Math.min(1, k * 4) * 0.6 * Math.max(0, 1 - u * 1.6)).toFixed(2);
+    });
+    hint.txt.style.transform = 'translate(' + (tx + 24).toFixed(0) + 'px,' + (ty + 50).toFixed(0) + 'px)';
+    hint.txt.style.opacity = (0.7 * Math.max(0, Math.min(1, (hint.t - 1.7) * 2)) * Math.max(0, 1 - gone * 3)).toFixed(2);
+    if (gone > 1.2) hintEnd(true);
+  };
   var showScore = function (on) {
     if (on && !board) {
       var x = EN ? 'Remove the gates' : 'Tore ausblenden';
       board = d.createElement('div'); board.className = 'pb-score';
-      board.innerHTML = '<small>' + (EN ? 'POINTS' : 'PUNKTE') + '</small><b>0</b><i></i><small>' + (EN ? 'GATES' : 'TORE') + ' <s></s></small>' + (AC ? '<button type="button" class="pb-snd" aria-pressed="false" aria-label="' + (EN ? 'Sound' : 'Ton') + '" title="' + (EN ? 'Sound on' : 'Ton an') + '"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6.5v5h3l4 3.5v-12l-4 3.5z" fill="currentColor" stroke-linejoin="round"/><path class="w" d="M11.8 6.4a3.6 3.6 0 0 1 0 5.2M14 4.2a6.8 6.8 0 0 1 0 9.6"/><path class="m" d="M12 6.8l4.4 4.4M16.4 6.8L12 11.2"/></svg></button>' : '') + '<button type="button" class="pb-x" title="' + x + '" aria-label="' + x + '">×</button><u></u>';
+      board.innerHTML = '<small>' + (EN ? 'POINTS' : 'PUNKTE') + '</small><b>0</b><i></i><small>' + (EN ? 'GATES' : 'TORE') + ' <s>0</s></small>' + (AC ? '<button type="button" class="pb-snd" aria-pressed="false" aria-label="' + (EN ? 'Sound' : 'Ton') + '" title="' + (EN ? 'Sound on' : 'Ton an') + '"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6.5v5h3l4 3.5v-12l-4 3.5z" fill="currentColor" stroke-linejoin="round"/><path class="w" d="M11.8 6.4a3.6 3.6 0 0 1 0 5.2M14 4.2a6.8 6.8 0 0 1 0 9.6"/><path class="m" d="M12 6.8l4.4 4.4M16.4 6.8L12 11.2"/></svg></button>' : '') + '<button type="button" class="pb-x" title="' + x + '" aria-label="' + x + '">×</button><u></u>';
       board.querySelector('.pb-x').addEventListener('click', function () { gatesOff = true; if (sndOn) setSound(false); showTrack(false); });   // the switch goes with it
       if (AC) board.querySelector('.pb-snd').addEventListener('click', function () { setSound(!sndOn); });
       d.body.appendChild(board); board.offsetWidth;
     }
     if (!board) return;
-    if (on) board.style.top = (headerEnd() + 10) + 'px';
+    if (on) { board.style.top = (headerEnd() + 10) + 'px'; board.querySelector('s').textContent = count + '/' + track.length; }
     board.classList.toggle('on', on);
   };
   var showTrack = function (on) {
     if (layers) layers.forEach(function (l) { l.classList.toggle('on', on); });
     if (!on) endCombo();
-    showScore(on && count > 0);
+    showScore(on);
+    if (!on) hintEnd(true);
   };
   var endCombo = function () {
     combo = 0;
@@ -195,7 +267,6 @@
     ding(g.end ? [523, 659, 784, 1047] : [587 + 73 * combo, 880 + 110 * combo]);
     board.querySelector('b').textContent = points;
     board.querySelector('i').textContent = combo > 1 ? '×' + combo : '';
-    board.querySelector('s').textContent = count + '/' + track.length;
     var u = board.querySelector('u'); u.style.transition = 'none'; u.style.transform = 'scaleX(1)'; u.offsetWidth;
     u.style.transition = 'transform ' + COMBO + 'ms linear'; u.style.transform = 'scaleX(0)';
     var e = d.createElement('div'), x = Math.max(90, Math.min(innerWidth - 90, g.x)).toFixed(0); e.className = 'pb-plus' + (roll || g.end ? ' roll' : ''); e.setAttribute('aria-hidden', 'true');
@@ -218,6 +289,7 @@
     if (!ok) { showTrack(false); return; }
     if (stale) layTrack();
     if (!layers[0].classList.contains('on')) showTrack(true);
+    if (since > 2.2) hintStart();
     if (combo && now - passedAt > COMBO) endCombo();
     var sy = w.pageYOffset, he = headerEnd(), next = true;
     track.forEach(function (g) {
@@ -299,7 +371,6 @@
       if (far < 46) scale = Math.max(0, scale - dt * 2.6);
       if (scale <= 0.02 || since > 6) { stop(); return; }
     }
-    var lim = function (v, m) { return Math.max(-m, Math.min(m, v)); };
     var f = Math.min(1, dt * 9);
     var look = state === 'fly' ? lim((ptr.x - p.x) / 130, 0.75) : 0;
     att.roll += (lim(p.ax / 2600 + p.vx / 2600, 0.85) - att.roll) * f;
@@ -308,7 +379,7 @@
     tint += ((ptr.link ? 1 : 0) - tint) * Math.min(1, dt * 8);
     if (flip > 0) flip = Math.max(0, flip - dt / 0.55);
     trail.push([p.x, p.y]); if (trail.length > 16) trail.shift();
-    hum();
+    hum(dt); hintStep(dt);
     draw();
     raf = requestAnimationFrame(frame);
   };
@@ -447,5 +518,5 @@
   if (w.ResizeObserver) new ResizeObserver(function () { stale = true; }).observe(d.body);
   resize();
   d.body.appendChild(cv);
-  w.__pbDrone = function () { return { state: state, x: p.x, y: p.y, scale: scale, raf: !!raf, points: points, combo: combo, count: count, sound: sndOn, audio: snd && snd.a.state, gates: track.filter(function (g) { return !done[g.key]; }).map(function (g) { return { key: g.key, x: g.x, y: g.y, c: g.c, s: g.s, vis: !!g.vis }; }) }; };   // for tests
+  w.__pbDrone = function () { return { state: state, x: p.x, y: p.y, scale: scale, raf: !!raf, points: points, combo: combo, count: count, sound: sndOn, audio: snd && snd.a.state, motors: snd && snd.mot.map(function (m) { return Math.round(m.f); }), hint: hint ? hint.t : hinted, gates: track.filter(function (g) { return !done[g.key]; }).map(function (g) { return { key: g.key, x: g.x, y: g.y, c: g.c, s: g.s, vis: !!g.vis }; }) }; };   // for tests
 })();
