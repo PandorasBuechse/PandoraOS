@@ -39,8 +39,9 @@
     '.pb-score u{position:absolute;left:0;bottom:0;height:2px;width:100%;background:#ff2bd6;transform:scaleX(0);transform-origin:left}' +
     '.pb-score button{pointer-events:auto;cursor:pointer;width:26px;height:26px;padding:0;border:0;background:none;color:#b9b2e0;font:inherit;font-size:18px;line-height:1}' +
     '.pb-score button:hover,.pb-score .pb-snd[aria-pressed=true]{color:#fff}.pb-score .pb-snd{margin-right:-8px}.pb-score .pb-snd svg{display:block;margin:auto}' +
-    '.pb-hint{position:fixed;left:0;top:0;width:0;height:0;z-index:41;pointer-events:none}.pb-hint svg{position:absolute;left:0;top:0;overflow:visible;opacity:0}' +
-    '.pb-hint span{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;letter-spacing:.06em;color:#eef7ff;text-shadow:0 1px 4px #000,0 0 10px #000;opacity:0}' +
+    '.pb-hint{position:fixed;left:0;top:0;width:0;height:0;z-index:41;pointer-events:none}.pb-hint svg{position:absolute;left:0;top:0;overflow:visible;opacity:0;filter:drop-shadow(0 0 5px currentColor)}' +
+    '.pb-snd.pb-look{color:#fff}.pb-snd.pb-look svg{animation:pb-look 1s ease-in-out infinite}@keyframes pb-look{50%{color:#19f5d3;transform:scale(1.35);filter:drop-shadow(0 0 7px #19f5d3)}}' +
+    '.pb-hint span{position:absolute;left:0;top:0;white-space:nowrap;font-size:22px;font-weight:700;letter-spacing:.05em;color:#fff;text-shadow:0 0 14px #19f5d3,0 1px 4px #000,0 0 10px #000;opacity:0}' +
     '.pb-snd .w{display:none}.pb-snd[aria-pressed=true] .w{display:inline}.pb-snd[aria-pressed=true] .m{display:none}';
   d.head.appendChild(css);
 
@@ -204,37 +205,40 @@
   d.addEventListener('visibilitychange', function () { if (d.hidden) hush(); });
   // --- a hint, once: small drones come out of the box and line up as an arrow to the loudspeaker ---
   var hint = null, hinted = false;
-  var ARROW = [[0, 0], [-21, 15], [21, 15], [-42, 30], [42, 30], [0, 27], [0, 51], [0, 75]];
+  var ARROW = [[0, 0], [-27, 18], [27, 18], [-54, 35], [54, 35], [0, 42], [0, 77], [0, 112]];
   var hintStart = function () {
     if (hinted || hint || sndOn || !AC || !board) return;
     var e = d.createElement('div'); e.className = 'pb-hint'; e.setAttribute('aria-hidden', 'true');
     var c = function (n) { return 'rgb(' + (n % 2 ? PK : CY) + ')'; };
     e.innerHTML = ARROW.map(function (o, n) {
-      return '<svg width="26" height="14" viewBox="-13 -7 26 14" fill="none" stroke="' + c(n) + '" stroke-width="1.3"><path d="M-8 -1.5L-3 1H3L8 -1.5" /><ellipse cx="-8" cy="-2.5" rx="4.6" ry="1.6"/><ellipse cx="8" cy="-2.5" rx="4.6" ry="1.6"/><rect x="-3" y="-1" width="6" height="4" fill="#0b0716"/></svg>';
+      return '<svg width="26" height="14" viewBox="-13 -7 26 14" fill="none" stroke="currentColor" style="color:' + c(n) + '" stroke-width="1.6"><path d="M-8 -1.5L-3 1H3L8 -1.5" /><ellipse cx="-8" cy="-2.5" rx="4.6" ry="1.6"/><ellipse cx="8" cy="-2.5" rx="4.6" ry="1.6"/><rect x="-3" y="-1" width="6" height="4" fill="#0b0716"/></svg>';
     }).join('') + '<span>' + (EN ? 'Sound?' : 'Ton an?') + '</span>';
     d.body.appendChild(e);
     var h = home();
     hint = { el: e, t: 0, out: 0, x: h.x, y: h.y, svg: [].slice.call(e.querySelectorAll('svg')), txt: e.querySelector('span') };
     hinted = true;
   };
-  var hintEnd = function (now) { if (!hint) return; if (now) { hint.el.remove(); hint = null; } else if (!hint.out) hint.out = hint.t; };
+  var hintEnd = function (now) { if (!hint) return; if (now) { hint.el.remove(); hint = null; board.querySelector('.pb-snd').classList.remove('pb-look'); } else if (!hint.out) hint.out = hint.t; };
   var hintStep = function (dt) {
     if (!hint) return;
     hint.t += dt;
-    var b = board.querySelector('.pb-snd').getBoundingClientRect(), tx = b.left + b.width / 2, ty = b.bottom + 24 + Math.sin(hint.t * 4) * 3;
-    if (!hint.out && hint.t > 8) hint.out = hint.t;
+    var b = board.querySelector('.pb-snd').getBoundingClientRect(), tx = b.left + b.width / 2, ty = b.bottom + 24 + Math.sin(hint.t * 5) * 5;
+    if (!hint.out && hint.t > 14) hint.out = hint.t;
     var gone = hint.out ? hint.t - hint.out : 0;
+    board.querySelector('.pb-snd').classList.toggle('pb-look', !gone && hint.t > 1.6);
     hint.svg.forEach(function (e, n) {
       var k = Math.max(0, Math.min(1, (hint.t - n * 0.13) / 1.25)), q = 1 - Math.pow(1 - k, 3), o = ARROW[n];
       var side = n % 2 ? 1 : -1, arc = Math.sin(q * Math.PI) * 70 * side;
       var x = hint.x + (tx + o[0] - hint.x) * q + arc, y = hint.y + (ty + o[1] - hint.y) * q - Math.sin(q * Math.PI) * 30;
       var u = Math.max(0, gone - n * 0.04); x += side * u * u * 420; y -= u * u * 520;   // and off they go
+      // a light runs up the arrow, from its tail to the loudspeaker
+      var w0 = (hint.t * 1.1 + o[1] / 112 * 0.75) % 1, lit = k < 1 ? 0 : Math.max(0, 1 - Math.abs(w0 - 0.5) * 5);
       var tilt = (Math.cos(q * Math.PI) * 25 * side * (k < 1 ? 1 : 0)) + side * Math.min(30, u * 90);
-      e.style.transform = 'translate(' + (x - 13).toFixed(1) + 'px,' + (y - 7).toFixed(1) + 'px) rotate(' + tilt.toFixed(1) + 'deg) scale(' + (0.35 + 0.65 * q).toFixed(2) + ')';
-      e.style.opacity = (Math.min(1, k * 4) * 0.6 * Math.max(0, 1 - u * 1.6)).toFixed(2);
+      e.style.transform = 'translate(' + (x - 13).toFixed(1) + 'px,' + (y - 7).toFixed(1) + 'px) rotate(' + tilt.toFixed(1) + 'deg) scale(' + ((0.35 + 1.3 * q) * (1 + 0.22 * lit)).toFixed(2) + ')';
+      e.style.opacity = (Math.min(1, k * 4) * (0.7 + 0.3 * lit) * Math.max(0, 1 - u * 1.6)).toFixed(2);
     });
-    hint.txt.style.transform = 'translate(' + (tx + 24).toFixed(0) + 'px,' + (ty + 50).toFixed(0) + 'px)';
-    hint.txt.style.opacity = (0.7 * Math.max(0, Math.min(1, (hint.t - 1.7) * 2)) * Math.max(0, 1 - gone * 3)).toFixed(2);
+    hint.txt.style.transform = 'translate(' + (tx + 32).toFixed(0) + 'px,' + (ty + 72).toFixed(0) + 'px)';
+    hint.txt.style.opacity = (0.95 * Math.max(0, Math.min(1, (hint.t - 1.7) * 2)) * Math.max(0, 1 - gone * 3)).toFixed(2);
     if (gone > 1.2) hintEnd(true);
   };
   var showScore = function (on) {
@@ -289,7 +293,7 @@
     if (!ok) { showTrack(false); return; }
     if (stale) layTrack();
     if (!layers[0].classList.contains('on')) showTrack(true);
-    if (since > 2.2) hintStart();
+    if (since > 1.2) hintStart();
     if (combo && now - passedAt > COMBO) endCombo();
     var sy = w.pageYOffset, he = headerEnd(), next = true;
     track.forEach(function (g) {
