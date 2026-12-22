@@ -85,7 +85,7 @@ Alles im [CHANGELOG](CHANGELOG.md).
 
 **Spiele** (SYSTEM › EXTRAS › Spiele): DOOM mit Freedoom, die PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) und eigene NES- und Game-Boy-Spiele. Die Dateien von Spielen, die du besitzt (`.nes`, `.gb`, `.gbc` oder `.zip`), kommen in `PandoraOS/Games` auf die Karte. Ton über HDMI. Nur solange die Drohne nicht scharf ist: Armen beendet ein Spiel.
 
-Außerdem neu in 1.10.1: TELEMETRIE zeigt die Temperaturen von VRX, VTX und FC und die Spannung pro Zelle des VRX-Akkus, der [Kamera-Sync](#kamerasync) arbeitet in Hundertstel-Zeilen (mit Air 1.10.1), und unter **DVR › Aufnahmegröße** kannst du in 720p statt in Bildschirmgröße aufnehmen.
+Außerdem neu in 1.10.1: TELEMETRIE zeigt die Temperaturen von VRX, VTX und FC und die Spannung pro Zelle des VRX-Akkus, der [Kamera-Sync](#kamerasync) arbeitet in Hundertstel-Zeilen (mit Air 1.10.1), und unter **AUFNAHME › Aufnahmegröße** kannst du in 720p statt in Bildschirmgröße aufnehmen.
 
 [↑ Zurück zur Übersicht](#uebersicht)
 
@@ -111,7 +111,7 @@ Erkannt werden Front und Back Flip, Double und Triple Flip, Roll, Double und Tri
 
 Nach der Landung zeigt der Flugbericht die Punkte, den besten Trick und jeden Trick mit Anzahl. Die zehn besten Flüge nach ihrer besten Minute kommen auf die Highscore-Liste auf der SD-Karte, und jeder Flug mit Tricks wird als Flugdatei in `PandoraOS/Flights` gespeichert. Die Liste von vor 1.11 heißt danach `highscores-bis-1.10.txt`. Neu patchen lässt alles stehen. Der Patcher löscht sie nur, wenn du auf der Einstellungsseite **Highscores zurücksetzen** ankreuzt.
 
-Menü: **TRICKS & RENNEN › Trick-Zähler** (Standard AUS) und **Highscores**. In Betaflight musst du nichts einstellen. Am besten mit PandoraOS Air 1.9, sie liest den Gyro im Flug 28-mal pro Sekunde.
+Menü: **TRICKS & RENNEN › Trick-Zähler** (Standard AUS) und **Highscores**. In Betaflight musst du nichts einstellen. Am besten mit PandoraOS Air 1.12, sie liest den Gyro im Flug 43-mal pro Sekunde. Es geht ab Air 1.9.
 
 ![Trick-Zähler im echten Flug](docs/media/trick-zaehler.gif)
 
@@ -157,7 +157,7 @@ Neben GLAS gibt es seit 1.8 14 weitere HUD-Stile, vom Kampfjet-HUD bis zur Pixel
 | **TELEMETRIE** | vier Karten mit dem Verlauf der letzten 30 s: Latenz, Temperaturen, Akku, Link |
 | **SQUADDING QUADS** | Comic-Look mit „SEND IT!“, Tricks als Comic-Sterne, eigene englische Sprachansagen *(neu in 1.10.1)* |
 
-Ohne GPS bleiben Tempo und Kurs leer. Der Horizont von JET braucht im Betaflight-OSD die Elemente Pitch Angle und Roll Angle. Der HUD-Editor verschiebt nur die Blöcke von GLAS.
+JET, ANALOG und TAKTIK zeigen Tempo und Höhe auch ohne GPS. Bei den anderen Stilen bleiben Tempo und Kurs ohne GPS leer. Der Horizont von JET kommt direkt vom Flugcontroller, im Betaflight-OSD musst du nichts einschalten. Der HUD-Editor verschiebt nur die Blöcke von GLAS.
 
 **Farbeffekte** *(neu in 1.8)*: 20 bewegte Farben, in jedem Stil. Sie ändern nur die Akzentfarbe und die zweite Neonfarbe. Weiße Zahlen, Grautöne und das Gelb und Rot der Warnungen bleiben, wie sie sind.
 
@@ -205,9 +205,9 @@ Im Test mit S/W und gleicher Szene war das Bild gegenüber 1.6 etwa 60 % weniger
 <a id="objektwarnung"></a>
 ### Objektwarnung
 
-Im VRX Pro steckt ein KI-Chip (NPU), den die Caddx-Firmware nicht benutzt. PandoraOS lässt darauf ein Erkennungsmodell laufen. Es schaut sich etwa 18 Bilder pro Sekunde an und zeichnet einen Rahmen um Personen (orange) und Fahrzeuge (gelb). Oben steht dann PERSON oder FAHRZEUG.
+Im VRX Pro steckt ein KI-Chip (NPU), den die Caddx-Firmware nicht benutzt. PandoraOS lässt darauf ein Erkennungsmodell laufen. Es schaut sich bis zu 40 Bilder pro Sekunde an und zeichnet einen Rahmen um Personen (orange) und Fahrzeuge (gelb). Oben steht dann PERSON oder FAHRZEUG.
 
-Das Videobild wird dadurch nicht langsamer. Die Erkennung läuft nebenher, der Rahmen kommt etwa 25 ms nach dem Bild. Ein Rahmen erscheint erst, wenn das Objekt in zwei von drei Bildern hintereinander gefunden wurde. Menü: **DISPLAY › Objektwarnung** (AUS / PERSONEN / ALLE).
+Das Videobild wird dadurch nicht langsamer. Die Erkennung läuft nebenher, der Rahmen kommt etwa 25 ms nach dem Bild. Ein Rahmen erscheint erst, wenn das Objekt dreimal gefunden wurde, und gleitet dann mit. Menü: **DISPLAY › Objektwarnung** (AUS / PERSONEN / ALLE).
 
 ![Objektwarnung](docs/media/objektwarnung.gif)
 
@@ -227,7 +227,7 @@ Ab Werk sendet die Air Unit jedes verlorene Videopaket bis zu 100-mal neu. Am Ra
 <a id="heilung"></a>
 ### Heilung
 
-Die Caddx-Firmware lässt einen verlorenen Bildstreifen bis zu 100-mal neu senden. Dann fehlt selten etwas, aber am Rand hängt das Bild hinterher. PandoraOS wiederholt im Profil BALANCED 3-mal (wählbar 0 bis 12). Fehlt danach noch ein Streifen, nimmt PandoraOS den Streifen aus dem vorigen Bild und verschiebt ihn um die gemessene Bewegung. Alle 500 Bilder testet sich der VRX selbst und nimmt die Methode, die gerade am besten passt. Ein Streifen von 90 Zeilen braucht 0,6 bis 2 ms, nie mehr als 4 ms pro Bild. RAUSCHEN, GRAU und BILD sind weiter wählbar.
+Die Caddx-Firmware lässt einen verlorenen Bildstreifen bis zu 100-mal neu senden. Dann fehlt selten etwas, aber am Rand hängt das Bild hinterher. PandoraOS wiederholt im Profil BALANCED 3-mal (wählbar sind 0, 2, 3, 6, 12 und 100). Fehlt danach noch ein Streifen, nimmt PandoraOS den Streifen aus dem vorigen Bild und verschiebt ihn um die gemessene Bewegung. Alle 500 Bilder testet sich der VRX selbst und nimmt die Methode, die gerade am besten passt. Ein Streifen von 90 Zeilen braucht 0,6 bis 2 ms, nie mehr als 4 ms pro Bild. RAUSCHEN, GRAU und BILD sind weiter wählbar.
 
 ![Heilung bei schwachem Signal](docs/media/heilung.gif)
 
@@ -236,7 +236,7 @@ Die Caddx-Firmware lässt einen verlorenen Bildstreifen bis zu 100-mal neu sende
 <a id="profile"></a>
 ### Profile
 
-Statt vieler einzelner Schalter wählst du unter **RADIO › Profil** ein Profil, und Funk, Encoder, Heilung und Wiederholungen passen zusammen. Unter EIGENE gibt es wieder alle Einzelwerte.
+Statt vieler einzelner Schalter wählst du unter **LINK › Profil** ein Profil, und Funk, Encoder, Heilung und Wiederholungen passen zusammen. Unter EIGENE gibt es wieder alle Einzelwerte.
 
 | Profil | Wofür |
 |---|---|
@@ -338,7 +338,7 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 
 ## Installation
 
-[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke, den Rauschfilter im Nachtmodus und den Kamera-Sync braucht sie PandoraOS Air 1.7.2, für bis zu 25 statt 20 Mbit Air 1.7.3, für Black Box, Sperre des Betaflight-Menüs, Air-Update über Funk und den Trick-Zähler mit vollem Tempo Air 1.9, für den feineren Kamera-Sync Air 1.10.1. Ab Air 1.9 geht das Update auch über Funk: **INFO › Air-Update**). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
+[PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke, den Rauschfilter im Nachtmodus und den Kamera-Sync braucht sie PandoraOS Air 1.7.2, für bis zu 25 statt 20 Mbit Air 1.7.3, für Black Box, Sperre des Betaflight-Menüs und den Trick-Zähler Air 1.9, für den feineren Kamera-Sync Air 1.10.1, für die Rennstrecken Air 1.12. Ab Air 1.12 gehen neue Updates auch über Funk: **INFO › Air-Update**). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technische Details
 

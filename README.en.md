@@ -85,7 +85,7 @@ Everything in the [changelog](CHANGELOG.md).
 
 **Games** (SYSTEM › EXTRAS › Games): DOOM with Freedoom, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games. Put the files of games you own (`.nes`, `.gb`, `.gbc` or `.zip`) in `PandoraOS/Games` on the card. Sound over HDMI. Only while disarmed: arming ends a game.
 
-Also new in 1.10.1: TELEMETRY shows the VRX, VTX and FC temperatures and the VRX battery per cell, [camera sync](#camera-sync) works in hundredths of a line (with Air 1.10.1), and **DVR › Screen Size** lets you record at 720p instead of screen size.
+Also new in 1.10.1: TELEMETRY shows the VRX, VTX and FC temperatures and the VRX battery per cell, [camera sync](#camera-sync) works in hundredths of a line (with Air 1.10.1), and **RECORDING › Screen Size** lets you record at 720p instead of screen size.
 
 [↑ Back to overview](#overview)
 
@@ -111,7 +111,7 @@ It knows front and back flips, double and triple flips, rolls, double and triple
 
 After landing, the flight report shows the points, the best trick and every trick with how often you did it. The ten best flights by their best minute go on the highscore list on the SD card, and every flight with tricks is kept as a flight file in `PandoraOS/Flights`. The list from before 1.11 is renamed `highscores-bis-1.10.txt`. Patching again keeps all of it. The patcher only clears it when you tick **Reset highscores** on its settings page.
 
-Menu: **TRICKS & RACE › Trick Counter** (default OFF) and **Highscores**. Nothing to set in Betaflight. Works best with PandoraOS Air 1.9, which reads the gyro 28 times a second in flight.
+Menu: **TRICKS & RACE › Trick Counter** (default OFF) and **Highscores**. Nothing to set in Betaflight. Works best with PandoraOS Air 1.12, which reads the gyro 43 times a second in flight. Air 1.9 is the minimum.
 
 ![Trick counter in a real flight](docs/media/trick-counter.gif)
 
@@ -157,7 +157,7 @@ Since 1.8 there are 14 more HUD styles next to GLASS, from a fighter jet HUD to 
 | **TELEMETRY** | four cards with the last 30 s as a graph: latency, temperatures, battery, link |
 | **SQUADDING QUADS** | comic look with "SEND IT!", tricks as comic bursts, its own English voice callouts *(new in 1.10.1)* |
 
-Without GPS, speed and heading stay empty. JET's horizon needs the Pitch Angle and Roll Angle elements on in Betaflight's OSD. The HUD editor only moves GLASS's blocks.
+JET, ANALOG and TACTICAL show speed and height without GPS too. In the other styles speed and heading stay empty without GPS. JET's horizon comes straight from the flight controller, nothing to switch on in Betaflight's OSD. The HUD editor only moves GLASS's blocks.
 
 **Colour effects** *(new in 1.8)*: 20 moving colours, in every style. They only change the accent and the second neon colour. White figures, greys and the warnings' amber and red stay as they are.
 
@@ -205,9 +205,9 @@ In a test with S/W and the same scene, the picture had about 60 % less grain tha
 <a id="object-warning"></a>
 ### Object warning
 
-The VRX Pro has an AI chip (NPU) that the Caddx firmware never uses. PandoraOS runs a detection model on it. It looks at about 18 pictures a second and draws a frame around people (orange) and vehicles (yellow). At the top it says PERSON or VEHICLE.
+The VRX Pro has an AI chip (NPU) that the Caddx firmware never uses. PandoraOS runs a detection model on it. It looks at up to 40 pictures a second and draws a frame around people (orange) and vehicles (yellow). At the top it says PERSON or VEHICLE.
 
-The video does not get slower. Detection runs alongside it, and the frame shows up about 25 ms after the picture. A frame only appears once the object was found in two of three pictures in a row. Menu: **DISPLAY › Object Warning** (OFF / PERSONS / ALL).
+The video does not get slower. Detection runs alongside it, and the frame shows up about 25 ms after the picture. A frame only appears once the object has been found three times, then it glides along with it. Menu: **DISPLAY › Object Warning** (OFF / PERSONS / ALL).
 
 ![Object warning](docs/media/objektwarnung.gif)
 
@@ -227,7 +227,7 @@ From the factory the air unit resends every lost video packet up to 100 times. A
 <a id="healing"></a>
 ### Healing
 
-The Caddx firmware has a lost picture strip resent up to 100 times. Then little goes missing, but at the edge the picture lags behind. PandoraOS retries 3 times in the BALANCED profile (0 to 12 to choose from). If a strip is still missing, PandoraOS takes the strip from the previous picture and shifts it by the measured motion. Every 500 pictures the VRX tests itself and uses the method that works best right now. A strip of 90 rows takes 0.6 to 2 ms, never more than 4 ms per picture. NOISE, GREY and PICTURE are still there.
+The Caddx firmware has a lost picture strip resent up to 100 times. Then little goes missing, but at the edge the picture lags behind. PandoraOS retries 3 times in the BALANCED profile (0, 2, 3, 6, 12 and 100 to choose from). If a strip is still missing, PandoraOS takes the strip from the previous picture and shifts it by the measured motion. Every 500 pictures the VRX tests itself and uses the method that works best right now. A strip of 90 rows takes 0.6 to 2 ms, never more than 4 ms per picture. NOISE, GREY and PICTURE are still there.
 
 ![Healing with a weak signal](docs/media/heilung.gif)
 
@@ -236,7 +236,7 @@ The Caddx firmware has a lost picture strip resent up to 100 times. Then little 
 <a id="profiles"></a>
 ### Profiles
 
-Instead of lots of single switches you pick a profile under **RADIO › Profile**, and radio, encoder, healing and retries fit together. CUSTOM gives you all single values back.
+Instead of lots of single switches you pick a profile under **LINK › Profile**, and radio, encoder, healing and retries fit together. CUSTOM gives you all single values back.
 
 | Profile | For |
 |---|---|
@@ -302,7 +302,7 @@ Since 1.10.1 the VRX steers the camera in hundredths of a line instead of whole 
 
 If you want, it starts on arm. It records what you see, with the HUD, up to 1080p. Next to it: subtitles (.srt) with flight data and a GPS track (.gpx). Since 1.5 the recording stays in real time even when the screen changes its refresh rate on the way.
 
-**Sound** *(new in 1.6)*: The Lite+ has a microphone. From PandoraOS Air 1.6 on, the air unit sends the sound along with the picture, and the VRX puts it into the video as a sound track. Picture and sound line up to about 20 ms. For comparison: with the Caddx firmware the sound came about 0.4 s late in our test. If the link drops for a moment, the VRX fills the gap with silence so the sound doesn't slip afterwards. The sound is kept simple (8 kHz, mono), enough for motors, wind and voices. The microphone is set quieter than stock, otherwise the propellers clip. Menu: **DVR › Sound** (ON / OFF, default ON).
+**Sound** *(new in 1.6)*: The Lite+ has a microphone. From PandoraOS Air 1.6 on, the air unit sends the sound along with the picture, and the VRX puts it into the video as a sound track. Picture and sound line up to about 20 ms. For comparison: with the Caddx firmware the sound came about 0.4 s late in our test. If the link drops for a moment, the VRX fills the gap with silence so the sound doesn't slip afterwards. The sound is kept simple (8 kHz, mono), enough for motors, wind and voices. The microphone is set quieter than stock, otherwise the propellers clip. Menu: **RECORDING › Sound** (ON / OFF, default ON).
 
 [↑ Back to overview](#overview)
 
@@ -338,7 +338,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 
 ## Install
 
-Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2, for up to 25 instead of 20 Mbit Air 1.7.3, for the black box, the Betaflight menu lock, air updates over the link and the trick counter at full speed Air 1.9, for the finer camera sync Air 1.10.1. From Air 1.9 on you can also update over the link: **INFO › Air Update**). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
+Download and run [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe). Patch the SD card on the left, the air unit by USB on the right (for sound, radio control, the night mode noise filter and camera sync it needs PandoraOS Air 1.7.2, for up to 25 instead of 20 Mbit Air 1.7.3, for the black box, the Betaflight menu lock and the trick counter Air 1.9, for the finer camera sync Air 1.10.1, for the race tracks Air 1.12. From Air 1.12 on, new updates also go over the radio: **INFO › Air Update**). The patcher is not signed: on first start click "More info › Run anyway". Details: [website](https://pandorasbuechse.github.io/PandoraOS/en/#install) · Air unit emergency recovery: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versions: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technical details
 
