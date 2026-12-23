@@ -18,7 +18,7 @@ const ON = { label: 'ON' }, OFF = { label: 'OFF' };
 export const ITEMS_EN = {
   link_preset: {
     label: 'Profile',
-    description: 'Sets everything for the picture at once: link profile, bandwidth, radio frame, encoder, heal speed, radio retries, smoothing and missing slices. The single values below are only free with CUSTOM. Later on the VRX: RADIO > Profile.',
+    description: 'Sets everything for the picture at once: link profile, bandwidth, radio frame, encoder, heal speed, radio retries, smoothing and missing slices. The single values below are only free with CUSTOM. Later on the VRX: LINK > Profile.',
     options: {
       0: { label: 'LATENCY', note: 'The least delay: no radio retries, no smoothing. More strips when the signal is weak.' },
       1: { label: 'BALANCED', note: 'For every day: full bandwidth, 3 radio retries, smoothing on.' },
@@ -92,7 +92,7 @@ export const ITEMS_EN = {
   },
   tx_power_mw: {
     label: 'TX power',
-    description: "The transmit power of the air unit and the VRX. The Lite+ can do 500 mW (24 dBm) at most; there is nothing above that, and above about 26 dBm its amplifier would distort anyway. Fixed = the power is held; AUTO = the radio turns down with a good signal (stock behaviour), which saves heat but briefly costs headroom when you turn away. Disarmed, the air unit always sends about 25 mW (heat protection), armed it uses the value set here. At 95 °C the air unit caps itself at 100 mW, which the HUD shows as \"HOT 100 mW\" since 1.4. 25 mW is for the bench and indoors; antennas always belong on, even at 25 mW. In the menu: RADIO > TX Power.",
+    description: "The transmit power of the air unit and the VRX. The Lite+ can do 500 mW (24 dBm) at most; there is nothing above that, and above about 26 dBm its amplifier would distort anyway. Fixed = the power is held; AUTO = the radio turns down with a good signal (stock behaviour), which saves heat but briefly costs headroom when you turn away. Disarmed, the air unit always sends about 25 mW (heat protection), armed it uses the value set here. At 95 °C the air unit caps itself at 100 mW, which the HUD shows as \"HOT 100 mW\" since 1.4. 25 mW is for the bench and indoors; antennas always belong on, even at 25 mW. In the menu: LINK > TX Power.",
     options: {
       500: { label: '500 mW fixed' }, 501: { label: '500 mW AUTO', note: 'Like stock: turns down with a good signal.' },
       400: { label: '400 mW fixed' }, 316: { label: '316 mW fixed' }, 200: { label: '200 mW fixed' },
@@ -102,12 +102,12 @@ export const ITEMS_EN = {
   },
   ar8030_max_bw_mhz: {
     label: 'Max bandwidth',
-    description: 'The widest channel the radio may use. With 40 MHz it chooses between 20 and 40 MHz itself, depending on the signal. More bandwidth means more bitrate and a sharper picture, but also less range, because the transmit power is spread over more spectrum. 10 MHz concentrates the power (about +6 dB link budget against 40 MHz) and is the range setting, with a clearly softer picture. In the menu: RADIO > Max Bandwidth; the RANGE profile sets 10 MHz too.',
+    description: 'The widest channel the radio may use. With 40 MHz it chooses between 20 and 40 MHz itself, depending on the signal. More bandwidth means more bitrate and a sharper picture, but also less range, because the transmit power is spread over more spectrum. 10 MHz concentrates the power (about +6 dB link budget against 40 MHz) and is the range setting, with a clearly softer picture. In the menu: LINK > Max Bandwidth; the RANGE profile sets 10 MHz too.',
     options: { 10: { label: '10 MHz (range)', note: 'Soft picture, clearly more range.' } },
   },
   ar8030_link_profile: {
     label: 'Link profile',
-    description: 'How the radio follows its data rate (MCS). LOW LATENCY: drops the rate at the first errors, few retries; the steadiest latency, the picture gets soft sooner. BALANCED: the middle way (stock). QUALITY: keeps high rates longer, more retries; sharper, breakups come more suddenly. RANGE (new in 1.4): drops only after many errors and keeps a narrow, slow link the longest (MCS 6 at most); the picture stays up further out, with less bitrate. Switchable live, no restart. In the menu: RADIO > Link Profile. Flight test on 9 Dec 2026 (PandoraOS 1.4 test 2, Lite+, BoxPro+ 720p100): with a good signal RANGE kept running at MCS 8 / 40 MHz, median latency 24–26 ms, 0 damaged pictures; the pilot felt more range and better picture quality. That is why it is the suggestion since test 3.',
+    description: 'How the radio follows its data rate (MCS). LOW LATENCY: drops the rate at the first errors, few retries; the steadiest latency, the picture gets soft sooner. BALANCED: the middle way (stock). QUALITY: keeps high rates longer, more retries; sharper, breakups come more suddenly. RANGE (new in 1.4): drops only after many errors and keeps a narrow, slow link the longest (MCS 6 at most); the picture stays up further out, with less bitrate. Switchable live, no restart. In the menu: LINK > Link Profile. Flight test on 9 Dec 2026 (PandoraOS 1.4 test 2, Lite+, BoxPro+ 720p100): with a good signal RANGE kept running at MCS 8 / 40 MHz, median latency 24–26 ms, 0 damaged pictures; the pilot felt more range and better picture quality. That is why it is the suggestion since test 3.',
     options: {
       3: { label: 'RANGE', note: 'In the flight test: more range, latency 24–26 ms (target < 32 ms).' },
       1: { label: 'BALANCED', note: 'fpvOS stock setting; latency 20–22 ms, the picture gets soft sooner further out.' },
@@ -115,7 +115,7 @@ export const ITEMS_EN = {
   },
   ar8030_frame_mode: {
     label: 'Radio frame',
-    description: "How the radio builds its frames. SHORT: short frames, the lowest latency (the PandoraOS latency modes build on it). STANDARD: longer frames with more payload; the uplink to the air unit (control data, settings) gets about 3 dB more, which helps at the edge of range and costs a few milliseconds of latency. A change restarts the radio (about 10 s without a picture). In the menu: RADIO > Radio Frame.",
+    description: "How the radio builds its frames. SHORT: short frames, the lowest latency (the PandoraOS latency modes build on it). STANDARD: longer frames with more payload; the uplink to the air unit (control data, settings) gets about 3 dB more, which helps at the edge of range and costs a few milliseconds of latency. A change restarts the radio (about 10 s without a picture). In the menu: LINK > Radio Frame.",
     options: { 0: { label: 'STANDARD', note: 'Range: +3 dB uplink, a little more latency.' } },
   },
   enc_profile: {
@@ -138,12 +138,12 @@ export const ITEMS_EN = {
   },
   breakup_style: {
     label: 'Breakup style',
-    description: 'What a weak link looks like. SOFT: the bitrate goes down early, the picture gets soft but stays clean. GLITCH: the bitrate stays high longer; when packets are lost you get strips and artefacts, but the picture stays sharp to the last. More for pilots who read the link from the noise. In the menu: LINK > Breakup Style.',
+    description: 'What a weak link looks like. SOFT: the bitrate goes down early, the picture gets soft but stays clean. GLITCH: the bitrate stays high longer; when packets are lost you get strips and artefacts, but the picture stays sharp to the last. More for pilots who read the link from the noise. In the menu: VIDEO > Breakup Style.',
     options: {},
   },
   radio_retries: {
     label: 'Radio retries',
-    description: 'How often the air unit sends a lost video packet again (PandoraOS Air). More retries close more gaps but cost a few milliseconds when packets get lost. 3, 6 and 12 need PandoraOS Air 1.4.1. Takes effect only once the air unit has been powered off and on. In the menu: RADIO > Radio Retries.',
+    description: 'How often the air unit sends a lost video packet again (PandoraOS Air). More retries close more gaps but cost a few milliseconds when packets get lost. 3, 6 and 12 need PandoraOS Air 1.4.1. Takes effect only once the air unit has been powered off and on. In the menu: LINK > Radio Retries.',
     options: {
       3: { label: '3', note: 'The default (BALANCED): closes most gaps, hardly any delay.' },
       1: { label: 'LOW (2)', note: 'The old default up to 1.5.2.' },
@@ -160,7 +160,7 @@ export const ITEMS_EN = {
   },
   video_smooth: {
     label: 'Smoothing',
-    description: 'When two pictures arrive within one refresh (one came a little late over the radio), they are shown one after the other instead of only the newer one: no repeating and skipping, against the small stutters. Costs up to one refresh of latency afterwards (10 ms at 100 Hz), which is caught up within a quarter of a second at most. Only works when the screen\'s Hz and the camera\'s fps are the same. In the menu: RADIO > Smoothing.',
+    description: 'When two pictures arrive within one refresh (one came a little late over the radio), they are shown one after the other instead of only the newer one: no repeating and skipping, against the small stutters. Costs up to one refresh of latency afterwards (10 ms at 100 Hz), which is caught up within a quarter of a second at most. Only works when the screen\'s Hz and the camera\'s fps are the same. In the menu: LINK > Smoothing.',
     options: {
       1: { label: 'ON', note: 'Smoother, a few ms more latency on average.' },
       0: { label: 'OFF', note: 'Always the newest picture, the lowest latency.' },
@@ -168,17 +168,17 @@ export const ITEMS_EN = {
   },
   dvr_auto: {
     label: 'Auto record',
-    description: "ON ARM: the DVR recording on the VRX's SD card starts as soon as the quad arms and stops when it disarms (with a Betaflight MSP connection). PandoraOS also writes a log, an SRT and frames.csv for each flight, exactly the files needed to look into a flight. OFF: recording only by hand (REC button). In the menu: DVR > Auto Record.",
+    description: "ON ARM: the DVR recording on the VRX's SD card starts as soon as the quad arms and stops when it disarms (with a Betaflight MSP connection). PandoraOS also writes a log, an SRT and frames.csv for each flight, exactly the files needed to look into a flight. OFF: recording only by hand (REC button). In the menu: RECORDING > Auto Record.",
     options: { 1: { label: 'ON ARM' }, 0: OFF },
   },
   dvr_audio: {
     label: 'Sound in the recording',
-    description: "ON: the air unit's microphone is recorded into the DVR recording, in sync with the picture (AAC audio track). Needs PandoraOS Air 1.5 or newer on the air unit. OFF: recordings without sound. In the menu: DVR > Sound.",
+    description: "ON: the air unit's microphone is recorded into the DVR recording, in sync with the picture (AAC audio track). Needs PandoraOS Air 1.5 or newer on the air unit. OFF: recordings without sound. In the menu: RECORDING > Sound.",
     options: { 1: ON, 0: OFF },
   },
   dvr_screen_size: {
     label: 'Recording size',
-    description: 'The size of a screen recording (with the HUD). SCREEN: as big as the screen (1080p on the BoxPro+). 720p: scaled down to 1280 pixels wide; the video is 720p anyway, the HUD a little less sharp, about half the work for the VRX and smaller files. In the menu: DVR > Screen Size.',
+    description: 'The size of a screen recording (with the HUD). SCREEN: as big as the screen (1080p on the BoxPro+). 720p: scaled down to 1280 pixels wide; the video is 720p anyway, the HUD a little less sharp, about half the work for the VRX and smaller files. In the menu: RECORDING > Screen Size.',
     options: { 0: { label: 'SCREEN' } },
   },
   warn_tones: {
@@ -198,7 +198,7 @@ export const ITEMS_EN = {
   },
   anim_level: {
     label: 'Animations',
-    description: 'How much moves in the menu, the cards and the start screen. FULL everything, LIGHT without shine and glitch, OFF nothing. In flight only what matters moves anyway (warnings). In the menu: SYSTEM > Animations.',
+    description: 'How much moves in the menu, the cards and the start screen. FULL everything, LIGHT without shine and glitch, OFF nothing. In flight only the animation at a pack\'s first arm and the warnings move. In the menu: SYSTEM > Animations.',
     options: {},
   },
   season_greet: {
@@ -252,7 +252,12 @@ export const ITEMS_EN = {
   },
   crash_assist: {
     label: 'Crash assistant',
-    description: "When the picture is gone in flight, after the link comes back the VRX shows from the air unit's black box what the quad did after that (impact, how it lies, sticks, GPS) and plays the last seconds in slow motion. With auto record OFF it records every flight for this and deletes the recording again if nothing happened. Black box: PandoraOS Air 1.9. In the menu: SYSTEM > EXTRAS > Crash Assistant.",
+    description: "When the picture is gone in flight, after the link comes back the VRX shows from the air unit's black box what the quad did after that (impact, how it lies, sticks, GPS) and plays the last seconds in slow motion, if the flight was recorded (auto record, REC or crash recording). Black box: PandoraOS Air 1.9. In the menu: SYSTEM > EXTRAS > Crash Assistant.",
+    options: { 1: ON, 0: OFF },
+  },
+  crash_rec: {
+    label: 'Crash recording',
+    description: "ON: even with auto record OFF every flight is recorded for the crash assistant's replay, and deleted 5 seconds after disarming if nothing happened. A recording you start yourself always stays. OFF: with auto record OFF the VRX records nothing by itself. In the menu: SYSTEM > EXTRAS > Crash Recording.",
     options: { 1: ON, 0: OFF },
   },
   trick_hs_reset: {
