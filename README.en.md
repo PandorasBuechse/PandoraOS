@@ -19,6 +19,12 @@ Current: **PandoraOS 1.12.2** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) a
 - **Patcher 1.12.2**: Cancels Windows' question whether to format the card, and the Explorer window for the card stays closed.
 - Known: with HV LiPos (4.35 V a cell) Betaflight can count one cell too many when freshly charged. The voltage per cell is then wrong and the VRX warns too early. Fix in the Betaflight CLI: `set vbat_max_cell_voltage = 440`, then `save`. The next update is meant to make the VRX spot this by itself.
 
+| Crash replay | Arming animation |
+|---|---|
+| ![Crash replay](docs/media/crash-replay-en.gif) | ![Arming animation](docs/media/arming-animations.gif) |
+
+The HUD is PandoraOS's, the flight behind it is simulated on a PC. All 17 styles as a video are on the [website](https://pandorasbuechse.github.io/PandoraOS/en/#hud-styles).
+
 <a id="new-112"></a>
 ## 🏁 New in 1.12: race tracks in your view *(early stage)*
 
