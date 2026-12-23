@@ -60,11 +60,16 @@ func (w *explorerWatch) closeNew(letters []string) []string {
 	}
 	var closed []string
 	for h, t := range explorerWindows() {
-		if _, had := w.before[h]; had || !cardWindowTitle(t, letters) {
+		if _, had := w.before[h]; had {
 			continue
 		}
-		procPostMessageW.Call(uintptr(h), 0x0010 /* WM_CLOSE */, 0, 0)
 		w.before[h] = t // once
+		if !cardWindowTitle(t, letters) {
+			watchLog("new Explorer window %q (letters of the card %v): not the card's, left alone", t, letters)
+			continue
+		}
+		r, _, err := procPostMessageW.Call(uintptr(h), 0x0010 /* WM_CLOSE */, 0, 0)
+		watchLog("new Explorer window %q: told to close (%d, %v)", t, r, err)
 		closed = append(closed, t)
 	}
 	return closed
@@ -76,4 +81,12 @@ func autoplayNotify() {
 	var res uintptr
 	procSendMsgTimeout.Call(0xFFFF /* HWND_BROADCAST */, 0x001A /* WM_SETTINGCHANGE */, 0, uintptr(unsafe.Pointer(s)),
 		0x0002 /* SMTO_ABORTIFHUNG */, 1000, uintptr(unsafe.Pointer(&res)))
+}
+
+// open: how many Explorer windows were open at the start (for the log).
+func (w *explorerWatch) open() int {
+	if w == nil {
+		return 0
+	}
+	return len(w.before)
 }

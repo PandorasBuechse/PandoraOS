@@ -67,7 +67,8 @@ func runElevated(args string) error {
 	return exec.Command("sh", "-c", exe+" "+args).Start()
 }
 
-func documentsDir() string   { h, _ := os.UserHomeDir(); return h }
-func cacheDir() string       { return filepath.Join(os.TempDir(), "PandoraOS-Patcher") }
-func openBrowser(url string) {}
-func openFolder(p string)    {}
+func documentsDir() string                                      { h, _ := os.UserHomeDir(); return h }
+func cacheDir() string                                          { return filepath.Join(os.TempDir(), "PandoraOS-Patcher") }
+func startHiddenPowershell(script string, args ...string) error { return nil } // Windows only
+func openBrowser(url string)                                    {}
+func openFolder(p string)                                       {}

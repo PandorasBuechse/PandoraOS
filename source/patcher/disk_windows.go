@@ -28,6 +28,19 @@ func powershell(cmd string) ([]byte, error) {
 	return out, err
 }
 
+// startHiddenPowershell: a PowerShell script started without a window, not waited for
+// (1.12.1-t1: the Explorer watch, shellwatch.go).
+func startHiddenPowershell(script string, args ...string) error {
+	a := append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script}, args...)
+	c := exec.Command("powershell.exe", a...)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	go c.Wait()
+	return nil
+}
+
 // asList: ConvertTo-Json gives an object for one item and an array for more.
 func asList(out []byte, v any) error {
 	s := strings.TrimSpace(string(out))

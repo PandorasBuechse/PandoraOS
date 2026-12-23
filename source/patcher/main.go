@@ -24,13 +24,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
-const version = "1.12"
+const version = "1.12.2"
 
 // 1.8-avrx4: the standard Ascent VRX (ohne Pro) is still in test. The patcher
 // for everyone shows its card greyed out ("MOMENTAN IM TEST"); the testers'
@@ -165,6 +167,14 @@ func main() {
 	}
 	go func() { time.Sleep(300 * time.Millisecond); openBrowser(url) }()
 	go loadRelease()
+	go func() { // 1.12.2-t8: closed right after a card (Windows says so): AutoPlay back at once, not at the next start
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+		<-c
+		autoplayRelease()
+		os.Exit(0)
+	}()
+	go formatWatchRun() // 1.12.2-t7: Windows' "format the disk?", cancelled for as long as the patcher is open
 	log.Fatal(http.Serve(ln, routes(p)))
 }
 
@@ -220,7 +230,7 @@ func routes(port int) http.Handler {
 	api("/api/uncrashed/list", apiUncrashedList)          // 1.12: race tracks from Uncrashed
 	api("/api/uncrashed/thumb", apiUncrashedThumb)
 	api("/api/uncrashed/copy", apiUncrashedCopy)
-	api("/api/uncrashed/open", apiUncrashedOpen)            // 1.12-t2: the map's folder in Explorer
+	api("/api/uncrashed/open", apiUncrashedOpen) // 1.12-t2: the map's folder in Explorer
 	api("/api/tracks/card", apiTracksCard)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
@@ -240,7 +250,7 @@ func routes(port int) http.Handler {
 		mu.Lock()
 		if job != nil && job.Kind == "sd" && !job.Finished {
 			j.Kind, j.Started = "sd", job.Started
-			job = &j
+			*job = j // 1.12.2-t7: the same job, not another in its place - the watches below took that for its end, some seconds in
 		}
 		mu.Unlock()
 		return map[string]bool{"ok": true}, nil
@@ -263,7 +273,7 @@ func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	_, caddxReady := caddxOK[caddxSHA]
-	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "avrx": avrxSrc, "job": job, "releaseError": relErr, "caddxReady": caddxReady,
+	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "avrx": avrxSrc, "job": job.copied(), "releaseError": relErr, "caddxReady": caddxReady,
 		"avrxOpen": avrxOpen(), "tester": testerBuild == "1"}
 	if rel != nil {
 		ri := map[string]any{"tag": rel.Tag, "name": rel.Name}
@@ -279,6 +289,15 @@ func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	}
 	return st, nil
+}
+
+// copied: for the page, encoded after the lock is gone (mu held).
+func (j *Job) copied() *Job {
+	if j == nil {
+		return nil
+	}
+	c := *j
+	return &c
 }
 
 func busy() bool { return job != nil && !job.Finished }
@@ -754,9 +773,13 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 	// as it was again 10 s after the job is done (or 35 min, whatever happens).
 	// 1.12-t8: and the Explorer window Windows opens for the new recordings' area all
 	// the same, closed as it comes (explorer_windows.go) - until 30 s after the job.
+	hold := autoplayHolds.take() // 1.12.2-t8: another card begun within the 10 s keeps it off
 	autoplayHold()
 	go autoplayNotify()
 	ew := explorerWatchStart()
+	// 1.12.1-t1: and by the folder a window or tab shows (shellwatch.go), written down
+	watchLog("card job on disk %d: AutoPlay held, %d Explorer windows open", q.Disk, ew.open())
+	shellDone := shellWatchStart(q.Disk)
 	go func() {
 		var doneAt time.Time
 		var letters []string
@@ -769,26 +792,32 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 				mu.Unlock()
 				if done {
 					doneAt = time.Now()
+					shellDone()
 					if d, err := findDisk(q.Disk, q.Serial, q.Size); err == nil {
 						letters = d.Letters
 					}
+					watchLog("card job done, the card's letters: %v", letters)
 				}
 			}
 			for _, t := range ew.closeNew(letters) {
 				log.Printf("patcher: closed the Explorer window Windows opened for the card (%q)", t)
 			}
 			if !doneAt.IsZero() && !released && time.Since(doneAt) > 10*time.Second {
-				autoplayRelease()
-				go autoplayNotify()
+				if autoplayHolds.last(hold) {
+					autoplayRelease()
+					go autoplayNotify()
+				}
 				released = true
 			}
 			if !doneAt.IsZero() && time.Since(doneAt) > 30*time.Second {
 				break
 			}
 		}
-		if !released {
+		if !released && autoplayHolds.last(hold) {
 			autoplayRelease()
 		}
+		shellDone()
+		watchLog("card job: watch over")
 	}()
 	if q.Format {
 		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Format: true}
@@ -800,8 +829,8 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := runElevated(fmt.Sprintf("--sd-helper --port %s --token %s", port, token)); err != nil {
 		mu.Lock()
 		j.Finished, j.Error, task = true, err.Error(), nil
-		mu.Unlock()
-		return j, nil
+		defer mu.Unlock()
+		return j.copied(), nil
 	}
 	go func() { // no helper within 2 minutes: the prompt was declined or never answered
 		time.Sleep(2 * time.Minute)
@@ -811,7 +840,9 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		mu.Unlock()
 	}()
-	return j, nil
+	mu.Lock()
+	defer mu.Unlock()
+	return j.copied(), nil
 }
 
 // The settings PandoraOS keeps on the recordings partition (PandoraOS 1.4 and
@@ -882,7 +913,7 @@ func apiSettingsRestore(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := copyFile(src, p, func(int64) {}); err != nil {
 		return nil, err
 	}
-	writeCardDate(filepath.Dir(p))   // PandoraOS/date.txt next to settings.yaml (1.12)
+	writeCardDate(filepath.Dir(p)) // PandoraOS/date.txt next to settings.yaml (1.12)
 	return map[string]string{"path": p}, nil
 }
 
