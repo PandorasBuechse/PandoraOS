@@ -1,0 +1,175 @@
+From 2d6a28e8cd86551b67061a6eafc10c79dd4bf8ce Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:54:49 +0100
+Subject: [PATCH 152/155] Air update: the page and the menu row send only a
+ Lite+ to the Patcher's file, never a P1, a Lite or an unknown unit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/assist.cpp             |  8 ++++++++
+ base/assist.hpp             |  6 ++++++
+ hud/osd_air_prompt.cpp      |  4 +++-
+ hud/osd_assist.cpp          |  3 +++
+ radio/ar8030_link_air.cpp   |  1 +
+ radio/ar8030_link_bb.cpp    |  2 ++
+ tools/test/air_ver_test.cpp | 10 ++++++++++
+ 7 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/base/assist.cpp b/base/assist.cpp
+index 617b5ab..4464322 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -1,5 +1,6 @@
+ // PandoraOS 1.8.1-t3: base/assist.hpp's one function.
+ #include "base/assist.hpp"
++#include "system/air/power.hpp"
+ 
+ #include <unistd.h>
+ 
+@@ -60,6 +61,13 @@ int air_ver_cmp(const std::string& a, const std::string& b) {
+     return x.test < y.test ? -1 : 1;
+ }
+ 
++int air_prompt_kind(int air_kind, bool ours, bool takes_it) {
++    if (air_kind == AR_AIR_P1) return 0;
++    if (ours && takes_it) return 1;
++    if (air_kind != AR_AIR_LITE_PLUS) return 0;
++    return ours ? 2 : 3;
++}
++
+ bool air_ota_takes_ours(const std::string& air_ver) {
+     const Ver v = parse(air_ver);
+     if (!v.ok) return false;
+diff --git a/base/assist.hpp b/base/assist.hpp
+index 7879ba6..5b0a53f 100644
+--- a/base/assist.hpp
++++ b/base/assist.hpp
+@@ -34,6 +34,7 @@ struct AirOtaLink {
+     std::atomic<uint64_t> phase_us{0};
+     // what the air unit says in its info: ota=1, otatrial=1, otaprev=, ver=
+     std::atomic<bool> air_ota{false}, air_trial{false};
++    std::atomic<int> air_kind{0};      // what it is (AR_AIR_*, system/air/power.hpp), 0 not said
+     std::atomic<bool> armed{false};    // HUD: the craft is armed (the update stops)
+     std::mutex mu;
+     std::string msg;                   // a short line for the menu ("", an error)
+@@ -55,6 +56,11 @@ std::string air_ota_payload_version();
+ // 1 a is newer, 2 not to tell (another kind of build). The numbers first, then a
+ // test build -tN before its release; other endings only when the numbers differ.
+ int air_ver_cmp(const std::string& a, const std::string& b);
++// 1.12.3: the page that asks about an old air unit, and which one: 1 update over the
++// link, 2 the Patcher once, 3 no PandoraOS Air on it, 0 no page. PandoraOS-Air-*.pandora
++// is for the Lite+ alone: any other air unit (the P1, the Lite, one that has not said
++// what it is) is never sent to the Patcher with it, and the P1 gets no page at all.
++int air_prompt_kind(int air_kind, bool ours, bool takes_it);
+ // Whether the air unit's own update check takes this VRX's program over the link:
+ // up to Air 1.12-t4 it refused every real kestrel-air (built position-independent,
+ // it took only the older kind) - those need the Patcher once.
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 835731f..93e61eb 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -60,10 +60,12 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+         printf("air prompt: the air unit has %s, this VRX carries %s - nothing to do\n", av.c_str(), pv.c_str());
+         return;
+     }
++    const int kind = kg::air_prompt_kind(O.air_kind.load(), ours, O.air_ota.load() && kg::air_ota_takes_ours(av));
++    if (!kind) { printf("air prompt: %s on an air unit of kind %d - nothing here for it\n", av.c_str(), O.air_kind.load()); return; }
+     air_prompt_from_ = stock ? std::string("Caddx") : av;
+     air_prompt_to_ = pv;
+     air_prompt_unsure_ = c == 2;
+-    air_prompt_kind_ = !ours ? 3 : (O.air_ota.load() && kg::air_ota_takes_ours(av)) ? 1 : 2;
++    air_prompt_kind_ = kind;
+     air_prompt_started_ = false;
+     air_prompt_end_us_ = 0;
+     assist_page_ = 4;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 94bab21..15f651e 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -9,6 +9,7 @@
+ #include "race/flight_est.hpp"
+ #include "race/race_mode.hpp"
+ #include "base/assist.hpp"
++#include "system/air/power.hpp"
+ #include "base/detect.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/highlights.hpp"
+@@ -651,6 +652,7 @@ std::string OSD::assist_menu_status(const char* L) {
+         if (!air_menu_note_.empty() && get_time_us() - air_menu_note_us_ < 3000000ULL) return air_menu_note_;   // 1.12-t7
+         if (pv.empty()) return de ? "KEINE AIR-DATEI IM VRX" : "NO AIR FILE IN THE VRX";
+         if (osd_vars.radio_link.state != 2) return de ? "KEIN LINK" : "NO LINK";
++        if (O.air_kind.load() == AR_AIR_P1) return de ? "NICHT BEIM P1" : "NOT ON THE P1";
+         if (av == pv) return de ? "AKTUELL" : "UP TO DATE";
+         // 1.12-t7: up to Air 1.12-t4 its own check refused every real program: the Patcher, once
+         if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
+@@ -680,6 +682,7 @@ void OSD::assist_menu_enter(const char* L) {
+         auto note = [&](const char* d, const char* e) { air_menu_note_ = de ? d : e; air_menu_note_us_ = get_time_us(); };
+         if (pv.empty()) { note("KEINE AIR-DATEI IM VRX", "NO AIR FILE IN THE VRX"); return; }
+         if (osd_vars.radio_link.state != 2) { note("ERST DROHNE EINSCHALTEN", "SWITCH THE QUAD ON FIRST"); return; }
++        if (O.air_kind.load() == AR_AIR_P1) { note("NICHT BEIM P1", "NOT ON THE P1"); return; }
+         if (av == pv && ph != kg::AirOtaLink::kFailed) { note("SCHON AKTUELL", "ALREADY UP TO DATE"); return; }
+         if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) {
+             note("GEHT NUR PER PATCHER", "ONLY WITH THE PATCHER");
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 4732614..0ff6cf5 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1457,6 +1457,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+ void Ar8030Link::note_air_prj(int prj, const char *from) {
+     if (prj <= 0 || prj == air_prj.load()) return;
+     air_prj.store(prj);
++    kg::air_ota_link().air_kind.store(prj);
+     if (!sky_cfg_key.empty()) settings_.set(radio::setting::air_prj(sky_cfg_key), prj);
+     ar_pwr_offer o = ar_pwr_offered(prj, air_pwr_fine());
+     printf("ar8030: air unit is an %s (prj %d, from its %s): power up to %s\n", ar_air_name(prj), prj, from,
+diff --git a/radio/ar8030_link_bb.cpp b/radio/ar8030_link_bb.cpp
+index f089e4f..a2c8c64 100644
+--- a/radio/ar8030_link_bb.cpp
++++ b/radio/ar8030_link_bb.cpp
+@@ -2,6 +2,7 @@
+ // the vendor client library, its events, its control and MSP sockets, the
+ // probes.
+ #include "radio/ar8030_link_detail.hpp"
++#include "base/assist.hpp"
+ 
+ void boost_radio_kthread();   // ar8030_link.cpp
+ 
+@@ -91,6 +92,7 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
+         video_bw_idx_.store(-1);
+         link_bw_mhz = 20;          // the next link starts narrow
+         air_prj.store(0);          // the next air unit says what it is
++        kg::air_ota_link().air_kind.store(0);
+         model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
+         // On the radio thread, which reads and writes what it clears (this is
+         // the radio library's event thread).
+diff --git a/tools/test/air_ver_test.cpp b/tools/test/air_ver_test.cpp
+index 24026a2..b99cc99 100644
+--- a/tools/test/air_ver_test.cpp
++++ b/tools/test/air_ver_test.cpp
+@@ -3,6 +3,7 @@
+ #include <cstdio>
+ 
+ #include "base/assist.hpp"
++#include "system/air/power.hpp"
+ 
+ static int fails = 0;
+ #define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+@@ -26,6 +27,15 @@ int main() {
+     CHECK(air_ver_cmp("", "pandora-1.12") == 2);
+     CHECK(air_ver_cmp("kestrel", "pandora-1.12") == 2);
+     using kg::air_ota_takes_ours;
++    using kg::air_prompt_kind;
++    CHECK(air_prompt_kind(AR_AIR_LITE_PLUS, true, true) == 1);
++    CHECK(air_prompt_kind(AR_AIR_LITE_PLUS, true, false) == 2);
++    CHECK(air_prompt_kind(AR_AIR_LITE_PLUS, false, false) == 3);
++    CHECK(air_prompt_kind(AR_AIR_LITE, true, true) == 1);
++    CHECK(air_prompt_kind(AR_AIR_LITE, false, false) == 0);
++    CHECK(air_prompt_kind(0, false, false) == 0);   // a stock P1 says nothing
++    CHECK(air_prompt_kind(AR_AIR_P1, true, true) == 0);
++    CHECK(air_prompt_kind(AR_AIR_P1, true, false) == 0);
+     CHECK(!air_ota_takes_ours("pandora-1.10.1"));
+     CHECK(!air_ota_takes_ours("pandora-1.10.1-fs4"));
+     CHECK(!air_ota_takes_ours("pandora-1.9"));
+-- 
+2.43.0
+

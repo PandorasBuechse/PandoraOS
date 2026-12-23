@@ -260,6 +260,11 @@ export const ITEMS_EN = {
     description: "ON: even with auto record OFF every flight is recorded for the crash assistant's replay, and deleted 5 seconds after disarming if nothing happened. A recording you start yourself always stays. OFF: with auto record OFF the VRX records nothing by itself. In the menu: SYSTEM > EXTRAS > Crash Recording.",
     options: { 1: ON, 0: OFF },
   },
+  usb_camera: {
+    label: 'USB camera',
+    description: "A phone or PC on the VRX's USB-C port sees the screen as a webcam (Android: the app USB Camera, PC: OBS). It needs a USB-C data cable, on the phone allow OTG. 720p up to 60 or 1080p up to 30 pictures a second, no sound. In the menu: RECORDING > USB Camera.",
+    options: { 1: ON, 0: OFF },
+  },
   trick_hs_reset: {
     label: 'Reset highscores',
     description: 'The highscore list lies on the recording card (PandoraOS/highscores.txt) and stays when you patch, and so does the list of tricks you have landed before (PandoraOS/tricks-done.txt, for the "NEW!" mark). Only with YES chosen here do both start over at the first start with the card in. The old files are not deleted but renamed (with the date in the name).',

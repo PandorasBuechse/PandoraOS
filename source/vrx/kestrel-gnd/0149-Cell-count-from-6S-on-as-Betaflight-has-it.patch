@@ -1,0 +1,73 @@
+From 8f081649c86aea9980fac0af9a624929f990b936 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:59:59 +0100
+Subject: [PATCH 149/155] Cell count: from 6S on as Betaflight has it
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ msp/cell_count.hpp             |  5 +++--
+ tools/test/cell_count_test.cpp | 10 +++++-----
+ 2 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/msp/cell_count.hpp b/msp/cell_count.hpp
+index 703dbe4..147713e 100644
+--- a/msp/cell_count.hpp
++++ b/msp/cell_count.hpp
+@@ -10,9 +10,10 @@
+ namespace msp {
+ 
+ // n cells were counted for v volts by a rule that breaks at 4.30-4.35 V a cell: is it a full HV
+-// pack of n - 1? Not for 6: a 6S at 3.6 V is what many plug in again, a 5S HV hardly anybody has.
++// pack of n - 1? Not from 6 on: a 6S at 3.6 V or an 8S at 3.8 V is what many plug in again, a 5S HV
++// or more hardly anybody has.
+ inline bool hv_counted_high(int n, float v) {
+-    if (n < 2 || n == 6) return false;
++    if (n < 2 || n >= 6) return false;
+     const float one_less = v / (float)(n - 1);
+     return one_less >= 4.20f && one_less <= 4.42f;
+ }
+diff --git a/tools/test/cell_count_test.cpp b/tools/test/cell_count_test.cpp
+index 803ef11..f77f2a4 100644
+--- a/tools/test/cell_count_test.cpp
++++ b/tools/test/cell_count_test.cpp
+@@ -15,7 +15,7 @@ int main() {
+     int wrong_flat = 0;
+     for (int s = 1; s <= 8; ++s)
+         for (float c = 3.30f; c <= 4.36f; c += 0.01f) {
+-            if (s == 5 && c > 4.29f) continue;                      // 5S HV: left as Betaflight has it
++            if (s >= 5 && c > 4.29f) continue;                      // 5S HV: left as Betaflight has it
+             msp::CellCount k; mah = 0;
+             uint64_t t = 1000000;
+             const int n = bf(c * s);
+@@ -25,7 +25,7 @@ int main() {
+             // A pack plugged in that empty is one Betaflight itself counts short: not ours to know.
+             const bool flat = n != s && c < 4.0f;
+             // A real pack at the volts of a full HV one of a cell less: 5S at 3.36-3.54, 4S under 3.32...
+-            const bool twin = n == s && s != 6 && c * s / (s - 1) >= 4.20f && c * s / (s - 1) <= 4.42f;
++            const bool twin = n == s && s < 6 && c * s / (s - 1) >= 4.20f && c * s / (s - 1) <= 4.42f;
+             if (flat || twin) { if (!ok) ++wrong_flat; continue; }
+             CHECK(ok, "%dS at %.2f V: Betaflight %d, here %d", s, c, n, got);
+             const int first = got;
+@@ -71,7 +71,7 @@ int main() {
+     // the arm state known at once, late, or never known as armed. HV and normal ones keep their count.
+     for (int s = 2; s <= 8; ++s) for (float full : {4.18f, 4.33f}) for (float end = 3.1f; end < 4.0f; end += 0.05f)
+         for (float rec = 0; rec < 0.29f; rec += 0.04f) for (int arm_after : {0, 1}) for (int late : {0, 5}) {
+-            if (s == 5 && full > 4.29f) continue;
++            if (s >= 5 && full > 4.29f) continue;
+             msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0; const int n = bf(full * s);
+             for (int i = 0; i < 20; ++i, t += 100000) got = read(k, n, full * s, 0, t);
+             for (float c = full; c > end; c -= 0.01f, t += 100000) got = read(k, n, c * s, 1, t);
+@@ -81,8 +81,8 @@ int main() {
+                 CHECK(got == s, "%dS from %.2f V, %.2f then %.2f V after 4 s without a link (arm %d, late %d): %d", s, full, end, end + rec, arm_after, late, got); }
+         }
+     // Every pack after every other one, the VRX left on; landed at 3.6-3.9 V, the new one full.
+-    for (int a = 2; a <= 6; ++a) for (float af : {4.18f, 4.33f}) for (int b = 2; b <= 6; ++b) for (float bfull : {4.10f, 4.18f, 4.31f, 4.35f}) for (float land : {3.6f, 3.75f, 3.9f}) {
+-        if ((a == 5 && af > 4.29f) || (b == 5 && bfull > 4.29f)) continue;
++    for (int a = 2; a <= 8; ++a) for (float af : {4.18f, 4.33f}) for (int b = 2; b <= 8; ++b) for (float bfull : {4.10f, 4.18f, 4.31f, 4.35f}) for (float land : {3.6f, 3.75f, 3.9f}) {
++        if ((a >= 5 && af > 4.29f) || (b >= 5 && bfull > 4.29f)) continue;
+         msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0;
+         for (int i = 0; i < 20; ++i, t += 100000) got = read(k, bf(af * a), af * a, 0, t);
+         for (float c = af; c > land - 0.15f; c -= 0.01f, t += 100000) got = read(k, bf(af * a), c * a, 1, t);
+-- 
+2.43.0
+

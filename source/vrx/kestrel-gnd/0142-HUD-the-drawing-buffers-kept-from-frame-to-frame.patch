@@ -1,0 +1,96 @@
+From 3105f9a2067c7abb00cdfcd30748a15acbb2ecd1 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:15:06 +0100
+Subject: [PATCH 142/155] HUD: the drawing buffers kept from frame to frame
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_styles.cpp | 34 +++++++++++++++++++++++++++-------
+ 1 file changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 11f1deb..2502bf1 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -63,8 +63,19 @@ public:
+         : cv_(cv), mvp_(mvp), fw(fw), fh(fh), u(fh / 540.0f * s), px(fh / 540.0f), dim_(dim) {
+         const HudTheme& T = hud_theme_current();
+         tx = c3(T.text); da = c3(T.accent); gr = c3(T.ground); qu = c3(T.quiet); a2 = c3(T.accent2);
++        // 1.12.3: the lists of the Kit before, at the size they had grown to: a new one each time
++        // grew from nothing to 370 kB in every frame.
++        tri_.swap(spare().tri); txt_.swap(spare().txt); xy_.swap(spare().xy);
+     }
+-    ~Kit() { flush(); }
++    ~Kit() {
++        flush();
++        Spare& k = spare();
++        if (tri_.size() > k.tri.size()) tri_.swap(k.tri);
++        if (txt_.capacity() > k.txt.capacity()) txt_.swap(k.txt);
++        if (xy_.capacity() > k.xy.capacity()) xy_.swap(k.xy);
++    }
++    Kit(const Kit&) = delete;
++    Kit& operator=(const Kit&) = delete;
+ 
+     const float fw, fh, u, px;
+     C3 tx, da, gr, qu, a2;
+@@ -150,7 +161,10 @@ public:
+         for (size_t i = 0; i < p.size(); ++i) { const V2& s = p[i]; const V2& t = p[(i + 1) % p.size()]; area += s.x * t.y - t.x * s.y; }
+         if (area < 0) std::reverse(p.begin(), p.end());
+         const size_t n = p.size();
+-        std::vector<V2> in(n), out(n);
++        V2 few[2][64];   // on the stack: a panel has 28 corners, a disc 48 at most
++        std::vector<V2> many(n > 64 ? n * 2 : 0);
++        V2* const in = n > 64 ? many.data() : few[0];
++        V2* const out = n > 64 ? many.data() + n : few[1];
+         const float f = 0.5f * px;
+         for (size_t i = 0; i < n; ++i) {
+             const V2& a0 = p[(i + n - 1) % n]; const V2& b = p[i]; const V2& c1 = p[(i + 1) % n];
+@@ -166,7 +180,7 @@ public:
+             out[i] = {b.x + m.x * f, b.y + m.y * f};
+         }
+         V2 ctr{0, 0};
+-        for (auto& v : in) { ctr.x += v.x; ctr.y += v.y; }
++        for (size_t i = 0; i < n; ++i) { ctr.x += in[i].x; ctr.y += in[i].y; }
+         ctr.x /= n; ctr.y /= n;
+         for (size_t i = 0; i < n; ++i) {
+             const size_t j = (i + 1) % n;
+@@ -309,8 +323,8 @@ public:
+     }
+ 
+     void flush() {
+-        if (!tri_.empty()) cv_->triangles(tri_.data(), (int)(tri_.size() / 6), mvp_);
+-        tri_.clear();
++        if (tn_) cv_->triangles(tri_.data(), (int)(tn_ / 6), mvp_);
++        tn_ = 0;
+         bool hi = false;
+         for (auto& e : txt_) {
+             cv_->set_transform(e.m);
+@@ -349,7 +363,10 @@ private:
+             p.x += dx * fw;
+         }
+         a *= dim_;
+-        tri_.insert(tri_.end(), {p.x, p.y, c.r * a, c.g * a, c.b * a, a});
++        if (tn_ + 6 > tri_.size()) tri_.resize(std::max<size_t>(tri_.size() * 2, 6144));
++        float* const o = &tri_[tn_];
++        o[0] = p.x; o[1] = p.y; o[2] = c.r * a; o[3] = c.g * a; o[4] = c.b * a; o[5] = a;
++        tn_ += 6;
+     }
+     void tri(V2 p, V2 q, V2 r, C3 c, float a0, float a1, float a2_) { vtx(p, c, a0); vtx(q, c, a1); vtx(r, c, a2_); }
+     void quad(V2 p0, V2 p1, V2 p2, V2 p3, C3 c, float a0, float a1, float a2_, float a3) {
+@@ -363,9 +380,12 @@ private:
+     float A_[6] = {1, 0, 0, 1, 0, 0};
+     V2 anc_{0, 0};
+     bool anc_ok_ = false;
+-    std::vector<float> tri_;
++    std::vector<float> tri_;   // tn_ of it in use
++    size_t tn_ = 0;
+     std::vector<Txt> txt_;
+     std::vector<float> xy_;
++    struct Spare { std::vector<float> tri; std::vector<Txt> txt; std::vector<float> xy; };
++    static Spare& spare() { static thread_local Spare s; return s; }
+ };
+ 
+ // What every style shows, worked out once.
+-- 
+2.43.0
+

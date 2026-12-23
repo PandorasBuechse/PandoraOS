@@ -1,0 +1,206 @@
+From e80ea6bc7b48f90e4c0525fd9ed6a964c7cf2411 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:02:27 +0100
+Subject: [PATCH 139/155] Full HV lipos: one cell less than Betaflight counts,
+ decided on the ground and kept in flight
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  1 +
+ hud/hud_pandora.cpp            |  6 ++--
+ msp/cell_count.hpp             | 50 ++++++++++++++++++++++++++++++++
+ msp/msp_osd.cpp                |  3 +-
+ msp/msp_osd.hpp                |  2 ++
+ tools/test/cell_count_test.cpp | 53 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 111 insertions(+), 4 deletions(-)
+ create mode 100644 msp/cell_count.hpp
+ create mode 100644 tools/test/cell_count_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5099dbd..0447927 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -356,6 +356,7 @@ if(KESTREL_TESTS)
+     kestrel_test(msp_osd_lq_test msp)
+     kestrel_test(msp_hit_test msp)   # 1.12.2-t12
+     kestrel_test(gyro_scale_test msp)   # 1.12.2-t13
++    kestrel_test(cell_count_test msp)   # 1.12.3
+     # PandoraOS 1.7: the pilot's radio as a remote - switches and sticks.
+     add_executable(rc_control_test tools/test/rc_control_test.cpp)
+     target_include_directories(rc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index e03d01b..8e5d854 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -340,7 +340,7 @@ OSD::Supply OSD::supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft)
+     // otherwise read as one cell fewer exactly when the warning matters.
+     if (!have_aircraft) pandora_cells_ = 0;
+     else if (bf.have_pack_v && bf.pack_v > 3.0f) {
+-        const int est = (int)std::ceil(bf.pack_v / 4.35f);
++        const int est = (int)std::ceil(bf.pack_v / 4.40f);
+         if (est > pandora_cells_ && est <= 12) pandora_cells_ = est;
+     }
+     if (!bf.have_cell_v && bf.have_pack_v && pandora_cells_ > 0) {
+@@ -389,8 +389,8 @@ OSD::Supply OSD::supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft)
+             // Counted after 2 s of readings (the ADC's average settles), and
+             // again upwards if the pack reads more than its count allows.
+             if (now - vrx_seen_us_ >= 2000000ULL) {
+-                const int est = (int)std::ceil(vv / 4.35f);
+-                if (vrx_cells_ == 0 || (vrx_cells_ > 0 && est > vrx_cells_ && vv > vrx_cells_ * 4.35f + 0.25f)) {
++                const int est = (int)std::ceil(vv / 4.40f);
++                if (vrx_cells_ == 0 || (vrx_cells_ > 0 && est > vrx_cells_ && vv > vrx_cells_ * 4.40f + 0.25f)) {
+                     vrx_cells_ = (est >= 1 && est <= 8 && vv / (float)est >= 3.0f) ? est : -1;
+                     printf("hud: VRX supply %.2f V - %s\n", vv, vrx_cells_ > 0 ? "lithium pack" : "no lithium pack, no warning");
+                     if (vrx_cells_ > 0) printf("hud: VRX supply counted as %dS\n", vrx_cells_);
+diff --git a/msp/cell_count.hpp b/msp/cell_count.hpp
+new file mode 100644
+index 0000000..bb08c57
+--- /dev/null
++++ b/msp/cell_count.hpp
+@@ -0,0 +1,50 @@
++#ifndef MSP_CELL_COUNT_HPP
++#define MSP_CELL_COUNT_HPP
++
++#include <cstdint>
++
++// 1.12.3: Betaflight counts a pack's cells once, when it is plugged in: volts / 4.30 + 1
++// (vbat_max_cell_voltage). A full HV lipo (4.35 V a cell) lies over that line and is taken for a
++// pack with one cell more: 2S at 8.63 V came as 3 cells of 2.88 V (the pilot's flight, 23.12.2026),
++// the battery warning on from the start and the new pack not seen.
++namespace msp {
++
++// n cells were counted for v volts by a rule that breaks at 4.30-4.35 V a cell: is it a full HV
++// pack of n - 1? Not for 6: a 6S at 3.6 V is what many plug in again, a 5S HV hardly anybody has.
++inline bool hv_counted_high(int n, float v) {
++    if (n < 2 || n == 6) return false;
++    const float one_less = v / (float)(n - 1);
++    return one_less >= 4.20f && one_less <= 4.42f;
++}
++
++// The count, put right. Decided on the ground at the first readings of a pack and then kept: in
++// flight an HV pack sags into the range of a normal one, and a real 5S comes down to the volts of
++// a full 4S HV. Once seen above what n - 1 cells can have, the pack has its n cells.
++class CellCount {
++public:
++    int cells(int fc, float v, bool armed, uint64_t now) {
++        if (fc <= 0 || v < 2.5f) return fc;
++        const bool gap = last_us_ && now - last_us_ > 3000000ULL;   // changing a pack takes longer
++        // Another pack with the same count: fuller than the last reading, or at volts no pack of n rests at.
++        const bool other = gap && !armed && (v > last_v_ + 0.10f * (float)fc || (!less_ && v < 2.95f * (float)fc));
++        if (fc != fc_ || other) { fc_ = fc; since_us_ = now; decided_ = less_ = false; }
++        last_us_ = now; last_v_ = v;
++        if (v > 4.42f * (float)(fc - 1)) { decided_ = true; less_ = false; }   // more than n - 1 cells can have
++        if (!decided_) {
++            // Two or three cells under 2.95 V: nobody arms that, the count is wrong whenever it is seen.
++            less_ = hv_counted_high(fc, v) && (!armed || v / (float)fc < 2.95f);
++            if (armed || now - since_us_ > 1500000ULL) decided_ = true;          // the first readings settle
++        }
++        return less_ ? fc - 1 : fc;
++    }
++    void reset() { *this = CellCount{}; }
++
++private:
++    int fc_ = 0;
++    float last_v_ = 0;
++    uint64_t since_us_ = 0, last_us_ = 0;
++    bool decided_ = false, less_ = false;
++};
++
++}  // namespace msp
++#endif
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index d6f85e1..8382369 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -884,7 +884,8 @@ BfTelem MspOsd::get_telem() {
+         };
+         if (s.have_batt && fresh(MspTelem::G_BATT, 2000)) {
+             if (s.pack_v > 0.5f) { t.have_pack_v = true; t.pack_v = s.pack_v; t.osd_src &= ~BfTelem::kElPackV; }
+-            if (s.cells > 0 && s.pack_v > 0.5f) { t.have_cell_v = true; t.cell_v = s.pack_v / s.cells; t.osd_src &= ~BfTelem::kElCellV; }
++            const int n = cell_count_.cells(s.cells, s.pack_v, s.have_arm && s.armed, mt_us_[1]);   // 1.12.3: a full HV pack is one cell less than Betaflight says
++            if (n > 0 && s.pack_v > 0.5f) { t.have_cell_v = true; t.cell_v = s.pack_v / n; t.osd_src &= ~BfTelem::kElCellV; }
+             t.have_amps = true; t.amps = s.amps; t.osd_src &= ~BfTelem::kElAmps;
+             t.have_mah = true; t.mah_drawn = s.mah_drawn;
+             if (s.capacity_mah > 0) {
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index 5786b96..e3d6dbb 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -11,6 +11,7 @@
+ #include <functional>
+ #include "msp/msp_telem.hpp"
+ #include "msp/gyro_scale.hpp"
++#include "msp/cell_count.hpp"
+ #include "motion/cam_tilt.hpp"
+ 
+ // MSP DisplayPort Commands (0-based index in payload[0])
+@@ -189,6 +190,7 @@ class MspOsd {
+         // Polled values (msp_telem.hpp), each group stamped when it last came.
+         MspTelem mt_;
+         uint64_t mt_us_[6] = {0, 0, 0, 0, 0, 0};    // by MspTelem::Group, bit 0 first
++        msp::CellCount cell_count_;                 // 1.12.3
+         uint64_t msp_frame_us_ = 0;
+         uint32_t msp_arm_dis_ = 0; int msp_arm_dis_n_ = 0; bool msp_have_arm_dis_ = false;   // PandoraOS 1.6
+         uint32_t msp_arm_dis_logged_ = 0;                                                  // PandoraOS 1.8.1
+diff --git a/tools/test/cell_count_test.cpp b/tools/test/cell_count_test.cpp
+new file mode 100644
+index 0000000..9e039ef
+--- /dev/null
++++ b/tools/test/cell_count_test.cpp
+@@ -0,0 +1,53 @@
++// msp/cell_count.hpp: Betaflight's count for full HV packs.
++#include <cmath>
++#include <cstdio>
++#include "msp/cell_count.hpp"
++static int fails = 0;
++#define CHECK(c, ...) do { if (!(c)) { ++fails; printf("FAILED line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
++static int bf(float v, float max = 4.30f) { return (int)(v / max) + 1; }
++int main() {
++    // Every pack 1S-8S, every charge: plugged in at rest, flown down to 3.3 V a cell under load,
++    // the link away in the flight and after it.
++    int wrong_flat = 0;
++    for (int s = 1; s <= 8; ++s)
++        for (float c = 3.30f; c <= 4.36f; c += 0.01f) {
++            if (s == 5 && c > 4.29f) continue;                      // 5S HV: left as Betaflight has it
++            msp::CellCount k;
++            uint64_t t = 1000000;
++            const int n = bf(c * s);
++            int got = 0;
++            for (int i = 0; i < 30; ++i, t += 100000) got = k.cells(n, c * s, false, t);
++            const bool ok = got == s;
++            // A pack plugged in that empty is one Betaflight itself counts short: not ours to know.
++            const bool flat = n != s && c < 4.0f;
++            // A real pack at the volts of a full HV one of a cell less: 5S at 3.36-3.54, 4S under 3.32...
++            const bool twin = n == s && s != 6 && c * s / (s - 1) >= 4.20f && c * s / (s - 1) <= 4.42f;
++            if (flat || twin) { if (!ok) ++wrong_flat; continue; }
++            CHECK(ok, "%dS at %.2f V: Betaflight %d, here %d", s, c, n, got);
++            const int first = got;
++            for (float d = c; d > 3.3f; d -= 0.01f, t += 100000) got = k.cells(n, d * s, true, t);
++            CHECK(got == first, "%dS from %.2f V: %d became %d in flight", s, c, first, got);
++            t += 8000000;                                           // the link away for 8 s, back landed, a little recovered
++            for (int i = 0; i < 30; ++i, t += 100000) got = k.cells(n, 3.36f * s, false, t);
++            CHECK(got == first, "%dS from %.2f V: %d became %d after the link came back", s, c, first, got);
++        }
++    // the pilot's log: a 3S flown down, then the 2S HV at 8.63 V counted as 3.
++    {
++        msp::CellCount k; uint64_t t = 1000000; int got = 0;
++        for (float v = 11.20f; v > 10.24f; v -= 0.02f, t += 100000) got = k.cells(3, v, v < 11.1f, t);
++        CHECK(got == 3, "the 3S became %d", got);
++        t += 25000000;
++        for (int i = 0; i < 30; ++i, t += 100000) got = k.cells(3, 8.63f, false, t);
++        CHECK(got == 2, "the 2S HV after a 3S counted as %d", got);
++        printf("log: 2S HV after a 3S, the same count from Betaflight: %d cells, %.2f V each\n", got, 8.63f / got);
++    }
++    // The same pack first: 2S HV from the start, down to 8.16 V under load.
++    {
++        msp::CellCount k; uint64_t t = 1000000; int got = 0;
++        for (float v = 8.63f; v > 8.15f; v -= 0.01f, t += 100000) got = k.cells(3, v, v < 8.62f, t);
++        CHECK(got == 2, "2S HV counted as %d", got);
++    }
++    printf("packs too flat to tell: %d\n", wrong_flat);
++    puts(fails ? "FAILED" : "all passed");
++    return fails != 0;
++}
+-- 
+2.43.0
+

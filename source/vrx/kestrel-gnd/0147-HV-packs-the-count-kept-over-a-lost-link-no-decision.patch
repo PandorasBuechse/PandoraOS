@@ -1,0 +1,103 @@
+From 9456cc1956b289df2cb19e5a3fb650707ce0f7c1 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:42:13 +0100
+Subject: [PATCH 147/155] HV packs: the count kept over a lost link, no
+ decision while the arm state is unknown, every pack change up to 6S tested
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ msp/cell_count.hpp             | 19 +++++++++++--------
+ msp/msp_osd.cpp                |  2 +-
+ tools/test/cell_count_test.cpp | 24 ++++++++++++++++++++++++
+ 3 files changed, 36 insertions(+), 9 deletions(-)
+
+diff --git a/msp/cell_count.hpp b/msp/cell_count.hpp
+index bc46492..8c692aa 100644
+--- a/msp/cell_count.hpp
++++ b/msp/cell_count.hpp
+@@ -22,15 +22,18 @@ inline bool hv_counted_high(int n, float v) {
+ // a full 4S HV. Once seen above what n - 1 cells can have, the pack has its n cells.
+ class CellCount {
+ public:
+-    int cells(int fc, float v, bool armed, uint64_t now) {
++    // arm: 1 armed, 0 disarmed, -1 not known yet (a new link: the pack's reading can come before it).
++    int cells(int fc, float v, int arm, uint64_t now) {
+         if (fc <= 0 || v < 2.5f) return fc;
+-        const bool gap = last_us_ && now - last_us_ > 3000000ULL;   // changing a pack takes longer
+-        // Another pack with the same count: fuller than the last reading, or at volts no pack of n rests at.
+-        // Or lower than the last one read on the ground: a pack recovers there (a full 3S HV after a landed 4S).
+-        const bool other = gap && !armed && (v > last_v_ + 0.10f * (float)fc ||
+-                                             (!less_ && (v < 2.95f * (float)fc || (last_ground_ && v < last_v_ - 0.10f * (float)fc))));
++        if (arm < 0) return (fc == fc_ && decided_ ? less_ && v <= 4.42f * (float)(fc - 1) : hv_counted_high(fc, v)) ? fc - 1 : fc;   // nothing settled by it
++        const bool armed = arm == 1, gap = last_us_ && now - last_us_ > 3000000ULL;   // changing a pack takes longer
++        // Another pack with the same count, after one counted right: lower than the last reading (a pack
++        // recovers at rest), far above it (more than it recovers), or at volts no pack of n rests at.
++        // After an HV pack nothing is asked: another HV one is no change, a real pack of n lies over 4.42 V.
++        const bool other = gap && !armed && !less_ &&
++                           (v < last_v_ - 0.10f * (float)fc || v > last_v_ + 0.30f * (float)fc || v < 2.95f * (float)fc);
+         if (fc != fc_ || other) { fc_ = fc; since_us_ = now; decided_ = less_ = false; }
+-        last_us_ = now; last_v_ = v; last_ground_ = !armed;
++        last_us_ = now; last_v_ = v;
+         if (v > 4.42f * (float)(fc - 1)) { decided_ = true; less_ = false; }   // more than n - 1 cells can have
+         if (!decided_) {
+             // Two or three cells under 2.95 V: nobody arms that, the count is wrong whenever it is seen.
+@@ -45,7 +48,7 @@ private:
+     int fc_ = 0;
+     float last_v_ = 0;
+     uint64_t since_us_ = 0, last_us_ = 0;
+-    bool decided_ = false, less_ = false, last_ground_ = false;
++    bool decided_ = false, less_ = false;
+ };
+ 
+ }  // namespace msp
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 8382369..c40e9f8 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -884,7 +884,7 @@ BfTelem MspOsd::get_telem() {
+         };
+         if (s.have_batt && fresh(MspTelem::G_BATT, 2000)) {
+             if (s.pack_v > 0.5f) { t.have_pack_v = true; t.pack_v = s.pack_v; t.osd_src &= ~BfTelem::kElPackV; }
+-            const int n = cell_count_.cells(s.cells, s.pack_v, s.have_arm && s.armed, mt_us_[1]);   // 1.12.3: a full HV pack is one cell less than Betaflight says
++            const int n = cell_count_.cells(s.cells, s.pack_v, s.have_arm ? (int)s.armed : -1, mt_us_[1]);   // 1.12.3: a full HV pack is one cell less than Betaflight says
+             if (n > 0 && s.pack_v > 0.5f) { t.have_cell_v = true; t.cell_v = s.pack_v / n; t.osd_src &= ~BfTelem::kElCellV; }
+             t.have_amps = true; t.amps = s.amps; t.osd_src &= ~BfTelem::kElAmps;
+             t.have_mah = true; t.mah_drawn = s.mah_drawn;
+diff --git a/tools/test/cell_count_test.cpp b/tools/test/cell_count_test.cpp
+index 0de6518..a684727 100644
+--- a/tools/test/cell_count_test.cpp
++++ b/tools/test/cell_count_test.cpp
+@@ -63,6 +63,30 @@ int main() {
+         for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(s, 3.60f * (s - 1), false, t);
+         CHECK(got == s - 1, "%dS HV landed: %d cells", s - 1, got);
+     }
++    // The link away in the flight or at its end, the pack recovers without load by up to 0.3 V a cell;
++    // the arm state known at once, late, or never known as armed. HV and normal ones keep their count.
++    for (int s = 2; s <= 8; ++s) for (float full : {4.18f, 4.33f}) for (float end = 3.1f; end < 4.0f; end += 0.05f)
++        for (float rec = 0; rec < 0.29f; rec += 0.04f) for (int arm_after : {0, 1}) for (int late : {0, 5}) {
++            if (s == 5 && full > 4.29f) continue;
++            msp::CellCount k; uint64_t t = 1000000; int got = 0; const int n = bf(full * s);
++            for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(n, full * s, 0, t);
++            for (float c = full; c > end; c -= 0.01f, t += 100000) got = k.cells(n, c * s, 1, t);
++            CHECK(got == s, "%dS from %.2f V: %d in flight", s, full, got);
++            t += 4000000;
++            for (int i = 0; i < 30; ++i, t += 100000) { got = k.cells(n, (end + rec) * s, i < late ? -1 : arm_after, t);
++                CHECK(got == s, "%dS from %.2f V, %.2f then %.2f V after 4 s without a link (arm %d, late %d): %d", s, full, end, end + rec, arm_after, late, got); }
++        }
++    // Every pack after every other one, the VRX left on; landed at 3.6-3.9 V, the new one full.
++    for (int a = 2; a <= 6; ++a) for (float af : {4.18f, 4.33f}) for (int b = 2; b <= 6; ++b) for (float bfull : {4.10f, 4.18f, 4.31f, 4.35f}) for (float land : {3.6f, 3.75f, 3.9f}) {
++        if ((a == 5 && af > 4.29f) || (b == 5 && bfull > 4.29f)) continue;
++        msp::CellCount k; uint64_t t = 1000000; int got = 0;
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(bf(af * a), af * a, 0, t);
++        for (float c = af; c > land - 0.15f; c -= 0.01f, t += 100000) got = k.cells(bf(af * a), c * a, 1, t);
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(bf(af * a), land * a, 0, t);
++        t += 6000000;
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(bf(bfull * b), bfull * b, i < 3 ? -1 : 0, t);
++        CHECK(got == b, "%dS (%.2f V, landed at %.2f) then %dS at %.2f V: %d", a, af, land, b, bfull, got);
++    }
+     // The same pack first: 2S HV from the start, down to 8.16 V under load.
+     {
+         msp::CellCount k; uint64_t t = 1000000; int got = 0;
+-- 
+2.43.0
+

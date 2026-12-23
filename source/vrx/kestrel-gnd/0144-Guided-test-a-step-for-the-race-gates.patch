@@ -1,0 +1,244 @@
+From 3cb8a863034ee5cfbc058879b55236667c965ea0 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:22:17 +0100
+Subject: [PATCH 144/155] Guided test: a step for the race gates
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 14 +++++++--
+ hud/osd.hpp                     |  2 ++
+ hud/osd_guided.cpp              | 17 +++++++++++
+ hud/osd_tilt_prompt.cpp         |  2 +-
+ tools/test/guided_test_test.cpp | 50 +++++++++++++++++++--------------
+ 5 files changed, 60 insertions(+), 25 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 149ad0e..919a384 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -19,7 +19,7 @@ namespace hud {
+ 
+ class GuidedTest {
+ public:
+-    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kPower, kCheck, kFly, kPack, kSteps };
++    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kPower, kCheck, kFly, kPack, kSteps };
+     static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
+ 
+     struct In {
+@@ -37,6 +37,7 @@ public:
+     // What the VRX has to do for a step.
+     int  auto_rec = -1;                         // Auto Record for now: 0 off, 1 on, -1 the pilot's own
+     bool clip_off = false;                      // the flight's half without the replay's pictures
++    bool gates = false;                         // a race's gates on the screen
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+     bool save = false;                          // step, results: keep them (taken by the caller)
+ 
+@@ -57,7 +58,7 @@ public:
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+-                                  "auto record off", "auto record on", "phone sound", "power cut", "file after power cut", "flight", "new pack"};
++                                  "auto record off", "auto record on", "phone sound", "race gates", "power cut", "file after power cut", "flight", "new pack"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+     // Kept from before a restart. The step under way begins again.
+@@ -92,6 +93,7 @@ public:
+             no_ = ok_ = false;
+             if (step_ == kProps || props_) { for (int i = step_; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; props_ = false; }   // the props stay on: all that arms on the bench is left out
+             if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
++            if (step_ == kGates && sub_ == 2) { bad("Renntore sehen nicht gut aus", "The race gates do not look right", in); return; }
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
+             end('s', tx("Übersprungen", "Skipped"), in); return;
+         }
+@@ -120,7 +122,7 @@ private:
+     void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)(left + 0.99)); line = b; }
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+-        auto_rec = -1; clip_off = false;
++        auto_rec = -1; clip_off = gates = false;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+     }
+@@ -225,6 +227,12 @@ private:
+                 "Phone on the VRX's WiFi, sound to ALL, arm. Do you hear it? OK = yes, BACK = leave out");
+             if (ok_) good(in);
+             break;
++        case kGates:                            // on the ground, disarmed: the start gate stands 3 m ahead
++            gates = !armed && in.picture;
++            if (!gates) { sub_ = 0; at_ = in.now; armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
++            else if (sub_ == 0) { count("Renntore ansehen: %d", "Look at the race gates: %d", 12 - s); bar = (float)(s / 12); if (s > 12) go(2, in); }
++            else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) good(in); }
++            break;
+         case kFly: fly(in, armed); break;
+         case kPack:
+             // The next flight, as always: a full battery, arm, fly. The verdict after it.
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index b1abe09..e25f403 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1392,6 +1392,8 @@ class OSD : public display::VideoListener {
+         uint64_t guided_looked_us_ = 0, guided_frame_us_ = 0;
+         struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2];   // with the replay's pictures, without
+         bool guided_flying_ = false;
++        bool guided_gates_ = false, guided_gates_own_ = false;   // the race gates' step; own: it switched the race on
++        uint64_t guided_gate_n_ = 0, guided_gate_us_ = 0;
+     public:
+         void test_guided(int step, bool german) { guided_loaded_ = true; guided_ = hud::GuidedTest(german); guided_.restore(step, std::string(hud::GuidedTest::kSteps, 'o')); }
+     private:
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index d9d5795..62deed6 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -6,6 +6,7 @@
+ #include "base/card_thread.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "kestrel_gnd_config.h"
++#include "race/race_mode.hpp"
+ 
+ // Every frame, osd_mutex held (frame_timers > assist_flight).
+ void OSD::guided_step(const BfTelem& telem) {
+@@ -63,6 +64,22 @@ void OSD::guided_step(const BfTelem& telem) {
+             printf("guided test: flight %s the replay's pictures: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "without" : "with",
+                    h.us / 1e6, h.us ? h.n * 1e6 / h.us : 0.0, (unsigned long long)h.late, h.max / 1000.0); }
+ 
++    // The race gates: the first built-in track, unless a race is on already.
++    if (guided_.gates != guided_gates_) {
++        guided_gates_ = guided_.gates;
++        race::RaceMode& rm = race::RaceMode::get();
++        if (guided_gates_) {
++            guided_gates_own_ = !rm.on();
++            if (guided_gates_own_) { const race::Track t = race::builtin_tracks()[0]; rm.set_track(&t); }
++            guided_gate_n_ = 0; guided_gate_us_ = now;
++        } else {
++            if (guided_gates_own_) rm.set_track(nullptr);
++            guided_gates_own_ = false;
++            if (now > guided_gate_us_) printf("guided test: race gates on the screen: %.0f s, %.1f frames a second\n", (now - guided_gate_us_) / 1e6, guided_gate_n_ * 1e6 / (now - guided_gate_us_));
++        }
++    }
++    guided_gate_n_ += guided_gates_;
++
+     // Auto Record for the step's sake: in memory only, a restart brings back the pilot's own.
+     if (guided_.auto_rec >= 0) {
+         if (guided_auto_was_ < 0) { guided_auto_was_ = menu_dvr_auto; guided_rec_was_ = menu_crash_rec_; }
+diff --git a/hud/osd_tilt_prompt.cpp b/hud/osd_tilt_prompt.cpp
+index ac161fa..8119d3a 100644
+--- a/hud/osd_tilt_prompt.cpp
++++ b/hud/osd_tilt_prompt.cpp
+@@ -32,7 +32,7 @@ int OSD::cam_tilt_effective() const {
+ void OSD::tilt_prompt_track(const CanopyIn& in, uint64_t now) {
+     (void)now;
+     if (tilt_prompt_done_ || settings_.get(hud::setting::cam_tilt_asked)) return;
+-    const bool wants = hud_style == kHudJet || race::RaceMode::get().on();
++    const bool wants = hud_style == kHudJet || (race::RaceMode::get().on() && !guided_gates_own_);
+     if (!wants) return;
+     if (in.bf.arm == 1 || arm_seen_ == 1) return;   // flying: after landing
+     if (menu_open || gallery_.active() || picker_open_ || assist_page_ || finder_open_ || kg::games().running()) return;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index c5ecedd..2cee963 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,7 +7,7 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack };
++enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+@@ -26,7 +26,7 @@ struct Bench {
+         if (g.flying() && !has("Plug")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
+         if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+-        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(true);
++        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(f != kBadGates || !has("gates"));
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+         else if (has("unplug") || has("Unplug")) plug(false);
+         else if (has("full battery")) { want_new = true; plug(true); }
+@@ -66,40 +66,40 @@ struct Bench {
+     }
+ };
+ int main() {
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
+-    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
++    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+-        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}};
++        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates}};
+     for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+-      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssss"); }
++      CHECK(g.done()); CHECK(std::string(g.results()) == "sssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
+     { Bench b(kNone); b.g.key(false); GuidedTest::In in; in.now = 1; b.g.run(in); b.g.key(false);      // BACK first: the flying part only, never armed on the bench
+-      for (int i = 0; i < 400 && b.g.step() < GuidedTest::kPower; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kPower);
+-      const std::string r = b.all(); CHECK(r == "ssssssssssoooo"); if (r != "ssssssssssoooo") printf("%s\n", r.c_str()); }
+-    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo-----------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "oooooooooo----");      // BACK in the recording stops it
++      for (int i = 0; i < 400 && b.g.step() < GuidedTest::kGates; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kGates);
++      const std::string r = b.all(); CHECK(r == "ssssssssssooooo"); if (r != "ssssssssssooooo") printf("%s\n", r.c_str()); }
++    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "ooooooooooo----");      // BACK in the recording stops it
+       uint64_t t = 1000000; for (; t < 3000000; t += 16667) { in.now = t; g.run(in); if (g.rec_req == 1) { in.recording = true; g.rec_req = 0; } }
+       CHECK(in.recording); CHECK(g.key(false)); in.now = t; g.run(in); CHECK(g.rec_req == 2); }
+     { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooooofo");   // done before: offered for a minute
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosoooooooofo");   // done before: offered for a minute
+       uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
+-      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("13") != std::string::npos);
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("14") != std::string::npos);
+       GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
+       h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
+-      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "--------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo---------");      // slow: unplugged 50 s after arming
++      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "---------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo----------");      // slow: unplugged 50 s after arming
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
+       go(1); CHECK(g.line.find("props still off") != std::string::npos); g.key(true); go(2); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
+     // Step 3 left out: step 4 with it (it would take the first arming for the second one).
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss----------"); }
++      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss-----------"); }
+     // After a restart in any step that arms on the bench: the props are asked for first, arming does nothing; BACK leaves the bench out.
+     for (int st = 0; st < GuidedTest::kSteps; ++st) for (int back = 0; back < 2; ++back) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(st, std::string(st, 'o') + std::string(GuidedTest::kSteps - st, '-'));
+@@ -107,15 +107,23 @@ int main() {
+         go(5); const bool ask = g.line.find("props still off") != std::string::npos; CHECK(ask == (st >= GuidedTest::kArm && st <= GuidedTest::kPhone));
+         if (!ask) continue;
+         const int at = g.step(); g.key(!back); go(4); CHECK(g.line.find("props still off") == std::string::npos);
+-        if (back) { CHECK(g.step() == GuidedTest::kPower); CHECK(std::string(g.results()).substr(at, GuidedTest::kPower - at) == std::string(GuidedTest::kPower - at, 's')); CHECK(std::string(g.results()).substr(0, at) == std::string(at, 'o')); }
++        if (back) { CHECK(g.step() == GuidedTest::kGates); CHECK(std::string(g.results()).substr(at, GuidedTest::kGates - at) == std::string(GuidedTest::kGates - at, 's')); CHECK(std::string(g.results()).substr(0, at) == std::string(at, 'o')); }
+         else CHECK(g.step() == at); }
+     // The new pack: a drop of the picture is none; armed early, the animation still counts, and is missed when it is not there.
+     for (int early = 0; early < 2; ++early) for (int anim = 0; anim < 2; ++anim) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooo-");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "oooooooooooooo-");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
+         in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
+         in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
++    // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
++    for (int how = 0; how < 3; ++how) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooo-----");
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        go(1); CHECK(!g.gates); in.arm = 0; go(5); CHECK(g.gates);
++        if (how == 2) { g.key(false); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == 's'); continue; }
++        in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(13); CHECK(g.gates && g.line.find("look right") != std::string::npos);
++        g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kPower); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,249 @@
+From 2e8a715cdd6b59ff615bae8d7052391ad391b5ad Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:14:18 +0100
+Subject: [PATCH 141/155] HUD text: a string's shadow copies in one call to the
+ GPU; the picture tool compares every style (HUD_STYLE_SUMS)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt          |  2 +-
+ display/drm.hpp         |  8 ++++----
+ hud/hud_styles.cpp      | 21 ++++++++++++++++++---
+ render/canvas.hpp       |  4 ++++
+ render/canvas_gles.cpp  | 36 ++++++++++++++++++++++++++++++++++--
+ render/canvas_gles.hpp  |  2 ++
+ tools/test/hud_shot.cpp | 25 +++++++++++++++++++++++++
+ 7 files changed, 88 insertions(+), 10 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0447927..eb25944 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -300,7 +300,7 @@ if(KESTREL_TESTS)
+     # The HUD's screens drawn on this machine's GPU, to compare before and
+     # after a change to how they are drawn (not a ctest: see the source).
+     if(NOT KESTREL_HAL STREQUAL "rockchip")
+-        add_executable(hud_shot tools/test/hud_shot.cpp)
++        add_executable(hud_shot tools/test/hud_shot.cpp app/game_runner.cpp)
+         target_link_libraries(hud_shot kg_hud kg_radio)   # the camera's modes (radio/ar8030_sky)
+     endif()
+     # kestrel_test(<name> <part>... [SOURCES <file>...]): tools/test/<name>.cpp,
+diff --git a/display/drm.hpp b/display/drm.hpp
+index 00f370d..9a75551 100644
+--- a/display/drm.hpp
++++ b/display/drm.hpp
+@@ -57,11 +57,11 @@ private:
+     struct modeset_output *output_list_original = nullptr;
+ 
+     int video_zpos = 0;
+-    pthread_mutex_t video_mutex;
++    pthread_mutex_t video_mutex = PTHREAD_MUTEX_INITIALIZER;
+     pthread_cond_t video_cond;
+ 
+     int osd_zpos = 0;
+-    pthread_mutex_t osd_mutex;
++    pthread_mutex_t osd_mutex = PTHREAD_MUTEX_INITIALIZER;
+     uint32_t pending_osd_fb_id = 0;   // rendered, waiting for a commit to carry it
+     uint32_t current_osd_fb_id = 0;   // in the last commit made
+     // The OSD fb the last in-flight video flip carried, and the one the display
+@@ -103,8 +103,8 @@ private:
+     }
+     void expire_lost_flip(uint64_t now_us);
+ 
+-    pthread_mutex_t stats_mutex;
+-    pthread_mutex_t flip_mutex;
++    pthread_mutex_t stats_mutex = PTHREAD_MUTEX_INITIALIZER;
++    pthread_mutex_t flip_mutex = PTHREAD_MUTEX_INITIALIZER;
+     pthread_cond_t flip_cond;
+     FlipStats pending_stats;
+     CompletedStats latest_stats = {0};
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index dfca067..11f1deb 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -259,10 +259,23 @@ public:
+                 fx_dx *= fw;
+             }
+         }
++        // 1.12.3: the shadow's copies differ only in their place: they go to the GPU as one call
++        // (six to nine a string before, two or three now), in the order they were drawn.
++        bool first = true;
+         auto put = [&](float dx, float dy, C3 col, float al) {
+             dx += fx_dx;
++            if (!first && shear == 0.0f) {
++                Txt& b = txt_.back();
++                if (b.rgb[0] == col.r && b.rgb[1] == col.g && b.rgb[2] == col.b && b.a == al * dim_) {
++                    xy_.push_back(x0 + dx); xy_.push_back(base + dy - 0.25f * sc);
++                    ++b.n;
++                    return;
++                }
++            }
++            first = false;
+             Txt e;
+-            e.s = s; e.x = x0 + dx; e.gy = base + dy - 0.25f * sc; e.sc = sc;
++            e.s = s; e.sc = sc; e.at = (int)xy_.size() / 2; e.n = 1;
++            xy_.push_back(x0 + dx); xy_.push_back(base + dy - 0.25f * sc);
+             e.rgb[0] = col.r; e.rgb[1] = col.g; e.rgb[2] = col.b; e.a = al * dim_; e.hi = hi;
+             // The text's own place: the shear about its baseline, then the rotation.
+             const float k = shear, bb = base + dy;
+@@ -302,15 +315,16 @@ public:
+         for (auto& e : txt_) {
+             cv_->set_transform(e.m);
+             if (e.hi != hi) { cv_->set_text_hires(e.hi); hi = e.hi; }
+-            cv_->text_quad(e.s.c_str(), e.x, e.gy, e.sc, 0, e.rgb, e.a);
++            cv_->text_quads(e.s.c_str(), &xy_[(size_t)e.at * 2], e.n, e.sc, e.rgb, e.a);
+         }
++        xy_.clear();
+         if (hi) cv_->set_text_hires(false);
+         txt_.clear();
+         cv_->set_transform(mvp_);
+     }
+ 
+ private:
+-    struct Txt { std::string s; float x, gy, sc; float rgb[3]; float a; math::Mat4 m; bool hi; };
++    struct Txt { std::string s; float sc; float rgb[3]; float a; math::Mat4 m; bool hi; int at, n; };   // at, n: its places in xy_
+     void xf(V2& v) const {
+         const float x = A_[0] * v.x + A_[2] * v.y + A_[4], y = A_[1] * v.x + A_[3] * v.y + A_[5];
+         v.x = x; v.y = y;
+@@ -351,6 +365,7 @@ private:
+     bool anc_ok_ = false;
+     std::vector<float> tri_;
+     std::vector<Txt> txt_;
++    std::vector<float> xy_;
+ };
+ 
+ // What every style shows, worked out once.
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index 24a2c2e..9069b6b 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -119,6 +119,10 @@ public:
+     // Returns its width; 0 and nothing drawn if it cannot be.
+     virtual float text_quad(const char* text, float x, float gy, float scale, int align,
+                             const float* rgb, float a) = 0;
++    // The same string n times over, its left and bottom at xy[0], xy[1], xy[2] ...: as n text_quads.
++    virtual void text_quads(const char* text, const float* xy, int n, float scale, const float* rgb, float a) {
++        for (int i = 0; i < n; ++i) text_quad(text, xy[2 * i], xy[2 * i + 1], scale, 0, rgb, a);
++    }
+ 
+     virtual void panel(float x, float y, float w, float h, float alpha,
+                        float r = 0.1f, float g = 0.1f, float b = 0.15f) = 0;
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index 059db8b..5dd7694 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -237,14 +237,16 @@ void CanvasGles::image_warp_quad(ImageId tex, const float* verts, const float* m
+ 
+ // ---- pixel space ------------------------------------------------------------------
+ 
+-void CanvasGles::submit_strip(const float* v, int n, GLint pos, GLint uv) {
++void CanvasGles::submit_strip(const float* v, int n, GLint pos, GLint uv) { submit_verts(v, n, pos, uv, GL_TRIANGLE_STRIP); }
++
++void CanvasGles::submit_verts(const float* v, int n, GLint pos, GLint uv, GLenum mode) {
+     glBindBuffer(GL_ARRAY_BUFFER, gl_.vbo);
+     glBufferData(GL_ARRAY_BUFFER, n * 5 * sizeof(float), v, GL_DYNAMIC_DRAW);
+     glEnableVertexAttribArray(pos);
+     glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
+     glEnableVertexAttribArray(uv);
+     glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+-    glDrawArrays(GL_TRIANGLE_STRIP, 0, n);
++    glDrawArrays(mode, 0, n);
+ }
+ 
+ // ---- copies of what is drawn ----------------------------------------------------
+@@ -369,6 +371,36 @@ float CanvasGles::text_quad(const char* s, float x, float gy, float scale, int a
+     return tw;
+ }
+ 
++// 1.12.3: one buffer, one call for all of them - each the two triangles text_quad's strip makes.
++void CanvasGles::text_quads(const char* s, const float* xy, int n, float scale, const float* c, float a) {
++    constexpr int kMax = 9;
++#if KESTREL_SOFT_HUD   // drawn on the CPU: nothing is won
++    const bool one_by_one = true;
++#else
++    const bool one_by_one = n < 2 || n > kMax;
++#endif
++    if (one_by_one) { Canvas::text_quads(s, xy, n, scale, c, a); return; }
++    flush_batch();
++    const TextCache::Entry* it = cache_for(scale).get(s);
++    if (!it) return;
++    const float qw = scale * (float)it->w / (float)it->h;
++    float v[kMax * 6 * 5];
++    float* o = v;
++    for (int i = 0; i < n; ++i) {
++        const float x = xy[2 * i], y = xy[2 * i + 1];
++        const float q[4][4] = {{x, y, 0, 1}, {x + qw, y, 1, 1}, {x, y + scale, 0, 0}, {x + qw, y + scale, 1, 0}};
++        for (int k : {0, 1, 2, 2, 1, 3}) { *o++ = q[k][0]; *o++ = q[k][1]; *o++ = 0; *o++ = q[k][2]; *o++ = q[k][3]; }
++    }
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, it->tex);
++    glUniform1i(gl_.u_tex, 0);
++    glUniform1i(gl_.u_is_text, 1);
++    glUniform1i(gl_.u_use_shading, 0);
++    glUniform4f(gl_.u_color, c[0], c[1], c[2], 1.0f);
++    glUniform1f(gl_.u_alpha, a);
++    submit_verts(v, n * 6, gl_.a_pos, gl_.a_uv, GL_TRIANGLES);
++}
++
+ // Edge feathering: a cheap stand-in for multisampling. The canopy's shapes
+ // are drawn flat and then slanted and put in perspective by the panel
+ // matrices, so their edges land on the screen as diagonals with a hard
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index e701d70..059e857 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -53,6 +53,7 @@ public:
+     void solid_quad(const float* v, float r, float g, float b, float alpha) override;
+     float text_quad(const char* text, float x, float gy, float scale, int align,
+                     const float* rgb, float a) override;
++    void text_quads(const char* text, const float* xy, int n, float scale, const float* rgb, float a) override;
+ 
+     void panel(float x, float y, float w, float h, float alpha, float r, float g, float b) override;
+     void trapezoid(float x, float y, float w, float h, float top_scale, float slant,
+@@ -91,6 +92,7 @@ public:
+ private:
+     // x, y, z, u, v per vertex, as a strip, to the program's pos and uv.
+     void submit_strip(const float* v, int n, GLint pos, GLint uv);
++    void submit_verts(const float* v, int n, GLint pos, GLint uv, GLenum mode);
+     Gles2d gl_;
+     TextCache text_;
+     TextCache text_hi_{2, 48};   // text drawn while set_text_hires(true)
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 4b4bc5c..5281194 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -521,6 +521,31 @@ int main(int argc, char** argv) {
+     if (const char* ad = getenv("HUD_ARM_DIS")) osd.test_arm_dis((uint32_t)strtoul(ad, nullptr, 0));   // 1.9.1
+     if (const char* hl = getenv("HUD_HL")) dvr::highlights_test_progress(atoi(hl));   // 1.9.1-t2
+     if (getenv("HUD_BF_BLOCKED")) osd.test_bf_menu_blocked();   // 1.8.1: its gesture, kept shut
++    // HUD_STYLE_SUMS: every style's picture as a sum, and the drawing thread's time for a frame - to compare
++    // before and after a change to how the HUD is drawn.
++    if (const char* sums = getenv("HUD_STYLE_SUMS")) {   // "all", or "9,12"
++        const std::string want = std::string(",") + sums + ",";
++        osd.test_hud_demo(true);
++        r.video(2500);
++        for (int st = 1; st <= 17; ++st) {
++            if (want != ",all," && want.find("," + std::to_string(st) + ",") == std::string::npos) continue;
++            osd.test_hud_style(st);
++            for (int i = 0; i < 30; ++i) { osd.test_hud_demo_time(5.0f + 0.04f * i, 1); osd.test_frame(); }
++            g_want = true; osd.test_frame(); g_want = false;
++            const uint64_t sum = fnv(g_pixels);
++            if (const char* d = getenv("HUD_STYLE_RAW")) {
++                FILE* f = fopen((std::string(d) + "/" + std::to_string(st) + ".rgba").c_str(), "wb");
++                if (f) { fwrite(g_pixels.data(), 1, g_pixels.size(), f); fclose(f); }
++            }
++            timespec a, b;
++            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
++            for (int i = 0; i < 60; ++i) osd.test_frame();
++            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
++            printf("style %2d %016llx %.3f ms\n", st, (unsigned long long)sum, ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 60);
++            fflush(stdout);
++        }
++        return 0;
++    }
+     r.video(2500);
+     r.shot((style + "_live").c_str());
+     // HUD_FX_FRAMES=n: n more pictures 150 ms apart, for a colour effect.
+-- 
+2.43.0
+

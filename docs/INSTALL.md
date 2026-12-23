@@ -19,7 +19,7 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS ve
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
 3. **Air Unit (PandoraOS Air 1.12):** Die Rennstrecken und Air-Updates über Funk brauchen Air 1.12. Ältere Air-Versionen laufen weiter, nur ohne die neueren Funktionen. Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.12.2` stehen, unter **INFO › Air-App** `pandora-1.12` (oder die alte Version, wenn du die Air Unit nicht neu gepatcht hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.12.3` stehen, unter **INFO › Air-App** `pandora-1.12` (oder die alte Version, wenn du die Air Unit nicht neu gepatcht hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 

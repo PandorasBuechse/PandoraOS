@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.3 (VRX Pro) + Patcher 1.12.3, Air 1.12 unverändert
+Dein Handy oder PC kann den VRX jetzt als Webcam sehen, die Renntore sind besser zu erkennen und bei vollen HV-LiPos stimmt die Spannung. Dafür die SD-Karte mit dem Patcher 1.12.3 neu patchen, die Air Unit bleibt auf Air 1.12.
+- **USB-Kamera**: Der VRX meldet sich am USB-C-Anschluss als Webcam und zeigt dort das Bild mit HUD, zum Beispiel für die App USB Camera auf Android oder OBS am PC. 720p mit bis zu 60 oder 1080p mit bis zu 30 Bildern pro Sekunde, ohne Ton. Du brauchst ein USB-C-Datenkabel, ein reines Ladekabel reicht nicht. Einschalten unter AUFNAHME › USB-Kamera, ab Werk ist sie aus. Läuft gleichzeitig eine Aufnahme in einer anderen Größe, kommen über USB nur etwa 5 Bilder pro Sekunde.
+- **Renntore**: Das nächste Tor hebt sich jetzt klar ab: dunkler Rand, Lichtstreifen, Pfeile in die Öffnung und richtige Beine. Den Weg dorthin zeigen Pfeile statt eines Balkens.
+- **HV-LiPos**: Volle HV-Akkus mit 1 oder 2 Zellen zeigt der VRX jetzt mit der richtigen Spannung je Zelle und warnt nicht mehr zu früh. Ab 3 Zellen lässt sich das nicht sicher erkennen, dort in der Betaflight-CLI `set vbat_max_cell_voltage = 440` eingeben, danach `save`.
+- **Crash-Replay**: Zeigt das ganze Bild, auch wenn die Bildgröße unter 100 % steht.
+- **Trick-Zähler**: Sagt jetzt, wenn vom Flugcontroller keine Gyro-Daten kommen, statt stumm auf 0 zu bleiben.
+- **Air-Update**: Der Hinweis auf ein Update der Air Unit kommt nur noch bei der Ascent Lite+.
+
 ## 1.12.2 (VRX Pro) + Patcher 1.12.2, Air 1.12 unverändert
 Nach einem Crash siehst du die letzten 10 Sekunden noch einmal klein im Bild. Dazu eine Animation beim Armen, Ansagen auf dem Handy und viele behobene Fehler. Dafür die SD-Karte mit dem Patcher 1.12.2 neu patchen, die Air Unit bleibt auf Air 1.12.
 - **Crash-Replay**: Nach einem Crash laufen die letzten 10 Sekunden davor klein im Bild in Schleife, bis du wieder armst. Jedes HUD hat dafür einen eigenen Rahmen. Verschieben oder ausblenden kannst du es im HUD-Editor.

@@ -1,0 +1,258 @@
+From c277e80c62f162187700335efc8c0a35ec2444af Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:04:13 +0100
+Subject: [PATCH 153/155] Race gates: the next one stands out - dark rim, soft
+ light, arrows into the opening, brackets, real legs; arrows along the way
+ instead of a bar
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_styles.cpp      | 133 ++++++++++++++++++++++++++++++++--------
+ tools/test/hud_shot.cpp |  21 +++++--
+ 2 files changed, 123 insertions(+), 31 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 390048f..5379053 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2426,6 +2426,9 @@ std::string race_time(double s) {
+ // colour, a light strip round the opening with a light running along it, a chequered start; the
+ // opening itself stays clear. Its beams are drawn in short pieces: they bend with the lens, and a
+ // gate being flown through goes piece by piece at the picture's edge, not all at once.
++// 1.12.3-t5: the next gate stands out more - a dark rim behind its light (it reads on a bright
++// sky too), the light falling off softly, arrows on its sides pointing in, brackets round it from
++// afar, real legs with their light on the ground. The gates after it: the same box, unlit.
+ C3 mix(C3 a, C3 b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
+ 
+ void race_flag(Kit& k, const RaceProj& P, const race::Gate& g, int role, C3 col, float a, double now_s) {
+@@ -2451,12 +2454,13 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+     // role 0 the next gate, 1 the one after, 2 the third
+     const C3 col = role == 0 ? k.da : k.a2;
+     // (see-through from 2 m on: what is behind it is real)
+-    const float a = (role == 0 ? 0.95f : role == 1 ? 0.6f : 0.36f) * std::clamp(dist / 2.2f, 0.25f, 1.0f);
++    const float a = (role == 0 ? 0.95f : role == 1 ? 0.72f : 0.46f) * std::clamp(dist / 2.2f, 0.25f, 1.0f);
+     if (g.kind == race::GateKind::Flag) { race_flag(k, P, g, role, col, a, now_s); return; }
+     const race::V3 sd = g.side(), up = g.up(), n = g.normal();
+     const double hw = g.w * 0.5, hh = g.h * 0.5, t = std::max(0.16, g.w * 0.115), dp = t * 1.5;
+     const double zn = race::dot(P.p - g.c, n) < 0 ? -dp * 0.5 : dp * 0.5, zf = -zn;   // the face towards the quad, and the far one
+-    const int N = role > 0 ? 4 : dist < 5.0f ? 12 : dist < 14.0f ? 10 : 6;
++    // (multiples of 4: the coloured corners stay a quarter long; the start's squares stay eight)
++    const int N = role > 0 ? 4 : idx == 0 ? 8 : dist < 3.0f ? 12 : dist < 7.0f ? 8 : 4;
+     static const int su[5] = {1, -1, -1, 1, 1}, sv[5] = {1, 1, -1, -1, 1};
+     // Round the frame: beam e (0 top, 1 the far side, 2 bottom, 3 the near side), i of N along it.
+     // A ring: those points `ex` outside the opening's rim at the depth z, on the HUD plane, each worked out once.
+@@ -2479,20 +2483,37 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+     };
+     const C3 body = mix(k.gr, col, 0.10f), lit = mix(col, kWhiteC, 0.55f);
+     const double led = t * 0.30;
+-    Ring in_n, in_f, out_n, out_f, strip, mid, halo, sheen;
+-    ring(in_n, 0, zn); ring(in_f, 0, zf); ring(out_n, t, zn); ring(out_f, t, zf); ring(strip, led, zn);
+-    if (idx == 0) ring(mid, (led + t) * 0.5, zn);
+-    if (role == 0) { ring(halo, t * 2.3, zn); ring(sheen, -t * 0.55, zn); }
++    Ring in_n, in_f, out_n, out_f, strip, mid, rim, glow, halo, sheen;
++    ring(in_n, 0, zn); ring(in_f, 0, zf); ring(out_n, t, zn); ring(out_f, t, zf);
++    // between two rings on one face: straight between their points, no lens to work out
++    auto between = [&](Ring& R, const Ring& A, const Ring& B, float f) {
++        for (int j = 0; j <= 4 * N; ++j) { R.ok[j] = A.ok[j] && B.ok[j]; R.q[j] = {A.q[j].x + (B.q[j].x - A.q[j].x) * f, A.q[j].y + (B.q[j].y - A.q[j].y) * f}; }
++    };
++    between(strip, in_n, out_n, (float)(led / t));
++    if (idx == 0) between(mid, strip, out_n, 0.5f);
++    if (role == 0) { ring(halo, t * 2.4, zn); between(rim, out_n, halo, 0.12f / 1.4f); between(glow, out_n, halo, 0.55f / 1.4f); ring(sheen, -t * 0.55, zn); }
+     // the legs and their feet on the ground
+     if (g.kind == race::GateKind::Gate)
+         for (int s : {1, -1}) {
+             const race::V3 f = g.c + sd * (s * (hw + t * 0.5)) - up * (hh + t), gr{f.x, f.y, 0.0};
+-            V2 f0, f1, b0, b1;
+-            if (f.z > 0.05 && P(f, &f0) && P(gr, &f1)) {
+-                k.line(f0.x, f0.y, f1.x, f1.y, k.S(std::clamp(26.0f / std::max(dist, 2.0f), 1.4f, 7.0f)), body, a * 0.85f);
+-                k.line(f0.x, f0.y, f1.x, f1.y, k.S(1.0f), col, a * 0.7f);
++            // a leg as wide as it is, a plate under it; the next gate's light lies on the ground there
++            auto flat = [&](const race::V3& p, const race::V3& q, const race::V3& wd, double w0, double w1, C3 c, float a0, float a1) {
++                V2 u0, u1, u2, u3;
++                if (P(p - wd * w0, &u0) && P(p + wd * w0, &u1) && P(q + wd * w1, &u2) && P(q - wd * w1, &u3)) k.quad_a(u0, u1, u2, u3, c, a0, a0, a1, a1);
++            };
++            const double lw = t * 0.26;
++            if (role == 0)
++                for (int d : {1, -1}) flat(gr, gr + n * (d * 0.75), sd, t * 1.3, t * 1.9, col, 0.34f * a, 0.0f);
++            flat(gr - n * (t * 1.1), gr + n * (t * 1.1), sd, t * 0.62, t * 0.62, body, a, a);
++            if (f.z > 0.05) {
++                flat(f, gr, sd, lw, lw * 1.35, body, a, a);
++                V2 l0, l1;
++                for (int d : {1, -1})
++                    if (P(f + sd * (lw * d), &l0) && P(gr + sd * (lw * 1.35 * d), &l1)) k.line(l0.x, l0.y, l1.x, l1.y, k.S(role == 0 ? 1.0f : 0.7f), col, a * 0.8f);
+             }
+-            if (P(gr - n * 0.3, &b0) && P(gr + n * 0.3, &b1)) k.line(b0.x, b0.y, b1.x, b1.y, k.S(role == 0 ? 2.4f : 1.4f), col, a * 0.7f);
++            V2 b0, b1;
++            for (int d : {1, -1})
++                if (P(gr - n * (t * 1.1) + sd * (t * 0.62 * d), &b0) && P(gr + n * (t * 1.1) + sd * (t * 0.62 * d), &b1)) k.line(b0.x, b0.y, b1.x, b1.y, k.S(role == 0 ? 1.2f : 0.8f), col, a * 0.8f);
+         }
+     // the sides one sees: of the opening, and the outer ones
+     for (int e = 0; e < 4; ++e) {
+@@ -2505,13 +2526,15 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+             if (outer) piece(e, i, out_f, out_n, mix(k.gr, col, sh * 0.6f), a * 0.75f, a * 0.92f);
+         }
+     }
+-    edge(in_f, k.S(role == 0 ? 1.1f : 0.7f), col, a * 0.55f);
++    if (role == 0) edge(in_f, k.S(1.1f), col, a * 0.55f);
+     // the face towards the quad
+     const int corner = std::max(1, N / 4);
+     for (int e = 0; e < 4; ++e)
+         for (int i = 0; i < N; ++i) {
+             if (role == 0) {   // the light it throws, out and into the opening's rim
+-                piece(e, i, out_n, halo, col, 0.32f * a, 0.0f);
++                piece(e, i, out_n, rim, k.gr, 0.85f * a, 0.85f * a);
++                piece(e, i, rim, glow, col, 0.42f * a, 0.15f * a);
++                piece(e, i, glow, halo, col, 0.15f * a, 0.0f);
+                 piece(e, i, in_n, sheen, lit, 0.36f * a, 0.0f);
+             }
+             if (idx == 0 && !(e & 1)) {   // the start: chequered top and bottom
+@@ -2524,12 +2547,43 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+             float run = 0;   // two lights running round the strip of the next gate
+             if (role == 0) {
+                 const double ph = std::fmod(now_s * 0.55 - (e * N + i) / (4.0 * N) + 8.0, 0.5) * 2.0;
+-                run = (float)std::max(0.0, 1.0 - ph * 3.5);
++                run = (float)std::max({0.0, 1.0 - ph * 3.5, (ph - 0.88) / 0.12});   // coming up softly, no jump
+             }
+             piece(e, i, in_n, strip, role == 0 ? mix(lit, kWhiteC, run) : col, a, a * (0.80f + 0.20f * run));
+         }
+     edge(out_n, k.S(role == 0 ? 1.5f : 1.0f), role == 0 ? lit : col, a);
+     edge(in_n, k.S(role == 0 ? 1.3f : 0.8f), role == 0 ? kWhiteC : col, a);
++    if (role == 0) {
++        auto at = [&](double x, double y, V2* o) { return P(g.c + sd * x + up * y + n * zn, o); };
++        // arrows on the dark of its sides, pointing into the opening; a light goes along them
++        const double x0 = hw + led + (t - led) * 0.80, x1 = hw + led + (t - led) * 0.20, ah = (t - led) * 0.55, th = (t - led) * 0.42;
++        if (dist < 12.0f)
++            for (int s : {1, -1})
++                for (int j = -1; j <= 1; ++j) {
++                    const double y = j * hh * 0.30;
++                    const float on = 0.62f + 0.38f * (float)(0.5 + 0.5 * std::cos((now_s * 0.8 - j * 0.22) * 2.0 * kPi));
++                    for (int d : {1, -1}) {   // each half of an arrow: a slanted bar from the outside in to its tip
++                        V2 q0, q1, q2, q3;
++                        if (at(s * x0, y + d * (ah + th * 0.5), &q0) && at(s * x1, y + d * th * 0.5, &q1) && at(s * x1, y - d * th * 0.5, &q2) && at(s * x0, y + d * (ah - th * 0.5), &q3))
++                            k.quad_a(q0, q1, q2, q3, lit, a * on, a * on, a * on, a * on);
++                    }
++                }
++        // brackets round it from afar, gone before it is flown through
++        const float ba = a * std::clamp((dist - 3.0f) / 3.0f, 0.0f, 1.0f);
++        if (ba > 0.01f) {
++            const double ex = t * 2.15, bx = hw + ex, by = hh + ex, l = std::min(bx, by) * 0.30;
++            const float w = k.S(std::clamp(22.0f / dist, 1.4f, 3.0f));
++            for (int i = 0; i < 4; ++i) {
++                V2 c0, c1, c2;
++                const double sx = su[i], sy = sv[i];
++                if (at(sx * bx, sy * (by - l), &c0) && at(sx * bx, sy * by, &c1) && at(sx * (bx - l), sy * by, &c2))
++                    for (int pass = 0; pass < 2; ++pass) {   // a dark edge under it
++                        const float lw = pass ? w : w + k.S(1.6f); const C3 c = pass ? lit : k.gr; const float al = pass ? ba : ba * 0.55f;
++                        k.line(c0.x, c0.y, c1.x, c1.y, lw, c, al); k.line(c1.x, c1.y, c2.x, c2.y, lw, c, al);
++                    }
++            }
++        }
++    }
+     // its number on a plate over it; close up (where it would run into the timer
+     // card at the top) on its top beam, clear of the opening
+     V2 tag;
+@@ -2544,22 +2598,49 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+     }
+ }
+ 
+-void race_line(Kit& k, const RaceProj& P, const race::View& v, const race::Gate& g) {
++void race_line(Kit& k, const RaceProj& P, const race::View& v, const race::Gate& g, double now_s) {
+     const race::V3 fwd{v.R_wc.m[0][2], v.R_wc.m[1][2], v.R_wc.m[2][2]};
+     const race::V3 down{v.R_wc.m[0][1], v.R_wc.m[1][1], v.R_wc.m[2][1]};
+     const race::V3 a = v.p + fwd * 1.6 + down * 0.55, c = g.c;
+     const double L = race::norm(c - a);
+     const race::V3 c1 = a + fwd * (L * 0.35), c2 = c - g.normal() * (L * 0.35);
+-    std::vector<V2> pts;
+-    for (int i = 0; i <= 28; ++i) {
+-        const double u = i / 28.0, w0 = (1 - u) * (1 - u) * (1 - u), w1 = 3 * (1 - u) * (1 - u) * u, w2 = 3 * (1 - u) * u * u, w3 = u * u * u;
+-        V2 q;
+-        if (!P(a * w0 + c1 * w1 + c2 * w2 + c * w3, &q)) break;
+-        pts.push_back(q);
+-    }
+-    for (size_t i = 1; i < pts.size(); ++i) {
+-        const float f = 1.0f - (float)i / (float)pts.size();
+-        k.line(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, k.S(1.6f + 4.5f * f), k.a2, 0.25f + 0.6f * f);
++    // 1.12.3-t5: arrows lying along the way instead of a solid bar over the gate's opening. They
++    // are counted from the gate, so they stay where they are as the quad flies along them, and
++    // run slowly towards it; the near ones only, a thin line goes on from there. Gone close to the gate: there the opening is the way.
++    const float all = std::clamp(((float)race::norm(g.c - v.p) - 1.0f) / 2.0f, 0.0f, 1.0f);
++    if (all <= 0.0f) return;
++    constexpr int kN = 18;
++    race::V3 pt[kN + 1];
++    double len[kN + 1] = {0};
++    for (int i = 0; i <= kN; ++i) {
++        const double u = i / (double)kN, w0 = (1 - u) * (1 - u) * (1 - u), w1 = 3 * (1 - u) * (1 - u) * u, w2 = 3 * (1 - u) * u * u, w3 = u * u * u;
++        pt[i] = a * w0 + c1 * w1 + c2 * w2 + c * w3;
++        if (i) len[i] = len[i - 1] + race::norm(pt[i] - pt[i - 1]);
++    }
++    const double total = len[kN], gap = 0.9, hw = std::min(0.16, g.w * 0.10);
++    const race::V3 across{v.R_wc.m[0][0], v.R_wc.m[1][0], v.R_wc.m[2][0]};
++    V2 q0, q1;
++    bool have = P(pt[0], &q0);
++    for (int i = 1; i <= kN; ++i) {   // a thin line under them
++        const bool ok = P(pt[i], &q1);
++        const float f = (float)(len[i] / total);
++        if (have && ok) k.line(q0.x, q0.y, q1.x, q1.y, k.S(1.6f - 0.6f * f), k.da, all * 0.55f * std::min(1.0f, f * 6.0f) * std::min(1.0f, (1.0f - f) * 5.0f));
++        q0 = q1; have = ok;
++    }
++    int j = kN;
++    for (double back = gap - std::fmod(now_s * 0.9, gap); back < total; back += gap) {   // from the gate
++        const double at = total - back;
++        while (j > 1 && len[j - 1] > at) --j;
++        const race::V3 d = pt[j] - pt[j - 1], m = pt[j - 1] + d * ((at - len[j - 1]) / std::max(1e-6, len[j] - len[j - 1])), dir = race::unit(d);
++        const float f = (float)(at / total), al = all * 0.9f * std::min(1.0f, f * 5.0f) * std::clamp((float)(back - 0.5) / 1.2f, 0.0f, 1.0f) * std::clamp((float)(8.0 - at) / 4.0f, 0.0f, 1.0f);
++        if (al < 0.02f) continue;
++        const race::V3 sd = race::unit(across - dir * race::dot(across, dir));
++        V2 t0, t1;
++        if (!P(m + dir * (hw * 1.1), &t0) || !P(m + dir * (hw * 0.25), &t1)) continue;
++        for (int s : {1, -1}) {
++            V2 o0, o1;
++            if (P(m + sd * (hw * s) - dir * (hw * 0.1), &o0) && P(m + sd * (hw * s) - dir * (hw * 0.95), &o1)) k.quad_a(t0, o0, o1, t1, mix(k.da, kWhiteC, 0.25f), al, al, al, al);
++        }
+     }
+ }
+ 
+@@ -2738,7 +2819,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+                 if (v.started && j > 0 && gi == 0 && v.lap >= v.track.laps) continue;   // no next lap
+                 race_gate(k, P, v.track.gates[gi], gi, j, (float)race::norm(v.track.gates[gi].c - v.p), now_s);
+             }
+-            if (v.armed) race_line(k, P, v, v.track.gates[v.next % n]);
++            if (v.armed) race_line(k, P, v, v.track.gates[v.next % n], now_s);
+         }
+         RaceLook L{kMono, kSans, 2, kNoShade};   // EDGE, DASHBOARD, TICKER, TELEMETRY
+         switch (hud_style) {
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index c042235..306dee0 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -641,11 +641,22 @@ int main(int argc, char** argv) {
+             pose(v, {v.track.gates[1].c.x - 4.0, v.track.gates[1].c.y, 3.6}, 0, -14, 0);
+             race::RaceMode::get().test_set(&v); r.video(300); r.shot((style + "_race_x_dive").c_str());
+             v.track.gates[1] = g0; v.next = 0;
+-            timespec a, b;
+-            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+-            for (int i = 0; i < 100; ++i) osd.test_frame();
+-            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+-            printf("race: %.3f ms a frame\n", ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 100);
++            // the cheapest of 300 frames: what else runs on the machine does not count
++            for (double back : {2.0, 4.0, 8.0, 16.0}) {
++                v.next = 0;
++                const race::V3 p = v.track.gates[0].c - v.track.gates[0].normal() * back + v.track.gates[0].side() * 0.4;
++                pose(v, p, std::atan2(v.track.gates[0].normal().y, v.track.gates[0].normal().x) / race::kDeg, 0, 0);
++                race::RaceMode::get().test_set(&v);
++                double best = 1e9;
++                for (int i = 0; i < 300; ++i) {
++                    timespec a, b;
++                    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
++                    osd.test_frame();
++                    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
++                    best = std::min(best, (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6);
++                }
++                printf("race: %4.0f m before the gate %.3f ms a frame\n", back, best);
++            }
+         }
+         race::RaceMode::get().test_set(nullptr);
+         return 0;
+-- 
+2.43.0
+

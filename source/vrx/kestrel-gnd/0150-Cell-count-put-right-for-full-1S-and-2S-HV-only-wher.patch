@@ -1,0 +1,254 @@
+From 8f94cfc18aff04d0230bd8eac508466ae5a951c2 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 03:10:39 +0100
+Subject: [PATCH 150/155] Cell count: put right for full 1S and 2S HV only,
+ where the volts leave no doubt
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ msp/cell_count.hpp             |  40 ++++------
+ msp/msp_osd.cpp                |   2 +-
+ tools/test/cell_count_test.cpp | 138 ++++++++-------------------------
+ 3 files changed, 52 insertions(+), 128 deletions(-)
+
+diff --git a/msp/cell_count.hpp b/msp/cell_count.hpp
+index 147713e..b705af4 100644
+--- a/msp/cell_count.hpp
++++ b/msp/cell_count.hpp
+@@ -10,47 +10,41 @@
+ namespace msp {
+ 
+ // n cells were counted for v volts by a rule that breaks at 4.30-4.35 V a cell: is it a full HV
+-// pack of n - 1? Not from 6 on: a 6S at 3.6 V or an 8S at 3.8 V is what many plug in again, a 5S HV
+-// or more hardly anybody has.
++// pack of n - 1? Only for 1S and 2S HV: as 2 or 3 cells they have under 2.95 V each, where no pack
++// rests. A full 3S or 4S HV has the volts of a nearly empty 4S or 5S, and that one taken for full
++// would warn too late: left as Betaflight counts it (its vbat_max_cell_voltage puts it right).
+ inline bool hv_counted_high(int n, float v) {
+-    if (n < 2 || n >= 6) return false;
++    if (n != 2 && n != 3) return false;
+     const float one_less = v / (float)(n - 1);
+-    return one_less >= 4.20f && one_less <= 4.42f;
++    return one_less >= 4.20f && one_less <= 4.42f && v < 2.95f * (float)n;
+ }
+ 
+-// The count, put right. Decided on the ground at the first readings of a pack and then kept: in
+-// flight an HV pack sags into the range of a normal one, and a real 5S comes down to the volts of
+-// a full 4S HV. Once seen above what n - 1 cells can have, the pack has its n cells.
++// The count, put right. Decided at the first readings of a pack and then kept: a real 3S goes
++// under 2.95 V a cell too, under load at its end. Once seen above what n - 1 cells can have, the
++// pack has its n cells.
+ class CellCount {
+ public:
+     // arm: 1 armed, 0 disarmed, -1 not known yet (a new link: the pack's reading can come before it).
+-    // mah: drawn since the pack was plugged in (0 as well without a current sensor).
+-    int cells(int fc, float v, int mah, int arm, uint64_t now) {
++    int cells(int fc, float v, int arm, uint64_t now) {
+         if (fc <= 0 || v < 2.5f) return fc;
+-        const bool hv = hv_counted_high(fc, v) && (mah < 300 || v < 2.95f * (float)fc);   // that much drawn: not a full pack
++        const bool hv = hv_counted_high(fc, v);
+         if (arm < 0) return (fc == fc_ && decided_ ? less_ && v <= 4.42f * (float)(fc - 1) : hv) ? fc - 1 : fc;   // nothing settled by it
+-        const bool armed = arm == 1, gap = last_us_ && now - last_us_ > 3000000ULL;   // changing a pack takes longer
+-        // Another pack with the same count, after one counted right: the mAh drawn began again, at volts the
+-        // old one, recovered or plugged in once more, would not have; or volts no pack of n rests at. In
+-        // doubt the old count: a nearly empty pack taken for a full HV one would warn too late. After an HV
+-        // pack nothing is asked: another HV one is no change, a real pack of n lies over 4.42 V.
+-        const bool other = gap && !armed && !less_ &&
+-                           ((mah < last_mah_ && (v < last_v_ - 0.10f * (float)fc || v > last_v_ + 0.30f * (float)fc)) || v < 2.95f * (float)fc);
++        // Another pack with the same count after a normal one (changing it takes longer than 3 s). After
++        // an HV pack nothing is asked: another HV one is no change, a real pack of n lies over 4.42 V.
++        const bool other = last_us_ && now - last_us_ > 3000000ULL && arm == 0 && !less_ && hv;
+         if (fc != fc_ || other) { fc_ = fc; since_us_ = now; decided_ = less_ = false; }
+-        last_us_ = now; last_v_ = v; last_mah_ = mah;
++        last_us_ = now;
+         if (v > 4.42f * (float)(fc - 1)) { decided_ = true; less_ = false; }   // more than n - 1 cells can have
+         if (!decided_) {
+-            // Two or three cells under 2.95 V: nobody arms that, the count is wrong whenever it is seen.
+-            less_ = hv && (!armed || v / (float)fc < 2.95f);
+-            if (armed || now - since_us_ > 1500000ULL) decided_ = true;          // the first readings settle
++            less_ = hv;
++            if (arm == 1 || now - since_us_ > 1500000ULL) decided_ = true;       // the first readings settle
+         }
+         return less_ ? fc - 1 : fc;
+     }
+     void reset() { *this = CellCount{}; }
+ 
+ private:
+-    int fc_ = 0, last_mah_ = 0;
+-    float last_v_ = 0;
++    int fc_ = 0;
+     uint64_t since_us_ = 0, last_us_ = 0;
+     bool decided_ = false, less_ = false;
+ };
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 2f48c07..af3c853 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -884,7 +884,7 @@ BfTelem MspOsd::get_telem() {
+         };
+         if (s.have_batt && fresh(MspTelem::G_BATT, 2000)) {
+             if (s.pack_v > 0.5f) { t.have_pack_v = true; t.pack_v = s.pack_v; t.osd_src &= ~BfTelem::kElPackV; }
+-            const int n = cell_count_.cells(s.cells, s.pack_v, s.mah_drawn, s.have_arm ? (int)s.armed : -1, mt_us_[1]);   // 1.12.3: a full HV pack is one cell less than Betaflight says
++            const int n = cell_count_.cells(s.cells, s.pack_v, s.have_arm ? (int)s.armed : -1, mt_us_[1]);   // 1.12.3: a full 1S or 2S HV is one cell less than Betaflight says
+             if (n > 0 && s.pack_v > 0.5f) { t.have_cell_v = true; t.cell_v = s.pack_v / n; t.osd_src &= ~BfTelem::kElCellV; }
+             t.have_amps = true; t.amps = s.amps; t.osd_src &= ~BfTelem::kElAmps;
+             t.have_mah = true; t.mah_drawn = s.mah_drawn;
+diff --git a/tools/test/cell_count_test.cpp b/tools/test/cell_count_test.cpp
+index f77f2a4..e57d248 100644
+--- a/tools/test/cell_count_test.cpp
++++ b/tools/test/cell_count_test.cpp
+@@ -1,117 +1,47 @@
+-// msp/cell_count.hpp: Betaflight's count for full HV packs.
+-#include <cmath>
++// msp/cell_count.hpp: Betaflight's count for full 1S and 2S HV packs.
+ #include <cstdio>
+ #include <initializer_list>
+ #include "msp/cell_count.hpp"
+ static int fails = 0;
+ #define CHECK(c, ...) do { if (!(c)) { ++fails; printf("FAILED line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+-static int bf(float v, float max = 4.30f) { return (int)(v / max) + 1; }
+-// The mAh Betaflight counts: they grow while armed and begin again with a pack plugged in (mah = 0).
+-static int mah = 0;
+-static int read(msp::CellCount& k, int fc, float v, int arm, uint64_t t) { if (arm == 1) mah += 12; return k.cells(fc, v, mah, arm, t); }
++static int bf(float v) { return (int)(v / 4.30f) + 1; }             // when the pack is plugged in
++struct Vrx {
++    msp::CellCount k; uint64_t t = 1000000;
++    int hold(int n, float v, int arm, int readings = 20) { int g = 0; for (int i = 0; i < readings; ++i, t += 100000) g = k.cells(n, v, arm, t); return g; }
++    int fly(int n, int s, float from, float to) { int g = n; for (float c = from; c > to; c -= 0.02f, t += 100000) { const int x = k.cells(n, c * s, 1, t); if (g != n && x != g) return -1; g = x; } return g; }
++    void away(int sec = 5) { t += (uint64_t)sec * 1000000; }
++};
++// What is to be shown: the pack's own cells where it is a full 1S or 2S HV, else Betaflight's count.
++static int want(int s, float c) { return s <= 2 && c >= 4.30f ? s : bf(c * s); }
+ int main() {
+-    // Every pack 1S-8S, every charge: plugged in at rest, flown down to 3.3 V a cell under load,
+-    // the link away in the flight and after it.
+-    int wrong_flat = 0;
+-    for (int s = 1; s <= 8; ++s)
+-        for (float c = 3.30f; c <= 4.36f; c += 0.01f) {
+-            if (s >= 5 && c > 4.29f) continue;                      // 5S HV: left as Betaflight has it
+-            msp::CellCount k; mah = 0;
+-            uint64_t t = 1000000;
+-            const int n = bf(c * s);
+-            int got = 0;
+-            for (int i = 0; i < 30; ++i, t += 100000) got = read(k, n, c * s, false, t);
+-            const bool ok = got == s;
+-            // A pack plugged in that empty is one Betaflight itself counts short: not ours to know.
+-            const bool flat = n != s && c < 4.0f;
+-            // A real pack at the volts of a full HV one of a cell less: 5S at 3.36-3.54, 4S under 3.32...
+-            const bool twin = n == s && s < 6 && c * s / (s - 1) >= 4.20f && c * s / (s - 1) <= 4.42f;
+-            if (flat || twin) { if (!ok) ++wrong_flat; continue; }
+-            CHECK(ok, "%dS at %.2f V: Betaflight %d, here %d", s, c, n, got);
+-            const int first = got;
+-            for (float d = c; d > 3.3f; d -= 0.01f, t += 100000) got = read(k, n, d * s, true, t);
+-            CHECK(got == first, "%dS from %.2f V: %d became %d in flight", s, c, first, got);
+-            t += 8000000;                                           // the link away for 8 s, back landed, a little recovered
+-            for (int i = 0; i < 30; ++i, t += 100000) got = read(k, n, 3.36f * s, false, t);
+-            CHECK(got == first, "%dS from %.2f V: %d became %d after the link came back", s, c, first, got);
+-        }
+-    // the pilot's log: a 3S flown down, then the 2S HV at 8.63 V counted as 3.
+-    {
+-        msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0;
+-        for (float v = 11.20f; v > 10.24f; v -= 0.02f, t += 100000) got = read(k, 3, v, v < 11.1f, t);
+-        CHECK(got == 3, "the 3S became %d", got);
+-        t += 25000000; mah = 0;
+-        for (int i = 0; i < 30; ++i, t += 100000) got = read(k, 3, 8.63f, false, t);
+-        CHECK(got == 2, "the 2S HV after a 3S counted as %d", got);
+-        printf("log: 2S HV after a 3S, the same count from Betaflight: %d cells, %.2f V each\n", got, 8.63f / got);
+-    }
+-    // The VRX left on, one pack after the other: any normal one landed (3.4-3.9 V a cell), then a full
+-    // HV one of a cell less, which Betaflight counts the same; and the same pack back after a gap.
+-    for (int s : {3, 4, 5}) for (float landed = 3.40f; landed < 3.9f; landed += 0.05f) for (float hv = 4.31f; hv < 4.36f; hv += 0.01f) {
+-        if (s == 5 && landed < 3.59f) continue;   // 17.0-17.8 V, a full 4S HV has 17.2-17.4: the same volts, not to be told apart
+-        msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0;
+-        for (float c = 4.15f; c > landed; c -= 0.01f, t += 100000) got = read(k, s, c * s, c < 4.14f, t);
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, s, landed * s, false, t);
+-        CHECK(got == s, "%dS landed at %.2f V became %d", s, landed, got);
+-        t += 8000000;
+-        msp::CellCount same = k; uint64_t u = t; int back = 0;
+-        for (int i = 0; i < 20; ++i, u += 100000) back = read(same, s, (landed - 0.02f) * s, false, u);
+-        CHECK(back == s, "the same %dS back at %.2f V became %d", s, landed, back);
+-        mah = 0;
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, s, hv * (s - 1), false, t);
+-        CHECK(got == s - 1, "%dS HV at %.2f V after a %dS at %.2f V: %d cells", s - 1, hv, s, landed, got);
+-        // and that one, landed, the link away, a little lower: still the HV pack
+-        for (float c = hv; c > 3.6f; c -= 0.01f, t += 100000) got = read(k, s, c * (s - 1), true, t);
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, s, 3.75f * (s - 1), false, t);
+-        t += 8000000;
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, s, 3.60f * (s - 1), false, t);
+-        CHECK(got == s - 1, "%dS HV landed: %d cells", s - 1, got);
+-    }
+-    // The link away in the flight or at its end, the pack recovers without load by up to 0.3 V a cell;
+-    // the arm state known at once, late, or never known as armed. HV and normal ones keep their count.
+-    for (int s = 2; s <= 8; ++s) for (float full : {4.18f, 4.33f}) for (float end = 3.1f; end < 4.0f; end += 0.05f)
+-        for (float rec = 0; rec < 0.29f; rec += 0.04f) for (int arm_after : {0, 1}) for (int late : {0, 5}) {
+-            if (s >= 5 && full > 4.29f) continue;
+-            msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0; const int n = bf(full * s);
+-            for (int i = 0; i < 20; ++i, t += 100000) got = read(k, n, full * s, 0, t);
+-            for (float c = full; c > end; c -= 0.01f, t += 100000) got = read(k, n, c * s, 1, t);
+-            CHECK(got == s, "%dS from %.2f V: %d in flight", s, full, got);
+-            t += 4000000;
+-            for (int i = 0; i < 30; ++i, t += 100000) { got = read(k, n, (end + rec) * s, i < late ? -1 : arm_after, t);
+-                CHECK(got == s, "%dS from %.2f V, %.2f then %.2f V after 4 s without a link (arm %d, late %d): %d", s, full, end, end + rec, arm_after, late, got); }
+-        }
+-    // Every pack after every other one, the VRX left on; landed at 3.6-3.9 V, the new one full.
+-    for (int a = 2; a <= 8; ++a) for (float af : {4.18f, 4.33f}) for (int b = 2; b <= 8; ++b) for (float bfull : {4.10f, 4.18f, 4.31f, 4.35f}) for (float land : {3.6f, 3.75f, 3.9f}) {
+-        if ((a >= 5 && af > 4.29f) || (b >= 5 && bfull > 4.29f)) continue;
+-        msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0;
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, bf(af * a), af * a, 0, t);
+-        for (float c = af; c > land - 0.15f; c -= 0.01f, t += 100000) got = read(k, bf(af * a), c * a, 1, t);
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, bf(af * a), land * a, 0, t);
+-        t += 6000000; mah = 0;
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, bf(bfull * b), bfull * b, i < 3 ? -1 : 0, t);
+-        CHECK(got == b, "%dS (%.2f V, landed at %.2f) then %dS at %.2f V: %d", a, af, land, b, bfull, got);
++    // Every pack, plugged in at every charge, flown to 2.9 V a cell under load, a lost link in the
++    // flight and after it (the pack recovers or sinks on), the arm state late.
++    for (int s = 1; s <= 8; ++s) for (float c = 3.30f; c <= 4.36f; c += 0.01f) for (float rest : {3.0f, 3.3f, 3.5f, 3.75f}) for (int arm : {0, 1}) {
++        const int n = bf(c * s), w = want(s, c);
++        Vrx x; int g = x.hold(n, c * s, 0);
++        CHECK(g == w, "%dS at %.2f V: Betaflight %d, here %d", s, c, n, g);
++        if (c > 2.95f) { g = x.fly(n, s, c, 2.9f); CHECK(g == w, "%dS from %.2f V: %d in flight", s, c, g); }
++        x.away();
++        x.hold(n, rest * s, -1, 5);
++        g = x.hold(n, rest * s, arm);
++        CHECK(g == w, "%dS from %.2f V, %.2f after a lost link: %d", s, c, rest, g);
+     }
+-    // Landed, the link away, the pack sinks on by up to 0.3 V a cell or is plugged in once more: never fewer cells
+-    // than it has (that would warn too late). And the VRX switched on with a flown pack in the drone.
+-    for (int s = 2; s <= 8; ++s) for (float land = 3.3f; land < 3.9f; land += 0.02f) for (float d = 0; d < 0.3f; d += 0.02f) for (int replug : {0, 1}) {
+-        if (land - d < 3.0f || (replug && d > 0.09f)) continue;
+-        msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0; const int n = bf(4.18f * s);
+-        for (float c = 4.18f; c > land; c -= 0.02f, t += 100000) got = read(k, n, c * s, c < 4.17f, t);
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, n, land * s, 0, t);
+-        t += 5000000; if (replug) mah = 0;
+-        for (int i = 0; i < 20; ++i, t += 100000) got = read(k, n, (land - d) * s, 0, t);
+-        if ((land - d) * s >= 2.95f * n) CHECK(got == s, "%dS landed at %.2f, then %.2f V (replug %d): %d", s, land, land - d, replug, got);
+-        msp::CellCount on; int g2 = 0; mah = 700;
+-        for (int i = 0; i < 20; ++i, t += 100000) g2 = read(on, n, (land - d) * s, 0, t);
+-        if ((land - d) * s >= 2.95f * n) CHECK(g2 == s, "VRX on, a flown %dS at %.2f V: %d", s, land - d, g2);
++    // Every pack after every other, the VRX left on. The one to be sure of: a normal pack, however empty,
++    // never gets fewer cells than Betaflight says (it would warn too late).
++    for (int a = 1; a <= 8; ++a) for (float af : {3.5f, 4.18f, 4.35f}) for (int b = 1; b <= 8; ++b) for (float c = 3.0f; c <= 4.36f; c += 0.02f) for (float land : {2.9f, 3.3f, 3.7f}) {
++        const int na = bf(af * a), nb = bf(c * b);
++        Vrx x; x.hold(na, af * a, 0); x.fly(na, a, af, land - 0.2f); x.hold(na, land * a, 0); x.away();
++        x.hold(nb, c * b, -1, 3);
++        const int g = x.hold(nb, c * b, 0);
++        if (c <= 4.29f && nb == b) CHECK(g >= b, "%dS (%.2f V, landed at %.2f) then a normal %dS at %.2f V: %d", a, af, land, b, c, g);
++        if (b <= 2 && c >= 4.305f) CHECK(g == b, "%dS (%.2f V, landed at %.2f) then %dS HV at %.2f V: %d", a, af, land, b, c, g);
+     }
+-    // The same pack first: 2S HV from the start, down to 8.16 V under load.
++    // the pilot's log: a 3S flown down, then the 2S HV at 8.63 V counted as 3, down to 8.16 V under load.
+     {
+-        msp::CellCount k; mah = 0; uint64_t t = 1000000; int got = 0;
+-        for (float v = 8.63f; v > 8.15f; v -= 0.01f, t += 100000) got = read(k, 3, v, v < 8.62f, t);
+-        CHECK(got == 2, "2S HV counted as %d", got);
++        Vrx x; x.hold(3, 11.2f, 0); int g = x.fly(3, 3, 3.72f, 3.41f); CHECK(g == 3, "the 3S became %d", g);
++        x.away(25); g = x.hold(3, 8.63f, 0); CHECK(g == 2, "the 2S HV after a 3S counted as %d", g);
++        g = x.fly(3, 2, 4.31f, 4.08f); CHECK(g == 2, "the 2S HV in flight: %d", g);
+     }
+-    printf("packs too flat to tell: %d\n", wrong_flat);
+     puts(fails ? "FAILED" : "all passed");
+     return fails != 0;
+ }
+-- 
+2.43.0
+

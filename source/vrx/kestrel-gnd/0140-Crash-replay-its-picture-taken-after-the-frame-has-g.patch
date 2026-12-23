@@ -1,0 +1,307 @@
+From b1acf2ca400327571d263065e80ee786d7c495c3 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:07:14 +0100
+Subject: [PATCH 140/155] Crash replay: its picture taken after the frame has
+ gone out; the trick counter says when no gyro readings come
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_pandora.cpp     |  4 ++--
+ hud/hud_replay.inc      |  1 +
+ hud/hud_styles.cpp      | 12 ++++++++++++
+ hud/lang_en.inc         |  3 +++
+ hud/lang_es.inc         |  3 +++
+ hud/lang_it.inc         |  3 +++
+ hud/lang_ja.inc         |  3 +++
+ hud/lang_zh.inc         |  3 +++
+ hud/osd.hpp             |  3 +++
+ hud/osd_assist.cpp      | 24 ++++++++++++++++++++++++
+ hud/osd_frame.cpp       |  6 ++++--
+ render/canvas.hpp       |  2 ++
+ render/canvas_gles.cpp  |  7 +++++++
+ render/canvas_gles.hpp  |  1 +
+ tools/test/hud_shot.cpp |  1 +
+ 15 files changed, 72 insertions(+), 4 deletions(-)
+
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 8e5d854..d170d99 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -335,7 +335,7 @@ void OSD::flight_report_save() {
+ OSD::Supply OSD::supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft) {
+     const uint64_t now = get_time_us();
+     // Only the pack's voltage on the flight controller's OSD: count the cells
+-    // the way Betaflight does, off the pack at its fullest (4.35 V a cell at
++    // the way Betaflight does, off the pack at its fullest (4.40 V a cell at
+     // most), and keep the highest count seen this link - a sagged pack would
+     // otherwise read as one cell fewer exactly when the warning matters.
+     if (!have_aircraft) pandora_cells_ = 0;
+@@ -377,7 +377,7 @@ OSD::Supply OSD::supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft)
+     // PandoraOS 1.7: the VRX's own supply, per cell, with the battery's two
+     // stages (3.6 V amber, 3.5 V red). Its cells are counted once, from the
+     // first readings of this run (the box is switched on with a pack plugged
+-    // in), the way Betaflight counts: the pack at 4.35 V a cell at most. A
++    // in), the way Betaflight counts: the pack at 4.40 V a cell at most. A
+     // supply under 3.0 V a cell by that count is no lithium pack (USB, a
+     // mains adapter): its volts are shown as they are, and nothing warns.
+     int vrx_stage = 0;
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index 685f438..eaeaee1 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -292,6 +292,7 @@ void OSD::crash_clip_keep() {
+     canvas_->video_quad(live_ext_tex_, v, id, 0.0f);
+     const display::Mode m = dev->mode();
+     canvas_->end_layer(m.w, m.h);
++    canvas_->submit();   // now: the decoder's picture is ours only until a newer one is shown
+     clip_pts_ = live_ext_pts_;
+     clip_made_ = std::max(clip_made_, s + 1);
+     clip_.kept(now);
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 71d9986..dfca067 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2244,6 +2244,18 @@ void OSD::draw_tricks(const CanopyIn& in, const float* mvp, float dim) {
+         v.r_points = tf.points; v.r_tricks = tf.tricks; v.r_rank = tf.rank; v.r_new = tf.new_high; v.r_best = tf.best;
+         v.r_list = tf.list; v.r_firsts = tf.firsts;
+     }
++    if (trick_dumb_us_ && now >= trick_dumb_us_ && now - trick_dumb_us_ < 7000000ULL) {   // 1.12.3: why it stays at 0
++        Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
++        const float cy = k.yT(141);   // under a test build's instructions
++        std::vector<Piece> a{{kSans, tr("TRICKS: KEINE GYRO-DATEN"), 14, kAmberW}};
++        std::vector<Piece> b{{kSans, tr(trick_dumb_air_ ? "PandoraOS Air auf die Air Unit spielen" : "Der Flugcontroller sendet keine"), 11, k.tx}};
++        const float w = std::max(row_width(k, a), row_width(k, b)) + k.S(36);
++        k.rrect(-w * 0.5f, cy - k.S(22), w, k.S(44), k.S(10), k.gr, 0.82f);
++        row(k, a, 0, cy + k.S(3), 1, kNoShade);
++        row(k, b, 0, cy - k.S(14), 1, kNoShade);
++        canvas_->set_transform(mvp);
++        return;
++    }
+     if (!v.counter && v.pops.empty() && !v.result) return;
+     {
+         Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 910834a..7210608 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -23,6 +23,9 @@
+     {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRX BATTERY 3.6 V – CHANGE IT SOON"},
+     {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "RADIO RETRIES SET BACK TO 3"},
+     {"TEMPERATUR", "TEMPERATURE"},
++    {"TRICKS: KEINE GYRO-DATEN", "TRICKS: NO GYRO DATA"},
++    {"PandoraOS Air auf die Air Unit spielen", "Put PandoraOS Air on the air unit"},
++    {"Der Flugcontroller sendet keine", "The flight controller sends none"},
+     {"KEIN BILD", "NO PICTURE"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Turn slowly once around: where it says HOT, that is where the quad lies."},
+     {"MITTEL", "FAIR"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 43f4847..4d3ee8f 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -254,6 +254,9 @@
+     {"VRX-AKKU 3,6 V – BALD WECHSELN", "BATERÍA DEL VRX 3,6 V – CÁMBIALA PRONTO"},
+     {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "REINTENTOS DE RADIO VUELTOS A 3"},
+     {"TEMPERATUR", "TEMPERATURA"},
++    {"TRICKS: KEINE GYRO-DATEN", "TRUCOS: SIN DATOS DEL GIRO"},
++    {"PandoraOS Air auf die Air Unit spielen", "Instala PandoraOS Air en la air unit"},
++    {"Der Flugcontroller sendet keine", "La controladora de vuelo no los envía"},
+     {"KEIN BILD", "SIN IMAGEN"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Gira despacio una vuelta: donde ponga CALIENTE, ahí está el dron."},
+     {"MITTEL", "REGULAR"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index e69403c..ee75fa9 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -254,6 +254,9 @@
+     {"VRX-AKKU 3,6 V – BALD WECHSELN", "BATTERIA VRX 3,6 V – CAMBIALA PRESTO"},
+     {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "RITRASMISSIONI RADIO RIPORTATE A 3"},
+     {"TEMPERATUR", "TEMPERATURA"},
++    {"TRICKS: KEINE GYRO-DATEN", "TRICK: NESSUN DATO DAL GIROSCOPIO"},
++    {"PandoraOS Air auf die Air Unit spielen", "Installa PandoraOS Air sulla air unit"},
++    {"Der Flugcontroller sendet keine", "Il flight controller non li invia"},
+     {"KEIN BILD", "NESSUNA IMMAGINE"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Gira lentamente su te stesso: dove compare CALDO, lì si trova il drone."},
+     {"MITTEL", "DISCRETO"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 5b5f91c..80bf7ff 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -254,6 +254,9 @@
+     {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRXバッテリー 3.6 V – まもなく交換"},
+     {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "無線再送を3に戻しました"},
+     {"TEMPERATUR", "温度"},
++    {"TRICKS: KEINE GYRO-DATEN", "トリック: ジャイロデータなし"},
++    {"PandoraOS Air auf die Air Unit spielen", "エアユニットにPandoraOS Airを入れてください"},
++    {"Der Flugcontroller sendet keine", "フライトコントローラーが送信していません"},
+     {"KEIN BILD", "映像なし"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "その場でゆっくり一周：「ホット」と出る方向にドローンがあります。"},
+     {"MITTEL", "普通"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 67d3ecb..eb581e6 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -254,6 +254,9 @@
+     {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRX电池 3.6 V – 请尽快更换"},
+     {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "无线重传已恢复为3"},
+     {"TEMPERATUR", "温度"},
++    {"TRICKS: KEINE GYRO-DATEN", "特技：没有陀螺仪数据"},
++    {"PandoraOS Air auf die Air Unit spielen", "请在天空端安装 PandoraOS Air"},
++    {"Der Flugcontroller sendet keine", "飞控没有发送数据"},
+     {"KEIN BILD", "无画面"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "原地慢慢转一圈：显示“热”的方向就是无人机所在处。"},
+     {"MITTEL", "一般"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 35644af..b1abe09 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -817,6 +817,8 @@ class OSD : public display::VideoListener {
+         std::vector<kg::GameEntry> game_list_;
+         // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp): the trick counter, the Signal
+         // Compass, the crash assistant and its replay, the highscore page, the air update.
++        uint64_t trick_dumb_since_us_ = 0, trick_dumb_us_ = 0;   // 1.12.3: armed without gyro readings since, said at
++        bool trick_dumb_said_ = false, trick_dumb_air_ = false;
+         int menu_tricks_ = 0, menu_compass_ = 1, menu_crash_ = 1, menu_crash_rec_ = 0;
+         int menu_highlights_ = 1;   // PandoraOS 1.9.1: EXTRAS > Highlight Clips
+         void assist_init();
+@@ -1247,6 +1249,7 @@ class OSD : public display::VideoListener {
+         // PandoraOS 1.1 glass HUD (hud_pandora.cpp), on the HUD plane through mvp.
+         void draw_pandora_hud(const CanopyIn& in, const float* mvp);
+         void assist_track(const CanopyIn& in);   // PandoraOS 1.8.1-t3 (hud/osd_assist.cpp)
++        void trick_gyro_track(const CanopyIn& in, uint64_t now);
+         void air_prompt_track(const CanopyIn& in, uint64_t now);   // 1.12-t7 (hud/osd_air_prompt.cpp)
+         void tilt_prompt_track(const CanopyIn& in, uint64_t now);  // 1.12-t10 (hud/osd_tilt_prompt.cpp)
+         void draw_tricks(const CanopyIn& in, const float* mvp, float dim);
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 3a219af..94bab21 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -43,6 +43,26 @@ void OSD::assist_init() {
+ }
+ 
+ // Every frame, from flight_report_track (the real figures, not the editor's).
++// 1.12.3: the counter on, armed, and no gyro reading in the flight's first 4 s of good link:
++// a silent 0 says nothing, so the HUD says why, once a start (hud_styles.cpp, draw_tricks).
++void OSD::trick_gyro_track(const CanopyIn& in, uint64_t now) {
++    double w[3];
++    const bool flying = menu_tricks_ && in.link_up && !in.frozen && in.bf.arm == 1;
++    if (!flying) { trick_dumb_since_us_ = 0; return; }
++    if (msp_osd.fc_feels(now) || msp_osd.cam_aircraft_rates(w)) { trick_dumb_since_us_ = 0; trick_dumb_us_ = 0; trick_dumb_said_ = true; return; }
++    if (trick_dumb_said_) return;
++    if (!trick_dumb_since_us_) { trick_dumb_since_us_ = now; return; }
++    if (now - trick_dumb_since_us_ < 4000000ULL) return;
++    trick_dumb_said_ = true;
++    trick_dumb_us_ = now;
++    const std::string av = kg::air_ota_link().get_air_ver();
++    const int c = av.rfind("pandora-", 0) == 0 ? kg::air_ver_cmp(av, "pandora-1.9") : -1;
++    trick_dumb_air_ = c == -1;   // the Caddx app, or an Air from before it asked for the gyro
++    printf("tricks: armed for 4 s and no gyro readings - nothing to count (air unit \"%s\": %s)\n", av.c_str(),
++           trick_dumb_air_ ? "needs PandoraOS Air" : "the flight controller does not answer");
++    signal_render(prof::kWakeAnim);
++}
++
+ void OSD::assist_track(const CanopyIn& in) {
+     const uint64_t now = get_time_us();
+     const int arm = in.bf.arm;
+@@ -60,6 +80,7 @@ void OSD::assist_track(const CanopyIn& in) {
+         if (msp_osd.cam_aircraft_rates(w)) T.sample(now, w, -1.0, 1);   // the camera's IMU, where the air unit has one
+     }
+     if (in.link_up && (arm == 0 || arm == 1)) T.set_armed(arm == 1, now);
++    trick_gyro_track(in, now);
+     // 1.12-t10: the height, the speed and the screen's attitude without GPS (race/flight_est.hpp)
+     race::FlightEst::get().set_tilt(cam_tilt_effective());   // 1.12-t12
+     {   // 1.12.1-t2: the ground's flow only for what shows or uses it (base/detect.hpp)
+@@ -684,6 +705,9 @@ void OSD::test_assist(int what) {
+     case 1:
+         menu_tricks_ = 1;
+         break;
++    case 8: case 9:   // 1.12.3: the counter without gyro readings - 8 the air unit's side, 9 the flight controller's
++        menu_tricks_ = 1; trick_dumb_us_ = now; trick_dumb_air_ = what == 8;
++        break;
+     case 2:
+         crash_last_arm_ = 1;
+         compass_show_ = true; compass_turn_ = -118.0f; compass_how_ = 2; compass_good_since_us_ = 0;
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 5a157f7..a621f00 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -18,11 +18,10 @@ void OSD::render_frame() {
+     if (!layer_ready_) return;
+     frame_timers();                // whatever is on the screen, the gallery too
+     fx_wants_frame_.store(false, std::memory_order_relaxed);   // draw_pandora_hud says again if the colour effect moves
+-    crash_clip_keep();             // 1.12.2-t7: into a picture of its own, before anything of this frame is drawn
+     pilot_link_sync();
+     race_sync();                   // PandoraOS 1.12: the race track chosen last time             // PandoraOS 1.2: a name typed on the web page
+     Frame f;
+-    if (!frame_begin(f)) return;   // the gallery took the frame
++    if (!frame_begin(f)) { crash_clip_keep(); return; }   // the gallery took the frame
+     frame_take(f);
+     frame_video(f);
+     draw_backdrop(f);
+@@ -44,6 +43,9 @@ void OSD::render_frame() {
+     draw_overlays12(f);            // PandoraOS 1.2: the pilot's name, the first language
+     if (gallery_capture_) gallery_capture_frame(f.screen_w, f.screen_h);   // before the swap
+     present_frame();
++    // 1.12.3: the crash replay's picture after the frame has gone out, in the time left until the next
++    // one. Before it was drawn it cost the frame its 2.8 ms: 57 instead of 61 a second (1.12.2-t19).
++    crash_clip_keep();
+ }
+ 
+ bool OSD::frame_begin(Frame& f) {
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index d60a26f..24a2c2e 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -99,6 +99,8 @@ public:
+     // small: 16 bits a pixel and no alpha (the crash replay's pictures).
+     virtual bool begin_layer(ImageId& image, int w, int h, bool small = false) = 0;
+     virtual void end_layer(int w, int h) = 0;
++    // What was drawn goes to the GPU now, not with the next frame (nothing waits for it).
++    virtual void submit() {}
+     // A copy (snapshot, layer) on a strip of four corners (x, y, z, u, v)
+     // through mvp, as it was drawn, faded by alpha. The shapes are drawn the
+     // canvas's way again after; their transform is not touched.
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index 0dc20f2..059db8b 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -299,6 +299,13 @@ void CanvasGles::end_layer(int w, int h) {
+     glUseProgram(gl_.program);
+ }
+ 
++void CanvasGles::submit() {
++    flush_batch();
++#if !KESTREL_SOFT_HUD   // drawn on the CPU: done already
++    glFlush();
++#endif
++}
++
+ // The snapshot program: the texture as it is (the 2D one reads its textures .bgra).
+ void CanvasGles::copy_quad(ImageId tex, const float* verts, const float* mvp, float a, bool replace) {
+     flush_batch();
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index a54be0c..e701d70 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -47,6 +47,7 @@ public:
+     bool snapshot(ImageId& image, int w, int h) override;
+     bool begin_layer(ImageId& image, int w, int h, bool small = false) override;
+     void end_layer(int w, int h) override;
++    void submit() override;
+     void copy_quad(ImageId image, const float* v, const float* mvp, float alpha, bool replace = false) override;
+     void triangles(const float* v, int n, const float* mvp, bool strip) override;
+     void solid_quad(const float* v, float r, float g, float b, float alpha) override;
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 45b64f2..4b4bc5c 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -730,6 +730,7 @@ int main(int argc, char** argv) {
+                         gyro(0, 0, 0, 8); named(fmt_style("st%02d_a", st));     // the back flip landed
+                         gyro(0, 0, 0, 18); named(fmt_style("st%02d_b", st));    // the roll in combo
+                         gyro(0, 0, 0, 45); named(fmt_style("st%02d_c", st));    // the points alone
++                        if (getenv("HUD_TRICKS_DUMB")) { osd.test_assist(atoi(getenv("HUD_TRICKS_DUMB"))); step(2); named(fmt_style("st%02d_dumb", st)); }
+                         if (getenv("HUD_TRICKS_OFF")) {                         // switched off in the menu right after a trick: nothing of it left
+                             gyro(760, 0, 0, 12); gyro(0, 0, 0, 6); osd.test_assist(7); step(1); named(fmt_style("st%02d_off", st));
+                         }
+-- 
+2.43.0
+

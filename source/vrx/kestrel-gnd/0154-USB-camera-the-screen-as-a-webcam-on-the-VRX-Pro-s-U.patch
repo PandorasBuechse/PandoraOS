@@ -1,0 +1,2419 @@
+From 00bec3a4518e132a69acd46995ea94df574fc68f Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:07:12 +0100
+Subject: [PATCH 154/155] USB camera: the screen as a webcam on the VRX Pro's
+ USB-C port
+
+RECORDING > USB Camera, off by default (usb_camera): a phone or PC sees a UVC camera, MJPEG, 720p at 60/50/30 or
+1080p at 30/25 pictures a second, isochronous, no sound. Off, the USB port is not touched. The camera joins the
+gadget the start script made, put there and taken out by a guard process, so the USB network is back however the
+program ends. Pictures come from a running screen recording or the phone view, else from a sampler of its own that
+makes way for them; JPEG by the VEPU2. Menu in six languages, a step in the guided test, tests without USB.
+
+After app/usbvideo.c of AnalogAscention (abdukir), GPL-3.0-or-later.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |   7 +-
+ README.md                       |   4 +
+ app/main.cpp                    |  12 +
+ cmake/pandora_soft.cmake        |   2 +-
+ dvr/clock_hold.hpp              |  11 +
+ dvr/dvr.cpp                     |  59 +++-
+ dvr/dvr.hpp                     |   4 +
+ dvr/settings.hpp                |   2 +
+ dvr/usb_camera.cpp              | 463 ++++++++++++++++++++++++++++++++
+ dvr/usb_camera.hpp              |  87 ++++++
+ dvr/usb_camera_none.cpp         |  16 ++
+ dvr/usb_gadget.cpp              | 290 ++++++++++++++++++++
+ dvr/usb_gadget.hpp              |  60 +++++
+ dvr/usb_requests.hpp            | 142 ++++++++++
+ hal/jpeg_encoder.hpp            |  43 +++
+ hal/rockchip/mpp_jpeg.cpp       | 126 +++++++++
+ hal/rockchip/mpp_jpeg.hpp       |  26 ++
+ hud/guided_test.hpp             |  54 +++-
+ hud/lang_de.inc                 |   6 +
+ hud/lang_es.inc                 |   6 +
+ hud/lang_it.inc                 |   6 +
+ hud/lang_ja.inc                 |   6 +
+ hud/lang_zh.inc                 |   6 +
+ hud/osd.cpp                     |   1 +
+ hud/osd.hpp                     |   5 +-
+ hud/osd_detail.hpp              |   1 +
+ hud/osd_guided.cpp              |  18 ++
+ hud/osd_menu_rows.cpp           |  21 ++
+ platform/pc.cpp                 |   1 +
+ platform/platform.hpp           |   2 +
+ platform/soft_hud.cpp           |   1 +
+ platform/vrx_pro.cpp            |   9 +
+ tools/test/guided_test_test.cpp |  61 +++--
+ tools/test/usb_camera_test.cpp  | 180 +++++++++++++
+ 34 files changed, 1704 insertions(+), 34 deletions(-)
+ create mode 100644 dvr/clock_hold.hpp
+ create mode 100644 dvr/usb_camera.cpp
+ create mode 100644 dvr/usb_camera.hpp
+ create mode 100644 dvr/usb_camera_none.cpp
+ create mode 100644 dvr/usb_gadget.cpp
+ create mode 100644 dvr/usb_gadget.hpp
+ create mode 100644 dvr/usb_requests.hpp
+ create mode 100644 hal/jpeg_encoder.hpp
+ create mode 100644 hal/rockchip/mpp_jpeg.cpp
+ create mode 100644 hal/rockchip/mpp_jpeg.hpp
+ create mode 100644 tools/test/usb_camera_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index eb25944..f7a23e5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -167,7 +167,7 @@ kestrel_module(base FOLDERS base DEPS utils
+ set(_hal_srcs hal/ffmpeg/vdec_ffmpeg.cpp hal/frame_length.cpp hal/plane_rules.cpp hal/wifi_ap.cpp
+               hal/rockchip/vop2_frame_length.cpp hal/hdmi_beep.cpp)
+ if(USE_RKMPP)
+-    list(APPEND _hal_srcs hal/rockchip/vdec_rk.cpp hal/rockchip/mpp_encoder.cpp hal/rockchip/base_dec.cpp
++    list(APPEND _hal_srcs hal/rockchip/vdec_rk.cpp hal/rockchip/mpp_encoder.cpp hal/rockchip/mpp_jpeg.cpp hal/rockchip/base_dec.cpp
+                           hal/rockchip/rga_compositor.cpp hal/rockchip/rga_strips.cpp)
+ endif()
+ kestrel_module(hal FOLDERS hal DEPS base
+@@ -209,7 +209,7 @@ kestrel_module(platform FOLDERS platform DEPS hal bsp render display
+     LIBS ${GFX_LIBRARIES} ${DRM_LIBRARIES})
+ kestrel_module(dvr FOLDERS dvr DEPS platform system
+     SOURCES dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track.cpp dvr/dvr_sink.cpp dvr/writer.cpp dvr/mp4.cpp
+-            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
++            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp dvr/usb_gadget.cpp dvr/usb_camera.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+@@ -383,6 +383,9 @@ if(KESTREL_TESTS)
+     add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
+     target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME guided_test_test COMMAND guided_test_test)
++    add_executable(usb_camera_test tools/test/usb_camera_test.cpp dvr/usb_gadget.cpp)   # 1.12.3: the USB camera's gadget and answers
++    target_include_directories(usb_camera_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME usb_camera_test COMMAND usb_camera_test)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/README.md b/README.md
+index 5a93921..e36aadd 100644
+--- a/README.md
++++ b/README.md
+@@ -351,6 +351,10 @@ own licences, unchanged:
+ - `include/rga/`: the im2d API headers of Rockchip's librga, Apache License
+   2.0 (see [include/rga/README.md](include/rga/README.md)).
+ 
++The USB camera (`dvr/usb_gadget.*`, `dvr/usb_requests.hpp`, `dvr/usb_camera.*`) is written after
++`app/usbvideo.c` of [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir,
++GPL-3.0-or-later, which found the way through the kernel's camera function on this hardware.
++
+ ## Software HUD development
+ 
+ The Ascent software frontend from the development branch lives in `hud/lvgl/`.
+diff --git a/app/main.cpp b/app/main.cpp
+index 793d2bb..917b740 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -4,6 +4,7 @@
+ #include <unistd.h>
+ 
+ #include <cstdio>
++#include <cstring>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -20,6 +21,8 @@
+ #include "dvr/dvr.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/settings.hpp"
++#include "dvr/usb_camera.hpp"
++#include "dvr/usb_gadget.hpp"
+ #include "hal/wifi_ap.hpp"
+ #include "hud/osd.hpp"
+ #include "app/lat_test.hpp"
+@@ -46,6 +49,8 @@ static Settings g_settings;
+ 
+ int main(int argc, char **argv)
+ {
++	// The USB camera's guard (dvr/usb_gadget.hpp): this program again, for the USB port only.
++	if (argc > 1 && !strcmp(argv[1], "--usb-camera-guard")) return dvr::usbgadget::guard_main();
+ 	// Before any thread: every signal unblocked (a re-exec from the stop
+ 	// watchdog's SIGALRM handler hands SIGALRM on blocked, and the next wedged
+ 	// stop would never time out), and the scheduling the process started
+@@ -268,6 +273,11 @@ int main(int argc, char **argv)
+         g_settings, codec, dvr_framerate > 0 ? dvr_framerate : 60, dvr_format, &signal_stop,
+         g_settings.get(dvr::setting::dvr_dir));
+     dvr_lib::set_dir(g_settings.get(dvr::setting::dvr_dir));
++    // PandoraOS 1.12.3: RECORDING > USB Camera. Off: the USB port is not touched.
++    if (platform::caps().screen_enc) {
++        dvr::UsbCamera::instance().set_want_hook([](bool on) { DvrRecorder::instance().set_cam_watching(on); });
++        if (g_settings.get(dvr::setting::usb_camera)) dvr::UsbCamera::instance().set(true);
++    }
+ 
+     // Live video in a browser: http://<goggle>/ on the USB link or WiFi.
+     WebStream::instance().set_radio(&radio_model.radio());
+@@ -347,7 +357,9 @@ int main(int argc, char **argv)
+ 	////////////////////////////////////////////// MPI CLEANUP
+ 	bb_watchdog_stop();   // a deliberate exit is not a wedge
+ 	printf("Shutting down threads...\n");
++	dvr::UsbCamera::instance().set(false);
+ 	DvrRecorder::instance().shutdown();
++	dvr::UsbCamera::instance().finish();   // the USB port as it was
+ 	WebStream::instance().stop();
+ 	if (renderer) {
+ 		ret = pthread_join(tid_rend, NULL);
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 4ffe4d3..f848c5a 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -78,7 +78,7 @@ target_link_libraries(kg_display PUBLIC kg_hal)
+ add_library(kg_platform STATIC platform/caps.cpp platform/soft_hud.cpp platform/status_led.cpp ${KESTREL_PLATFORM_SRC} ${KESTREL_PANEL_SRC})
+ target_link_libraries(kg_platform PUBLIC kg_display kg_bsp kg_render)
+ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track_none.cpp dvr/dvr_sink.cpp
+-    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
++    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp dvr/usb_camera_none.cpp)
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+diff --git a/dvr/clock_hold.hpp b/dvr/clock_hold.hpp
+new file mode 100644
+index 0000000..6bd3c3b
+--- /dev/null
++++ b/dvr/clock_hold.hpp
+@@ -0,0 +1,11 @@
++#pragma once
++// The CPU's and the memory's clock at their top while the screen is put together for a recording, the phone view or
++// the USB camera (why: DdrBoost, dvr.cpp). Counted: the governors go back when the last of them ends.
++namespace dvr {
++struct ClockHold {
++    ClockHold();
++    ~ClockHold();
++    ClockHold(const ClockHold&) = delete;
++    ClockHold& operator=(const ClockHold&) = delete;
++};
++}  // namespace dvr
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 8c751ac..1686106 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -20,6 +20,9 @@
+ #include "base/time_util.h"
+ #include "display/display.hpp"
+ #include "display/screen_tap.hpp"
++#include "base/card_thread.hpp"
++#include "dvr/clock_hold.hpp"
++#include "dvr/usb_camera.hpp"
+ #include "hal/picture.hpp"   // DecodedUnit, for the RGA recorder
+ 
+ constexpr uint64_t kMinFreeBytes = kDvrMinFreeBytes;
+@@ -251,7 +254,7 @@ void DVR::run_screen_rga() {
+ 	std::atomic<bool> sampling{true};
+ 	ScreenTap& tap = disp_dev->tap();
+ 	auto fresh_wanted = [&] {
+-		if (want_fresh.load(std::memory_order_relaxed)) return true;
++		if (want_fresh.load(std::memory_order_relaxed) || ::dvr::UsbCamera::instance().hungry()) return true;
+ 		std::lock_guard<std::mutex> lk(follow_m);
+ 		return follower && follower->want_fresh.load(std::memory_order_relaxed);
+ 	};
+@@ -545,6 +548,11 @@ void DVR::run_screen_rga() {
+ 				leader->follower_done(s.idx);
+ 			} else {
+ 				screen_enc->encode_buffer(s.idx, out);
++				// The USB camera reads the same picture (1.12.3); its hold on it is one of buf_refs.
++				{ std::lock_guard<std::mutex> q(qm); buf_refs[s.idx]++; }
++				const int idx = s.idx;
++				if (!::dvr::UsbCamera::instance().offer(screen_enc->input_buffer(idx), screen_enc->width(), screen_enc->height(), to_file,
++				                                        [this, idx] { release_buf(idx); })) release_buf(idx);
+ 				keep_latest(s.idx);
+ 			}
+ 			frames++;
+@@ -596,6 +604,7 @@ void DVR::run_screen_rga() {
+ 		leader->follow_cv.notify_all();
+ 	} else {
+ 		tap.set_recording(false);
++		::dvr::UsbCamera::instance().drop();   // and it lets go of our inputs
+ 		// Both stopping at once (exit): a follower still reading our inputs
+ 		// is waited for before they go (run_dvr deinits the encoder next).
+ 		std::unique_lock<std::mutex> lk(follow_m);
+@@ -781,11 +790,16 @@ struct DdrBoost {
+         }
+     }
+ };
++std::mutex g_clock_m;
++int g_clock_n = 0;
++std::unique_ptr<DdrBoost> g_clock;
+ }
++dvr::ClockHold::ClockHold() { std::lock_guard<std::mutex> lk(g_clock_m); if (!g_clock_n++) g_clock.reset(new DdrBoost()); }
++dvr::ClockHold::~ClockHold() { std::lock_guard<std::mutex> lk(g_clock_m); if (!--g_clock_n) g_clock.reset(); }
+ void DVR::run_dvr() {
+ 	printf("DVR::run_dvr start.\n");
+ 	if (record_screen) {
+-		DdrBoost ddr;
++		::dvr::ClockHold clocks;
+ 		run_screen_rga();
+ 		if (mux) {
+ 			MP4E_close(mux);
+@@ -1219,7 +1233,12 @@ bool DvrRecorder::start_recording() {
+ 
+     // One screen sampler at a time: the web view's encoder makes way for a
+     // screen recording, and then follows its sampler (web_reconcile).
+-    if (screen) stop_web();
++    if (screen) {
++        stop_web();
++        ::dvr::UsbCamera::instance().stop_sampler();   // the USB camera's too: it gets the recording's pictures
++    }
++    // No recording after all: the camera gets its sampler back.
++    struct CamBack { DvrRecorder* r; bool on; ~CamBack() { if (on) r->cam_reconcile(); } } cam_back{this, screen};
+ 
+     // Everything made from here on - the DVR's thread, the writer's, the
+     // encoder's - is scheduled as an ordinary thread (OrdinaryScheduling).
+@@ -1302,6 +1321,7 @@ bool DvrRecorder::start_recording() {
+         running_ = true;
+         rec_screen_ = screen;
+     }
++    cam_back.on = false;
+     dvr::Sidecars::instance().begin(dvr->path());   // PandoraOS 1.3: .srt/.gpx/.gcsv beside it
+     web_reconcile();
+     return true;
+@@ -1361,7 +1381,7 @@ void DvrRecorder::finish_recording(std::shared_ptr<DVR> dvr, pthread_t tid, cons
+     // A phone still watching gets its own screen encoder back.
+     {
+         std::lock_guard<std::mutex> lk(m_);
+-        if (shut_ || !web_want_) return;
++        if (shut_ || !(web_want_ || cam_want_)) return;
+     }
+     std::lock_guard<std::mutex> ctl(ctl_);
+     web_reconcile();
+@@ -1467,6 +1487,7 @@ void DvrRecorder::web_reconcile() {
+     }
+     if (!want) {
+         stop_web();
++        cam_reconcile();
+         return;
+     }
+     // A screen recording stopped but still being written out has the screen
+@@ -1477,7 +1498,36 @@ void DvrRecorder::web_reconcile() {
+     // encoder follows it.
+     std::shared_ptr<DVR> lead = rec_screen && rec ? rec : nullptr;
+     if (web_dvr_ && web_leader_ != lead) stop_web();
++    if (!lead) ::dvr::UsbCamera::instance().stop_sampler();
+     start_web(lead);
++    cam_reconcile();
++}
++
++// Under ctl_: the USB camera's own sampler, only while nobody else has the screen's.
++void DvrRecorder::cam_reconcile() {
++    bool own;
++    int sw, sh;
++    display::Display* d;
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        own = cam_want_ && !shut_ && !((running_ || finishing_) && rec_screen_) && disp_dev_ && sw_ > 0 && sh_ > 0;
++        sw = sw_; sh = sh_; d = disp_dev_;
++    }
++    if (own && !web_dvr_) ::dvr::UsbCamera::instance().start_sampler(d, sw, sh);
++    else ::dvr::UsbCamera::instance().stop_sampler();
++}
++
++void DvrRecorder::set_cam_watching(bool on) {
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        if (shut_ && on) return;
++        cam_want_ = on;
++    }
++    std::thread([this] {
++        base::ordinary_thread();
++        std::lock_guard<std::mutex> ctl(ctl_);
++        web_reconcile();
++    }).detach();
+ }
+ 
+ int DvrRecorder::web_cap_kbps() {
+@@ -1611,4 +1661,5 @@ void DvrRecorder::shutdown() {
+         finished_cv_.wait(lk, [this] { return !finishing_; });
+     }
+     stop_web();
++    cam_reconcile();
+ }
+diff --git a/dvr/dvr.hpp b/dvr/dvr.hpp
+index 9289957..5d792ed 100644
+--- a/dvr/dvr.hpp
++++ b/dvr/dvr.hpp
+@@ -383,6 +383,8 @@ class DvrRecorder : public RecordingTarget {
+         // screen encoder of its own runs, writing no file - or, while a
+         // screen recording runs, the recording's feeds it. Any thread.
+         void set_web_watching(bool on);
++        // PandoraOS 1.12.3: a host has opened the USB camera (dvr/usb_camera.hpp), or closed it. Any thread.
++        void set_cam_watching(bool on);
+         // Set up the web view's encoder again if it is wanted but missing
+         // (it could not start: the screen not known yet, no encoder).
+         void web_retry();
+@@ -412,11 +414,13 @@ class DvrRecorder : public RecordingTarget {
+         void recording_failed(uint64_t seq, const char* why);
+         // Under ctl_: the web view's encoder to match web_want_ and the recording.
+         void web_reconcile();
++        void cam_reconcile();
+         void start_web(const std::shared_ptr<DVR>& leader);
+         void stop_web();
+         void attach_web(DVR* d);
+         WebHooks             web_hooks_;
+         bool                 web_want_ = false;
++        bool                 cam_want_ = false;     // the USB camera wants pictures
+         bool                 shut_ = false;         // shutdown(): no encoder starts after it
+         bool                 rec_screen_ = false;   // the running recording is a screen one
+         std::shared_ptr<DVR> web_dvr_;
+diff --git a/dvr/settings.hpp b/dvr/settings.hpp
+index aa6a115..4b0a555 100644
+--- a/dvr/settings.hpp
++++ b/dvr/settings.hpp
+@@ -26,6 +26,8 @@ inline constexpr Setting<int> dvr_screen_kbps{"dvr_screen_kbps", 30000};
+ // does about half the work (no 1080p scale of the picture) and the encoder
+ // a little under half.
+ inline constexpr Setting<int> dvr_screen_size{"dvr_screen_size", 0};
++// PandoraOS 1.12.3: RECORDING > USB Camera - the screen as a webcam on the USB-C port (dvr/usb_camera.hpp).
++inline constexpr Setting<int> usb_camera{"usb_camera", 0};
+ // The --dvr recording (a file from the start, not the REC button's): its
+ // file, format ("mp4", "fmp4", "raw") and frame rate (0: the stream's).
+ inline constexpr Setting<std::string> dvr{"dvr", ""};
+diff --git a/dvr/usb_camera.cpp b/dvr/usb_camera.cpp
+new file mode 100644
+index 0000000..f259cbc
+--- /dev/null
++++ b/dvr/usb_camera.cpp
+@@ -0,0 +1,463 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// See usb_camera.hpp; after app/usbvideo.c of AnalogAscention (GPL-3.0-or-later).
++#include "dvr/usb_camera.hpp"
++
++#include <cerrno>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include <fcntl.h>
++#include <poll.h>
++#include <pthread.h>
++#include <sys/eventfd.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/resource.h>
++#include <sys/socket.h>
++#include <sys/syscall.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "base/card_thread.hpp"
++#include "base/time_util.h"
++#include "display/display.hpp"
++#include "display/screen_tap.hpp"
++#include "dvr/clock_hold.hpp"
++#include "dvr/usb_gadget.hpp"
++#include "dvr/usb_requests.hpp"
++#include "platform/platform.hpp"
++
++namespace dvr {
++
++namespace {
++constexpr int kBuffers = 3;                          // pictures with the kernel at most: more would only be delay
++constexpr int kOwn = 3;                              // the sampler's: one made, one waiting, one being encoded
++}
++
++struct UsbCamera::Impl {
++    int fd = -1;
++    UvcRequests rq;
++    JpegQuality quality;
++    std::unique_ptr<hal::JpegEncoder> jpeg = platform::make_jpeg_encoder();
++    std::vector<int> own_free;                       // under m_
++    bool sampler_live = false;                       // under m_: the encoder's buffers are in use
++    void* map[kBuffers] = {};
++    size_t len[kBuffers] = {};
++    bool queued[kBuffers] = {};
++    int n = 0;
++    std::unique_ptr<ClockHold> clocks;
++    uint64_t log_us = 0, bytes = 0, frames = 0, late = 0, scaled = 0, enc_us = 0;
++};
++
++UsbCamera::UsbCamera() : impl_(new Impl()) { efd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK); }
++UsbCamera& UsbCamera::instance() { static UsbCamera* c = new UsbCamera(); return *c; }
++
++void UsbCamera::wake() { const uint64_t one = 1; if (write(efd_, &one, 8) < 0) { /* (full: awake already) */ } }
++
++void UsbCamera::set(bool on) {
++    std::lock_guard<std::mutex> lk(th_m_);
++    if (want_.exchange(on) == on && (!on || running_)) return;
++    printf("usb camera: %s\n", on ? "on" : "off");
++    if (!on) { wake(); return; }
++    if (running_) return;                            // still ending the last one: it sees want_ and begins again
++    if (th_.joinable()) th_.join();
++    running_ = true;
++    th_ = std::thread([this] { run(); });
++}
++
++void UsbCamera::finish() {
++    exiting_ = true;
++    set(false);
++    if (th_.joinable()) th_.join();
++}
++
++std::string UsbCamera::text() const {
++    switch (state()) {
++    case kFailed: return "FAILED";
++    case kStarting: return "...";
++    case kNoHost: return "NO DEVICE";
++    case kHost: return "CONNECTED";
++    case kStreaming: { char b[24]; snprintf(b, sizeof b, "%dP %d", h_.load(), (fps10_.load() + 5) / 10); return b; }
++    default: return "";
++    }
++}
++
++void UsbCamera::give_back(Pic& p) {
++    if (!p.buffer) return;
++    if (p.own >= 0) { std::lock_guard<std::mutex> lk(m_); impl_->own_free.push_back(p.own); }
++    if (p.done) p.done();
++    p = Pic();
++}
++
++// ---- pictures in ----
++bool UsbCamera::offer(void* buffer, int w, int h, bool file, const std::function<void()>& done) {
++    if (!streaming_.load(std::memory_order_relaxed) || !buffer) return false;
++    const uint64_t now = get_time_us();
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!streaming_ || busy_ || next_.buffer) return false;     // one in its hands at a time
++        const uint64_t gap = usb_camera_tee_gap(interval_us_, w == w_ && h == h_, file);
++        if (now < last_us_ + gap * 9 / 10) return false;
++        last_us_ = now;
++        next_.buffer = buffer; next_.w = w; next_.h = h; next_.own = -1; next_.done = done;
++    }
++    wake();
++    return true;
++}
++
++bool UsbCamera::hungry() {
++    if (!streaming_.load(std::memory_order_relaxed)) return false;
++    std::lock_guard<std::mutex> lk(m_);
++    return get_time_us() > last_us_ + 500000;
++}
++
++void UsbCamera::drop() {
++    Pic p;
++    {
++        std::unique_lock<std::mutex> lk(m_);
++        std::swap(p, next_);
++        cv_.wait(lk, [this] { return !busy_; });     // an encode: ~10 ms
++    }
++    give_back(p);
++}
++
++// ---- the camera's own sampler ----
++void UsbCamera::start_sampler(display::Display* d, int sw, int sh) {
++    if (sampler_.joinable()) {
++        if (sampling_) return;
++        sampler_.join();
++    }
++    {
++        std::lock_guard<std::mutex> lk(m_);
++        if (!streaming_) return;
++        impl_->sampler_live = true;
++        sampling_ = true;
++    }
++    sampler_ = std::thread([this, d, sw, sh] {
++        pthread_setname_np(pthread_self(), "usbcam-sampler");
++        base::ordinary_thread();
++        sample(d, sw, sh);
++        { std::lock_guard<std::mutex> lk(m_); impl_->sampler_live = false; sampling_ = false; }
++        cv_.notify_all();
++    });
++}
++
++void UsbCamera::stop_sampler() {
++    if (!sampler_.joinable()) return;
++    sampling_ = false;
++    sampler_.join();
++    drop();
++    // The memory too: a recording about to start needs one piece of it.
++    std::lock_guard<std::mutex> lk(jm_);
++    impl_->jpeg->free_inputs();
++}
++
++// As DVR::run_screen_rga's sampler, without its slots: a camera has no file to keep in time.
++void UsbCamera::sample(display::Display* d, int sw, int sh) {
++    const int w = w_, h = h_;
++    const unsigned host = interval_us_;
++    std::vector<int> fds;
++    {
++        std::lock_guard<std::mutex> lk(jm_);
++        if (!impl_->jpeg->alloc_inputs(kOwn)) return;
++        for (int i = 0; i < kOwn; ++i) fds.push_back(impl_->jpeg->input_dmabuf_fd(i));
++    }
++    { std::lock_guard<std::mutex> lk(m_); impl_->own_free = {0, 1, 2}; }
++    std::unique_ptr<hal::ScreenCompositor> comp = platform::make_screen_compositor();
++    comp->set_source_size(sw, sh);
++    if (!comp->init(w, h, fds)) { printf("usb camera: the screen cannot be put together\n"); return; }
++    ScreenTap& tap = d->tap();
++    d->start_screen_tap();
++    uint64_t last_vb = 0, pts = 0, dec = 0, gen = 0, n = 0, us_sum = 0, given = 0;
++    uint32_t us_max = 0, parity_n = 0;
++    double avg = 0;
++    int parity = 0, div_was = 0;
++    while (sampling_) {
++        uint32_t seq;
++        uint64_t vb;
++        if (!d->wait_vblank(&seq, &vb)) { usleep(10000); continue; }
++        tap.drain_graveyard();
++        // Every so many refreshes, as near the host's rate as that gets, on the refresh after the pictures' own.
++        const double period = d->frame_period_us() > 0 ? d->frame_period_us() : 1e6 / 60;
++        const int div = std::max(1, (int)std::ceil(usb_camera_gap(host, (unsigned)avg) * 0.98 / period - 0.02));
++        if (div != div_was) { div_was = div; parity_n = 0; }
++        if (div > 1 && div <= 8) {
++            if (parity_n++ % 32 == 0) { const int dom = tap.dominant_parity(div); if (dom >= 0) parity = (dom + 1) % div; }
++            if ((int)(seq % div) != parity % div) continue;
++        } else if (div > 8 && vb < last_vb + (uint64_t)(div * period * 0.9)) continue;
++        const uint64_t at = vb + 1500;               // its flip event is in by then
++        struct timespec ts = {(time_t)(at / 1000000), (long)((at % 1000000) * 1000)};
++        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
++        ScreenPair p;
++        if (!tap.sample(seq, vb, p, 3000)) continue;
++        const DecodedUnit* du = p.video.get();
++        const uint64_t p_pts = du ? du->pts : 0, p_dec = du ? du->dec_end_ts : 0;
++        // An unchanged screen: ten pictures a second all the same, or a host takes the camera for dead.
++        const bool same = given && p_pts == pts && p_dec == dec && p.osd_gen == gen && vb < given + 100000;
++        int idx = -1;
++        if (!same) {
++            std::lock_guard<std::mutex> lk(m_);
++            if (!impl_->own_free.empty()) { idx = impl_->own_free.back(); impl_->own_free.pop_back(); }
++        }
++        if (idx < 0) { p.video.reset(); tap.sample_done(); continue; }
++        uint32_t stride = 0, us = 0;
++        const int osd = p.osd_fb ? d->osd_fb_dmabuf(p.osd_fb, &stride) : -1;
++        const bool ok = comp->compose(p, osd, stride, idx, &us);
++        const uint64_t p_gen = p.osd_gen;
++        p.video.reset();
++        tap.sample_done();
++        Pic mine;
++        mine.buffer = impl_->jpeg->input_buffer(idx); mine.w = w; mine.h = h; mine.own = idx;
++        if (!ok) { give_back(mine); usleep(20000); continue; }
++        avg = avg > 0 ? avg + (us - avg) * 0.1 : us;
++        us_sum += us; us_max = std::max(us_max, us); n++;
++        pts = p_pts; dec = p_dec; gen = p_gen; given = last_vb = vb;
++        { std::lock_guard<std::mutex> lk(m_); std::swap(mine, next_); }   // the newest counts
++        give_back(mine);
++        wake();
++    }
++    tap.set_recording(false);
++    comp->deinit();
++    if (n) printf("usb camera: %llu pictures put together at %dx%d from %dx%d, %.2f ms each, %.2f ms at most\n",
++                  (unsigned long long)n, w, h, sw, sh, us_sum / 1000.0 / n, us_max / 1000.0);
++}
++
++// ---- the camera's thread ----
++void UsbCamera::run() {
++    pthread_setname_np(pthread_self(), "usb-camera");
++    base::ordinary_thread();
++    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);         // behind everything of the picture's
++    for (;;) {
++        const bool ok = !want_ || session(*impl_);
++        std::lock_guard<std::mutex> lk(th_m_);
++        if (!ok) want_ = false;                      // not tried again until it is switched on again
++        if (want_) continue;
++        state_ = ok ? kOff : kFailed;
++        running_ = false;
++        return;
++    }
++}
++
++static int open_video() {
++    for (int i = 0; i < 64; ++i) {
++        char p[32];
++        snprintf(p, sizeof p, "/dev/video%d", i);
++        const int fd = open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) continue;
++        v4l2_capability cap = {};
++        if (ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0 && !strcmp((const char*)cap.driver, "g_uvc")) return fd;
++        close(fd);
++    }
++    return -1;
++}
++
++static int wait_byte(int s, int ms) {
++    const uint64_t end = get_time_us() + (uint64_t)ms * 1000;
++    for (;;) {
++        const int64_t left = ((int64_t)end - (int64_t)get_time_us()) / 1000;
++        if (left <= 0) return 0;
++        struct pollfd p = {s, POLLIN, 0};
++        const int r = poll(&p, 1, (int)left);
++        if (r < 0 && errno == EINTR) continue;
++        if (r <= 0) return 0;
++        char c;
++        return recv(s, &c, 1, 0) == 1 ? c : -1;
++    }
++}
++
++bool UsbCamera::session(Impl& c) {
++    state_ = kStarting;
++    // Before the USB port is touched: is there an encoder at all?
++    if (!c.jpeg->init(1280, 720, c.quality.q())) { printf("usb camera: no JPEG encoder\n"); return false; }
++    c.jpeg->deinit();
++    pid_t pid = -1;
++    const int sock = usbgadget::spawn_guard(&pid);
++    if (sock < 0) { printf("usb camera: the guard does not start: %s\n", strerror(errno)); return false; }
++    usbgadget::Sys sys;
++    bool ok = wait_byte(sock, 20000) == 'A';
++    if (ok) {
++        usbgadget::numbers(sys, usbgadget::find(sys), &c.rq.control_if, &c.rq.streaming_if, &c.rq.bcd);
++        for (int i = 0; i < 30 && c.fd < 0; ++i) if ((c.fd = open_video()) < 0) usleep(100000);
++        ok = c.fd >= 0;
++        if (!ok) printf("usb camera: no video device came\n");
++    }
++    // SETUP last: with that one the kernel puts the gadget on the bus.
++    for (const unsigned e : {UVC_EVENT_CONNECT, UVC_EVENT_DISCONNECT, UVC_EVENT_STREAMON, UVC_EVENT_STREAMOFF, UVC_EVENT_DATA, UVC_EVENT_SETUP}) {
++        v4l2_event_subscription s = {};
++        s.type = e;
++        if (ok && ioctl(c.fd, VIDIOC_SUBSCRIBE_EVENT, &s)) { printf("usb camera: events: %s\n", strerror(errno)); ok = false; }
++    }
++    if (ok) {
++        send(sock, "C", 1, MSG_NOSIGNAL);
++        printf("usb camera: ready (interfaces %d and %d, UVC %x)\n", c.rq.control_if, c.rq.streaming_if, c.rq.bcd);
++    }
++
++    auto unmap = [&] { for (int i = 0; i < c.n; ++i) if (c.map[i]) munmap(c.map[i], c.len[i]); c.n = 0; };
++    // host: it asked, and waits until STREAMOFF is through. Otherwise closing the device ends the stream.
++    auto stop = [&](bool host) {
++        bool was;
++        { std::lock_guard<std::mutex> lk(m_); was = streaming_.exchange(false); sampling_ = false; }   // both at once: no sampler starts after this
++        unmap();
++        if (host) {
++            int t = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++            ioctl(c.fd, VIDIOC_STREAMOFF, &t);
++            v4l2_requestbuffers rb = {};
++            rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; rb.memory = V4L2_MEMORY_MMAP;
++            ioctl(c.fd, VIDIOC_REQBUFS, &rb);
++        }
++        if (!was) return;
++        if (want_hook_) want_hook_(false);
++        Pic p;
++        {
++            std::unique_lock<std::mutex> lk(m_);
++            cv_.wait(lk, [&] { return !c.sampler_live; });
++            std::swap(p, next_);
++        }
++        give_back(p);
++        { std::lock_guard<std::mutex> lk(jm_); c.jpeg->deinit(); }
++        c.clocks.reset();
++        printf("usb camera: the host closed it, %llu pictures sent\n", (unsigned long long)sent_.load());
++    };
++    auto start = [&] {
++        if (streaming_) stop(true);
++        const usbgadget::Frame& f = c.rq.frame();
++        const unsigned iv = c.rq.interval_us();
++        v4l2_format fm = {};
++        fm.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        fm.fmt.pix.width = (unsigned)f.w; fm.fmt.pix.height = (unsigned)f.h;
++        fm.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
++        fm.fmt.pix.field = V4L2_FIELD_NONE;
++        fm.fmt.pix.sizeimage = (unsigned)f.bytes_max;
++        if (ioctl(c.fd, VIDIOC_S_FMT, &fm)) printf("usb camera: S_FMT: %s\n", strerror(errno));
++        v4l2_requestbuffers rb = {};
++        rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; rb.memory = V4L2_MEMORY_MMAP; rb.count = kBuffers;
++        bool good = ioctl(c.fd, VIDIOC_REQBUFS, &rb) >= 0 && rb.count >= 1;
++        const int n = good ? std::min((int)rb.count, kBuffers) : 0;
++        for (int i = 0; i < n && good; ++i) {
++            v4l2_buffer b = {};
++            b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; b.memory = V4L2_MEMORY_MMAP; b.index = (unsigned)i;
++            good = ioctl(c.fd, VIDIOC_QUERYBUF, &b) == 0;
++            void* m = good ? mmap(nullptr, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, c.fd, b.m.offset) : MAP_FAILED;
++            good = m != MAP_FAILED;
++            c.map[i] = good ? m : nullptr; c.len[i] = b.length; c.queued[i] = false; c.n = i + 1;
++        }
++        int t = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        if (good) good = ioctl(c.fd, VIDIOC_STREAMON, &t) == 0;     // the host's request is answered with this
++        if (!good) { printf("usb camera: the stream does not start: %s\n", strerror(errno)); stop(true); return; }
++        { std::lock_guard<std::mutex> lk(jm_); good = c.jpeg->init(f.w, f.h, c.quality.q()); }
++        if (!good) { printf("usb camera: no JPEG encoder at %dx%d\n", f.w, f.h); return; }
++        c.clocks.reset(new ClockHold());
++        w_ = f.w; h_ = f.h; interval_us_ = iv; fps10_ = 0;
++        c.log_us = get_time_us(); c.bytes = c.frames = c.late = c.scaled = c.enc_us = 0;
++        { std::lock_guard<std::mutex> lk(m_); last_us_ = 0; streaming_ = true; }
++        printf("usb camera: the host opened it at %dx%d, %.0f pictures a second\n", f.w, f.h, 1e6 / iv);
++        if (want_hook_) want_hook_(true);
++    };
++    auto reclaim = [&] {
++        v4l2_buffer b = {};
++        for (;;) {
++            b = {};
++            b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; b.memory = V4L2_MEMORY_MMAP;
++            if (ioctl(c.fd, VIDIOC_DQBUF, &b)) break;
++            if (b.index < (unsigned)c.n) c.queued[b.index] = false;
++        }
++    };
++    auto send_one = [&] {
++        int i = 0;
++        while (i < c.n && c.queued[i]) ++i;
++        if (i >= c.n) return;                        // the cable is behind: the newest waits
++        Pic p;
++        {
++            std::lock_guard<std::mutex> lk(m_);
++            if (!next_.buffer) return;
++            std::swap(p, next_);
++            busy_ = true;
++        }
++        const uint64_t t0 = get_time_us();
++        void* from = p.buffer;
++        if (p.w != w_ || p.h != h_) {
++            std::lock_guard<std::mutex> lk(jm_);
++            from = c.jpeg->alloc_inputs(1) && c.jpeg->scale_into(0, p.buffer, p.w, p.h) ? c.jpeg->input_buffer(0) : nullptr;
++            c.scaled++;
++        }
++        size_t n = 0;
++        if (from) c.jpeg->encode(from, [&](const uint8_t* d, size_t len) { n = len; if (len <= c.len[i]) memcpy(c.map[i], d, len); });
++        give_back(p);
++        { std::lock_guard<std::mutex> lk(m_); busy_ = false; }
++        cv_.notify_all();
++        if (!n) return;
++        c.jpeg->set_quality(c.quality.next(n, JpegQuality::budget(interval_us_)));
++        c.enc_us += get_time_us() - t0;
++        if (n > c.len[i]) { c.late++; return; }
++        v4l2_buffer b = {};
++        b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; b.memory = V4L2_MEMORY_MMAP; b.index = (unsigned)i;
++        b.bytesused = (unsigned)n; b.field = V4L2_FIELD_NONE;
++        if (ioctl(c.fd, VIDIOC_QBUF, &b)) return;    // (the host has just gone: its event is on the way)
++        c.queued[i] = true;
++        c.frames++; c.bytes += n; sent_++;
++    };
++
++    const std::string udc = [&] { const auto v = sys.list("/sys/class/udc"); return v.empty() ? std::string() : "/sys/class/udc/" + v[0] + "/state"; }();
++    std::string usb_was, cable_was;
++    uint64_t looked = 0;
++    bool guard = true;
++    while (ok && want_) {
++        bool any = false;
++        for (int i = 0; i < c.n; ++i) any |= c.queued[i];
++        struct pollfd p[3] = {{c.fd, (short)(POLLPRI | (streaming_ && any ? POLLOUT : 0)), 0}, {efd_, POLLIN, 0}, {guard ? sock : -1, POLLIN, 0}};
++        if (poll(p, 3, 500) < 0 && errno != EINTR) { ok = false; break; }
++        if (p[0].revents & POLLPRI) {
++            v4l2_event ev = {};
++            while (ioctl(c.fd, VIDIOC_DQEVENT, &ev) == 0) {
++                uvc_event e;
++                memcpy(&e, &ev.u.data, sizeof e);
++                if (ev.type == UVC_EVENT_SETUP) {
++                    uvc_request_data r = c.rq.setup(e.req);
++                    if (ioctl(c.fd, UVCIOC_SEND_RESPONSE, &r) && r.length >= 0) printf("usb camera: answer: %s\n", strerror(errno));
++                }
++                else if (ev.type == UVC_EVENT_DATA) c.rq.data(e.data);
++                else if (ev.type == UVC_EVENT_STREAMON) start();
++                else if (ev.type == UVC_EVENT_STREAMOFF || ev.type == UVC_EVENT_DISCONNECT) stop(true);
++            }
++        } else if (p[0].revents & (POLLERR | POLLHUP | POLLNVAL)) usleep(5000);   // (the host gone, its event still to come)
++        if (p[1].revents) { uint64_t n; if (read(efd_, &n, 8) < 0) { /* (nothing) */ } }
++        if (p[2].revents) { char b; if (recv(sock, &b, 1, MSG_DONTWAIT) <= 0) { guard = false; printf("usb camera: the guard is gone\n"); } }
++        if (streaming_) { reclaim(); send_one(); }
++        const uint64_t now = get_time_us();
++        if (now > looked + 1000000) {                // who is at the other end: for the menu, and for the log when a phone only charges
++            looked = now;
++            std::string usb;
++            sys.read(udc, usb);
++            std::string cable;
++            for (const std::string& x : sys.list("/sys/class/extcon")) { std::string v; sys.read("/sys/class/extcon/" + x + "/state", v); cable += v + " "; }
++            for (char& ch : cable) if (ch == '\n') ch = ' ';
++            if (usb != usb_was || cable != cable_was) printf("usb camera: USB %s, cable %s\n", usb.c_str(), cable.empty() ? "?" : cable.c_str());
++            usb_was = usb; cable_was = cable;
++            state_ = streaming_ ? kStreaming : usb == "configured" ? kHost : kNoHost;
++            if (streaming_ && now > c.log_us + 5000000) {
++                const double s = (now - c.log_us) / 1e6;
++                fps10_ = (int)(c.frames * 10 / s);
++                printf("usb camera: %.1f pictures a second, %.0f kB each, quality %d, %.1f ms to encode, %llu scaled, %llu too big\n", c.frames / s,
++                       c.frames ? c.bytes / 1000.0 / c.frames : 0.0, c.quality.q(), c.frames ? c.enc_us / 1000.0 / c.frames : 0.0,
++                       (unsigned long long)c.scaled, (unsigned long long)c.late);
++                c.log_us = now; c.bytes = c.frames = c.late = c.scaled = c.enc_us = 0;
++            }
++        }
++    }
++    stop(false);
++    if (c.fd >= 0) { close(c.fd); c.fd = -1; }       // the gadget leaves the bus here; the guard puts it back
++    shutdown(sock, SHUT_WR);
++    // At the program's end not for long: five seconds are all it has (app/signals.cpp), and the guard does its part alone.
++    const int r = wait_byte(sock, exiting_ ? 1200 : 6000);
++    close(sock);
++    if (!guard) {                                    // nobody there to do it
++        const std::string g = usbgadget::find(sys);
++        if (!g.empty()) usbgadget::remove(sys, g, "");
++    }
++    for (int i = 0; pid > 0 && i < (r ? 20 : 1) && waitpid(pid, nullptr, WNOHANG) == 0; ++i) usleep(25000);
++    return ok;
++}
++
++}  // namespace dvr
+diff --git a/dvr/usb_camera.hpp b/dvr/usb_camera.hpp
+new file mode 100644
+index 0000000..155f0a9
+--- /dev/null
++++ b/dvr/usb_camera.hpp
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++// The screen as a USB camera on the VRX's USB-C port (RECORDING > USB Camera, off by default): a phone or a PC with
++// a data cable sees a webcam, 720p at up to 60 or 1080p at up to 30 pictures a second, MJPEG, no sound.
++//
++// After app/usbvideo.c of AnalogAscention (https://github.com/abdukir/AnalogAscention, GPL-3.0-or-later). Thank you!
++//
++// Nothing of it runs while it is off, and next to nothing until a host opens the camera. Then the pictures come from
++// where they cost least:
++// - a screen recording or the phone view runs: its finished picture, read a second time (dvr.cpp hands it over);
++// - else the camera puts the screen together itself, as a recording would (own sampler below). The recorder has the
++//   say over the screen's one sampler: DvrRecorder starts and stops this one, under its own lock.
++// The JPEG comes from an encoder block of its own, on an ordinary thread.
++#include <atomic>
++#include <condition_variable>
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++
++namespace display { class Display; }
++
++namespace dvr {
++
++class UsbCamera {
++public:
++    enum State { kFailed = -1, kOff = 0, kStarting, kNoHost, kHost, kStreaming };
++    static UsbCamera& instance();
++
++    void set(bool on);                               // the setting; returns at once
++    void finish();                                   // at exit: the gadget as it was, waited for
++    State state() const { return state_.load(std::memory_order_relaxed); }
++    // Pictures sent since the program started (the guided test counts by it).
++    uint64_t sent() const { return sent_.load(std::memory_order_relaxed); }
++    std::string text() const;                        // for the menu, "" while it is off
++
++    // on: a host wants pictures. Called on the camera's thread; must not wait for it.
++    void set_want_hook(std::function<void(bool)> f) { want_hook_ = std::move(f); }
++
++    // A finished picture (an encoder's input buffer, NV12) from whoever has the screen's sampler; done is called when
++    // it has been read. False: not taken. drop() returns once none is held.
++    bool offer(void* buffer, int w, int h, bool file, const std::function<void()>& done);
++    void drop();
++    // Offered nothing for half a second (an unchanged screen is not put together again): the next one is wanted
++    // all the same, or the host takes the camera for dead.
++    bool hungry();
++
++    // The camera's own sampler, by DvrRecorder.
++    void start_sampler(display::Display* d, int screen_w, int screen_h);
++    void stop_sampler();
++
++private:
++    struct Impl;
++    struct Pic { void* buffer = nullptr; int w = 0, h = 0, own = -1; std::function<void()> done; };
++    void run();
++    bool session(Impl& c);
++    void sample(display::Display* d, int sw, int sh);
++    void wake();
++    void give_back(Pic& p);
++
++    std::function<void(bool)> want_hook_;
++    std::atomic<State> state_{kOff};
++    std::atomic<bool> want_{false}, exiting_{false};
++    std::atomic<uint64_t> sent_{0};
++    std::atomic<bool> streaming_{false};
++    std::atomic<int> w_{0}, h_{0};
++    std::atomic<unsigned> interval_us_{0};
++    std::atomic<int> fps10_{0};
++    std::mutex th_m_;                                // the thread's life
++    std::thread th_;
++    bool running_ = false;
++    int efd_ = -1;
++    std::mutex m_;                                   // next_, busy_, last_us_
++    std::condition_variable cv_;
++    Pic next_;
++    bool busy_ = false;
++    uint64_t last_us_ = 0;
++    std::thread sampler_;
++    std::atomic<bool> sampling_{false};
++    std::mutex jm_;                                  // the encoder: made and freed by the camera's thread, its buffers used by the sampler
++    std::unique_ptr<Impl> impl_;
++    UsbCamera();
++};
++
++}  // namespace dvr
+diff --git a/dvr/usb_camera_none.cpp b/dvr/usb_camera_none.cpp
+new file mode 100644
+index 0000000..e09c02f
+--- /dev/null
++++ b/dvr/usb_camera_none.cpp
+@@ -0,0 +1,16 @@
++// A box without a screen encoder: no USB camera (dvr/usb_camera.hpp).
++#include "dvr/usb_camera.hpp"
++
++namespace dvr {
++struct UsbCamera::Impl {};
++UsbCamera::UsbCamera() {}
++UsbCamera& UsbCamera::instance() { static UsbCamera* c = new UsbCamera(); return *c; }
++void UsbCamera::set(bool) {}
++void UsbCamera::finish() {}
++std::string UsbCamera::text() const { return ""; }
++bool UsbCamera::offer(void*, int, int, bool, const std::function<void()>&) { return false; }
++void UsbCamera::drop() {}
++bool UsbCamera::hungry() { return false; }
++void UsbCamera::start_sampler(display::Display*, int, int) {}
++void UsbCamera::stop_sampler() {}
++}  // namespace dvr
+diff --git a/dvr/usb_gadget.cpp b/dvr/usb_gadget.cpp
+new file mode 100644
+index 0000000..0acfe41
+--- /dev/null
++++ b/dvr/usb_gadget.cpp
+@@ -0,0 +1,290 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// See usb_gadget.hpp; after app/usbvideo.c of AnalogAscention (GPL-3.0-or-later).
++#include "dvr/usb_gadget.hpp"
++
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++
++#include <dirent.h>
++#include <fcntl.h>
++#include <net/if.h>
++#include <poll.h>
++#include <sched.h>
++#include <signal.h>
++#include <spawn.h>
++#include <sys/file.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++extern char** environ;
++
++namespace dvr {
++namespace usbgadget {
++
++const char* const kRoot = "/sys/kernel/config/usb_gadget";
++static const char* const kFn = "uvc.pandora";
++static const char* const kLock = "/run/pandora-usb-camera.lock";
++static constexpr int kGuardWaitS = 15;               // the camera not opened within this: out again
++
++static const unsigned kIv720[] = {166666, 200000, 333333}, kIv1080[] = {333333, 400000};   // 60, 50, 30 and 30, 25
++const Frame kFrames[2] = {{1280, 720, "720p", 600 * 1024, kIv720, 3}, {1920, 1080, "1080p", 1024 * 1024, kIv1080, 2}};
++
++// ---- the real files ----
++bool Sys::dir(const std::string& p) { struct stat st; return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode); }
++std::vector<std::string> Sys::list(const std::string& p) {
++    std::vector<std::string> v;
++    if (DIR* d = opendir(p.c_str())) {
++        while (dirent* e = readdir(d)) if (e->d_name[0] != '.') v.push_back(e->d_name);
++        closedir(d);
++    }
++    return v;
++}
++bool Sys::read(const std::string& p, std::string& out) {
++    out.clear();
++    const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
++    if (fd < 0) return false;
++    char b[256];
++    const ssize_t n = ::read(fd, b, sizeof b);
++    ::close(fd);
++    if (n > 0) out.assign(b, (size_t)n);
++    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
++    return n >= 0;
++}
++bool Sys::write(const std::string& p, const std::string& v) {
++    const int fd = ::open(p.c_str(), O_WRONLY | O_CLOEXEC);
++    if (fd < 0) return false;
++    const ssize_t n = ::write(fd, v.data(), v.size());
++    const int e = errno;
++    ::close(fd);
++    errno = e;
++    return n == (ssize_t)v.size();
++}
++bool Sys::mkdir(const std::string& p) { return ::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST; }
++bool Sys::rmdir(const std::string& p) { return ::rmdir(p.c_str()) == 0 || errno == ENOENT; }
++bool Sys::link(const std::string& to, const std::string& at) { return ::symlink(to.c_str(), at.c_str()) == 0 || errno == EEXIST; }
++void Sys::unlink(const std::string& p) { ::unlink(p.c_str()); }
++void Sys::net_up(const std::string& ifname) {
++    const int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (s < 0) return;
++    struct ifreq r = {};
++    snprintf(r.ifr_name, sizeof r.ifr_name, "%.15s", ifname.c_str());
++    if (ioctl(s, SIOCGIFFLAGS, &r) == 0 && !(r.ifr_flags & IFF_UP)) { r.ifr_flags |= IFF_UP; ioctl(s, SIOCSIFFLAGS, &r); }
++    ::close(s);
++}
++void Sys::wait_ms(int ms) { usleep((useconds_t)ms * 1000); }
++
++// ---- the gadget ----
++std::string find(Sys& s) {
++    std::string first, bound;
++    for (const std::string& n : s.list(kRoot)) {
++        const std::string g = std::string(kRoot) + "/" + n;
++        std::string u;
++        if (!s.dir(g + "/configs")) continue;
++        if (s.dir(g + "/functions/" + kFn)) return g;
++        if (s.read(g + "/UDC", u) && !u.empty() && bound.empty()) bound = g;
++        if (first.empty()) first = g;
++    }
++    return bound.empty() ? first : bound;
++}
++
++bool bridged(Sys& s, const std::string& g) {
++    for (const std::string& c : s.list(g + "/configs"))
++        for (const std::string& f : s.list(g + "/configs/" + c)) if (f.rfind("ffs.", 0) == 0) return true;
++    return false;
++}
++
++// The network's address stays with its interface; only "up" is lost when the gadget leaves the bus.
++static void nets_up(Sys& s, const std::string& g) {
++    for (const std::string& f : s.list(g + "/functions")) {
++        std::string n;
++        if (s.read(g + "/functions/" + f + "/ifname", n) && !n.empty() && n[0] != '(') s.net_up(n);
++    }
++}
++
++static bool bind(Sys& s, const std::string& g, std::string udc) {
++    if (udc.empty()) { const auto v = s.list("/sys/class/udc"); if (v.empty()) return false; udc = v[0]; }
++    for (int i = 0; i < 20; ++i) {                   // (the controller can be busy for a moment)
++        if (s.write(g + "/UDC", udc)) return true;
++        std::string now;
++        if (s.read(g + "/UDC", now) && now == udc) return true;
++        s.wait_ms(100);
++    }
++    return false;
++}
++
++bool remove(Sys& s, const std::string& g, const std::string& udc_before) {
++    const std::string f = g + "/functions/" + kFn;
++    if (!s.dir(f)) return true;
++    std::string udc;
++    s.read(g + "/UDC", udc);
++    const bool was_bound = !udc.empty();
++    if (was_bound) s.write(g + "/UDC", "\n");
++    for (const std::string& c : s.list(g + "/configs")) s.unlink(g + "/configs/" + c + "/" + kFn);
++    for (const char* l : {"control/class/fs/h", "control/class/ss/h", "streaming/class/fs/h", "streaming/class/hs/h",
++                          "streaming/class/ss/h", "streaming/header/h/m"}) s.unlink(f + "/" + l);
++    bool ok = true;
++    std::vector<std::string> dirs;
++    for (const Frame& fr : kFrames) dirs.push_back(std::string("/streaming/mjpeg/m/") + fr.dir);
++    for (const char* d : {"/streaming/mjpeg/m", "/streaming/header/h", "/control/header/h", ""}) dirs.push_back(d);
++    for (const std::string& d : dirs) if (!s.rmdir(f + d)) { printf("usb camera: rmdir %s%s: %s\n", f.c_str(), d.c_str(), strerror(errno)); ok = false; }
++    // Found off the bus: somebody else is at it (the bridge for the radio's update) - left to them if so.
++    if (!was_bound && bridged(s, g)) { printf("usb camera: out of the gadget, which something else has now\n"); return ok; }
++    const bool b = bind(s, g, was_bound ? udc : udc_before);
++    nets_up(s, g);
++    printf("usb camera: out of the gadget%s\n", b ? ", the USB network is back" : " - binding it again FAILED, USB is back after a restart");
++    return ok && b;
++}
++
++bool add(Sys& s, const std::string& g, std::string* udc_out) {
++    const std::string f = g + "/functions/" + kFn;
++    const auto cfgs = s.list(g + "/configs");
++    if (cfgs.empty()) { printf("usb camera: the gadget has no configuration\n"); return false; }
++    if (bridged(s, g)) { printf("usb camera: the USB port is bridged to the radio (its update) - no camera\n"); return false; }
++    if (s.dir(f)) remove(s, g, "");                  // (one left over: afresh)
++    std::string udc;
++    s.read(g + "/UDC", udc);
++    if (udc.empty()) { const auto v = s.list("/sys/class/udc"); if (!v.empty()) udc = v[0]; }
++    if (udc.empty()) { printf("usb camera: no USB device controller\n"); return false; }
++    if (udc_out) *udc_out = udc;
++
++    // The function made and filled in first: the gadget is off the bus only for the link.
++    bool ok = s.mkdir(f);
++    if (!ok) { printf("usb camera: mkdir %s: %s (no UVC in this kernel?)\n", f.c_str(), strerror(errno)); return false; }
++    auto must = [&](bool r, const std::string& what) { if (!r && ok) { ok = false; printf("usb camera: %s: %s\n", what.c_str(), strerror(errno)); } };
++    auto put = [&](const std::string& rel, const std::string& v) { if (ok) must(s.write(f + "/" + rel, v), rel); };
++    auto mk = [&](const std::string& rel) { if (ok) must(s.mkdir(f + "/" + rel), rel); };
++    auto ln = [&](const std::string& to, const std::string& at) { if (ok) must(s.link(f + "/" + to, f + "/" + at), at); };
++    s.write(f + "/streaming_bulk", "0");             // Rockchip's own switch. Bulk took the whole gadget off the bus here (AnalogAscention)
++    s.write(f + "/function_name", "PandoraOS");
++    put("streaming_maxpacket", std::to_string(kPacket));
++    put("streaming_interval", "1");
++    mk("control/header/h");
++    ln("control/header/h", "control/class/fs/h");
++    ln("control/header/h", "control/class/ss/h");
++    mk("streaming/mjpeg/m");
++    for (const Frame& fr : kFrames) {                // in this order: their indexes
++        const std::string d = std::string("streaming/mjpeg/m/") + fr.dir;
++        mk(d);
++        put(d + "/wWidth", std::to_string(fr.w));
++        put(d + "/wHeight", std::to_string(fr.h));
++        put(d + "/dwMaxVideoFrameBufferSize", std::to_string(fr.bytes_max));
++        put(d + "/dwMinBitRate", std::to_string(20000000));
++        put(d + "/dwMaxBitRate", std::to_string(kPacket * 8000 * 8));
++        put(d + "/dwDefaultFrameInterval", std::to_string(fr.iv[0]));
++        std::string iv;
++        for (int i = 0; i < fr.n_iv; ++i) iv += std::to_string(fr.iv[i]) + "\n";
++        put(d + "/dwFrameInterval", iv);
++    }
++    mk("streaming/header/h");
++    ln("streaming/mjpeg/m", "streaming/header/h/m");
++    for (const char* c : {"fs", "hs", "ss"}) ln("streaming/header/h", std::string("streaming/class/") + c + "/h");
++    if (ok) {
++        s.write(g + "/UDC", "\n");
++        must(s.link(f, g + "/configs/" + cfgs[0] + "/" + kFn), "into the configuration");
++        if (ok && !bind(s, g, udc)) { ok = false; printf("usb camera: the controller does not take the gadget with a camera\n"); }
++    }
++    if (!ok) { remove(s, g, udc); return false; }
++    nets_up(s, g);
++    printf("usb camera: in the gadget (%s)\n", udc.c_str());
++    return true;
++}
++
++void numbers(Sys& s, const std::string& g, int* control, int* streaming, int* bcd) {
++    const std::string f = g + "/functions/" + kFn;
++    std::string v;
++    if (s.read(f + "/control/bInterfaceNumber", v) && !v.empty()) *control = (int)strtol(v.c_str(), nullptr, 0);
++    if (s.read(f + "/streaming/bInterfaceNumber", v) && !v.empty()) *streaming = (int)strtol(v.c_str(), nullptr, 0);
++    if (s.read(f + "/control/header/h/bcdUVC", v) && !v.empty()) *bcd = (int)strtol(v.c_str(), nullptr, 0);
++}
++
++// ---- the guard ----
++// One at a time at the gadget, and the camera is only taken out by the guard that put it in: after a restart of the
++// program the new one's guard may be quicker than the old one's.
++struct Lock {
++    int fd;
++    Lock() : fd(::open(kLock, O_RDWR | O_CREAT | O_CLOEXEC, 0644)) { if (fd >= 0) flock(fd, LOCK_EX); }
++    ~Lock() { if (fd >= 0) ::close(fd); }
++    void own() const { if (fd >= 0) { char b[16]; const int n = snprintf(b, sizeof b, "%d", (int)getpid()); if (ftruncate(fd, 0) || pwrite(fd, b, (size_t)n, 0) != n) { /* (then nobody owns it) */ } } }
++    bool mine() const { char b[16] = ""; if (fd < 0) return true; const ssize_t n = pread(fd, b, sizeof b - 1, 0); return n <= 0 || atoi(b) == (int)getpid(); }
++};
++
++int guard_main() {
++    for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE}) signal(sig, SIG_IGN);
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++    struct sched_param sp = {};
++    sched_setscheduler(0, SCHED_OTHER, &sp);
++    cpu_set_t all;
++    CPU_ZERO(&all);
++    for (int i = 0; i < 8; ++i) CPU_SET(i, &all);
++    sched_setaffinity(0, sizeof all, &all);
++#ifdef SYS_close_range
++    if (syscall(SYS_close_range, 4U, ~0U, 0) != 0)
++#endif
++        for (int i = 4; i < 1024; ++i) ::close(i);   // (whatever of the VRX program came along)
++    const int sock = 3;
++    Sys s;
++    std::string g, udc;
++    bool ok;
++    {
++        Lock lk;
++        g = find(s);
++        ok = !g.empty() && add(s, g, &udc);
++        if (ok) lk.own();
++    }
++    if (!ok) { if (g.empty()) printf("usb camera: no USB gadget here\n"); send(sock, "E", 1, MSG_NOSIGNAL); return 1; }
++    send(sock, "A", 1, MSG_NOSIGNAL);
++    bool open = false;
++    struct timespec t0, t;
++    clock_gettime(CLOCK_MONOTONIC, &t0);
++    for (;;) {
++        struct pollfd p = {sock, POLLIN, 0};
++        const int r = poll(&p, 1, open ? -1 : 500);
++        if (r < 0 && errno == EINTR) continue;
++        if (r == 0) {
++            clock_gettime(CLOCK_MONOTONIC, &t);
++            if (t.tv_sec - t0.tv_sec > kGuardWaitS) { printf("usb camera: not opened within %d s\n", kGuardWaitS); break; }
++            continue;
++        }
++        char c;
++        if (recv(sock, &c, 1, 0) <= 0) break;        // the VRX program is done with it, or gone
++        if (c == 'C') open = true;
++    }
++    Lock lk;
++    const bool back = !lk.mine() || remove(s, g, udc);
++    send(sock, back ? "R" : "F", 1, MSG_NOSIGNAL);
++    return back ? 0 : 1;
++}
++
++int spawn_guard(pid_t* pid) {
++    int sv[2];
++    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) return -1;
++    const int hi = fcntl(sv[1], F_DUPFD_CLOEXEC, 10);   // (dup2 of 3 onto itself would keep close-on-exec)
++    ::close(sv[1]);
++    if (hi < 0) { ::close(sv[0]); return -1; }
++    posix_spawn_file_actions_t fa;
++    posix_spawn_file_actions_init(&fa);
++    posix_spawn_file_actions_adddup2(&fa, hi, 3);
++    posix_spawnattr_t at;
++    posix_spawnattr_init(&at);
++    sigset_t none;
++    sigemptyset(&none);
++    posix_spawnattr_setsigmask(&at, &none);
++    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK);
++    char a0[] = "pandora-usb-camera", a1[] = "--usb-camera-guard";   // (not the VRX program's name: what stops that must leave this)
++    char* argv[] = {a0, a1, nullptr};
++    const int r = posix_spawn(pid, "/proc/self/exe", &fa, &at, argv, environ);
++    posix_spawn_file_actions_destroy(&fa);
++    posix_spawnattr_destroy(&at);
++    ::close(hi);
++    if (r) { ::close(sv[0]); return -1; }
++    return sv[0];
++}
++
++}  // namespace usbgadget
++}  // namespace dvr
+diff --git a/dvr/usb_gadget.hpp b/dvr/usb_gadget.hpp
+new file mode 100644
+index 0000000..0729c0a
+--- /dev/null
++++ b/dvr/usb_gadget.hpp
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++// The USB camera's place in the VRX's USB gadget (Linux configfs), and the guard that takes it out again.
++//
++// After app/usbvideo.c of AnalogAscention (https://github.com/abdukir/AnalogAscention, GPL-3.0-or-later), where the way through
++// f_uvc and the guard were worked out on this box. Thank you!
++//
++// The start script (S30usbgadget) makes one gadget, "vrx": the USB network and a serial port. A function can only
++// join a gadget that is off the bus, so the network drops for a moment when the camera comes or goes. And the
++// kernel keeps the WHOLE gadget off the bus until a program has the camera's video device open, and takes it off
++// again when that program ends. So a process of its own adds the camera (this program again, --usb-camera-guard)
++// and puts the gadget back as it was once the VRX program closes the camera or is gone, however it went.
++// All of it is in RAM: a restart gives the gadget as it always was.
++#include <cstddef>
++#include <string>
++#include <sys/types.h>
++#include <vector>
++
++namespace dvr {
++namespace usbgadget {
++
++// The camera's pictures: MJPEG only (uncompressed 720p does not fit USB 2.0). Frame index i + 1 is kFrames[i].
++struct Frame { int w, h; const char* dir; int bytes_max; const unsigned* iv; int n_iv; };   // iv: 100 ns, the fastest first
++extern const Frame kFrames[2];
++constexpr int kFrameCount = 2;
++constexpr int kPacket = 3072;                        // 3 x 1024 bytes a microframe: 24.5 MB/s, all a USB 2.0 device can have
++
++// configfs and /sys, as far as this needs them (tools/test/usb_camera_test.cpp has one of its own).
++class Sys {
++public:
++    virtual ~Sys() = default;
++    virtual bool dir(const std::string& p);
++    virtual std::vector<std::string> list(const std::string& p);
++    virtual bool read(const std::string& p, std::string& out);      // without the end of line
++    virtual bool write(const std::string& p, const std::string& v);
++    virtual bool mkdir(const std::string& p);        // there already: fine
++    virtual bool rmdir(const std::string& p);        // not there: fine
++    virtual bool link(const std::string& to, const std::string& at);
++    virtual void unlink(const std::string& p);
++    virtual void net_up(const std::string& ifname);
++    virtual void wait_ms(int ms);
++};
++
++extern const char* const kRoot;                      // /sys/kernel/config/usb_gadget
++std::string find(Sys& s);                            // the gadget's folder, "" if there is none
++// Radio update over USB (fpvos-usb's bridge) has the port: no camera then.
++bool bridged(Sys& s, const std::string& gadget);
++bool add(Sys& s, const std::string& gadget, std::string* udc);
++// udc: the controller it is bound to again if it is found unbound. True also where there was no camera.
++bool remove(Sys& s, const std::string& gadget, const std::string& udc);
++// The camera's interface numbers and UVC version, for its requests.
++void numbers(Sys& s, const std::string& gadget, int* control, int* streaming, int* bcd);
++
++int guard_main();                                    // --usb-camera-guard: socket on fd 3
++// Starts it; its socket, -1 if it could not. 'A' comes when the camera is in the gadget, 'E' if not; send 'C' once
++// the video device is open; closing the socket takes the camera out ('R' when done).
++int spawn_guard(pid_t* pid);
++
++}  // namespace usbgadget
++}  // namespace dvr
+diff --git a/dvr/usb_requests.hpp b/dvr/usb_requests.hpp
+new file mode 100644
+index 0000000..c481439
+--- /dev/null
++++ b/dvr/usb_requests.hpp
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++// What the USB camera (dvr/usb_camera.hpp) answers a phone's or PC's requests, and how good its pictures may be.
++// No files and no clock: tools/test/usb_camera_test.cpp. After app/usbvideo.c of AnalogAscention
++// (https://github.com/abdukir/AnalogAscention, GPL-3.0-or-later).
++#include <algorithm>
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++
++#include <linux/usb/ch9.h>
++#include <linux/usb/video.h>
++#include <linux/videodev2.h>
++#include <linux/usb/g_uvc.h>
++
++#include "dvr/usb_gadget.hpp"
++
++namespace dvr {
++
++class UvcRequests {
++public:
++    int control_if = 0, streaming_if = 1, bcd = 0x0110;
++    UvcRequests() { fill(&probe_, 1, 0); commit_ = probe_; }
++
++    // The committed picture: its size and the time from one to the next (us).
++    const usbgadget::Frame& frame() const { return usbgadget::kFrames[commit_.bFrameIndex - 1]; }
++    unsigned interval_us() const { return commit_.dwFrameInterval / 10; }
++
++    uvc_request_data setup(const usb_ctrlrequest& rq) {
++        uvc_request_data r = {};
++        r.length = -EL2HLT;                          // a stall, unless answered
++        const int want = std::min<int>(rq.wLength, sizeof r.data);
++        const int intf = rq.wIndex & 0xff, ent = rq.wIndex >> 8, cs = rq.wValue >> 8, req = rq.bRequest;
++        next_ = 0;
++        if ((rq.bRequestType & USB_TYPE_MASK) != USB_TYPE_CLASS || (rq.bRequestType & USB_RECIP_MASK) != USB_RECIP_INTERFACE) return r;
++        if (intf == streaming_if && (cs == UVC_VS_PROBE_CONTROL || cs == UVC_VS_COMMIT_CONTROL)) {
++            const int len = std::min(bcd >= 0x0110 ? 34 : 26, want);
++            uvc_streaming_control c;
++            switch (req) {
++            case UVC_SET_CUR: next_ = cs == UVC_VS_PROBE_CONTROL ? 1 : 2; r.length = len; break;
++            case UVC_GET_CUR: put(r, cs == UVC_VS_PROBE_CONTROL ? probe_ : commit_, len); break;
++            case UVC_GET_DEF: fill(&c, 1, 0); put(r, c, len); break;
++            case UVC_GET_MIN: fill(&c, probe_.bFrameIndex, 1); put(r, c, len); break;        // the shortest interval
++            case UVC_GET_MAX: fill(&c, probe_.bFrameIndex, ~0u); put(r, c, len); break;      // the longest
++            case UVC_GET_RES: r.length = len; break;
++            case UVC_GET_LEN: num(r, bcd >= 0x0110 ? 34 : 26, 2); break;
++            case UVC_GET_INFO: num(r, 3, 1); break;
++            }
++        } else if (intf == control_if) {
++            // What the kernel's descriptors say the camera has: brightness (kept, nothing done with it - the
++            // picture is the pilot's) and an exposure mode, which is always automatic.
++            if (ent == 0 && cs == UVC_VC_REQUEST_ERROR_CODE_CONTROL) {
++                if (req == UVC_GET_CUR) num(r, 0, 1); else if (req == UVC_GET_INFO) num(r, 1, 1);
++            } else if (ent == 2 && cs == UVC_PU_BRIGHTNESS_CONTROL) {
++                switch (req) {
++                case UVC_SET_CUR: next_ = 3; r.length = std::min(2, want); break;
++                case UVC_GET_CUR: num(r, brightness_, 2); break;
++                case UVC_GET_MIN: num(r, 0, 2); break;
++                case UVC_GET_MAX: num(r, 255, 2); break;
++                case UVC_GET_RES: num(r, 1, 2); break;
++                case UVC_GET_DEF: num(r, 128, 2); break;
++                case UVC_GET_LEN: num(r, 2, 2); break;
++                case UVC_GET_INFO: num(r, 3, 1); break;
++                }
++            } else if (ent == 1 && cs == UVC_CT_AE_MODE_CONTROL) {
++                switch (req) {
++                case UVC_SET_CUR: next_ = 4; r.length = std::min(1, want); break;
++                case UVC_GET_CUR: case UVC_GET_DEF: case UVC_GET_RES: num(r, 2, 1); break;
++                case UVC_GET_LEN: num(r, 1, 2); break;
++                case UVC_GET_INFO: num(r, 3, 1); break;
++                }
++            }
++        }
++        if (r.length > want) r.length = want;
++        return r;
++    }
++    // The data of the SET_CUR before. True: a format was committed.
++    bool data(const uvc_request_data& d) {
++        const int what = next_;
++        next_ = 0;
++        const size_t n = d.length > 0 ? std::min((size_t)d.length, sizeof d.data) : 0;
++        if (what == 3 && n) brightness_ = d.data[0] | (n > 1 ? d.data[1] << 8 : 0);
++        if (what != 1 && what != 2) return false;
++        uvc_streaming_control c = {};
++        memcpy(&c, d.data, std::min(n, sizeof c));
++        fill(what == 1 ? &probe_ : &commit_, c.bFrameIndex, c.dwFrameInterval);
++        return what == 2;
++    }
++
++private:
++    static void num(uvc_request_data& r, unsigned v, int n) { for (int i = 0; i < n; ++i) r.data[i] = (uint8_t)(v >> (8 * i)); r.length = n; }
++    static void put(uvc_request_data& r, const uvc_streaming_control& c, int len) { memcpy(r.data, &c, (size_t)std::min<int>(len, sizeof c)); r.length = len; }
++    // The frame asked for (an unknown one: the first) at the offered interval nearest iv (0: its default).
++    static void fill(uvc_streaming_control* c, int frame, uint32_t iv) {
++        if (frame < 1 || frame > usbgadget::kFrameCount) frame = 1;
++        const usbgadget::Frame& f = usbgadget::kFrames[frame - 1];
++        uint32_t best = f.iv[0];
++        if (iv) for (int i = 0; i < f.n_iv; ++i) if (dist(f.iv[i], iv) < dist(best, iv)) best = f.iv[i];
++        memset(c, 0, sizeof *c);
++        c->bmHint = 1;
++        c->bFormatIndex = 1;
++        c->bFrameIndex = (uint8_t)frame;
++        c->dwFrameInterval = best;
++        c->dwMaxVideoFrameSize = (uint32_t)f.bytes_max;
++        c->dwMaxPayloadTransferSize = usbgadget::kPacket;
++        c->bmFramingInfo = 3;
++        c->bPreferedVersion = c->bMinVersion = c->bMaxVersion = 1;
++    }
++    static uint32_t dist(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
++    uvc_streaming_control probe_ = {}, commit_ = {};
++    int next_ = 0;                                   // what the next data is for: 1 probe, 2 commit, 3 brightness, 4 dropped
++    unsigned brightness_ = 128;
++};
++
++// JPEG quality by what the cable takes: 24.5 MB/s, so 408 KB a picture at 60 a second. Down at once when a picture
++// comes near that, up again slowly.
++class JpegQuality {
++public:
++    static constexpr int kMin = 35, kMax = 85;
++    int q() const { return q_; }
++    static size_t budget(unsigned interval_us) { return (size_t)((uint64_t)(usbgadget::kPacket - 12) * 8 * interval_us / 1000); }
++    int next(size_t bytes, size_t budget) {
++        if (bytes * 10 > budget * 9) { q_ = std::max(kMin, q_ - 15); calm_ = 0; }
++        else if (bytes * 10 > budget * 7) { q_ = std::max(kMin, q_ - 4); calm_ = 0; }
++        else if (bytes * 10 < budget * 5) { if (++calm_ >= 20) { q_ = std::min(kMax, q_ + 2); calm_ = 0; } }
++        else calm_ = 0;
++        return q_;
++    }
++private:
++    int q_ = 80, calm_ = 0;
++};
++
++// How long from one picture to the next, us, where the screen is put together for the camera alone: what the host
++// asked for, and never more than half of the time for the compositor (the RGA joins the live picture's strips too).
++inline unsigned usb_camera_gap(unsigned host_us, unsigned compose_us) { return std::max(host_us, compose_us * 2); }
++// Beside a screen recording or the phone view, whose finished pictures it takes: as they come if the size is the
++// host's; else each has to be scaled, so only a few - a recording must not lose pictures for it.
++inline unsigned usb_camera_tee_gap(unsigned host_us, bool same_size, bool beside_file) {
++    return same_size ? host_us : std::max(host_us, beside_file ? 200000u : 66000u);
++}
++
++}  // namespace dvr
+diff --git a/hal/jpeg_encoder.hpp b/hal/jpeg_encoder.hpp
+new file mode 100644
+index 0000000..1750bf1
+--- /dev/null
++++ b/hal/jpeg_encoder.hpp
+@@ -0,0 +1,43 @@
++#pragma once
++// HAL: JPEG pictures of the screen, for the USB camera (dvr/usb_camera.hpp). NV12 in, full range, as the
++// screen's compositor makes it (hal/screen_out.hpp); a box without one gets the stand-in, which refuses init().
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++
++namespace hal {
++
++class JpegEncoder {
++public:
++    using Sink = std::function<void(const uint8_t*, size_t)>;
++    virtual ~JpegEncoder() = default;
++    virtual bool init(int width, int height, int quality) = 0;
++    virtual bool ready() const = 0;
++    virtual void deinit() = 0;                       // its input buffers too
++    // Input buffers of its own, made when needed and given back while something else has more use for the memory.
++    virtual bool alloc_inputs(int n) = 0;
++    virtual void free_inputs() = 0;
++    virtual int  input_dmabuf_fd(int i) const = 0;
++    virtual void* input_buffer(int i) const = 0;     // as hal::ScreenEncoder's: what encode() reads
++    // A finished picture of another size (a screen encoder's input buffer) into input i.
++    virtual bool scale_into(int i, void* buffer, int w, int h) = 0;
++    virtual void set_quality(int q) = 0;             // 1..99, from the next picture on
++    // One picture; sink gets it once, in the encoder's own (uncached) memory.
++    virtual bool encode(void* buffer, const Sink& sink) = 0;
++};
++
++class NoJpegEncoder : public JpegEncoder {
++public:
++    bool init(int, int, int) override { return false; }
++    bool ready() const override { return false; }
++    void deinit() override {}
++    bool alloc_inputs(int) override { return false; }
++    void free_inputs() override {}
++    int  input_dmabuf_fd(int) const override { return -1; }
++    void* input_buffer(int) const override { return nullptr; }
++    bool scale_into(int, void*, int, int) override { return false; }
++    void set_quality(int) override {}
++    bool encode(void*, const Sink&) override { return false; }
++};
++
++}  // namespace hal
+diff --git a/hal/rockchip/mpp_jpeg.cpp b/hal/rockchip/mpp_jpeg.cpp
+new file mode 100644
+index 0000000..3191436
+--- /dev/null
++++ b/hal/rockchip/mpp_jpeg.cpp
+@@ -0,0 +1,126 @@
++#include "hal/rockchip/mpp_jpeg.hpp"
++
++#include <cstdio>
++
++#include <rockchip/rk_mpi.h>
++#ifdef USE_RGA
++#include "include/rga/im2d.hpp"
++#endif
++
++bool MppJpegEncoder::init(int width, int height, int quality) {
++    deinit();
++    MppCtx ctx = nullptr;
++    MppApi* mpi = nullptr;
++    if (mpp_create(&ctx, &mpi)) { printf("MppJpeg: mpp_create failed\n"); return false; }
++    MppEncCfg cfg = nullptr;
++    if (mpp_init(ctx, MPP_CTX_ENC, MPP_VIDEO_CodingMJPEG) || mpp_enc_cfg_init(&cfg)) {
++        printf("MppJpeg: no JPEG encoder\n");
++        mpp_destroy(ctx);
++        return false;
++    }
++    mpi->control(ctx, MPP_ENC_GET_CFG, cfg);
++    mpp_enc_cfg_set_s32(cfg, "prep:width", width);
++    mpp_enc_cfg_set_s32(cfg, "prep:height", height);
++    mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", width);
++    mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", height);
++    mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
++    mpp_enc_cfg_set_s32(cfg, "prep:range", MPP_FRAME_RANGE_JPEG);
++    mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_FIXQP);
++    mpp_enc_cfg_set_s32(cfg, "codec:type", MPP_VIDEO_CodingMJPEG);
++    mpp_enc_cfg_set_s32(cfg, "jpeg:q_factor", quality);
++    mpp_enc_cfg_set_s32(cfg, "jpeg:qf_max", 99);
++    mpp_enc_cfg_set_s32(cfg, "jpeg:qf_min", 1);
++    const MPP_RET r = mpi->control(ctx, MPP_ENC_SET_CFG, cfg);
++    mpp_enc_cfg_deinit(cfg);
++    if (r) { printf("MppJpeg: MPP_ENC_SET_CFG failed (%d)\n", r); mpp_destroy(ctx); return false; }
++    ctx_ = ctx; mpi_ = mpi; w_ = width; h_ = height; q_ = quality;
++    printf("MppJpeg: %dx%d, quality %d\n", w_, h_, q_);
++    return true;
++}
++
++void MppJpegEncoder::deinit() {
++    free_inputs();
++    if (ctx_) { mpp_destroy((MppCtx)ctx_); ctx_ = nullptr; }
++    mpi_ = nullptr;
++}
++
++bool MppJpegEncoder::alloc_inputs(int n) {
++    if ((int)bufs_.size() >= n) return true;
++    MppBufferGroup g = (MppBufferGroup)grp_;
++    if (!g && mpp_buffer_group_get_internal(&g, MPP_BUFFER_TYPE_ION)) { printf("MppJpeg: no buffer group\n"); return false; }
++    grp_ = g;
++    while ((int)bufs_.size() < n) {
++        MppBuffer b = nullptr;
++        if (mpp_buffer_get(g, &b, (size_t)w_ * h_ * 3 / 2)) { printf("MppJpeg: no memory for the pictures\n"); free_inputs(); return false; }
++        bufs_.push_back(b);
++    }
++    return true;
++}
++
++void MppJpegEncoder::free_inputs() {
++    for (void* b : bufs_) mpp_buffer_put((MppBuffer)b);
++    bufs_.clear();
++    if (grp_) { mpp_buffer_group_put((MppBufferGroup)grp_); grp_ = nullptr; }
++}
++
++int MppJpegEncoder::input_dmabuf_fd(int i) const {
++    return i >= 0 && i < (int)bufs_.size() ? mpp_buffer_get_fd((MppBuffer)bufs_[i]) : -1;
++}
++
++bool MppJpegEncoder::scale_into(int i, void* buffer, int w, int h) {
++#ifdef USE_RGA
++    const int to = input_dmabuf_fd(i);
++    if (to < 0 || !buffer) return false;
++    // Imported anew each time: this runs a few times a second, and the buffer is another encoder's, which may go.
++    rga_buffer_handle_t a = importbuffer_fd(mpp_buffer_get_fd((MppBuffer)buffer), w * h * 3 / 2);
++    rga_buffer_handle_t b = importbuffer_fd(to, w_ * h_ * 3 / 2);
++    bool ok = false;
++    if (a && b) {
++        rga_buffer_t none = {};
++        im_rect nr = {}, sr = {0, 0, w, h}, dr = {0, 0, w_, h_};
++        const IM_STATUS st = improcess(wrapbuffer_handle(a, w, h, RK_FORMAT_YCbCr_420_SP, w, h),
++                                       wrapbuffer_handle(b, w_, h_, RK_FORMAT_YCbCr_420_SP, w_, h_), none, sr, dr, nr, IM_SYNC);
++        ok = st == IM_STATUS_SUCCESS || st == IM_STATUS_NOERROR;
++    }
++    if (a) releasebuffer_handle(a);
++    if (b) releasebuffer_handle(b);
++    return ok;
++#else
++    (void)i; (void)buffer; (void)w; (void)h;
++    return false;
++#endif
++}
++
++void MppJpegEncoder::set_quality(int q) {
++    if (!ctx_ || q == q_) return;
++    MppEncCfg cfg = nullptr;
++    if (mpp_enc_cfg_init(&cfg)) return;
++    MppApi* mpi = (MppApi*)mpi_;
++    mpi->control((MppCtx)ctx_, MPP_ENC_GET_CFG, cfg);
++    mpp_enc_cfg_set_s32(cfg, "jpeg:q_factor", q);
++    if (mpi->control((MppCtx)ctx_, MPP_ENC_SET_CFG, cfg) == MPP_OK) q_ = q;
++    mpp_enc_cfg_deinit(cfg);
++}
++
++bool MppJpegEncoder::encode(void* buffer, const Sink& sink) {
++    if (!ctx_ || !buffer) return false;
++    MppApi* mpi = (MppApi*)mpi_;
++    MppFrame frame = nullptr;
++    if (mpp_frame_init(&frame)) return false;
++    mpp_frame_set_width(frame, w_);
++    mpp_frame_set_height(frame, h_);
++    mpp_frame_set_hor_stride(frame, w_);
++    mpp_frame_set_ver_stride(frame, h_);
++    mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
++    mpp_frame_set_buffer(frame, (MppBuffer)buffer);
++    mpp_frame_set_eos(frame, 0);
++    bool ok = false;
++    MppPacket pkt = nullptr;
++    if (mpi->encode_put_frame((MppCtx)ctx_, frame) == MPP_OK && mpi->encode_get_packet((MppCtx)ctx_, &pkt) == MPP_OK && pkt) {
++        const size_t n = mpp_packet_get_length(pkt);
++        if (n) { sink((const uint8_t*)mpp_packet_get_pos(pkt), n); ok = true; }
++        mpp_packet_deinit(&pkt);
++    }
++    mpp_frame_deinit(&frame);
++    return ok;
++}
+diff --git a/hal/rockchip/mpp_jpeg.hpp b/hal/rockchip/mpp_jpeg.hpp
+new file mode 100644
+index 0000000..c2e88e3
+--- /dev/null
++++ b/hal/rockchip/mpp_jpeg.hpp
+@@ -0,0 +1,26 @@
++#pragma once
++#include <vector>
++#include "hal/jpeg_encoder.hpp"
++
++// The RK3568's JPEG encoder (VEPU2) through MPP: a block of its own, beside the one that does H.264/H.265.
++class MppJpegEncoder : public hal::JpegEncoder {
++public:
++    ~MppJpegEncoder() override { deinit(); }
++    bool init(int width, int height, int quality) override;
++    bool ready() const override { return ctx_ != nullptr; }
++    void deinit() override;
++    bool alloc_inputs(int n) override;
++    void free_inputs() override;
++    int  input_dmabuf_fd(int i) const override;
++    void* input_buffer(int i) const override { return i >= 0 && i < (int)bufs_.size() ? bufs_[i] : nullptr; }
++    bool scale_into(int i, void* buffer, int w, int h) override;
++    void set_quality(int q) override;
++    bool encode(void* buffer, const Sink& sink) override;
++
++private:
++    void* ctx_ = nullptr;                            // MppCtx
++    void* mpi_ = nullptr;                            // MppApi*
++    void* grp_ = nullptr;                            // MppBufferGroup
++    std::vector<void*> bufs_;                        // MppBuffers
++    int w_ = 0, h_ = 0, q_ = 0;
++};
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 9e3b8bf..3fcc3ef 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -19,7 +19,7 @@ namespace hud {
+ 
+ class GuidedTest {
+ public:
+-    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kPower, kCheck, kFly, kPack, kSteps };
++    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kUsbCam, kPower, kCheck, kFly, kPack, kSteps };
+     static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
+ 
+     struct In {
+@@ -33,12 +33,16 @@ public:
+         uint64_t hit_us = 0;
+         bool recording = false;
+         bool shows_gates = true;                // the HUD style draws a race (ARENA and HUD OFF do not)
++        int  usb = 0;                           // dvr::UsbCamera's state: -1 failed, 0 off, 2 no host, 3 a host, 4 it shows the picture
++        bool usb_slow = false;                  // the screen lost frames while the camera ran (the caller counts)
+         double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
+     };
+     // What the VRX has to do for a step.
+     int  auto_rec = -1;                         // Auto Record for now: 0 off, 1 on, -1 the pilot's own
+     bool clip_off = false;                      // the flight's half without the replay's pictures
+     bool gates = false;                         // a race's gates on the screen
++    int  usb_cam = -1;                          // the USB camera for now: 0 off, 1 on, -1 the pilot's own
++    int  usb_count = 0;                         // the screen's frames counted: 1 without the camera, 2 with it open
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+     bool save = false;                          // step, results: keep them (taken by the caller)
+ 
+@@ -59,7 +63,7 @@ public:
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+-                                  "auto record off", "auto record on", "phone sound", "race gates", "power cut", "file after power cut", "flight", "new pack"};
++                                  "auto record off", "auto record on", "phone sound", "race gates", "USB camera", "power cut", "file after power cut", "flight", "new pack"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+     // Kept from before a restart. The step under way begins again.
+@@ -95,6 +99,7 @@ public:
+             if (step_ == kProps || props_) { for (int i = step_; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; props_ = false; }   // the props stay on: all that arms on the bench is left out
+             if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
+             if (step_ == kGates && sub_ == 2) { bad("Renntore sehen nicht gut aus", "The race gates do not look right", in); return; }
++            if (step_ == kUsbCam && sub_ == 3) { bad("USB-Kamera sieht nicht gut aus", "The USB camera does not look right", in); return; }
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
+             end('s', tx("Übersprungen", "Skipped"), in); return;
+         }
+@@ -123,7 +128,7 @@ private:
+     void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)(left + 0.99)); line = b; }
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+-        auto_rec = -1; clip_off = gates = false;
++        auto_rec = usb_cam = -1; usb_count = 0; clip_off = gates = false;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+     }
+@@ -235,6 +240,7 @@ private:
+             else if (sub_ == 0) { count("Renntore ansehen: %d", "Look at the race gates: %d", 12 - s); bar = (float)(s / 12); if (s > 12) go(2, in); }
+             else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) good(in); }
+             break;
++        case kUsbCam: usb(in, armed, s); break;
+         case kFly: fly(in, armed); break;
+         case kPack:
+             // The next flight, as always: a full battery, arm, fly. The verdict after it.
+@@ -309,6 +315,48 @@ private:
+         }
+     }
+ 
++    // Nothing armed, props on or off. Counted without the camera first, then with it open.
++    void usb(const In& in, bool armed, double s) {
++        usb_count = 0;
++        if (armed) { say("Disarmen", "Disarm"); if (sub_ < 2) go(sub_, in); return; }
++        switch (sub_) {
++        case 0:
++            usb_cam = 0;
++            if (!in.picture) { say("Akku der Drohne anstecken", "Plug in the drone's battery"); at_ = in.now; break; }
++            if (in.usb != 0 && in.usb != -1) { say("Kurz warten", "One moment"); at_ = in.now; break; }
++            usb_count = s > 1;
++            say("USB-Kamera: kurz warten", "USB camera: one moment"); bar = (float)(s / 9);
++            if (s > 9) go(1, in);
++            break;
++        case 1:
++            usb_cam = 1;
++            if (in.usb == -1 && s > 2) { bad("USB-Kamera startet nicht", "The USB camera does not start", in); break; }
++            if (in.usb == 4) { go(2, in); break; }
++            if (in.usb == 3) say("Verbunden. Jetzt die App öffnen (USB Camera, OBS)", "Connected. Now open the app (USB Camera, OBS)");
++            else if (s < 40) say("Handy oder PC per USB-C an den VRX, Kamera-App öffnen (ZURÜCK = auslassen)", "Phone or PC to the VRX by USB-C, open the camera app (BACK = leave out)");
++            else say("Noch kein Gerät. Am Handy OTG erlauben oder Kabel wechseln (ZURÜCK = auslassen)", "No device yet. Allow OTG on the phone or change the cable (BACK = leave out)");
++            break;
++        case 2:
++            usb_cam = 1; usb_count = s > 2 && in.picture ? 2 : 0;
++            count("Bild am Handy oder PC ansehen: %d", "Look at the picture on the phone or PC: %d", 14 - s); bar = (float)(s / 14);
++            if (in.usb == -1) bad("USB-Kamera ist abgebrochen", "The USB camera broke off", in);
++            else if (in.usb != 4) go(1, in);
++            else if (s > 14) { slow_ = in.usb_slow; go(3, in); }
++            break;
++        case 3:
++            usb_cam = 1; asks_ = true;
++            say("Bild am Gerät flüssig, Farben richtig? OK = ja, ZURÜCK = nein", "Smooth there, colours right? OK = yes, BACK = no");
++            if (ok_) go(4, in);
++            break;
++        case 4:                                 // off again: the USB network comes back (its log line says whether)
++            usb_cam = 0;
++            say("USB-Kamera wird ausgeschaltet", "The USB camera is being switched off");
++            if (in.usb == 0) slow_ ? bad("USB-Kamera kostet Bilder in der Brille", "The USB camera costs frames in the goggle", in) : good(in);
++            else if (s > 12) bad("USB-Kamera geht nicht aus", "The USB camera does not switch off", in);
++            break;
++        }
++    }
++
+     void rec_on(const In& in, bool armed, double s) {
+         auto_rec = 1;
+         switch (sub_) {
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 974770b..2f8a7c1 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -137,6 +137,12 @@
+     // PandoraOS 1.3
+     {"Auto Record", "Auto-Aufnahme"},
+     {"Sound", "Ton"},
++    {"USB Camera", "USB-Kamera"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Ein Handy oder PC am USB-C-Anschluss des VRX sieht den Bildschirm als Webcam: USB-C-Datenkabel, unter Android eine App wie USB Camera, am PC OBS oder die Kamera-App. 720p mit bis zu 60 oder 1080p mit bis zu 30 Bildern pro Sekunde, ohne Ton. Solange sie geöffnet ist, steigt die Latenz des FPV-Bilds um etwa 1 ms, wie bei einer Bildschirmaufnahme. Beim Umschalten ist das USB-Netzwerk kurz weg."},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "AN, aber am Kabel hängt noch nichts, das den VRX als Kamera annimmt. Es muss ein USB-C-Datenkabel sein, kein reines Ladekabel. Am Handy: OTG in den Einstellungen erlauben oder in der USB-Benachrichtigung wählen, dass das Handy das andere Gerät steuert. Hilft das nicht: Kabel umdrehen oder am PC USB-A auf USB-C nehmen."},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Verbunden. Jetzt am Handy oder PC die App öffnen (USB Camera, OBS) und PandoraOS als Kamera wählen."},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Das Handy oder der PC zeigt den Bildschirm. Neben einer Bildschirmaufnahme in anderer Größe bekommt es nur etwa 5 Bilder pro Sekunde: Die Aufnahme geht vor."},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "Die USB-Kamera ist nicht gestartet. Der Grund steht im Log auf der Karte. Zum erneuten Versuch AUS und wieder AN schalten."},
+     {"Screen Size", "Aufnahmegröße"},
+     {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "Größe einer Bildschirmaufnahme. SCREEN: so groß wie der Bildschirm (bei den meisten Brillen 1080p). 720P: auf 1280 Pixel Breite verkleinert – das Video ist sowieso 720p, das HUD etwas weniger scharf, für den VRX etwa halb so viel Arbeit und kleinere Dateien. Gilt ab der nächsten Aufnahme."},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "AN: Das Mikrofon der Air Unit wird mit dem Bild aufgenommen, synchron dazu. Braucht PandoraOS Air 1.6 oder neuer auf der Air Unit. Gilt ab der nächsten Aufnahme."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 4d3ee8f..705471a 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -520,6 +520,12 @@
+     {"PERSON + VEHICLE", "PERSONA + VEHÍCULO"},
+     {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Un marco alrededor de las personas (naranja) y los vehículos (amarillo) que el chip de IA del VRX encuentra en la imagen, y arriba una línea que dice qué hay. PERSONS: solo personas. ALL: personas y vehículos. Requiere el runtime de Rockchip, que el Patcher instala junto con el modelo. La latencia de la imagen no cambia; el marco aparece unos 20 ms después de la imagen."},
+     {"Sound", "Sonido"},
++    {"USB Camera", "Cámara USB"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un móvil o un PC en el puerto USB-C del VRX ve la pantalla como una webcam: un cable USB-C de datos, en Android una app como USB Camera, en el PC OBS o la app de cámara. 720p hasta 60 o 1080p hasta 30 imágenes por segundo, sin sonido. Mientras está abierta, la latencia del vídeo FPV sube cerca de 1 ms, como al grabar la pantalla. Al cambiarla, la red USB se corta un momento."},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "Activada, pero nada en el cable toma aún el VRX como cámara. Hace falta un cable USB-C de datos, no uno solo de carga. En el móvil: permite OTG en los ajustes, o elige en la notificación USB que el móvil controle el otro dispositivo. Si no funciona: gira el cable, o usa USB-A a USB-C en un PC."},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Conectado. Abre ahora la app en el móvil o el PC (USB Camera, OBS) y elige PandoraOS como cámara."},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "El móvil o el PC muestra la pantalla. Junto a una grabación de pantalla de otro tamaño solo recibe unas 5 imágenes por segundo: la grabación va primero."},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "La cámara USB no ha arrancado. El motivo está en el registro de la tarjeta. Desactívala y actívala para probar otra vez."},
+     {"Screen Size", "Tamaño de grabación"},
+     {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "El tamaño de una grabación de pantalla. PANTALLA: tal como la muestra la pantalla (1080p en la mayoría de las gafas). 720P: reducida a 1280 de ancho - el vídeo ya es 720p, el HUD queda algo menos nítido, cerca de la mitad de trabajo para el VRX y archivos más pequeños. Se aplica a partir de la próxima grabación."},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "ENCENDIDO: el micrófono de la unidad aérea se graba con la imagen, sincronizado con ella. Requiere PandoraOS Air 1.6 o posterior en la unidad aérea. Se aplica a partir de la próxima grabación."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index ee75fa9..112f3dd 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -520,6 +520,12 @@
+     {"PERSON + VEHICLE", "PERSONA + VEICOLO"},
+     {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Un riquadro attorno a persone (arancione) e veicoli (giallo) che il chip IA del VRX trova nell'immagine, e in alto una riga che dice cosa c'è. PERSONS: solo persone. ALL: persone e veicoli. Richiede il runtime di Rockchip, che il Patcher installa insieme al modello. La latenza dell'immagine resta uguale; il riquadro appare circa 20 ms dopo l'immagine."},
+     {"Sound", "Audio"},
++    {"USB Camera", "Camera USB"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un telefono o un PC sulla porta USB-C del VRX vede lo schermo come una webcam: un cavo dati USB-C, su Android un'app come USB Camera, sul PC OBS o l'app fotocamera. 720p fino a 60 o 1080p fino a 30 immagini al secondo, senza audio. Finché è aperta, la latenza del video FPV sale di circa 1 ms, come in una registrazione dello schermo. Quando la cambi, la rete USB cade per un attimo."},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "Attiva, ma nulla sul cavo usa ancora il VRX come camera. Serve un cavo USB-C per dati, non solo per la ricarica. Sul telefono: consenti OTG nelle impostazioni, o scegli nella notifica USB che sia il telefono a controllare l'altro dispositivo. Se non va: gira il cavo, o usa USB-A verso USB-C su un PC."},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Collegato. Ora apri l'app sul telefono o sul PC (USB Camera, OBS) e scegli PandoraOS come camera."},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Il telefono o il PC mostra lo schermo. Accanto a una registrazione dello schermo di altra dimensione riceve solo circa 5 immagini al secondo: la registrazione viene prima."},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "La camera USB non è partita. Il motivo è nel log sulla scheda. Spegnila e riaccendila per riprovare."},
+     {"Screen Size", "Dimensione schermo"},
+     {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "La dimensione di una registrazione dello schermo. SCHERMO: come la mostra lo schermo (1080p sulla maggior parte dei visori). 720P: ridotta a 1280 di larghezza - il video è comunque 720p, l'HUD un po' meno nitido, circa metà del lavoro per il VRX e file più piccoli. Vale dalla prossima registrazione."},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "ACCESO: il microfono dell'unità aerea viene registrato con l'immagine, in sincrono. Richiede PandoraOS Air 1.6 o successivo sull'unità aerea. Vale dalla prossima registrazione."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 80bf7ff..0926478 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -521,6 +521,12 @@
+     {"PERSON + VEHICLE", "人 + 車両"},
+     {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "VRX の AI チップが映像内で見つけた人（オレンジ）と車両（黄）を枠で囲み、何があるかを上部に 1 行で表示します。PERSONS：人のみ。ALL：人と車両。Rockchip のランタイムが必要で、Patcher がモデルと一緒にインストールします。映像の遅延は変わらず、枠は映像の約 20 ms 後に表示されます。"},
+     {"Sound", "音声"},
++    {"USB Camera", "USB カメラ"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "VRX の USB-C 端子につないだスマートフォンや PC から、画面がウェブカメラとして見えます。USB-C データケーブルを使い、Android では USB Camera などのアプリ、PC では OBS かカメラアプリで開きます。720p は毎秒最大 60 枚、1080p は最大 30 枚、音声なし。開いている間は画面録画と同じく FPV 映像の遅延が約 1 ms 増えます。切り替え時に USB ネットワークが一瞬切れます。"},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "オンですが、ケーブルの先に VRX をカメラとして使う機器がまだありません。充電専用ではなくデータ対応の USB-C ケーブルが必要です。スマートフォンでは設定で OTG を許可するか、USB の通知で「このデバイスが接続先を制御」を選んでください。だめなら、ケーブルを逆向きにするか、PC で USB-A から USB-C のケーブルを試してください。"},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "接続しました。スマートフォンか PC でアプリ（USB Camera、OBS）を開き、カメラに PandoraOS を選んでください。"},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "スマートフォンか PC が画面を表示しています。サイズの違う画面録画と同時のときは毎秒約 5 枚だけになります。録画が優先です。"},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "USB カメラを開始できませんでした。理由はカードのログにあります。もう一度試すには、オフにしてからオンにしてください。"},
+     {"Screen Size", "録画サイズ"},
+     {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "画面録画のサイズ。画面：画面の表示そのまま（多くのゴーグルで 1080p）。720P：幅 1280 に縮小 - 映像はもともと 720p で、HUD が少し柔らかくなり、VRX の負荷は約半分、ファイルも小さくなります。次の録画から有効です。"},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "オン：エアユニットのマイクの音を映像に同期して録音します。エアユニットに PandoraOS Air 1.6 以降が必要です。次の録画から有効です。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index eb581e6..dab8972 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -520,6 +520,12 @@
+     {"PERSON + VEHICLE", "人员 + 车辆"},
+     {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "用方框标出 VRX 的 AI 芯片在画面中识别到的人员（橙色）和车辆（黄色），并在顶部用一行文字说明有什么。PERSONS：仅人员。ALL：人员和车辆。需要 Rockchip 运行库，由 Patcher 随模型一起安装。画面延迟不变；方框比画面晚约 20 ms 显示。"},
+     {"Sound", "声音"},
++    {"USB Camera", "USB 摄像头"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "接在 VRX 的 USB-C 口上的手机或电脑会把屏幕当作网络摄像头：使用 USB-C 数据线，安卓用 USB Camera 之类的应用，电脑用 OBS 或相机应用。720p 每秒最多 60 帧，1080p 最多 30 帧，无声音。打开期间 FPV 画面延迟增加约 1 毫秒，与屏幕录像相同。切换时 USB 网络会短暂断开。"},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "已开启，但线的另一端还没有设备把 VRX 当作摄像头。需要能传数据的 USB-C 线，不能是仅充电的线。在手机上：在设置里允许 OTG，或在 USB 通知中选择由手机控制另一台设备。仍不行：把线调换方向，或在电脑上用 USB-A 转 USB-C 线。"},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "已连接。现在在手机或电脑上打开应用（USB Camera、OBS），选择 PandoraOS 作为摄像头。"},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "手机或电脑正在显示屏幕。若同时有另一尺寸的屏幕录像，每秒只有约 5 帧：录像优先。"},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "USB 摄像头未能启动。原因在卡上的日志里。关闭再开启即可重试。"},
+     {"Screen Size", "录像尺寸"},
+     {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "屏幕录像的尺寸。屏幕：与屏幕显示相同（多数眼镜为 1080p）。720P：缩小到 1280 像素宽 - 视频本来就是 720p，HUD 稍软，VRX 的工作量约减半，文件更小。从下一次录像起生效。"},
+     {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "开：天空端麦克风的声音与画面同步录制。天空端需要 PandoraOS Air 1.6 或更新版本。从下一次录像起生效。"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index f8b4dc3..1942865 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -93,6 +93,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     menu_dvr_auto = settings_.get(dvr::setting::dvr_auto) == 1 ? 1 : 0;
+     menu_dvr_audio = settings_.get(dvr::setting::dvr_audio) ? 1 : 0;
+     menu_dvr_size = settings_.get(dvr::setting::dvr_screen_size) == 1 ? 1 : 0;
++    menu_usb_cam_ = settings_.get(dvr::setting::usb_camera) == 1 ? 1 : 0;
+     assist_init();   // PandoraOS 1.8.1-t3: tricks, Signal Compass, crash assistant
+     kg::audio_link().enabled = menu_dvr_audio != 0;
+     gps_load();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 2269fa9..ff0ec8a 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -969,6 +969,7 @@ class OSD : public display::VideoListener {
+         int  menu_dvr_auto = 0;          // PandoraOS 1.3: DVR > Auto Record (dvr_auto)
+         int  menu_dvr_audio = 1;         // PandoraOS 1.6: DVR > Sound (dvr_audio)
+         int  menu_dvr_size = 0;          // PandoraOS 1.10.1: DVR > Screen Size (dvr_screen_size)
++        int  menu_usb_cam_ = 0;          // PandoraOS 1.12.3: DVR > USB Camera (usb_camera)
+         bool auto_starting_ = false;     // its start under way on a thread of its own (osd_mutex)
+         bool auto_rec_started_ = false;  // the recording running is Auto Record's
+         dvr::AutoRecordStop auto_rec_stop_;   // disarmed since, while auto_rec_started_
+@@ -1391,7 +1392,9 @@ class OSD : public display::VideoListener {
+         std::string guided_file_;
+         double guided_file_s_ = -2;
+         uint64_t guided_looked_us_ = 0, guided_frame_us_ = 0;
+-        struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2];   // with the replay's pictures, without
++        struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2], guided_usb_[2];   // with the replay's pictures, without; the USB camera: without, with
++        uint64_t guided_usb_us_ = 0;
++        int guided_usb_cam_ = -1;
+         bool guided_flying_ = false;
+         bool guided_gates_ = false;                            // the race gates' step
+         uint64_t guided_gate_n_ = 0, guided_gate_us_ = 0;
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index abf28b9..ee1569c 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -38,6 +38,7 @@ extern const char* const kNightLabels[4];
+ #include "base/restart.hpp"
+ #include "hud/hud_theme.hpp"
+ #include "dvr/dvr.hpp"
++#include "dvr/usb_camera.hpp"
+ #include "hal/wifi_ap.hpp"
+ #include "hal/picture.hpp"
+ #include "base/settings.hpp"
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index f8ff05d..5585318 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -42,6 +42,14 @@ void OSD::guided_step(const BfTelem& telem) {
+         guided_file_s_ = guided_file_.empty() ? -1 : dvr_lib::mp4_duration(dvr_lib::dir() + "/" + guided_file_);
+     }
+     in.file_s = guided_file_s_;
++    in.usb = (int)dvr::UsbCamera::instance().state();
++    if (guided_.usb_count) {                     // the screen's frames, without the camera and with it
++        GuidedHalf& h = guided_usb_[guided_.usb_count - 1];
++        if (guided_usb_us_) { const uint64_t d = now - guided_usb_us_; h.n++; h.us += d; h.late += d > 30000; h.max = std::max(h.max, d); }
++        guided_usb_us_ = now;
++        const GuidedHalf& o = guided_usb_[0]; const GuidedHalf& w = guided_usb_[1];
++        in.usb_slow = o.us > 4000000 && w.us > 4000000 && w.n * 1e6 / w.us < o.n * 1e6 / o.us * 0.97;
++    } else guided_usb_us_ = 0;
+ 
+     // The flight: the time from one frame to the next, with the replay's pictures and without.
+     const bool fly = guided_.flying() && in.arm == 1 && in.picture;
+@@ -60,6 +68,16 @@ void OSD::guided_step(const BfTelem& telem) {
+     const int was = guided_.step();
+     guided_.run(in);
+     if (was == G::kSteps && guided_.step() == 0) { guided_half_[0] = guided_half_[1] = GuidedHalf{}; guided_file_.clear(); guided_file_s_ = -2; }   // once more
++    if (guided_.usb_cam != guided_usb_cam_) {
++        guided_usb_cam_ = guided_.usb_cam;
++        dvr::UsbCamera::instance().set(guided_usb_cam_ >= 0 ? guided_usb_cam_ != 0 : menu_usb_cam_ != 0);
++    }
++    if (was == G::kUsbCam && guided_.step() != was) {
++        for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_usb_[i];
++            printf("guided test: %s the USB camera: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "with" : "without",
++                   h.us / 1e6, h.us ? h.n * 1e6 / h.us : 0.0, (unsigned long long)h.late, h.max / 1000.0); }
++        guided_usb_[0] = guided_usb_[1] = GuidedHalf{};
++    }
+     if (was == G::kFly && guided_.step() != was)
+         for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_half_[i];
+             printf("guided test: flight %s the replay's pictures: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "without" : "with",
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index f799795..c451a9d 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -529,6 +529,15 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+                         "No impact on the FPV feed's latency.";
+         }
+     }
++    if (tab == kTabDvr && i == 7 && menu_usb_cam_) {   // 1.12.3: how it stands
++        switch (dvr::UsbCamera::instance().state()) {
++        case dvr::UsbCamera::kNoHost: return "ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.";
++        case dvr::UsbCamera::kHost: return "Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.";
++        case dvr::UsbCamera::kStreaming: return "The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.";
++        case dvr::UsbCamera::kFailed: return "The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.";
++        default: break;
++        }
++    }
+     if (tab == 3 && disp_row(i) == kDispScreenMode) {
+         if (menu_dirty[3][kDispScreenMode] || screen_confirm_) return "";   // the warning says it
+         static std::string mode;
+@@ -971,6 +980,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                "most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, "
+                                                "the HUD a little softer, about half the work for the VRX and smaller "
+                                                "files. Takes effect with the next recording."});
++        // PandoraOS 1.12.3: row 7 (dvr/usb_camera.hpp).
++        if (platform::caps().screen_enc)
++            items.push_back({"USB Camera", 1, "A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment."});
+     } else if (tab == kTabAirInfo) { // AIR UNIT > INFO - what the linked air unit says it is
+         // The first rows are stock's Device Info for the air unit (TX HW / SN / SW
+         // Version), worked out as stock does, so they read the same for either air
+@@ -1440,6 +1452,7 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // SYSTEM: WiFi AP waits for Enter, after its antenna warning has been
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
++    if (tab == kTabDvr) return index == 7;           // 1.12.3: USB Camera, which says how it goes
+     if (tab == kTabPlay) return index == kPlayTricks || index == kPlayHighlights || index == kPlayRaceSize;   // 1.12
+     if (tab == kTabSystem) return (index >= kSysLicence && index <= kSysTimezone) || index == kSysLang || index == kSysAnim || index == kSysGreet ||
+                                   index == kSysTones || index == kSysVoice || index == kSysBackup ||
+@@ -1786,6 +1799,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 settings_.set(dvr::setting::dvr_screen_size, menu_dvr_size);
+                 printf("menu: screen recording size %s\n", menu_dvr_size ? "720p" : "as the screen");
+             }
++        } else if (menu_index == 7) {
++            menu_usb_cam_ = menu_step(menu_usb_cam_, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(dvr::setting::usb_camera, menu_usb_cam_);
++                dvr::UsbCamera::instance().set(menu_usb_cam_ != 0);
++            }
+         }
+     } else if (menu_tab == kTabPlay) {   // 1.12: TRICKS & RACE
+         if (menu_index == kPlayHighlights) {   // PandoraOS 1.9.1
+@@ -2199,6 +2218,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "%s", menu_dvr_audio ? "< ON >" : "< OFF >");
+             } else if (i == 6) {
+                 snprintf(val_buf, cap, "%s", menu_dvr_size ? "< 720P >" : "< SCREEN >");
++            } else if (i == 7) {
++                snprintf(val_buf, cap, "%s", menu_usb_cam_ ? "< ON >" : "< OFF >");
+             }
+         } else if (menu_tab == kTabAirInfo) {
+             // Stock's placeholders until the air unit has said ("-.-", "--------",
+diff --git a/platform/pc.cpp b/platform/pc.cpp
+index 888541c..95a7c9c 100644
+--- a/platform/pc.cpp
++++ b/platform/pc.cpp
+@@ -37,6 +37,7 @@ std::unique_ptr<hal::ScreenEncoder> make_screen_encoder() {
+     return std::unique_ptr<hal::ScreenEncoder>(new hal::NoScreenEncoder());
+ }
+ 
++std::unique_ptr<hal::JpegEncoder> make_jpeg_encoder() { return std::unique_ptr<hal::JpegEncoder>(new hal::NoJpegEncoder()); }
+ std::unique_ptr<hal::ScreenCompositor> make_screen_compositor() {
+     return std::unique_ptr<hal::ScreenCompositor>(new hal::NoScreenCompositor());
+ }
+diff --git a/platform/platform.hpp b/platform/platform.hpp
+index 41fd393..8566cb1 100644
+--- a/platform/platform.hpp
++++ b/platform/platform.hpp
+@@ -17,6 +17,7 @@
+ #include "display/display.hpp"
+ #include "display/hud_layer.hpp"
+ #include "display/video_listener.hpp"
++#include "hal/jpeg_encoder.hpp"
+ #include "hal/screen_out.hpp"
+ #include "hal/strip_joiner.hpp"
+ #include "hal/vdec.hpp"
+@@ -96,6 +97,7 @@ std::unique_ptr<hal::StripJoiner> make_strip_joiner(std::shared_ptr<hal::FrameSi
+ // none, stand-ins that refuse init() and the recorder reports it unavailable.
+ bool screen_compositor_available();
+ std::unique_ptr<hal::ScreenEncoder> make_screen_encoder();
++std::unique_ptr<hal::JpegEncoder> make_jpeg_encoder();       // the USB camera's (1.12.3)
+ std::unique_ptr<hal::ScreenCompositor> make_screen_compositor();
+ 
+ }  // namespace platform
+diff --git a/platform/soft_hud.cpp b/platform/soft_hud.cpp
+index 75dacad..bfac8a3 100644
+--- a/platform/soft_hud.cpp
++++ b/platform/soft_hud.cpp
+@@ -27,6 +27,7 @@ bool screen_compositor_available() { return false; }
+ std::unique_ptr<hal::ScreenEncoder> make_screen_encoder() {
+     return std::unique_ptr<hal::ScreenEncoder>(new hal::NoScreenEncoder());
+ }
++std::unique_ptr<hal::JpegEncoder> make_jpeg_encoder() { return std::unique_ptr<hal::JpegEncoder>(new hal::NoJpegEncoder()); }
+ std::unique_ptr<hal::ScreenCompositor> make_screen_compositor() {
+     return std::unique_ptr<hal::ScreenCompositor>(new hal::NoScreenCompositor());
+ }
+diff --git a/platform/vrx_pro.cpp b/platform/vrx_pro.cpp
+index efa14a4..d4fa30f 100644
+--- a/platform/vrx_pro.cpp
++++ b/platform/vrx_pro.cpp
+@@ -2,6 +2,7 @@
+ // MPP's decoder and screen encoder, RGA's compositor.
+ #include "hal/ffmpeg/vdec_ffmpeg.hpp"
+ #include "hal/rockchip/mpp_encoder.hpp"
++#include "hal/rockchip/mpp_jpeg.hpp"
+ #include "hal/rockchip/rga_compositor.hpp"
+ #include "hal/rockchip/rga_strips.hpp"
+ #include "hal/rockchip/vdec_rk.hpp"
+@@ -52,6 +53,14 @@ std::unique_ptr<hal::ScreenEncoder> make_screen_encoder() {
+ #endif
+ }
+ 
++std::unique_ptr<hal::JpegEncoder> make_jpeg_encoder() {
++#if KESTREL_SCREEN_ENC
++    return std::unique_ptr<hal::JpegEncoder>(new MppJpegEncoder());
++#else
++    return std::unique_ptr<hal::JpegEncoder>(new hal::NoJpegEncoder());
++#endif
++}
++
+ std::unique_ptr<hal::ScreenCompositor> make_screen_compositor() {
+ #if KESTREL_SCREEN_ENC
+     return std::unique_ptr<hal::ScreenCompositor>(new RgaCompositor());
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 6f2db65..f0202e0 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,7 +7,7 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates };
++enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbUgly };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+@@ -26,8 +26,9 @@ struct Bench {
+         if (g.flying() && !has("Plug")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
+         if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+-        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(f != kBadGates || !has("gates"));
++        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUsbUgly && has("Smooth")));
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
++        else if (has("by USB-C")) { if (!usb_dev) usb_t = t; usb_dev = true; }
+         else if (has("unplug") || has("Unplug")) plug(false);
+         else if (has("full battery")) { want_new = true; plug(true); }
+         else if (has("Plug")) plug(true);
+@@ -36,6 +37,7 @@ struct Bench {
+         else if (has("knock") || has("Knock")) { if (in.hit_us < arm_t) in.hit_us = t; }
+         else if (has("Arm") || has("Now arm")) arm(true);
+     }
++    bool usb_dev = false; uint64_t usb_on = 0, usb_t = 0; int saw = 0;
+     int slow = 0; uint64_t flown = 0; bool dis_only = false;
+     bool run(double max_s) {
+         for (const uint64_t e = t + (uint64_t)(max_s * 1e6); t < e; t += 16667) {
+@@ -52,6 +54,9 @@ struct Bench {
+             if (!power && rec_auto && f != kRecOn && t > off + 5000000) rec = rec_auto = false;
+             if (g.rec_req) { if (g.rec_req == 2) rec = rec_auto = false; else if (!rec) { rec = true; rec_auto = false; } g.rec_req = 0; }   // start_if_idle
+             in.recording = rec;
++            if (g.usb_cam != 1) { in.usb = f == kUsbStays && in.usb ? 2 : 0; usb_on = 0; }      // the camera: a second to come up, the app open 3 s after the cable
++            else { if (!usb_on) usb_on = t; in.usb = f == kUsbFails ? -1 : t < usb_on + 1000000 ? 1 : !usb_dev ? 2 : t < usb_t + 3000000 ? 3 : 4; }
++            saw |= g.usb_count; in.usb_slow = f == kUsbSlow && saw == 3;
+             g.run(in); g.save = false;
+             if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
+             if (g.done()) return true;
+@@ -66,40 +71,41 @@ struct Bench {
+     }
+ };
+ int main() {
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
+-    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "ooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
++    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+-        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates}};
++        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates},
++        {kUsbFails, GuidedTest::kUsbCam}, {kUsbSlow, GuidedTest::kUsbCam}, {kUsbStays, GuidedTest::kUsbCam}, {kUsbUgly, GuidedTest::kUsbCam}};
+     for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+-      CHECK(g.done()); CHECK(std::string(g.results()) == "sssssssssssssss"); }
++      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
+     { Bench b(kNone); b.g.key(false); GuidedTest::In in; in.now = 1; b.g.run(in); b.g.key(false);      // BACK first: the flying part only, never armed on the bench
+       for (int i = 0; i < 400 && b.g.step() < GuidedTest::kGates; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kGates);
+-      const std::string r = b.all(); CHECK(r == "ssssssssssooooo"); if (r != "ssssssssssooooo") printf("%s\n", r.c_str()); }
+-    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "ooooooooooo----");      // BACK in the recording stops it
++      const std::string r = b.all(); CHECK(r == "ssssssssssoooooo"); if (r != "ssssssssssoooooo") printf("%s\n", r.c_str()); }
++    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo-------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "ooooooooooo-----");      // BACK in the recording stops it
+       uint64_t t = 1000000; for (; t < 3000000; t += 16667) { in.now = t; g.run(in); if (g.rec_req == 1) { in.recording = true; g.rec_req = 0; } }
+       CHECK(in.recording); CHECK(g.key(false)); in.now = t; g.run(in); CHECK(g.rec_req == 2); }
+     { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosoooooooofo");   // done before: offered for a minute
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooooooofo");   // done before: offered for a minute
+       uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
+-      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("14") != std::string::npos);
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("15") != std::string::npos);
+       GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
+       h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
+-      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "---------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo----------");      // slow: unplugged 50 s after arming
++      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "----------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo-----------");      // slow: unplugged 50 s after arming
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
+       go(1); CHECK(g.line.find("props still off") != std::string::npos); g.key(true); go(2); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
+     // Step 3 left out: step 4 with it (it would take the first arming for the second one).
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss-----------"); }
++      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss------------"); }
+     // After a restart in any step that arms on the bench: the props are asked for first, arming does nothing; BACK leaves the bench out.
+     for (int st = 0; st < GuidedTest::kSteps; ++st) for (int back = 0; back < 2; ++back) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(st, std::string(st, 'o') + std::string(GuidedTest::kSteps - st, '-'));
+@@ -111,21 +117,30 @@ int main() {
+         else CHECK(g.step() == at); }
+     // The new pack: a drop of the picture is none; armed early, the animation still counts, and is missed when it is not there.
+     for (int early = 0; early < 2; ++early) for (int anim = 0; anim < 2; ++anim) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "oooooooooooooo-");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooooo-");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
+         in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
+         in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooo-----");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooo------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(1); CHECK(!g.gates); in.arm = 0; go(5); CHECK(g.gates);
+         if (how == 2) { g.key(false); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == 's'); continue; }
+         in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(13); CHECK(g.gates && g.line.find("look right") != std::string::npos);
+-        g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kPower); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "oooooooooo-----");
+-      for (uint64_t t = 1000000; t < 9000000; t += 16667) { in.now = t; g.run(in); CHECK(!g.gates); } CHECK(g.results()[GuidedTest::kGates] == 's' && g.step() == GuidedTest::kPower); }
++        g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kUsbCam); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "oooooooooo------");
++      for (uint64_t t = 1000000; t < 9000000; t += 16667) { in.now = t; g.run(in); CHECK(!g.gates); } CHECK(g.results()[GuidedTest::kGates] == 's' && g.step() == GuidedTest::kUsbCam); }
++    // The camera is the pilot's own again after its step, however that ends, and nothing is counted then.
++    for (int how = 0; how < 4; ++how) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kUsbCam, "ooooooooooo-----");
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        go(5); CHECK(g.usb_cam == 0 && g.usb_count == 1); go(5); CHECK(g.usb_cam == 1 && g.usb_count == 0); in.usb = 2; go(45); CHECK(g.line.find("No device yet") != std::string::npos);
++        if (how == 0) g.key(false);
++        else { in.usb = 4; go(5); CHECK(g.usb_count == 2); if (how == 1) in.usb = -1; else { go(12); CHECK(g.line.find("Smooth") != std::string::npos); g.key(how == 3); } }
++        go(0.1); if (how == 3) { CHECK(g.usb_cam == 0); in.usb = 0; go(0.1); }
++        CHECK(g.usb_cam == -1 && g.usb_count == 0 && g.results()[GuidedTest::kUsbCam] == (how == 0 ? 's' : how == 3 ? 'o' : 'f')); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+diff --git a/tools/test/usb_camera_test.cpp b/tools/test/usb_camera_test.cpp
+new file mode 100644
+index 0000000..be06559
+--- /dev/null
++++ b/tools/test/usb_camera_test.cpp
+@@ -0,0 +1,180 @@
++// The USB camera (dvr/usb_camera.hpp) without USB: its place in a gadget like the VRX's (a small configfs that
++// refuses what the kernel refuses), its answers to a host, its quality and its share of the compositor.
++#include <cstdio>
++#include <map>
++#include <set>
++
++#include "dvr/usb_gadget.hpp"
++#include "dvr/usb_requests.hpp"
++
++using namespace dvr;
++static int bad = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++
++struct Configfs : usbgadget::Sys {
++    std::set<std::string> dirs, up;
++    std::map<std::string, std::string> files, links;
++    std::string g = std::string(usbgadget::kRoot) + "/vrx", refuse;
++    int unbound = 0, writes = 0;
++    Configfs() {
++        for (const char* d : {"", "/configs", "/configs/c.1", "/configs/c.1/strings", "/functions", "/functions/ncm.usb0", "/functions/acm.usb0", "/os_desc"}) dirs.insert(g + d);
++        dirs.insert("/sys/class/udc/fcc00000.dwc3");
++        files[g + "/UDC"] = "fcc00000.dwc3";
++        files[g + "/functions/ncm.usb0/ifname"] = "usb0";
++        links[g + "/configs/c.1/ncm.usb0"] = g + "/functions/ncm.usb0";
++        links[g + "/configs/c.1/acm.usb0"] = g + "/functions/acm.usb0";
++        up.insert("usb0");
++    }
++    std::string uvc() const { return g + "/functions/uvc.pandora"; }
++    static std::string parent(const std::string& p) { return p.substr(0, p.rfind('/')); }
++    bool in_config() const { return links.count(g + "/configs/c.1/uvc.pandora"); }
++    bool dir(const std::string& p) override { return dirs.count(p); }
++    std::vector<std::string> list(const std::string& p) override {
++        std::set<std::string> v;
++        auto add = [&](const std::string& x) { if (x.rfind(p + "/", 0) == 0) { const std::string r = x.substr(p.size() + 1); v.insert(r.substr(0, r.find('/'))); } };
++        for (auto& d : dirs) add(d);
++        for (auto& l : links) add(l.first);
++        return {v.begin(), v.end()};
++    }
++    bool read(const std::string& p, std::string& o) override { o = files.count(p) ? files[p] : ""; return files.count(p); }
++    bool write(const std::string& p, const std::string& v) override {
++        writes++;
++        if (!refuse.empty() && p.find(refuse) != std::string::npos) { errno = EINVAL; return false; }
++        if (p == g + "/UDC") {
++            if (v == "\n") { if (files[p].empty()) return false; files[p].clear(); up.clear(); unbound++; return true; }
++            if (!files[p].empty()) { errno = EBUSY; return false; }
++            files[p] = v;
++            return true;
++        }
++        if (!files.count(p)) { errno = ENOENT; return false; }
++        if (p.rfind(uvc(), 0) == 0 && in_config()) { errno = EBUSY; return false; }
++        files[p] = v;
++        return true;
++    }
++    bool mkdir(const std::string& p) override {
++        if (dirs.count(p)) return true;
++        if (!dirs.count(parent(p))) { errno = ENOENT; return false; }
++        dirs.insert(p);
++        if (p == uvc()) {                            // what the kernel makes with it
++            for (const char* d : {"/control", "/control/header", "/control/class", "/control/class/fs", "/control/class/ss", "/streaming", "/streaming/header", "/streaming/mjpeg",
++                                  "/streaming/class", "/streaming/class/fs", "/streaming/class/hs", "/streaming/class/ss"}) dirs.insert(p + d);
++            for (const char* a : {"/streaming_maxpacket", "/streaming_interval", "/function_name"}) files[p + a] = "";
++            files[p + "/control/bInterfaceNumber"] = "4"; files[p + "/streaming/bInterfaceNumber"] = "5";
++        }
++        if (p == uvc() + "/control/header/h") files[p + "/bcdUVC"] = "0x0110";
++        if (parent(p) == uvc() + "/streaming/mjpeg/m")
++            for (const char* a : {"wWidth", "wHeight", "dwMaxVideoFrameBufferSize", "dwMinBitRate", "dwMaxBitRate", "dwDefaultFrameInterval", "dwFrameInterval"}) files[p + "/" + a] = "";
++        return true;
++    }
++    bool rmdir(const std::string& p) override {
++        if (!dirs.count(p)) return true;
++        for (auto& l : links) if (l.second == p || l.first.rfind(p + "/", 0) == 0) { errno = EBUSY; return false; }
++        const bool fn = p == uvc();                  // (its own folders go with it, those made by hand do not)
++        for (auto& d : dirs) if (d.rfind(p + "/", 0) == 0 && (!fn || d.find("/h", p.size()) == d.size() - 2 || d.find("/mjpeg/m") != std::string::npos)) { errno = ENOTEMPTY; return false; }
++        for (auto i = dirs.begin(); i != dirs.end();) i = *i == p || i->rfind(p + "/", 0) == 0 ? dirs.erase(i) : std::next(i);
++        for (auto i = files.begin(); i != files.end();) i = i->first.rfind(p + "/", 0) == 0 ? files.erase(i) : std::next(i);
++        return true;
++    }
++    bool link(const std::string& to, const std::string& at) override {
++        if (!refuse.empty() && at.find(refuse) != std::string::npos) { errno = EINVAL; return false; }
++        if (!dirs.count(to) || !dirs.count(parent(at))) { errno = ENOENT; return false; }
++        if (at.find("/configs/") != std::string::npos && !files[g + "/UDC"].empty()) { errno = EBUSY; return false; }
++        links[at] = to;
++        return true;
++    }
++    void unlink(const std::string& p) override { if (p.find("/configs/") != std::string::npos && !files[g + "/UDC"].empty()) return; links.erase(p); }
++    void net_up(const std::string& n) override { up.insert(n); }
++    void wait_ms(int) override {}
++    bool same(const Configfs& o) const { return dirs == o.dirs && files == o.files && links == o.links && up == o.up; }
++};
++
++static usb_ctrlrequest rq(int intf, int ent, int cs, int req, int len) {
++    usb_ctrlrequest r = {};
++    r.bRequestType = (__u8)(USB_TYPE_CLASS | USB_RECIP_INTERFACE | (req & 0x80));
++    r.bRequest = (__u8)req; r.wValue = (__u16)(cs << 8); r.wIndex = (__u16)(ent << 8 | intf); r.wLength = (__u16)len;
++    return r;
++}
++
++static uvc_streaming_control ask(UvcRequests& u, int cs, int frame, unsigned iv, int len) {
++    uvc_request_data r = u.setup(rq(5, 0, cs, UVC_SET_CUR, len));
++    CHECK(r.length == len);
++    uvc_streaming_control c = {};
++    c.bFormatIndex = 1; c.bFrameIndex = (__u8)frame; c.dwFrameInterval = iv;
++    uvc_request_data d = {};
++    d.length = len;
++    memcpy(d.data, &c, (size_t)std::min<int>(len, sizeof c));
++    CHECK(u.data(d) == (cs == UVC_VS_COMMIT_CONTROL));
++    r = u.setup(rq(5, 0, cs, UVC_GET_CUR, len));
++    CHECK(r.length == len);
++    uvc_streaming_control o = {};
++    memcpy(&o, r.data, (size_t)std::min<int>(len, sizeof o));
++    return o;
++}
++
++int main() {
++    const Configfs was;
++    {   // In and out: the gadget, its network included, is what it was; off the bus once each time.
++        Configfs s; std::string udc;
++        CHECK(usbgadget::find(s) == s.g);
++        CHECK(usbgadget::add(s, s.g, &udc)); CHECK(udc == "fcc00000.dwc3"); CHECK(s.in_config()); CHECK(s.files[s.g + "/UDC"] == udc); CHECK(s.up.count("usb0")); CHECK(s.unbound == 1);
++        CHECK(s.files[s.uvc() + "/streaming_maxpacket"] == "3072"); CHECK(s.files[s.uvc() + "/streaming/mjpeg/m/1080p/wHeight"] == "1080");
++        CHECK(s.files[s.uvc() + "/streaming/mjpeg/m/720p/dwFrameInterval"] == "166666\n200000\n333333\n");
++        int c = 0, st = 0, bcd = 0; usbgadget::numbers(s, s.g, &c, &st, &bcd); CHECK(c == 4 && st == 5 && bcd == 0x0110);
++        CHECK(usbgadget::remove(s, s.g, udc)); CHECK(s.same(was)); CHECK(s.unbound == 2);
++        CHECK(usbgadget::remove(s, s.g, udc)); CHECK(s.unbound == 2);    // none there: nothing touched
++    }
++    {   // One left over by a crash: afresh.
++        Configfs s; CHECK(usbgadget::add(s, s.g, nullptr)); CHECK(usbgadget::add(s, s.g, nullptr)); CHECK(usbgadget::remove(s, s.g, "")); CHECK(s.same(was));
++    }
++    // Whatever the kernel refuses on the way: the gadget as it was.
++    for (const char* r : {"streaming_maxpacket", "/720p/wWidth", "/1080p/dwFrameInterval", "class/hs/h", "header/h/m", "configs/c.1/uvc"}) {
++        Configfs s; s.refuse = r; CHECK(!usbgadget::add(s, s.g, nullptr)); s.refuse.clear(); if (!s.same(was)) { printf("FAILED: left behind after %s\n", r); bad++; }
++    }
++    {   // The radio's update has the port: none is added, and one that is in only goes, without binding anything.
++        Configfs s; CHECK(usbgadget::add(s, s.g, nullptr));
++        s.files[s.g + "/UDC"].clear(); s.dirs.insert(s.g + "/functions/ffs.arlink"); s.links[s.g + "/configs/c.1/ffs.arlink"] = s.g + "/functions/ffs.arlink";
++        CHECK(usbgadget::remove(s, s.g, "fcc00000.dwc3")); CHECK(!s.dirs.count(s.uvc())); CHECK(s.files[s.g + "/UDC"].empty());
++        s.writes = 0; CHECK(!usbgadget::add(s, s.g, nullptr)); CHECK(s.writes == 0);
++    }
++    {   // Found unbound by the kernel going wrong, nobody else there: bound again.
++        Configfs s; std::string udc; CHECK(usbgadget::add(s, s.g, &udc)); s.files[s.g + "/UDC"].clear(); s.up.clear(); CHECK(usbgadget::remove(s, s.g, udc)); CHECK(s.same(was));
++    }
++    {
++        UvcRequests u; u.control_if = 4; u.streaming_if = 5; u.bcd = 0x0110;
++        CHECK(u.frame().w == 1280 && u.interval_us() == 16666);
++        // A host's way: probe, commit; 1080p at 60 is not offered and comes back as 30.
++        auto c = ask(u, UVC_VS_PROBE_CONTROL, 2, 166666, 34); CHECK(c.bFrameIndex == 2 && c.dwFrameInterval == 333333 && c.dwMaxPayloadTransferSize == 3072); CHECK(u.frame().h == 720);
++        c = ask(u, UVC_VS_COMMIT_CONTROL, 2, 400000, 34); CHECK(u.frame().h == 1080 && u.interval_us() == 40000);
++        c = ask(u, UVC_VS_COMMIT_CONTROL, 1, 210000, 26); CHECK(u.frame().h == 720 && u.interval_us() == 20000);          // a UVC 1.0 host's shorter one
++        c = ask(u, UVC_VS_COMMIT_CONTROL, 9, 0, 34); CHECK(u.frame().h == 720 && u.interval_us() == 16666);
++        c = ask(u, UVC_VS_PROBE_CONTROL, 2, 0, 34);
++        uvc_streaming_control lo, hi;
++        auto r = u.setup(rq(5, 0, UVC_VS_PROBE_CONTROL, UVC_GET_MIN, 34)); memcpy(&lo, r.data, sizeof lo); CHECK(r.length == 34);
++        r = u.setup(rq(5, 0, UVC_VS_PROBE_CONTROL, UVC_GET_MAX, 34)); memcpy(&hi, r.data, sizeof hi);
++        CHECK(lo.bFrameIndex == 2 && lo.dwFrameInterval == 333333 && hi.dwFrameInterval == 400000);
++        r = u.setup(rq(5, 0, UVC_VS_PROBE_CONTROL, UVC_GET_LEN, 2)); CHECK(r.length == 2 && r.data[0] == 34);
++        r = u.setup(rq(5, 0, UVC_VS_PROBE_CONTROL, UVC_GET_CUR, 200)); CHECK(r.length == 34);       // more asked than there is
++        // Brightness is kept, exposure automatic; the rest is a stall, and its data changes nothing.
++        r = u.setup(rq(4, 2, UVC_PU_BRIGHTNESS_CONTROL, UVC_SET_CUR, 2)); CHECK(r.length == 2);
++        uvc_request_data d = {}; d.length = 2; d.data[0] = 200; CHECK(!u.data(d));
++        r = u.setup(rq(4, 2, UVC_PU_BRIGHTNESS_CONTROL, UVC_GET_CUR, 2)); CHECK(r.length == 2 && r.data[0] == 200);
++        r = u.setup(rq(4, 1, UVC_CT_AE_MODE_CONTROL, UVC_GET_CUR, 1)); CHECK(r.length == 1 && r.data[0] == 2);
++        for (auto q : {rq(4, 7, 2, UVC_GET_CUR, 2), rq(5, 0, 9, UVC_GET_CUR, 34), rq(0, 0, UVC_VS_PROBE_CONTROL, UVC_GET_CUR, 34), rq(5, 0, UVC_VS_PROBE_CONTROL, 0x55, 34)}) CHECK(u.setup(q).length < 0);
++        auto v = rq(5, 0, UVC_VS_PROBE_CONTROL, UVC_GET_CUR, 34); v.bRequestType = USB_TYPE_VENDOR | USB_RECIP_INTERFACE; CHECK(u.setup(v).length < 0);
++        d.length = -5; CHECK(!u.data(d)); d.length = 4000; u.setup(rq(5, 0, UVC_VS_COMMIT_CONTROL, UVC_SET_CUR, 34)); CHECK(u.data(d));
++    }
++    {   // The quality settles where the cable has room, and does not swing. A picture's size: about by its quality.
++        const size_t b60 = JpegQuality::budget(16666), b30 = JpegQuality::budget(33333);
++        CHECK(b60 > 400000 && b60 < 410000 && b30 > 2 * b60 - 100);
++        for (double busy : {1500.0, 5000.0, 9000.0}) {
++            JpegQuality q; int over = 0, lo = 99, hi = 0;
++            for (int i = 0; i < 2000; ++i) { const size_t n = (size_t)(busy * q.q()); if (i > 100) { over += n > b60; lo = std::min(lo, q.q()); hi = std::max(hi, q.q()); } q.next(n, b60); }
++            CHECK(over == 0); CHECK(hi - lo <= 6); CHECK(lo >= JpegQuality::kMin && hi <= JpegQuality::kMax);
++            if (busy == 1500) CHECK(lo == JpegQuality::kMax);
++        }
++    }
++    CHECK(usb_camera_gap(16666, 5000) == 16666); CHECK(usb_camera_gap(16666, 14000) == 28000);
++    CHECK(usb_camera_tee_gap(16666, true, true) == 16666); CHECK(usb_camera_tee_gap(16666, false, true) == 200000); CHECK(usb_camera_tee_gap(33333, false, false) == 66000);
++    printf(bad ? "usb_camera_test: %d FAILED\n" : "usb_camera_test: all passed\n", bad);
++    return bad != 0;
++}
+-- 
+2.43.0
+

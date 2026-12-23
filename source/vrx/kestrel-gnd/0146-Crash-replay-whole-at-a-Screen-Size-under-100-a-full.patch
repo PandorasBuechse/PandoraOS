@@ -1,0 +1,158 @@
+From fe3e4f7eef83aa9f660057f5945be9a5be0a280b Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:36:47 +0100
+Subject: [PATCH 146/155] Crash replay whole at a Screen Size under 100 %; a
+ full HV pack after a landed one of the same count; guided gates step only
+ where the HUD shows them
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             |  2 ++
+ hud/hud_replay.inc              |  1 +
+ hud/osd.hpp                     |  2 +-
+ hud/osd_guided.cpp              |  1 +
+ msp/cell_count.hpp              |  8 +++++---
+ tools/test/cell_count_test.cpp  | 22 ++++++++++++++++++++++
+ tools/test/guided_test_test.cpp |  2 ++
+ 7 files changed, 34 insertions(+), 4 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 919a384..9e3b8bf 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -32,6 +32,7 @@ public:
+         bool still = false;
+         uint64_t hit_us = 0;
+         bool recording = false;
++        bool shows_gates = true;                // the HUD style draws a race (ARENA and HUD OFF do not)
+         double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
+     };
+     // What the VRX has to do for a step.
+@@ -228,6 +229,7 @@ private:
+             if (ok_) good(in);
+             break;
+         case kGates:                            // on the ground, disarmed: the start gate stands 3 m ahead
++            if (!in.shows_gates) { end('s', tx("Dieses HUD zeigt keine Renntore, Schritt ausgelassen", "This HUD shows no race gates, step left out"), in); break; }
+             gates = !armed && in.picture;
+             if (!gates) { sub_ = 0; at_ = in.now; armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
+             else if (sub_ == 0) { count("Renntore ansehen: %d", "Look at the race gates: %d", 12 - s); bar = (float)(s / 12); if (s > 12) go(2, in); }
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index eaeaee1..4051f9d 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -278,6 +278,7 @@ void OSD::crash_clip_keep() {
+         }
+     }
+     if (!import_live_picture() || live_ext_pts_ == clip_pts_) return;
++    canvas_->unclip();   // the frame's own limit (Screen Size under 100 %) would cut the small picture; the next frame sets it again
+     if (!canvas_->begin_layer(clip_tex_[s], kClipW, kClipH, true)) {
+         const display::Mode m = dev->mode();
+         canvas_->end_layer(m.w, m.h);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index e25f403..7619ef1 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1293,7 +1293,7 @@ class OSD : public display::VideoListener {
+         std::atomic<bool> clip_wants_frame_{false};
+         void flight_report_wait(uint64_t now);
+         void crash_clip_step(const BfTelem& telem, uint64_t now);   // under osd_mutex, every frame
+-        void crash_clip_keep();                     // before the frame is drawn: a due picture into the ring
++        void crash_clip_keep();                     // after the frame has gone out: a due picture into the ring
+         void crash_clip_release();
+         struct Frame;
+         void draw_crash_clip(Frame& f);
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index 62deed6..f8ff05d 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -36,6 +36,7 @@ void OSD::guided_step(const BfTelem& telem) {
+     in.still = msp_osd.fc_still(now);
+     in.hit_us = msp_osd.impact_us();
+     in.recording = DvrRecorder::instance().is_recording();
++    in.shows_gates = hud_style != kHudOff && hud_style != kHudArena && hud_style != kHudArenaFull;   // they do not go through draw_pandora_hud
+     if (guided_.step() == G::kCheck && now - guided_looked_us_ > 2000000ULL && now > 15000000ULL) {   // the recovery at the start first
+         guided_looked_us_ = now;
+         guided_file_s_ = guided_file_.empty() ? -1 : dvr_lib::mp4_duration(dvr_lib::dir() + "/" + guided_file_);
+diff --git a/msp/cell_count.hpp b/msp/cell_count.hpp
+index bb08c57..bc46492 100644
+--- a/msp/cell_count.hpp
++++ b/msp/cell_count.hpp
+@@ -26,9 +26,11 @@ public:
+         if (fc <= 0 || v < 2.5f) return fc;
+         const bool gap = last_us_ && now - last_us_ > 3000000ULL;   // changing a pack takes longer
+         // Another pack with the same count: fuller than the last reading, or at volts no pack of n rests at.
+-        const bool other = gap && !armed && (v > last_v_ + 0.10f * (float)fc || (!less_ && v < 2.95f * (float)fc));
++        // Or lower than the last one read on the ground: a pack recovers there (a full 3S HV after a landed 4S).
++        const bool other = gap && !armed && (v > last_v_ + 0.10f * (float)fc ||
++                                             (!less_ && (v < 2.95f * (float)fc || (last_ground_ && v < last_v_ - 0.10f * (float)fc))));
+         if (fc != fc_ || other) { fc_ = fc; since_us_ = now; decided_ = less_ = false; }
+-        last_us_ = now; last_v_ = v;
++        last_us_ = now; last_v_ = v; last_ground_ = !armed;
+         if (v > 4.42f * (float)(fc - 1)) { decided_ = true; less_ = false; }   // more than n - 1 cells can have
+         if (!decided_) {
+             // Two or three cells under 2.95 V: nobody arms that, the count is wrong whenever it is seen.
+@@ -43,7 +45,7 @@ private:
+     int fc_ = 0;
+     float last_v_ = 0;
+     uint64_t since_us_ = 0, last_us_ = 0;
+-    bool decided_ = false, less_ = false;
++    bool decided_ = false, less_ = false, last_ground_ = false;
+ };
+ 
+ }  // namespace msp
+diff --git a/tools/test/cell_count_test.cpp b/tools/test/cell_count_test.cpp
+index 9e039ef..0de6518 100644
+--- a/tools/test/cell_count_test.cpp
++++ b/tools/test/cell_count_test.cpp
+@@ -1,6 +1,7 @@
+ // msp/cell_count.hpp: Betaflight's count for full HV packs.
+ #include <cmath>
+ #include <cstdio>
++#include <initializer_list>
+ #include "msp/cell_count.hpp"
+ static int fails = 0;
+ #define CHECK(c, ...) do { if (!(c)) { ++fails; printf("FAILED line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+@@ -41,6 +42,27 @@ int main() {
+         CHECK(got == 2, "the 2S HV after a 3S counted as %d", got);
+         printf("log: 2S HV after a 3S, the same count from Betaflight: %d cells, %.2f V each\n", got, 8.63f / got);
+     }
++    // The VRX left on, one pack after the other: any normal one landed (3.4-3.9 V a cell), then a full
++    // HV one of a cell less, which Betaflight counts the same; and the same pack back after a gap.
++    for (int s : {3, 4, 5}) for (float landed = 3.40f; landed < 3.9f; landed += 0.05f) for (float hv = 4.31f; hv < 4.36f; hv += 0.01f) {
++        if (s == 5 && landed < 3.59f) continue;   // 17.0-17.8 V, a full 4S HV has 17.2-17.4: the same volts, not to be told apart
++        msp::CellCount k; uint64_t t = 1000000; int got = 0;
++        for (float c = 4.15f; c > landed; c -= 0.01f, t += 100000) got = k.cells(s, c * s, c < 4.14f, t);
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(s, landed * s, false, t);
++        CHECK(got == s, "%dS landed at %.2f V became %d", s, landed, got);
++        t += 8000000;
++        msp::CellCount same = k; uint64_t u = t; int back = 0;
++        for (int i = 0; i < 20; ++i, u += 100000) back = same.cells(s, (landed - 0.02f) * s, false, u);
++        CHECK(back == s, "the same %dS back at %.2f V became %d", s, landed, back);
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(s, hv * (s - 1), false, t);
++        CHECK(got == s - 1, "%dS HV at %.2f V after a %dS at %.2f V: %d cells", s - 1, hv, s, landed, got);
++        // and that one, landed, the link away, a little lower: still the HV pack
++        for (float c = hv; c > 3.6f; c -= 0.01f, t += 100000) got = k.cells(s, c * (s - 1), true, t);
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(s, 3.75f * (s - 1), false, t);
++        t += 8000000;
++        for (int i = 0; i < 20; ++i, t += 100000) got = k.cells(s, 3.60f * (s - 1), false, t);
++        CHECK(got == s - 1, "%dS HV landed: %d cells", s - 1, got);
++    }
+     // The same pack first: 2S HV from the start, down to 8.16 V under load.
+     {
+         msp::CellCount k; uint64_t t = 1000000; int got = 0;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 2cee963..6f2db65 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -124,6 +124,8 @@ int main() {
+         if (how == 2) { g.key(false); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == 's'); continue; }
+         in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(13); CHECK(g.gates && g.line.find("look right") != std::string::npos);
+         g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kPower); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "oooooooooo-----");
++      for (uint64_t t = 1000000; t < 9000000; t += 16667) { in.now = t; g.run(in); CHECK(!g.gates); } CHECK(g.results()[GuidedTest::kGates] == 's' && g.step() == GuidedTest::kPower); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+
