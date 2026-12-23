@@ -1,0 +1,339 @@
+From 899210d5b6c54e776d049d0869909fd54f085c91 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:39:36 +0100
+Subject: [PATCH 128/138] Gyro unit learned from the attitude, 32 g sensors,
+ phone page says when the VRX is not reachable (1.12.2-t13)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  1 +
+ cmake/ascent.cmake             |  2 +-
+ msp/gyro_scale.hpp             | 72 ++++++++++++++++++++++++++++++++++
+ msp/msp_osd.cpp                | 32 +++++++++++----
+ msp/msp_osd.hpp                |  5 +++
+ tools/test/gyro_scale_test.cpp | 46 ++++++++++++++++++++++
+ tools/test/msp_hit_test.cpp    |  6 +--
+ web/webstream.cpp              |  6 ++-
+ 8 files changed, 157 insertions(+), 13 deletions(-)
+ create mode 100644 msp/gyro_scale.hpp
+ create mode 100644 tools/test/gyro_scale_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e85b353..3295788 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -351,6 +351,7 @@ if(KESTREL_TESTS)
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
+     kestrel_test(msp_hit_test msp)   # 1.12.2-t12
++    kestrel_test(gyro_scale_test msp)   # 1.12.2-t13
+     # PandoraOS 1.7: the pilot's radio as a remote - switches and sticks.
+     add_executable(rc_control_test tools/test/rc_control_test.cpp)
+     target_include_directories(rc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index ab4c7b9..82daffb 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -90,7 +90,7 @@ if(KESTREL_TESTS)
+     add_executable(zones_location_test tools/test/zones_location_test.cpp)
+     target_link_libraries(zones_location_test PRIVATE kg_region)
+     add_test(NAME zones_location COMMAND zones_location_test)
+-    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test msp_hit_test)
++    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test msp_hit_test gyro_scale_test)
+         add_executable(${msp_test} tools/test/${msp_test}.cpp)
+         target_link_libraries(${msp_test} PRIVATE kg_msp)
+         add_test(NAME ${msp_test} COMMAND ${msp_test})
+diff --git a/msp/gyro_scale.hpp b/msp/gyro_scale.hpp
+new file mode 100644
+index 0000000..506daf8
+--- /dev/null
++++ b/msp/gyro_scale.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++// PandoraOS 1.12.2-t13: what one deg/s is in MSP_RAW_IMU's gyro. Betaflight sends the sensor's own readings:
++// 16.4 a deg/s with most, 14.3 with ST's LSM6DSV16X/DSK320X, 8.2 and 7.1 with the 4000 deg/s ones; INAV sends
++// deg/s. MSP_ATTITUDE is the same turning, in degrees: the unit is the one that makes the gyro's turn over a
++// third of a second come to the attitude's. Axes as in race/fc_imu.hpp: x forward, y left, z up.
++#include <algorithm>
++#include <cmath>
++namespace msp {
++class GyroScale {
++public:
++    static constexpr int kUnits = 5;
++    static constexpr double kUnit[kUnits] = {16.384, 1.0 / 0.07, 8.192, 1.0 / 0.14, 1.0};
++    void reset() { open_ = false; have_g_ = false; turned_ = 0; n_ = 0; for (double& e : err_) e = 0; }
++    // A reading of the gyro as it came (roll, pitch, yaw), t in s.
++    void gyro(double t, const double raw[3]) {
++        if (have_g_ && open_) {
++            const double dt = t - g_t_;
++            if (dt <= 0 || dt > kGapS) open_ = false;
++            else for (int k = 0; k < kUnits; ++k) {
++                double r[3]; for (int i = 0; i < 3; ++i) r[i] = (raw[i] + g_[i]) * 0.5 * dt / kUnit[k] * kRad;
++                q_[k] = mul(q_[k], turn(r));
++            }
++        }
++        for (int i = 0; i < 3; ++i) g_[i] = raw[i];
++        g_t_ = t; have_g_ = true;
++    }
++    // MSP_ATTITUDE (0.1 deg, 0.1 deg, deg), measured with the last gyro reading. True when the unit is now known
++    // (again): unit().
++    bool attitude(double t, int roll_dd, int pitch_dd, int head) {
++        if (!have_g_ || std::fabs(t - g_t_) > 0.004) { open_ = false; return false; }   // asked for one by one: when is not known well enough
++        const Q a = mul(mul(axis(2, -head * kRad), axis(1, pitch_dd * 0.1 * kRad)), axis(0, roll_dd * 0.1 * kRad));
++        bool said = false;
++        if (open_ && t - t0_ < kWindowS) return false;
++        if (open_ && t - t0_ < kWindowS + kGapS) {
++            const Q d = mul(conj(a0_), a);
++            const double turned = angle(d);
++            if (turned > kLeast && turned < kMost) {
++                for (int k = 0; k < kUnits; ++k) { const double e = angle(mul(conj(d), q_[k])); err_[k] += e * e; }
++                turned_ += turned; n_++;
++                int b = 0; for (int k = 1; k < kUnits; ++k) if (err_[k] < err_[b]) b = k;
++                double second = 1e9; for (int k = 0; k < kUnits; ++k) if (k != b) second = std::min(second, err_[k]);
++                if (n_ >= 8 && turned_ > 360 * kRad && err_[b] < 0.4 * second && std::sqrt(err_[b] / n_) < 0.12 * turned_ / n_) { unit_ = kUnit[b]; said = true; }
++                if (n_ >= 60) { for (double& e : err_) e *= 0.5; turned_ *= 0.5; n_ /= 2; }
++            }
++        }
++        a0_ = a; t0_ = t; open_ = true;
++        for (Q& q : q_) q = Q{};
++        return said;
++    }
++    double unit() const { return unit_; }
++    int windows() const { return n_; }
++    double error(int k) const { return n_ ? std::sqrt(err_[k] / n_) / kRad : 0; }
++private:
++    static constexpr double kRad = 3.14159265358979323846 / 180, kGapS = 0.08, kWindowS = 0.3, kLeast = 15 * kRad, kMost = 170 * kRad;
++    struct Q { double w = 1, x = 0, y = 0, z = 0; };
++    static Q mul(const Q& a, const Q& b) {
++        return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z, a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
++                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
++    }
++    static Q conj(const Q& a) { return {a.w, -a.x, -a.y, -a.z}; }
++    static Q turn(const double r[3]) {
++        const double n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), s = n > 1e-9 ? std::sin(n / 2) / n : 0.5;
++        return {std::cos(n / 2), r[0] * s, r[1] * s, r[2] * s};
++    }
++    static Q axis(int i, double a) { double r[3] = {0, 0, 0}; r[i] = a; return turn(r); }
++    static double angle(const Q& a) { return 2 * std::atan2(std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z), std::fabs(a.w)); }
++    bool open_ = false, have_g_ = false;
++    Q a0_, q_[kUnits];
++    double t0_ = 0, g_t_ = 0, g_[3] = {0, 0, 0}, err_[kUnits] = {}, turned_ = 0, unit_ = 0;
++    int n_ = 0;
++};
++}  // namespace msp
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 7621541..ee41559 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1177,6 +1177,12 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+             att_pitch_ = (int16_t)(payload[2] | (payload[3] << 8));
+             att_head_  = (int16_t)(payload[4] | (payload[5] << 8));
+             att_us_ = get_time_us();
++            if (fc_t >= 0 && gyro_scale_.attitude(fc_t, att_roll_, att_pitch_, att_head_)) {
++                if (std::abs(gyro_scale_.unit() / gyro_div_ - 1) > 0.02)
++                    printf("fc imu: the gyro is %.1f a deg/s by the attitude (taken for %.1f until now)\n", gyro_scale_.unit(), gyro_div_);
++                gyro_div_ = gyro_scale_.unit();
++                gyro_known_ = gyro_learnt_ = true;
++            }
+             if (fc_t >= 0) race::RaceMode::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_);
+             if (fc_t >= 0) race::FlightEst::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_, att_us_);   // 1.12-t10
+         }
+@@ -1204,6 +1210,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                         acc_1g_ = acc_1g_n_ ? acc_1g_ + (a - acc_1g_) * 0.05 : a;
+                         acc_1g_n_++;
+                     }
++                    if (fc_t >= 0) { const double raw[3] = {(double)fc_gyro_[0], (double)fc_gyro_[1], (double)fc_gyro_[2]}; gyro_scale_.gyro(fc_t, raw); }
+                     // 1.8.1-t4: the gyro's unit (see gyro_div_).
+                     if (a > 50 && !(acc_all_n_ >= 40 && a > 4 * acc_all_)) { acc_all_ += (a - acc_all_) / (acc_all_n_ < 50 ? acc_all_n_ + 1 : 50); acc_all_n_++; }
+                     // Still for 8 readings, or 40 readings of any kind (in flight the
+@@ -1213,11 +1220,16 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     if (!gyro_known_ && (gm > 2300 || acc_1g_n_ >= 8 || acc_all_n_ >= 40)) {
+                         gyro_known_ = true;
+                         gyro_div_ = (gm > 2300 || (acc_1g_n_ >= 8 ? acc_1g_ : acc_all_) > 1000) ? 16.4 : 1.0;
+-                        printf("fc imu: the gyro comes %s (1 g = %.0f%s)\n", gyro_div_ > 1 ? "as the sensor's readings, 16.4 a deg/s" : "in deg/s",
++                        // 1.12.2-t13: 1024 for 1 g is a 32 g sensor (IIM-42653), its gyro goes to 4000 deg/s
++                        if (acc_1g_n_ >= 8 && acc_1g_ > 800 && acc_1g_ < 1400) gyro_div_ = 8.192;
++                        printf("fc imu: the gyro comes %s (1 g = %.0f%s)\n", gyro_div_ > 10 ? "as the sensor's readings, 16.4 a deg/s" : gyro_div_ > 1 ? "as the sensor's readings, 8.2 a deg/s" : "in deg/s",
+                                acc_1g_, gm > 2300 ? ", a reading over 2000 deg/s" : "");
+-                    } else if (gyro_known_ && gyro_div_ > 1 && !gyro_fast_ && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ < 800) {
++                    } else if (gyro_known_ && !gyro_learnt_ && gyro_div_ > 1 && !gyro_fast_ && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ < 800) {
+                         gyro_div_ = 1.0;   // another aircraft since: its 1 g at rest is deg/s firmware's
+                         printf("fc imu: the gyro comes in deg/s now (1 g = %.0f)\n", acc_1g_);
++                    } else if (gyro_known_ && !gyro_learnt_ && gyro_div_ > 10 && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ > 800 && acc_1g_ < 1400) {
++                        gyro_div_ = 8.192;   // 1.12.2-t13: a 32 g sensor after all, now that it lies still
++                        printf("fc imu: 1 g = %.0f - the gyro comes as the sensor's readings, 8.2 a deg/s\n", acc_1g_);
+                     } else if (gyro_known_ && gyro_div_ == 1.0 && gm > 2300) {
+                         gyro_div_ = 16.4;
+                         printf("fc imu: a gyro reading of %d - it comes as the sensor's readings, 16.4 a deg/s\n", gm);
+@@ -1226,16 +1238,19 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     motion::TrickCounter::get().sample(tnow, w, acc_1g_ > 1 ? a / acc_1g_ : -1.0, 0);
+                     // 1.9.1: a knock over 6 g armed - a crash, for the voice (the 1 g learned first)
+                     // 1.12.2-t12: connected with the quad armed already, there was no rest to learn it from.
+-                    // Betaflight 4.5 and later send 2048 for 1 g, 4.4 and INAV 512. An average is no 1 g (0.2 g
+-                    // falling, 2 g in a turn), but over 10 s and more it tells 512 from 2048; until then 2048,
+-                    // which can miss a crash of the old ones but never makes one up.
++                    // Betaflight 4.5 and later send 2048 for 1 g, or 1024 (32 g sensors), 4.4 and INAV 512. An average is no 1 g (0.2 g
++                    // falling, 2 g in a turn), but over 10 s and more it tells them apart; until then 2048,
++                    // which can miss a crash of the others but never makes one up.
+                     if (acc_long_us_ && tnow > acc_long_us_ && tnow - acc_long_us_ < 500000ULL) {
+                         const double dt = (tnow - acc_long_us_) / 1e6;
+                         acc_long_s_ = std::min(20.0, acc_long_s_ + dt);
+                         acc_long_ += (a - acc_long_) * dt / acc_long_s_;
+                     }
+                     acc_long_us_ = tnow;
+-                    const double g1 = acc_1g_n_ >= 8 ? acc_1g_ : acc_long_s_ >= 10 && acc_long_ < 1400 ? 512 : 2048;
++                    const double u = gyro_learnt_ ? gyro_div_ : 0;   // the gyro's unit tells the sensor, once known
++                    const double g1 = acc_1g_n_ >= 8 ? acc_1g_ : u > 1 && u < 10 ? 1024 : acc_long_s_ < 10 ? 2048
++                                      : u > 10 ? (acc_long_ < 1000 ? 512 : 2048) : acc_long_ >= 1400 ? 2048 : acc_long_ >= 700 ? 1024 : 512;
++                    g1_ = g1;
+                     if (msp_arm_ == 1 && a / g1 > 6.0) {
+                         impact_g_.store((float)(a / g1));
+                         impact_us_.store(tnow);
+@@ -1249,7 +1264,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                 // 1.12-t3: the virtual race without a camera IMU (race/race_mode.cpp)
+                 if (gyro_known_ && fc_t >= 0) {
+                     const double gd[3] = {fc_gyro_[0] / gyro_div_, fc_gyro_[1] / gyro_div_, fc_gyro_[2] / gyro_div_};
+-                    const double one_g = acc_1g_n_ >= 8 ? acc_1g_ : 2048.0;
++                    const double one_g = g1_;
+                     const double ag[3] = {ax / one_g, ay / one_g, az / one_g};
+                     race::RaceMode::get().fc_raw(fc_t, gd, ag, get_time_us());
+                     race::FlightEst::get().fc_raw(fc_t, gd, ag, get_time_us());   // 1.12-t10: JET, the height
+@@ -1570,7 +1585,8 @@ void MspOsd::reset_screen() {
+     msp_arm_ = -1;
+     kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
+-    gyro_fast_ = false;
++    gyro_fast_ = gyro_learnt_ = false;
++    gyro_scale_.reset();
+     msp_status_us_   = 0;
+     msp_have_arm_dis_ = false;
+     msp_arm_dis_logged_ = 0;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index 0e8ebfd..0faf833 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -9,6 +9,7 @@
+ #include "utils/math_utils.hpp"
+ #include <functional>
+ #include "msp/msp_telem.hpp"
++#include "msp/gyro_scale.hpp"
+ #include "motion/cam_tilt.hpp"
+ 
+ // MSP DisplayPort Commands (0-based index in payload[0])
+@@ -107,6 +108,7 @@ class MspOsd {
+         std::atomic<uint64_t> impact_us_{0};
+         std::atomic<float> impact_g_{0.0f};
+         std::atomic<uint64_t> moved_us_{0}, imu_us_{0};
++        double   g1_ = 2048.0;       // 1 g as far as known
+         double   acc_long_ = 0, acc_long_s_ = 0; uint64_t acc_long_us_ = 0;   // 1.12.2-t12: |acc| over the last 20 s
+         double   acc_all_ = 0; int acc_all_n_ = 0;   // 1.8.1-t4: |acc| over every reading, moving or not
+         // PandoraOS 1.8.1-t4: what MSP_RAW_IMU's gyro is in. Betaflight sends deg/s
+@@ -116,6 +118,8 @@ class MspOsd {
+         // or by a gyro reading over 2300 (more than 2000 deg/s cannot be).
+         double   gyro_div_ = 1.0;
+         bool     gyro_known_ = false;
++        msp::GyroScale gyro_scale_;                  // 1.12.2-t13: learned against MSP_ATTITUDE, over the guess above
++        bool     gyro_learnt_ = false;
+         bool     gyro_fast_ = false;                 // a reading over 2300 since the link came up
+         uint64_t kept_since_ = 0, kept_us_ = 0;     // the flight's start, over a loss of the link
+         uint64_t rx_us_ = 0;         // when the bytes being parsed came off the radio (0: now)
+@@ -218,6 +222,7 @@ class MspOsd {
+         void parse_bytes(const uint8_t* p, size_t size);
+         // PandoraOS 1.8.1-t4: the bytes that follow came off the radio at t_us (0: now).
+         void set_rx_time(uint64_t t_us) { rx_us_ = t_us; }
++        double gyro_unit() const { return gyro_div_; }   // tools/test/gyro_scale_test
+         
+         void handle_msp_frame(uint16_t function, const uint8_t* payload, size_t size);
+         BfTelem get_telem();
+diff --git a/tools/test/gyro_scale_test.cpp b/tools/test/gyro_scale_test.cpp
+new file mode 100644
+index 0000000..95039b7
+--- /dev/null
++++ b/tools/test/gyro_scale_test.cpp
+@@ -0,0 +1,46 @@
++// msp/gyro_scale.hpp in msp/msp_osd.cpp: the gyro's unit learned from MSP_ATTITUDE, whatever the sensor.
++#include <cmath>
++#include <cstdio>
++#include <vector>
++#include "msp/msp_osd.hpp"
++#include "base/time_util.h"
++static int bad = 0;
++#define CHECK(c) do { if (!(c)) { std::printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++static unsigned seed = 7;
++static double rnd() { seed = seed * 1103515245u + 12345u; return ((seed >> 8) & 0xffff) / 65535.0 * 2 - 1; }
++struct Quad {
++    MspOsd o; uint64_t t; double unit, g1, w[3] = {0, 0, 0}, R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
++    Quad(double u, double g) : t(get_time_us() - 100000000), unit(u), g1(g) {}
++    void send(uint16_t fn, std::vector<int> v) { std::vector<uint8_t> p; for (int x : v) { p.push_back(x & 255); p.push_back((x >> 8) & 255); } o.set_rx_time(t); o.handle_msp_frame(fn, p.data(), p.size()); }
++    void arm(bool on) { std::vector<uint8_t> p(16, 0); p[6] = on; o.set_rx_time(t); o.handle_msp_frame(101, p.data(), p.size()); }
++    void turn(const double r[3]) {   // R = R * rot(r)
++        const double n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); if (n < 1e-12) return;
++        const double x = r[0] / n, y = r[1] / n, z = r[2] / n, c = std::cos(n), s = std::sin(n), d = 1 - c;
++        const double M[3][3] = {{c + x * x * d, x * y * d - z * s, x * z * d + y * s}, {y * x * d + z * s, c + y * y * d, y * z * d - x * s}, {z * x * d - y * s, z * y * d + x * s, c + z * z * d}};
++        double Q[3][3]; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { Q[i][j] = 0; for (int k = 0; k < 3; ++k) Q[i][j] += R[i][k] * M[k][j]; }
++        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) R[i][j] = Q[i][j];
++    }
++    void fly(double s, double rate, bool attitude = true) {
++        double aim[3] = {0, 0, 0};
++        for (int i = 0, n = (int)(s * 43); i < n; ++i) {
++            if (i % 20 == 0) for (double& a : aim) a = rate * rnd();
++            for (int k = 0; k < 23; ++k) { double r[3]; for (int j = 0; j < 3; ++j) { w[j] += (aim[j] - w[j]) * 0.01; r[j] = w[j] * M_PI / 180 / 1000 * (1000.0 / 43 / 23); } turn(r); }
++            t += 23256; if (rnd() > 0.94) continue;   // now and then one lost
++            send(102, {0, 0, (int)g1, (int)std::lround(w[0] * unit), (int)std::lround(w[1] * unit), (int)std::lround(w[2] * unit), 0, 0, 0});
++            const double d = 180 / M_PI; int head = (int)std::lround(-std::atan2(R[1][0], R[0][0]) * d); if (head < 0) head += 360;
++            if (attitude) send(108, {(int)std::lround(std::atan2(R[2][1], R[2][2]) * d * 10), (int)std::lround(std::asin(std::max(-1.0, std::min(1.0, -R[2][0]))) * d * 10), head % 360});
++        }
++    }
++    double seen() const { return 100 * unit / o.gyro_unit(); }   // what 100 deg/s are read as
++};
++int main() {
++    struct { double unit, g; } s[] = {{16.384, 2048}, {1 / 0.07, 2048}, {8.192, 1024}, {1 / 0.14, 1024}, {16.384, 512}, {1.0, 512}, {1.0, 256}};
++    for (auto& q : s) for (double rate : {150.0, 300.0, 700.0}) for (bool ground : {true, false}) {
++        Quad f(q.unit, q.g); f.arm(!ground); if (ground) { f.fly(3, 0); f.arm(true); }
++        f.fly(40, rate); const double v = f.seen();
++        if (std::fabs(v - 100) > 1) { std::printf("%.1f a deg/s, %.0f for 1 g, turns to %.0f deg/s, %s: 100 deg/s read as %.0f\n", q.unit, q.g, rate, ground ? "from the ground" : "in flight", v); CHECK(false); } }
++    { Quad f(16.384, 2048); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300, false); CHECK(std::fabs(f.seen() - 100) < 1); }   // no attitude: as before
++    { Quad f(8.192, 1024); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }                                         // the 32 g sensor known at rest
++    std::printf(bad ? "gyro_scale_test: %d FAILED\n" : "gyro_scale_test: all passed\n", bad);
++    return bad != 0;
++}
+diff --git a/tools/test/msp_hit_test.cpp b/tools/test/msp_hit_test.cpp
+index 6ea2078..2e82922 100644
+--- a/tools/test/msp_hit_test.cpp
++++ b/tools/test/msp_hit_test.cpp
+@@ -19,12 +19,12 @@ struct Fc {
+     bool hit() const { return o.impact_us() != 0; }
+ };
+ int main() {
+-    for (double u : {2048.0, 512.0}) {
++    for (double u : {2048.0, 1024.0, 512.0}) {
+         { Fc f(u); f.arm(false); f.fly(1, 3, 0); f.arm(true); f.fly(0.2, 3); f.fly(3, 1); f.fly(5.5, 0.1); CHECK(!f.hit()); f.fly(8, 0.05); CHECK(f.hit()); }  // from the ground
+         for (double g : {0.05, 0.2, 0.5}) for (double s : {0.5, 2.0, 3.0, 12.0, 25.0})    // connected falling, then caught
+-            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(3, 1); f.fly(1.2, 5); f.fly(3, 1); if (u > 1000 && s < 10) CHECK(!f.hit()); }
++            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(3, 1); f.fly(1.2, 5); f.fly(3, 1); if (s < 10) CHECK(!f.hit()); }
+         for (double g : {1.0, 1.5, 2.2}) for (double s : {3.0, 12.0, 60.0})               // connected flying: no turn is a hit, a hit is
+-            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(4, 1); CHECK(!f.hit()); f.fly(7.5, 0.05); if (u > 1000 || s > 10) CHECK(f.hit()); }
++            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(4, 1); CHECK(!f.hit()); f.fly(7.5, 0.05); if (u == 2048 || (s > 10 && g == 1.0)) CHECK(f.hit())   /* in doubt the higher 1 g: a hit missed, none made up */; }
+     }
+     for (double s : {12.0, 25.0}) { Fc f(2048); f.arm(true); f.fly(0.2, s); f.fly(1, 1); f.fly(3, 1); std::printf("0.2 g for %.0f s from the connecting on, caught with 3 g: %s\n", s, f.hit() ? "a crash" : "none"); }
+     std::printf(bad ? "msp_hit_test: %d FAILED\n" : "msp_hit_test: all passed\n", bad);
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 19ceae1..f9ef972 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -498,7 +498,11 @@ async function tz(note) {
+       try {
+         const r = await fetch('/api/timezone?zone=' + encodeURIComponent(cur.phone), { method: 'POST' });
+         if (r.status === 409) note = T('The time zone can only be changed while disarmed.');
+-      } catch (e) { note = T('not reachable'); }
++      } catch (e) {   // tz() would find nothing either: said here, and the button stays
++        btn.disabled = false; btn.textContent = T('not reachable');
++        setTimeout(() => { btn.textContent = T('USE THIS PHONE’S: {0}', cur.phone); }, 2500);
++        return;
++      }
+       tz(note);
+     };
+     el.appendChild(btn);
+-- 
+2.43.0
+

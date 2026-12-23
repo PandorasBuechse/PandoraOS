@@ -1,0 +1,323 @@
+From 38d051ca6d0c600001ff530ba4d52a1131f17a88 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:08:08 +0100
+Subject: [PATCH 121/138] Crash replay: never over a flight - after a disarming
+ only once the quad lies still, armed only after 3 s without a picture; a
+ crash soon after a drop is the one shown
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/crash_clip.hpp             | 59 +++++++++++++++++++++++--------
+ hud/hud_replay.inc             |  3 ++
+ msp/msp_osd.cpp                |  2 ++
+ msp/msp_osd.hpp                |  4 +++
+ tools/test/crash_clip_test.cpp | 63 ++++++++++++++++++++++++++++------
+ 5 files changed, 106 insertions(+), 25 deletions(-)
+
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index 3df9c04..8fae4f1 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -26,6 +26,12 @@ public:
+     static constexpr uint64_t kClipUs = 10000000;
+     static constexpr uint64_t kAfterHitUs = 1500000;
+     static constexpr uint64_t kHitWaitUs = 10000000;
++    static constexpr uint64_t kGoneUs = 1000000;            // the picture away for this long: a crash, not a drop
++    static constexpr uint64_t kDarkUs = 3000000;
++    // After the disarming: a pilot who hit something disarms and arms again a second or two later,
++    // the quad still falling. So not before kLieUs, and then only once it has lain still for
++    // kStillUs - or, the FC not telling (or hanging in a tree in the wind), after kLieMaxUs.
++    static constexpr uint64_t kLieUs = 4000000, kStillUs = 1000000, kLieMaxUs = 8000000;
+     static constexpr uint64_t kShortestUs = 1000000;        // less than that is no clip
+     static constexpr uint64_t kHoldEndUs = 900000;          // the last picture stands before it starts over
+ 
+@@ -33,6 +39,7 @@ public:
+         uint64_t now = 0;
+         bool armed = false, turtle = false;     // as last known (a lost link keeps it)
+         bool turtle_switch = false;             // counts when arming only: armed with it on is turtle mode
++        bool still = false;                     // the FC feels no movement (false: it moves, or not known)
+         bool picture = false;                   // pictures are coming in
+         bool lost = false;                      // the crash assistant: the picture went in flight ...
+         uint64_t lost_us = 0;                   // ... then
+@@ -42,6 +49,7 @@ public:
+     // Every frame. True when the clip has just been closed on a crash.
+     bool step(const In& in) {
+         bool closed_now = false;
++        now_ = in.now;
+         if (in.armed && !armed_) {              // the next flight, or turtle mode: the clip goes at once
+             clear();
+             turtle_ = in.turtle || in.turtle_switch;
+@@ -50,18 +58,34 @@ public:
+         if (in.armed && in.turtle && !turtle_ && !closed_) { clear(); turtle_ = true; }
+         const bool disarmed = !in.armed && armed_;
+         armed_ = in.armed;
++        if (disarmed) { disarm_us_ = in.now; landed_ = false; }
++        if (!in.still || disarmed || !still_us_) still_us_ = in.now;
++        if (in.armed) landed_ = false;
++        else if (in.now >= disarm_us_ + kLieMaxUs || (in.now >= disarm_us_ + kLieUs && in.now >= still_us_ + kStillUs)) landed_ = true;
++        if (!in.picture && (picture_ || !gone_us_)) gone_us_ = in.now;
+         picture_ = in.picture;
+         if (!turtle_) {
+-            if (in.armed && !closed_ && in.hit_us > arm_us_ && in.hit_us + kHitWaitUs > in.now && in.hit_us > hit_done_)
+-                hit_ = hit_done_ = in.hit_us;                                  // the last one counts
+-            if (in.lost && !lost_ && !closed_) closed_now = close(in.lost_us, in.now);
+-            else if (disarmed && hit_ && !closed_) closed_now = close(hit_ + kAfterHitUs, in.now);
+-            if (hit_ && !closed_ && in.now > hit_ + kHitWaitUs) hit_ = 0;       // flew on
+-            if (!in.lost && lost_ && in.armed) clear();                        // a short drop, and flew on
++            if (closed_ && in.armed && in.picture) {        // the picture is back, still armed: maybe only a drop, so
++                closed_ = false;                            // on with it, the dark time left out; a disarming soon
++                len_ = 0;                                   // shows what was before the drop, a crash what is before that
++                if (gone_us_ && in.now > gone_us_) dark_ += in.now - gone_us_;
++                until_ = in.now + kHitWaitUs;
++                slow_ = in.now;
++            }
++            if (in.armed && !closed_ && in.hit_us > arm_us_ && in.hit_us + kHitWaitUs > in.now && in.hit_us > hit_done_) {
++                hit_done_ = in.hit_us;                      // the last one counts
++                end_ = in.hit_us + kAfterHitUs - dark_;
++                until_ = in.hit_us + kHitWaitUs;
++                slow_ = in.hit_us + kAfterHitUs;
++            }
++            if (in.lost && !lost_ && !closed_) { end_ = in.lost_us - dark_; closed_now = close(end_); }
++            else if (in.lost && !closed_ && in.armed && !in.picture && in.now >= gone_us_ + kGoneUs && n_) { end_ = gone_us_ - dark_; closed_now = close(end_); }
++            else if (disarmed && end_ && !closed_) closed_now = close(end_);
++            if (end_ && !closed_ && in.now > until_) end_ = 0;       // flew on
+         }
+         lost_ = in.lost;
+         recording_ = in.armed && !turtle_ && !closed_ && in.picture;
+-        every_us_ = std::max(kEveryUs, kClipUs / (uint64_t)cap_) * (hit_ && in.now > hit_ + kAfterHitUs ? 2 : 1);
++        every_us_ = std::max(kEveryUs, kClipUs / (uint64_t)cap_) * (end_ && in.now > slow_ ? 2 : 1);
+         return closed_now;
+     }
+ 
+@@ -69,7 +93,7 @@ public:
+     bool due(uint64_t now) const { return recording_ && (!last_ || now >= last_ + every_us_); }
+     int slot() const { return head_; }
+     void kept(uint64_t now) {
+-        t_[head_] = now;
++        t_[head_] = now - dark_;
+         last_ = now;
+         head_ = (head_ + 1) % cap_;
+         if (n_ < cap_) n_++;
+@@ -80,8 +104,13 @@ public:
+         else last_ = now;
+     }
+ 
+-    // On the screen: closed on a crash, and not (still or again) flying with a picture.
+-    bool showing() const { return closed_ && len_ > 0 && !(armed_ && picture_); }
++    // On the screen: closed on a crash. Never over a flight: with the picture there only once the quad
++    // lies disarmed; else once the picture has been away for kDarkUs in one go (a drop is not enough),
++    // and the first picture back puts it away.
++    bool showing() const {
++        const bool dark = !picture_ && gone_us_ && now_ >= gone_us_ + kDarkUs;
++        return closed_ && len_ > 0 && (dark || (!armed_ && landed_));
++    }
+     struct Pic { int slot = -1; float at = 0, len = 0, to_end = 0; bool held = false; unsigned round = 0; };
+     // The picture up `played` us into the show, round and round.
+     Pic at(uint64_t played) const {
+@@ -99,18 +128,18 @@ public:
+         p.to_end = p.len - p.at;
+         return p;
+     }
++    void test_landed() { landed_ = true; }
+     int pictures() const { return closed_ ? len_ : n_; }
+     void clear() {
+         n_ = head_ = len_ = first_ = 0;
+         cap_ = kSlots; every_us_ = kEveryUs;
+-        last_ = 0; hit_ = 0;
++        last_ = 0; end_ = until_ = slow_ = dark_ = 0;
+         closed_ = recording_ = turtle_ = false;
+     }
+ 
+ private:
+     int idx(int i) const { return (first_ + i) % cap_; }
+-    bool close(uint64_t end, uint64_t now) {
+-        if (end > now) end = now;
++    bool close(uint64_t end) {                               // end: without the dark time, as t_
+         int hi = n_;
+         const int oldest = (head_ + cap_ - n_) % cap_;
+         auto t = [&](int i) { return t_[(oldest + i) % cap_]; };
+@@ -128,7 +157,9 @@ private:
+     uint64_t t_[kSlots] = {};
+     int head_ = 0, n_ = 0, first_ = 0, len_ = 0, cap_ = kSlots;
+     uint64_t every_us_ = kEveryUs;
+-    uint64_t last_ = 0, hit_ = 0, hit_done_ = 0, arm_us_ = 0;
++    uint64_t last_ = 0, hit_done_ = 0, arm_us_ = 0, now_ = 0, gone_us_ = 0, disarm_us_ = 0, still_us_ = 0;
++    bool landed_ = false;
++    uint64_t end_ = 0, until_ = 0, slow_ = 0, dark_ = 0;     // where the clip would end, if a disarming comes until until_
+     bool armed_ = false, picture_ = false, lost_ = false, closed_ = false, recording_ = false, turtle_ = false;
+ };
+ 
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index bfb324a..0b3b666 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -230,6 +230,7 @@ void OSD::crash_clip_step(const BfTelem& telem, uint64_t now) {
+     in.armed = crash_last_arm_ == 1;
+     in.turtle = telem.turtle;
+     in.turtle_switch = telem.turtle_switch;
++    in.still = msp_osd.fc_still(now);
+     const uint64_t last = last_fpv_frame_us_;
+     in.picture = last && (now <= last || now - last < 300000ULL);
+     in.lost = crash_active_;
+@@ -316,7 +317,9 @@ void OSD::test_crash_clip() {
+     in.now = now - 100; in.lost = true; in.lost_us = now - 200; in.picture = false;
+     clip_.step(in);
+     in.armed = in.lost = false;
++    in.now = now - 50; in.still = true;
+     clip_.step(in);
++    clip_.test_landed();
+ }
+ 
+ void OSD::test_clip_place(const char* at, bool edit) {
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 787c16c..a065e17 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1229,6 +1229,8 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                         impact_g_.store((float)(a / acc_1g_));
+                         impact_us_.store(tnow);
+                     }
++                    if (!acc_1g_n_ || gm / gyro_div_ > 15 || std::abs(a / acc_1g_ - 1.0) > 0.25) moved_us_.store(tnow);
++                    imu_us_.store(tnow);
+                     if (yaw_int_us_ && tnow - yaw_int_us_ < 300000ULL) yaw_int_ += w[1] * (tnow - yaw_int_us_) / 1e6;
+                     yaw_int_us_ = tnow;
+                 }
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index b749004..c03c1f1 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -106,6 +106,7 @@ class MspOsd {
+         // PandoraOS 1.9.1: the last hard knock in flight (over 6 g), for the voice's "Crash"
+         std::atomic<uint64_t> impact_us_{0};
+         std::atomic<float> impact_g_{0.0f};
++        std::atomic<uint64_t> moved_us_{0}, imu_us_{0};
+         double   acc_all_ = 0; int acc_all_n_ = 0;   // 1.8.1-t4: |acc| over every reading, moving or not
+         // PandoraOS 1.8.1-t4: what MSP_RAW_IMU's gyro is in. Betaflight sends deg/s
+         // with its accelerometer scaled to 256 or 512 for 1 g; newer firmware sends
+@@ -224,6 +225,9 @@ class MspOsd {
+         bool cam_aircraft_rates(double w[3]);
+         // PandoraOS 1.9.1: when the FC's accelerometer last read over 6 g armed (0: never), and how much.
+         uint64_t impact_us(float* g = nullptr) const { if (g) *g = impact_g_.load(); return impact_us_.load(); }
++        // PandoraOS 1.12.2-t8: the FC's gyro and accelerometer have felt no movement for 0.3 s
++        // (lying there; falling reads as moving). False too when it sends no readings.
++        bool fc_still(uint64_t now) const { const uint64_t m = moved_us_.load(), g = imu_us_.load(); return g && now < g + 500000ULL && now > m + 300000ULL; }
+         // What this end has received and understood, for AIR UNIT > SERIAL: MSP frames
+         // and their bytes, and whether one came in the last 3 s.
+         struct MspCounts { uint32_t frames = 0, bytes = 0; bool active = false; };
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index 617484f..0e2366e 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -7,6 +7,7 @@ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+ struct Sim {
+     CrashClip c; CrashClip::In in; uint64_t t = 1000000; int closed = 0, kept = 0, room = CrashClip::kSlots;
++    Sim() { in.still = true; }
+     uint64_t stamp[CrashClip::kSlots] = {};
+     uint64_t last() const { const auto p = c.at((uint64_t)(c.at(0).len * 1e6) + 1000); return p.slot < 0 ? 0 : stamp[p.slot]; }
+     void run(double s, uint64_t dt = 16667) {
+@@ -26,19 +27,19 @@ int main() {
+       Sim s; s.in.picture = s.in.armed = true; s.run(40, dt);
+       s.in.picture = false; const uint64_t loss = s.t; s.run(1, dt);
+       CHECK(!s.c.showing());
+-      s.in.lost = true; s.in.lost_us = loss; s.run(0.2, dt);
+-      CHECK(s.closed == 1 && s.c.showing());
++      s.in.lost = true; s.in.lost_us = loss; s.run(1.8, dt);
++      CHECK(s.closed == 1 && !s.c.showing()); s.run(0.4, dt); CHECK(s.c.showing());
+       auto p = s.c.at(0); CHECK(p.slot >= 0 && p.len > 9.5f && p.len <= 10.01f);
+       auto q = s.c.at((uint64_t)(p.len * 1e6) + 100000); CHECK(q.held && q.to_end == 0);
+       CHECK(s.c.at((uint64_t)(p.len * 1e6) + CrashClip::kHoldEndUs + 1000).round == 1);   // over and over
+       s.run(600, dt); CHECK(s.c.showing() && s.closed == 1);
+       s.in.picture = true; s.run(1, dt); CHECK(!s.c.showing());                         // back, still armed
+-      s.in.armed = false; s.run(1, dt); CHECK(s.c.showing());                            // disarmed: again
++      s.in.armed = false; s.run(3.9, dt); CHECK(!s.c.showing()); s.run(0.3, dt); CHECK(s.c.showing());                            // disarmed: again
+       s.in.armed = true; s.in.now = s.t; s.c.step(s.in); CHECK(!s.c.showing());           // armed: gone in that frame
+       s.in.lost = false; s.run(3, dt); s.in.armed = false; s.run(1, dt); CHECK(!s.c.showing()); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30);                             // a hit and a disarming
+       s.in.hit_us = s.t; s.run(6); CHECK(!s.c.showing());
+-      s.in.armed = false; s.run(0.1); CHECK(s.closed == 1 && s.c.showing());
++      s.in.armed = false; s.run(4.2); CHECK(s.closed == 1 && s.c.showing());
+       auto p = s.c.at(0); CHECK(p.len > 9.5f && p.len <= 10.01f);
+       s.in.armed = s.in.turtle = true; s.run(3); CHECK(!s.c.showing());               // turtle: gone
+       s.in.hit_us = s.t; s.run(1); s.in.armed = false; s.run(1);
+@@ -48,30 +49,70 @@ int main() {
+       s.in.hit_us = s.t; s.run(20); s.in.armed = false; s.run(1); CHECK(!s.c.showing() && s.closed == 0); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30);                             // a hit, then the picture goes
+       const uint64_t hit = s.t; s.in.hit_us = hit; s.run(3); s.in.picture = false; const uint64_t l = s.t; s.run(1);
+-      s.in.lost = true; s.in.lost_us = l; s.run(1); CHECK(s.c.showing()); CHECK(s.c.at(0).len > 9.0f); }
++      s.in.lost = true; s.in.lost_us = l; s.run(2.5); CHECK(s.c.showing()); CHECK(s.c.at(0).len > 9.0f); }
+     for (double w : {1.0, 3.0, 5.0, 8.0, 9.9, 10.1, 12.0, 15.0}) {                  // a bump, and w seconds on the crash
+       { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(w);
+-        s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l; s.run(1.1); s.in.lost = true; s.run(0.2);
++        s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l; s.run(1.1); s.in.lost = true; s.run(2.2);
+         CHECK(s.c.showing() && l - s.last() < 200000 && s.c.at(0).len > 9.4f); }
+       { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(w); const uint64_t h = s.t; s.in.hit_us = h;
+-        s.run(3); s.in.armed = false; s.run(0.2);
++        s.run(3); s.in.armed = false; s.run(4.2);
+         CHECK(s.c.showing() && s.last() <= h + CrashClip::kAfterHitUs && s.last() + 200000 > h + CrashClip::kAfterHitUs && s.c.at(0).len > 7.0f); } }
+     for (double w : {0.1, 2.0, 5.0, 9.8}) {                                          // lying there for w seconds before the disarming
+       Sim s; s.in.picture = s.in.armed = true; s.run(30); const uint64_t h = s.t; s.in.hit_us = h; s.run(w);
+-      s.in.turtle_switch = true; s.run(0.1); s.in.armed = false; s.run(0.2);          // the turtle switch already on
++      s.in.turtle_switch = true; s.run(0.1); s.in.armed = false; s.run(4.2);          // the turtle switch already on
+       CHECK(s.c.showing() && s.c.at(0).len > 5.0f); CHECK(w < 1.5 || s.last() + 200000 > h + CrashClip::kAfterHitUs);
+       s.in.armed = true; s.run(2); CHECK(!s.c.showing()); const int k = s.kept; s.run(3); CHECK(s.kept == k); }   // armed with it on: turtle
+     for (int room : {199, 160, 120, 80, 40, 20}) for (uint64_t dt : {16667u, 33333u}) {      // memory for so many pictures only
+       Sim s; s.room = room; s.in.picture = s.in.armed = true; s.run(60, dt); s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l;
+-      s.run(1.1, dt); s.in.lost = true; s.run(0.2, dt);
++      s.run(1.1, dt); s.in.lost = true; s.run(2.3, dt);
+       CHECK(s.c.showing() && l - s.last() < 600000 && s.c.at(0).len > 8.5f); }
+     { Sim s; s.room = 10; s.in.picture = s.in.armed = true; s.run(60); s.in.lost_us = s.t; s.in.lost = true; s.in.picture = false; s.run(1); CHECK(!s.c.showing() || s.last() + 2000000 > s.in.lost_us); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30);                             // a short drop, flew on
+-      s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1); CHECK(s.c.showing());
++      s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1); CHECK(!s.c.showing()); s.run(1.5); CHECK(s.c.showing());
+       s.in.picture = true; s.run(6); CHECK(!s.c.showing()); s.in.lost = false; s.run(20);
+-      s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(0.1); CHECK(s.closed == 2 && s.c.showing()); }
++      s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(2.1); CHECK(s.closed == 2 && s.c.showing()); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(0.5); s.in.lost_us = s.t; s.in.lost = true; s.in.picture = false; s.run(1);
+       CHECK(!s.c.showing()); CHECK(s.c.at(0).slot == -1); }                            // too short
++    for (double w : {0.5, 2.0, 5.0}) for (bool dis : {false, true}) {                  // a drop, the picture back, w seconds on the crash
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1);
++      s.in.picture = true; s.run(w); const uint64_t l = s.t;
++      if (dis) { s.in.hit_us = l; s.run(2); s.in.armed = false; s.run(4.2); CHECK(s.last() <= l + CrashClip::kAfterHitUs); }
++      else { s.in.picture = false; s.run(3.2); }
++      CHECK(s.c.showing() && s.last() + 200000 > l && s.c.at(0).len > 8.0f && s.c.at(0).len <= 10.01f); }
++    for (double w : {0.3, 1.0, 2.0, 3.5, 6.0}) {                                       // a hit, disarmed, armed again in the fall
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = false; s.in.still = false;
++      for (int i = 0; i < (int)(w * 60); ++i) { s.run(0.0166); CHECK(!s.c.showing()); }
++      s.in.armed = true; for (int i = 0; i < 1200; ++i) { s.run(0.0166); CHECK(!s.c.showing()); }
++      const uint64_t h = s.t; s.in.hit_us = h; s.run(1); s.in.armed = false; s.run(5); CHECK(!s.c.showing());   // the next one, falling for 5 s
++      s.in.still = true; s.run(1.2); CHECK(s.c.showing() && s.last() > h); s.in.still = false; s.run(5); CHECK(s.c.showing()); }   // lies; picked up: stays
++    { Sim s; s.in.still = false; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = false;
++      s.run(7.9); CHECK(!s.c.showing()); s.run(0.3); CHECK(s.c.showing()); }            // an FC that tells nothing
++    // Never in flight: 400 flights with bumps, drops short and long, one after the other. The crash
++    // assistant as in osd_assist.cpp: lost after 1 s without a picture, over after 6 s with one.
++    { unsigned seed = 1; auto rnd = [&](double a, double b) { seed = seed * 1103515245u + 12345u; return a + (b - a) * ((seed >> 8) & 0xffff) / 65535.0; };
++      int shown = 0, wrong = 0, missed = 0;
++      for (int f = 0; f < 400; ++f) {
++        Sim s; s.in.armed = true; s.in.picture = true; double left = 0; uint64_t gone = 0, good = s.t, off = 0; bool was = true; const uint64_t dt = 16667;
++        auto frame = [&] {
++          if (was && !s.in.armed) off = s.t;
++          was = s.in.armed;
++          if (s.in.picture) { gone = 0; if (!good) good = s.t; } else { good = 0; if (!gone) gone = s.t; }
++          if (gone && s.t - gone > 1000000 && !s.in.lost) { s.in.lost = true; s.in.lost_us = gone; }
++          if (s.in.lost && s.in.armed && good && s.t - good > 6000000) s.in.lost = false;
++          s.run(dt / 1e6, dt);
++          if (s.c.showing()) { shown++; if (s.in.picture ? s.in.armed || s.t - off < 3900000 : s.t - gone < 2900000 && (s.in.armed || s.t - off < 3900000)) wrong++; } };
++        for (int i = 0; i < 60 * 60; ++i) {
++          if ((left -= dt / 1e6) <= 0) { s.in.picture = !s.in.picture; left = s.in.picture ? rnd(0.05, 9) : rnd(0, 1) < 0.7 ? rnd(0.02, 0.9) : rnd(0.9, 6); }
++          if (s.in.picture && rnd(0, 1) < 0.004) s.in.hit_us = s.t;
++          if (s.in.armed ? rnd(0, 1) < 0.002 : rnd(0, 1) < 0.01) { s.in.armed = !s.in.armed; s.in.still = false; if (s.in.armed) s.in.lost = false; }
++          frame();
++        }
++        s.in.armed = true; s.in.picture = true; for (int i = 0; i < 700; ++i) frame();                 // ... and the crash
++        s.in.picture = false; const uint64_t l = s.t; for (int i = 0; i < 190; ++i) frame();
++        if (!s.c.showing() || l - s.last() > 250000 || s.c.at(0).len < 3) missed++;
++        s.in.picture = true; frame(); CHECK(!s.c.showing()); }
++      printf("in flight: shown %d frames, all without a picture for 3 s; wrong %d, crash missed %d of 400\n", shown, wrong, missed);
++      CHECK(shown > 0 && wrong == 0 && missed == 0); }
+     printf(bad ? "crash_clip_test: %d FAILED\n" : "crash_clip_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+

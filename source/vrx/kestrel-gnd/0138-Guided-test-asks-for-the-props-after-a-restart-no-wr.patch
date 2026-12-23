@@ -1,0 +1,113 @@
+From 49e7412cee9b269b975faa5ce81e06316e87c250 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:13:25 +0100
+Subject: [PATCH 138/138] Guided test: asks for the props after a restart, no
+ wrong verdicts in steps 4 and 14
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 20 +++++++++++++-------
+ tools/test/guided_test_test.cpp | 21 ++++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index e9927ce..149ad0e 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -67,6 +67,7 @@ public:
+         step_ = step; sub_ = 0;
+         if (step_ == kRearm) { step_ = kArm; res_[kArm] = '-'; }                // a VRX just started takes the next arming for the first
+         if (step_ == kSteps) { end_us_ = 0; offer_ = true; }                   // done before this start: once more?
++        props_ = step_ >= kArm && step_ <= kPhone;                              // arms on the bench: who knows what was done meanwhile
+     }
+     bool key(bool ok) {                         // OK or BACK; true: taken
+         if (!wants_keys() || said_us_) return false;
+@@ -89,7 +90,8 @@ public:
+         }
+         if (no_) {
+             no_ = ok_ = false;
+-            if (step_ == kProps) { for (int i = kProps; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; }   // the props stay on: all that arms on the bench is left out
++            if (step_ == kProps || props_) { for (int i = step_; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; props_ = false; }   // the props stay on: all that arms on the bench is left out
++            if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
+             end('s', tx("Übersprungen", "Skipped"), in); return;
+         }
+@@ -98,7 +100,11 @@ public:
+         const bool needs = step_ == kArm || step_ == kRearm || step_ == kTurtle || step_ == kRecOff || step_ == kPhone || (step_ == kKnock && sub_ < 2) ||
+                            (step_ == kCrash && sub_ == 0) || (step_ == kRecOn && (sub_ < 2 || sub_ == 3)) || (step_ == kFly && sub_ == 1 && !flown_) || (step_ == kPack && sub_ == 2);
+         ever_ |= in.picture;
+-        if (needs && dark_us_ && (!ever_ || in.now > dark_us_ + 2 * kS)) { at_ = in.now; say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
++        if (props_) {
++            asks_ = true; at_ = in.now; say("Sind die Props noch ab? OK drücken. ZURÜCK = Props bleiben dran", "Are the props still off? Press OK. BACK = the props stay on");
++            if (ok_) props_ = false;
++        }
++        else if (needs && dark_us_ && (!ever_ || in.now > dark_us_ + 2 * kS)) { at_ = in.now; say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
+         else one(in, armed);
+         ok_ = false;
+         if (step_ == was && !said_us_) { title(); shown_ = visible(in); if (!shown_) line.clear(); }
+@@ -148,7 +154,7 @@ private:
+         const double s = in_sub(in);
+         switch (step_) {
+         case kProps:
+-            asks_ = true; say("Props ab? OK drücken. ZURÜCK = nur den Flugteil", "Props off? Press OK. BACK = the flying part only");
++            asks_ = true; say("Props ab? OK drücken. ZURÜCK = Props bleiben dran, weniger Tests", "Props off? Press OK. BACK = the props stay on, fewer tests");
+             if (ok_) good(in);
+             break;
+         case kConnect:
+@@ -222,9 +228,9 @@ private:
+         case kFly: fly(in, armed); break;
+         case kPack:
+             // The next flight, as always: a full battery, arm, fly. The verdict after it.
+-            if (sub_ == 0) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne abziehen", "Unplug the drone's battery"); if (dark_us_ && !armed) go(1, in); }
+-            else if (sub_ == 1) { in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (pic_us_ && in.now > pic_us_ + 5 * kS) go(2, in); }
+-            else if (sub_ == 2) { say("Armen und losfliegen, wie immer", "Arm and fly, as always"); if (armed) { anim_ = false; go(3, in); } }
++            if (sub_ == 0) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne abziehen", "Unplug the drone's battery"); if (dark_us_ && in.now > dark_us_ + 3 * kS && !armed) { anim_ = false; go(1, in); } }   // a drop is no new pack
++            else if (sub_ == 1) { anim_ |= in.anim; in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (armed && in.picture) go(3, in); else if (pic_us_ && in.now > pic_us_ + 5 * kS) go(2, in); }
++            else if (sub_ == 2) { say("Armen und losfliegen, wie immer", "Arm and fly, as always"); anim_ |= in.anim; if (armed) go(3, in); }
+             else { anim_ |= in.anim; if (armed) break;
+                 if (anim_) good(in);
+                 else if (res_[kFly] != 's') bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in);
+@@ -339,7 +345,7 @@ private:
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+     std::string said_;
+-    bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false, offer_ = false;
++    bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false, offer_ = false, props_ = false;
+ };
+ 
+ }  // namespace hud
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 19f2d65..c5ecedd 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -96,7 +96,26 @@ int main() {
+       in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "--------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo---------");      // slow: unplugged 50 s after arming
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
+-      go(3); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
++      go(1); CHECK(g.line.find("props still off") != std::string::npos); g.key(true); go(2); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
++    // Step 3 left out: step 4 with it (it would take the first arming for the second one).
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss----------"); }
++    // After a restart in any step that arms on the bench: the props are asked for first, arming does nothing; BACK leaves the bench out.
++    for (int st = 0; st < GuidedTest::kSteps; ++st) for (int back = 0; back < 2; ++back) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(st, std::string(st, 'o') + std::string(GuidedTest::kSteps - st, '-'));
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        go(5); const bool ask = g.line.find("props still off") != std::string::npos; CHECK(ask == (st >= GuidedTest::kArm && st <= GuidedTest::kPhone));
++        if (!ask) continue;
++        const int at = g.step(); g.key(!back); go(4); CHECK(g.line.find("props still off") == std::string::npos);
++        if (back) { CHECK(g.step() == GuidedTest::kPower); CHECK(std::string(g.results()).substr(at, GuidedTest::kPower - at) == std::string(GuidedTest::kPower - at, 's')); CHECK(std::string(g.results()).substr(0, at) == std::string(at, 'o')); }
++        else CHECK(g.step() == at); }
++    // The new pack: a drop of the picture is none; armed early, the animation still counts, and is missed when it is not there.
++    for (int early = 0; early < 2; ++early) for (int anim = 0; anim < 2; ++anim) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooo-");
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
++        in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
++        in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+

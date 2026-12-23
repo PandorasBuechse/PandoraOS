@@ -1,0 +1,1549 @@
+From 35631c0859b8c9ef2ae7c9b49c8edb32522ae5de Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:06:45 +0100
+Subject: [PATCH 117/138] 1.12.2-t6: an arming animation for every HUD at a
+ pack's first arm, turtle mode said on the HUD, flight modes ALTH/POSH/AUTO
+ (Betaflight 2025.12 on), the voice prompts on a phone (/sound, /api/sound),
+ all in six languages; tests against real Betaflight 4.4 to 2026.12
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |   3 +-
+ hal/hdmi_beep.cpp               |  35 ++++
+ hal/hdmi_beep.hpp               |  14 ++
+ hud/hud_arming.inc              | 341 ++++++++++++++++++++++++++++++++
+ hud/hud_canopy.cpp              |   4 +-
+ hud/hud_pandora.cpp             |  13 +-
+ hud/hud_styles.cpp              |  99 +++++++++-
+ hud/lang_de.inc                 |  19 +-
+ hud/lang_es.inc                 |  19 +-
+ hud/lang_it.inc                 |  19 +-
+ hud/lang_ja.inc                 |  19 +-
+ hud/lang_zh.inc                 |  19 +-
+ hud/osd.hpp                     |  11 ++
+ hud/osd_assist.cpp              |  14 +-
+ hud/osd_assist_hud.inc          |   1 +
+ hud/osd_menu_rows.cpp           |   2 +-
+ msp/msp_osd.cpp                 |   4 +-
+ msp/msp_telem.cpp               |  27 ++-
+ msp/msp_telem.hpp               |   6 +-
+ system/flight_telemetry.hpp     |   1 +
+ tools/test/bf_versions_test.cpp |  39 ++++
+ tools/test/hud_shot.cpp         |  15 ++
+ tools/test/msp_telem_test.cpp   |  22 +++
+ tools/test/sky_modes_test.cpp   |   4 +-
+ web/page_i18n.inc               | 103 ++++++++++
+ web/webstream.cpp               | 137 ++++++++++++-
+ 26 files changed, 966 insertions(+), 24 deletions(-)
+ create mode 100644 hud/hud_arming.inc
+ create mode 100644 tools/test/bf_versions_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index afb5f45..64de43b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -347,6 +347,7 @@ if(KESTREL_TESTS)
+     add_test(NAME signal_border_test COMMAND signal_border_test)
+     kestrel_test(imu_stream_test motion radio)
+     kestrel_test(msp_telem_test msp)
++    kestrel_test(bf_versions_test msp)   # 1.12.2-t6
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
+     # PandoraOS 1.7: the pilot's radio as a remote - switches and sticks.
+@@ -360,7 +361,7 @@ if(KESTREL_TESTS)
+     add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
+     target_include_directories(kf_watch_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME kf_watch_test COMMAND kf_watch_test)
+-    add_executable(race_sim_test tools/test/race_sim_test.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp)   # 1.12: virtual race
++    add_executable(race_sim_test tools/test/race_sim_test.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp)   # 1.12: virtual race
+     target_include_directories(race_sim_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME race_sim_test COMMAND race_sim_test)
+     add_executable(season_test tools/test/season_test.cpp)   # 1.12: the start screen's greetings
+diff --git a/hal/hdmi_beep.cpp b/hal/hdmi_beep.cpp
+index 26e00b7..50686d8 100644
+--- a/hal/hdmi_beep.cpp
++++ b/hal/hdmi_beep.cpp
+@@ -310,9 +310,44 @@ void voice_pack(const char* pack) {
+ 
+ void say_observe(void (*fn)(const char* name, int level)) { g_say_observer = fn; }
+ 
++namespace {
++struct SaidLog { std::mutex mu; std::deque<Said> q; unsigned last = 0; std::atomic<void (*)()> fn{nullptr}; };
++SaidLog& said_log() { static SaidLog* s = new SaidLog; return *s; }   // never destroyed, as the player
++}
++
++void said_notify(void (*fn)()) { said_log().fn = fn; }
++unsigned said_last() { SaidLog& s = said_log(); std::lock_guard<std::mutex> l(s.mu); return s.last; }
++std::vector<Said> said_since(unsigned id) {
++    std::vector<Said> out;
++    SaidLog& s = said_log();
++    {
++        std::lock_guard<std::mutex> l(s.mu);
++        for (const Said& e : s.q) if (e.id > id) out.push_back(e);
++    }
++    std::string lang, pack;
++    { Player& p = player(); std::lock_guard<std::mutex> l(p.mu); lang = p.lang; pack = p.pack; }
++    for (Said& e : out)   // the card's side of it on the reader's thread, not the HUD's
++        for (const std::string& d : {pack, lang}) {
++            if (d.empty() || !e.file.empty()) continue;
++            FILE* f = fopen(("/usr/share/pandora/voice/" + d + "/" + e.name + ".wav").c_str(), "rb");
++            if (f) { fclose(f); e.file = d + "/" + e.name; }
++        }
++    return out;
++}
++
+ void say(const char* name, int level, bool first) {
+     Player& p = player();
+     if (g_say_observer && name && name[0]) g_say_observer(name, level);
++    if (name && name[0]) {
++        SaidLog& s = said_log();
++        {
++            std::lock_guard<std::mutex> l(s.mu);
++            Said e; e.id = ++s.last; e.level = level; e.at_us = now_us(); e.name = name;
++            s.q.push_back(e);
++            if (s.q.size() > 16) s.q.pop_front();
++        }
++        if (auto fn = s.fn.load()) fn();
++    }
+     if (!name || !name[0] || p.voice.load() < level) return;
+     {
+         std::lock_guard<std::mutex> l(p.mu);
+diff --git a/hal/hdmi_beep.hpp b/hal/hdmi_beep.hpp
+index d4a8582..24a4d5b 100644
+--- a/hal/hdmi_beep.hpp
++++ b/hal/hdmi_beep.hpp
+@@ -7,6 +7,10 @@
+ // of a stream opened and closed for each). Everything runs on a thread of its
+ // own: a call never waits, and a tone that finds the queue full is dropped.
+ 
++#include <cstdint>
++#include <string>
++#include <vector>
++
+ namespace hal {
+ 
+ enum class Beep {
+@@ -37,6 +41,16 @@ void say(const char* name, int level, bool first = false);
+ // own prompts, /usr/share/pandora/voice/<pack>/<name>.wav; a prompt the pack
+ // hasn't comes from the language's. nullptr or "": none.
+ void voice_pack(const char* pack);
++// 1.12.2-t6: the same prompts for a phone (web/webstream.cpp: /api/sound). Each one
++// say() is asked for is noted with a number, whether HDMI speaks it or not; the last 16
++// are kept. `fn` runs on the caller's thread right after (it must not wait). file: where
++// the prompt's WAV is, "<dir>/<name>" under /usr/share/pandora/voice (the pack's, else
++// the language's); empty when there is none.
++struct Said { unsigned id = 0; int level = 1; uint64_t at_us = 0; std::string name, file; };
++void said_notify(void (*fn)());
++unsigned said_last();                        // the newest number, 0: none yet
++std::vector<Said> said_since(unsigned id);   // the ones after it, oldest first
++
+ // For the tests: each prompt as it is asked for, whatever the level and
+ // whether a sound card is there. nullptr: none.
+ void say_observe(void (*fn)(const char* name, int level));
+diff --git a/hud/hud_arming.inc b/hud/hud_arming.inc
+new file mode 100644
+index 0000000..d436c56
+--- /dev/null
++++ b/hud/hud_arming.inc
+@@ -0,0 +1,341 @@
++// 1.12.2-t6: THE ARMING ANIMATION, in each style's own look (hud_styles.cpp
++// includes this: it draws with its Kit and helpers).
++//
++// Once at the arm, 1.3 to 2.2 s, then gone. It comes at the take-off, so the
++// middle of the picture stays clear: words stand above it, what crosses it is
++// thin. SQUADDING QUADS has its own (SEND IT!, style_squad). Off with SYSTEM >
++// Animations OFF.
++struct ArmV {
++    float t = 0;                 // seconds since the arm
++    bool link = false; float mbps = 0;
++    float cell = 0;              // V a cell, 0: not known
++};
++// In over 80 ms, out over the last `out` seconds of T.
++float arm_env(float t, float T, float out = 0.4f) {
++    if (t < 0 || t >= T) return 0.0f;
++    return std::min(std::min(1.0f, t / 0.08f), std::min(1.0f, (T - t) / out));
++}
++float arm_p(float t, float t0, float d) { return std::clamp((t - t0) / d, 0.0f, 1.0f); }   // 0..1 from t0 over d
++bool arm_blink(float t, float upto, float per = 0.16f) { return t >= upto || std::fmod(t, per) < per * 0.6f; }
++
++// The first part of a word being typed, whole letters (UTF-8).
++std::string arm_typed(const std::string& s, float p) {
++    size_t letters = 0;
++    for (char c : s) letters += (c & 0xC0) != 0x80;
++    size_t n = (size_t)std::ceil(letters * p), i = 0;
++    for (; i < s.size(); ++i) if ((s[i] & 0xC0) != 0x80 && n-- == 0) break;
++    return s.substr(0, i);
++}
++
++// How long each lasts (OSD::HudStyle's order is not known here: by style_*).
++constexpr float kArmGlass = 1.6f, kArmArena = 1.8f, kArmJet = 1.8f, kArmMinimal = 1.3f, kArmRace = 1.8f, kArmKino = 1.9f,
++                kArmRand = 1.5f, kArmCockpit = 1.7f, kArmAnalog = 1.6f, kArmArcade = 2.0f, kArmMecha = 1.9f, kArmDash = 1.6f,
++                kArmTicker = 2.2f, kArmSticker = 1.6f, kArmTaktik = 1.8f, kArmTelem = 2.2f;
++
++// GLASS: a pill opens under the top chip, a shine runs over it and a line of light out to both sides.
++void arm_glass(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmGlass), o = ease_out(arm_p(v.t, 0, 0.35f));
++    const float cy = k.yT(108), w = k.S(34) + k.S(142) * o, h = k.S(34);
++    const float run = ease_out(arm_p(v.t, 0.15f, 0.6f)), fade = 1.0f - arm_p(v.t, 0.5f, 0.6f);
++    for (int s = -1; s <= 1; s += 2) {
++        const float x0 = s * w * 0.5f, x1 = x0 + s * k.S(260) * run;
++        k.quad_a({x0, cy - k.S(0.8f)}, {x1, cy - k.S(0.8f)}, {x1, cy + k.S(0.8f)}, {x0, cy + k.S(0.8f)}, k.da, 0.9f * a * fade, 0, 0, 0.9f * a * fade);
++    }
++    pill(k, 0, cy, w, h, a, k.da);
++    const float sh = arm_p(v.t, 0.3f, 0.45f);
++    if (sh > 0 && sh < 1) {   // the shine, inside the pill
++        const float x = -w * 0.5f + h * 0.5f + (w - h) * sh, d = k.S(16), y0 = cy - h * 0.5f + k.S(1), y1 = cy + h * 0.5f - k.S(1);
++        k.quad_a({x - d, y0}, {x, y0}, {x, y1}, {x - d, y1}, k.tx, 0, 0.30f * a, 0.30f * a, 0);
++        k.quad_a({x, y0}, {x + d, y0}, {x + d, y1}, {x, y1}, k.tx, 0.30f * a, 0, 0, 0.30f * a);
++    }
++    if (o > 0.7f) row(k, {{kDot, "", 15, k.da, a, 8}, {kSans, tr("ARMED"), 17, k.tx, a}}, 0, cy - k.S(6.5f), 1, kNoShade);
++}
++
++// ARENA, ARENA FULL: the floor lights up row by row, two spotlights swing in on the call.
++void arm_arena(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmArena), cy = k.yC(168), sw = ease_out(arm_p(v.t, 0, 0.5f));
++    for (int s = -1; s <= 1; s += 2) {
++        const V2 src{s * k.S(430), k.yT(0)};
++        const float tx = s * k.S(330) * (1.0f - sw) + s * k.S(20), hw = k.S(62);
++        k.quad_a(src, src, {tx + hw, cy - k.S(12)}, {tx - hw, cy - k.S(12)}, kWhiteC, 0.26f * a, 0.26f * a, 0, 0);
++    }
++    const float p = arm_p(v.t, 0.1f, 0.4f);
++    for (int i = -6; i <= 6; ++i) k.line(k.S(i * 15.0f), cy - k.S(24), k.S(i * (15.0f + 25.0f * p)), cy - k.S(24 + 34 * p), k.S(1.2f), k.da, 0.55f * a);
++    for (int j = 0; j < 4; ++j) {
++        const float t = j / 3.0f;
++        if (p < t * 0.9f) break;
++        const float yy = cy - k.S(24 + 34 * t * t), hw = k.S(95 + 150 * t * t);
++        k.line(-hw, yy, hw, yy, k.S(1.2f), k.da, 0.55f * a);
++    }
++    const float sc = 1.0f + 0.6f * (1.0f - ease_out(arm_p(v.t, 0.12f, 0.25f)));
++    if (v.t > 0.12f) k.text(kSans, tr("ARMED"), 0, cy, 40 * sc, 1, kWhiteC, a, kSoft);
++}
++
++// JET: the target box closes in from outside and locks; MASTER ARM comes on.
++void arm_jet(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmJet), c = ease_out(arm_p(v.t, 0, 0.6f));
++    const float r = k.S(205 - 137 * c), L = k.S(26), w = k.S(2);
++    const bool lock = v.t > 0.6f;
++    const float ba = a * (lock ? (arm_blink(v.t - 0.6f, 0.5f) ? 1.0f : 0.25f) : 0.8f);
++    k.rot(0, 0, 45.0f * (1.0f - c));
++    for (int sx = -1; sx <= 1; sx += 2)
++        for (int sy = -1; sy <= 1; sy += 2)
++            k.polyline({{sx * r, sy * (r - L)}, {sx * r, sy * r}, {sx * (r - L), sy * r}}, w, k.da, ba);
++    k.rot_off();
++    const std::string msg = tr("MASTER ARM");
++    const float y = k.yC(140), tw = k.width(kMono, msg.c_str(), 18), bw = std::max(k.S(40), k.width(kMono, "ON", 18) + k.S(16)), x0 = -(tw + k.S(10) + bw) * 0.5f;
++    const std::string head = arm_typed(msg, arm_p(v.t, 0.1f, 0.4f));
++    if (!head.empty()) k.text(kMono, head.c_str(), x0, y, 18, 0, k.da, a, kSoft);
++    if (lock) {
++        const float bx = x0 + tw + k.S(10);
++        k.rect(bx, y - k.S(5), bw, k.S(23), k.da, ba);
++        k.text(kMono, "ON", bx + bw * 0.5f, y, 18, 1, k.gr, a, kNoShade);
++    }
++}
++
++// MINIMAL: a hairline opens in the middle of the lower third, the word on it, and closes again.
++void arm_minimal(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmMinimal, 0.3f);
++    const float o = ease_out(arm_p(v.t, 0, 0.35f)) * (1.0f - ease_out(arm_p(v.t, 0.95f, 0.35f))), y = k.yC(410), hw = k.S(70) * o;
++    k.rect(-hw, y, 2 * hw, k.S(1.5f), k.da, a);
++    k.text(kSans, tr("ARMED"), 0, y + k.S(9), 15, 1, k.tx, a * arm_p(v.t, 0.12f, 0.25f), kSoft);
++}
++
++// RACE: the start lights - four red ones, one after the other, then all green: GO!
++void arm_race(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmRace), cy = k.yT(122), st = k.S(44);
++    const bool go = v.t > 0.72f;
++    const float w = st * 4 + k.S(16), h = k.S(48), s = k.S(6);
++    k.fill({{-w * 0.5f - s, cy - h * 0.5f}, {w * 0.5f - s, cy - h * 0.5f}, {w * 0.5f + s, cy + h * 0.5f}, {-w * 0.5f + s, cy + h * 0.5f}}, k.gr, 0.78f * a);
++    const C3 green{0.31f, 0.90f, 0.47f};
++    for (int i = 0; i < 4; ++i) {
++        const float cx = (i - 1.5f) * st;
++        const bool on = go || v.t > 0.02f + 0.16f * i;
++        if (on) k.disc(cx, cy, k.S(19), go ? green : kRedW, 0.28f * a);
++        k.disc(cx, cy, k.S(14), on ? (go ? green : kRedW) : k.qu, (on ? 1.0f : 0.3f) * a);
++    }
++    if (go) {
++        const float p = v.t - 0.72f, sc = 1.0f + 0.7f * (1.0f - ease_out(p / 0.2f));
++        k.text(kDisp, "GO!", k.S(60) * ease_out(arm_p(p, 0.65f, 0.43f)), cy - k.S(76), 46 * sc, 1, green, a, kSoft, 0.21f);
++    }
++}
++
++// CINEMA: the film leader - 3, 2, 1 with the turning hand - and ACTION.
++void arm_kino(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmKino), cx = 0, cy = k.yC(142), R = k.S(50), step = 0.36f;
++    const int n = (int)(v.t / step);
++    if (n < 3) {
++        const float f = std::fmod(v.t, step) / step;
++        k.disc(cx, cy, R + k.S(6), k.gr, 0.55f * a);
++        k.arc(cx, cy, 0, R + k.S(6), kPi * 0.5f - 2 * kPi * f, kPi * 0.5f, k.tx, 0.22f * a);
++        k.ring(cx, cy, R, k.S(1.6f), k.tx, 0.9f * a);
++        k.ring(cx, cy, R - k.S(7), k.S(1.2f), k.tx, 0.7f * a);
++        k.line(cx - k.S(96), cy, cx + k.S(96), cy, k.S(1), k.tx, 0.45f * a);
++        k.line(cx, cy - k.S(66), cx, cy + k.S(66), k.S(1), k.tx, 0.45f * a);
++        k.text(kSans, n == 0 ? "3" : n == 1 ? "2" : "1", cx, cy - k.S(17), 50, 1, k.tx, a, kSoft);
++    } else {
++        const float p = v.t - 3 * step;
++        if (p < 0.12f) k.rect(-k.fw, k.yB(474), 2 * k.fw, k.yT(66) - k.yB(474), kWhiteC, 0.22f * (1.0f - p / 0.12f));   // the splice
++        k.text(kSans, tr("ACTION"), 0, cy - k.S(12), 30 + 5 * p, 1, k.tx, a, kSoft);
++    }
++}
++
++// EDGE: a light runs from the bottom's middle up both edges and meets at the top.
++void arm_rand(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmRand), W = k.fw, H = k.fh, len = 2 * W + 2 * H, th = k.S(6);   // bottom half, side, top half
++    const float head = len * arm_p(v.t, 0, 0.75f), tail = std::max(0.0f, head - len * 0.38f);
++    auto at = [&](float s) -> V2 {   // the right side's way; the left mirrors it
++        if (s < W) return {s, -H + th * 0.5f};
++        if (s < W + 2 * H) return {W - th * 0.5f, -H + (s - W)};
++        return {W - (s - W - 2 * H), H - th * 0.5f};
++    };
++    if (v.t < 0.75f) {
++        const int n = 26;
++        for (int i = 0; i < n; ++i) {
++            const float s0 = tail + (head - tail) * i / n, s1 = tail + (head - tail) * (i + 1) / n;
++            const V2 p = at(s0), q = at(s1);
++            if (std::fabs(p.x - q.x) > th && std::fabs(p.y - q.y) > th) continue;   // round the corner
++            const float e = (float)(i + 1) / n;
++            for (int m = -1; m <= 1; m += 2) k.line(m * p.x, p.y, m * q.x, q.y, th, k.da, a * e * e);
++        }
++    } else {
++        const float p = v.t - 0.75f, f = std::max(0.0f, 1.0f - p / 0.6f), hw = W * ease_out(p / 0.5f);
++        k.rect(-hw, H - th, 2 * hw, th, k.da, f * a);
++        k.quad_a({-hw, H - k.S(60)}, {hw, H - k.S(60)}, {hw, H}, {-hw, H}, k.da, 0, 0, 0.30f * f * a, 0.30f * f * a);
++        k.text(kDisp, tr("ARMED"), 0, k.yT(66), 24, 1, k.tx, a, kSoft);
++    }
++}
++
++// COCKPIT: the ignition - all three needles sweep to the stop and back, IGNITION lit above them.
++void arm_cockpit(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmCockpit);
++    const float f = v.t < 0.55f ? ease_out(v.t / 0.55f) : 1.0f - smooth(0.65f, 1.35f, v.t);
++    const float a0 = rad(-150.0f), span = rad(-240.0f), cy = k.yB(458);
++    for (int i = 0; i < 3; ++i) {
++        const float cx = k.xC(330 + 150.0f * i), t = a0 + span * f;
++        if (f > 0.01f) k.arc(cx, cy, k.S(49), k.S(55), a0, t, k.a2, 0.95f * a, true);
++        k.line(cx + k.S(26) * std::cos(t), cy + k.S(26) * std::sin(t), cx + k.S(55) * std::cos(t), cy + k.S(55) * std::sin(t), k.S(3), k.a2, a);
++    }
++    const float w = k.width(kDisp, tr("IGNITION"), 15) + k.S(28), h = k.S(27), y = k.yB(372);
++    const bool on = arm_blink(v.t, 0.6f, 0.2f);
++    k.rrect(-w * 0.5f, y, w, h, k.S(5), on ? k.da : k.gr, (on ? 0.95f : 0.72f) * a);
++    k.text(kDisp, tr("IGNITION"), 0, y + k.S(8), 15, 1, on ? k.gr : k.da, a, kNoShade);
++}
++
++// ANALOG: a tape's tracking noise rolls through once, the word blinks as an OSD's does.
++void arm_analog(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmAnalog, 0.15f), p = arm_p(v.t, 0, 0.7f);
++    if (p < 1.0f) {
++        const float yb = k.yC(0) - 2 * k.fh * p;
++        const int fr = (int)(v.t * 25.0f);
++        for (int i = 0; i < 46; ++i) {
++            const float h0 = std::sin((i + fr * 31) * 12.9898f) * 43758.5453f, r0 = h0 - std::floor(h0);
++            const float h1 = std::sin((i + fr * 17) * 78.233f) * 43758.5453f, r1 = h1 - std::floor(h1);
++            const float x = -k.fw + 2 * k.fw * r0, y = yb + k.S(44) * (i % 11) / 11.0f, w = k.S(20 + 130 * r1);
++            k.rect(x, y, w, k.S(2.4f), kWhiteC, (0.25f + 0.5f * r1) * a);
++        }
++    }
++    if (v.t > 0.15f && arm_blink(v.t - 0.15f, 1.05f, 0.35f)) k.text(kVt, tr("ARMED"), 0, k.yC(165), 44, 1, k.tx, a, kOutline);
++}
++
++// ARCADE: a coin turns and drops, CREDIT 1 - then READY! and GO!
++void arm_arcade(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmArcade, 0.12f), cy = k.yC(150);   // hard cuts, as a game's
++    if (v.t < 0.62f) {
++        const float drop = v.t * v.t * 90.0f;
++        const int fr = (int)(v.t * 14.0f) % 4, half = fr == 0 ? 4 : fr == 2 ? 1 : 3;   // the coin's half width in pixels as it turns
++        const float px = k.S(5);
++        static const int kH[8] = {2, 3, 4, 4, 4, 4, 3, 2};
++        for (int r = 0; r < 8; ++r) {
++            const int hw = std::min(half, kH[r]);
++            const float y = cy + k.S(34) - k.S(drop) - r * px;
++            k.rect(-hw * px, y, 2 * hw * px, px, kAmberW, a);
++            if (half > 1 && r > 1 && r < 6) k.rect(-px * 0.5f, y, px, px, kWhiteC, 0.9f * a);
++        }
++        k.text(kPress, "CREDIT 1", 0, cy - k.S(56), 14, 1, k.a2, a, kHard);
++    } else if (v.t < 1.25f) {
++        if (arm_blink(v.t - 0.62f, 9.0f, 0.21f)) k.text(kPress, tr("READY!"), 0, cy - k.S(10), 28, 1, kAmberW, a, kHard);
++    } else {
++        k.text(kPress, "GO!", 0, cy - k.S(14), 40, 1, k.tx, a, kHard);
++        const float R = 60 + 260 * (v.t - 1.25f);   // blocks fly off
++        for (int i = 0; i < 12; ++i) {
++            const float q = 2 * kPi * i / 12, s = k.S(7);
++            const float x = std::round(k.S(R * 1.5f) * std::cos(q) / s) * s, y = std::round(k.S(R) * 0.6f * std::sin(q) / s) * s;
++            k.rect(x - s * 0.5f, cy + y - s * 0.5f, s, s, i % 2 ? k.da : k.a2, a);
++        }
++    }
++}
++
++// MECHA: rings of segments turn in and lock round the reticle, the power bar runs up.
++void arm_mecha(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmMecha), c = ease_out(arm_p(v.t, 0, 0.7f));
++    for (int j = 0; j < 3; ++j) {
++        const float R = k.S(62 + j * 22 + (1.0f - c) * (70 + 40 * j)), off = (j % 2 ? -1.0f : 1.0f) * (1.0f - c) * 2.4f;
++        const int n = 3 + j;
++        const bool lock = v.t > 0.7f + 0.07f * j;
++        for (int i = 0; i < n; ++i) {
++            const float t0 = off + 2 * kPi * i / n + 0.3f * j;
++            k.arc(0, 0, R - k.S(1.6f), R + k.S(1.6f), t0, t0 + 2 * kPi / n * 0.7f, j == 1 ? k.a2 : k.da, (lock ? 0.9f : 0.5f) * a);
++        }
++    }
++    const float p = arm_p(v.t, 0.15f, 0.75f), y = k.yC(122), w = k.S(190), h = k.S(8), sk = k.S(5);
++    const int n = 19;
++    for (int i = 0; i < n; ++i) {
++        const float x = -w * 0.5f + w * i / n, bw = w / n - k.S(2.5f);
++        const bool on = i < (int)std::lround(p * n);
++        k.fill({{x, y}, {x + bw, y}, {x + bw + sk, y + h}, {x + sk, y + h}}, on ? k.da : k.gr, (on ? 1.0f : 0.5f) * a);
++    }
++    if (p < 1.0f) k.text(kDisp, tr("POWER UP"), 0, y + k.S(17), 14, 1, k.tx, a);
++    else if (arm_blink(v.t - 0.9f, 0.32f)) k.text(kDisp, tr("ONLINE"), 0, y + k.S(17), 20, 1, k.a2, a);
++}
++
++// DASHBOARD: the light bar of a car waking up - out from the middle over the board and back, START pressed.
++void arm_dash(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmDash), y = k.yB(452), hw = k.S(230);
++    const float o = ease_out(arm_p(v.t, 0.1f, 0.45f)), in = arm_p(v.t, 0.85f, 0.5f);
++    const float x1 = hw * o, x0 = hw * in * in;
++    for (int m = -1; m <= 1; m += 2) if (x1 > x0) {
++        k.line(m * x0, y, m * x1, y, k.S(3), k.da, a);
++        k.quad_a({m * x0, y}, {m * x1, y}, {m * x1, y + k.S(26)}, {m * x0, y + k.S(26)}, k.da, 0.32f * a, 0.32f * a, 0, 0);
++    }
++    const float cy = k.yB(388), R = k.S(25) * (v.t < 0.12f ? 1.0f - 0.8f * v.t : 1.0f);
++    k.disc(0, cy, R, k.gr, 0.8f * a);
++    k.ring(0, cy, R, k.S(2.5f), k.da, a);
++    k.arc(0, cy, R + k.S(4), R + k.S(7), kPi * 0.5f - 2 * kPi * arm_p(v.t, 0.1f, 0.6f), kPi * 0.5f, k.a2, a);
++    k.text(kDisp, tr("START"), 0, cy - k.S(4), 11, 1, v.t > 0.1f ? k.da : k.tx, a, kNoShade);
++}
++
++// TICKER: breaking news - a tag and a headline slide in over the bar and out again.
++void arm_ticker(Kit& k, const ArmV& v) {
++    const float in = ease_out(arm_p(v.t, 0, 0.35f)), out = arm_p(v.t, 1.85f, 0.35f), a = arm_env(v.t, kArmTicker, 0.2f);
++    const float h = k.S(30), y = k.yB(508), tw = k.width(kMono, "LIVE", 15) + k.S(24);
++    const std::string news = std::string(tr("ARMED")) + "  +++  " + tr("READY FOR TAKE-OFF");
++    const char* msg = news.c_str();
++    const float mw = k.width(kMono, msg, 15) + k.S(28), x0 = -k.fw - (tw + mw) * (1.0f - in) - (tw + mw) * out * out;
++    k.rect(x0, y, tw, h, k.da, a);
++    k.text(kMono, "LIVE", x0 + tw * 0.5f, y + k.S(9.5f), 15, 1, k.gr, a, kNoShade);
++    k.rect(x0 + tw, y, mw, h, k.gr, 0.88f * a);
++    k.text(kMono, msg, x0 + tw + k.S(14), y + k.S(9.5f), 15, 0, k.tx, a, kNoShade);
++    k.rect(x0, y, (tw + mw) * arm_p(v.t, 0.35f, 1.4f), k.S(2), k.a2, a);
++}
++
++// STICKER: slapped on the picture, three small stars with it, peeled off upwards.
++void arm_sticker(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmSticker, 0.25f), sc = sq_slam(v.t), off = arm_p(v.t, 1.25f, 0.35f);
++    const float cx = k.S(5) * sq_shake(v.t), cy = k.yC(165) + k.S(70) * off * off, em = 46 * sc;
++    const char* t = tr("LET'S FLY!");
++    const float w = k.width(kBang, t, em) + k.S(38), h = k.S(em * 1.35f);
++    static const float kSt[3][3] = {{-1, 34, 20}, {1, 30, 15}, {1, -36, 22}};
++    for (int i = 0; i < 3; ++i) {
++        const float p = ease_out(arm_p(v.t, 0.18f + 0.09f * i, 0.2f));
++        if (p <= 0) continue;
++        const float sx = cx + kSt[i][0] * (k.width(kBang, t, 46) * 0.5f + k.S(42)), sy = cy + k.S(kSt[i][1]), r = k.S(kSt[i][2]) * p;
++        std::vector<V2> o{{sx, sy}}, q{{sx, sy}};
++        for (int j = 0; j <= 10; ++j) {
++            const float ang = kPi * j / 5 + kPi / 2 + 0.3f * i, rr = j % 2 ? 0.5f : 1.0f;
++            o.push_back({sx + (r * rr + k.S(4)) * std::cos(ang), sy + (r * rr + k.S(4)) * std::sin(ang)});
++            q.push_back({sx + r * rr * std::cos(ang), sy + r * rr * std::sin(ang)});
++        }
++        k.fan(o, kWhiteC, a);
++        k.fan(q, i == 1 ? k.a2 : k.da, a);
++    }
++    sticker(k, cx, cy, w, h, k.S(16), -5 + 14 * off, k.a2, kWhiteC, k.S(5), a);
++    k.text(kBang, t, cx, cy - k.S(em * 0.36f), em, 1, kWhiteC, a, kNoShade);
++    k.rot_off();
++}
++
++// TACTICAL: a sweep runs across between closing marks, then the stencilled order.
++void arm_taktik(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmTaktik), p = arm_p(v.t, 0, 0.6f), c = ease_out(p);
++    const float hw = k.S(300 - 150 * c), y0 = k.yC(118), y1 = k.yC(164), L = k.S(14);
++    for (int m = -1; m <= 1; m += 2)
++        k.polyline({{m * (hw - L), y0}, {m * hw, y0}, {m * hw, y1}, {m * (hw - L), y1}}, k.S(3), k.da, a);
++    if (p < 1.0f) {
++        const float x = -k.fw + 2 * k.fw * p, d = k.S(90);
++        k.quad_a({x - d, -k.fh}, {x, -k.fh}, {x, k.fh}, {x - d, k.fh}, k.da, 0, 0.16f * a, 0.16f * a, 0);
++        k.line(x, -k.fh, x, k.fh, k.S(1.4f), k.da, 0.8f * a);
++    }
++    if (v.t > 0.35f && arm_blink(v.t - 0.35f, 0.4f)) k.text(kOps, tr("MISSION START"), 0, k.yC(150), 26, 1, k.tx, a, kSoft);
++}
++
++// TELEMETRY: the start-up log, a line at a time, with the figures as they are.
++void arm_telem(Kit& k, const ArmV& v) {
++    const float a = arm_env(v.t, kArmTelem, 0.3f);
++    std::string l[4];
++    int n = 0;
++    l[n++] = "> ARM";
++    if (v.cell > 0) l[n++] = fmt("  %s %.2f V", tr("CELL"), v.cell);
++    if (v.link && v.mbps > 0) l[n++] = fmt("  VIDEO %.1f Mbit/s", v.mbps);
++    l[n++] = std::string("  ") + tr("LOGGING FLIGHT DATA");
++    const float w = std::max(k.S(236), k.width(kMono, l[n - 1].c_str(), 13) + k.S(40)), lh = k.S(17), h = lh * n + k.S(16), x = -w * 0.5f, top = k.yC(96), o = ease_out(arm_p(v.t, 0, 0.18f));
++    k.rect(x, top - h * o, w, h * o, k.gr, 0.72f * a);
++    k.rect(x, top - k.S(1.5f), w, k.S(1.5f), k.da, a);
++    for (int i = 0; i < n; ++i) {
++        const float t0 = 0.15f + 0.22f * i;
++        if (v.t < t0) break;
++        const float y = top - k.S(20) - lh * i;
++        k.text(kMono, l[i].c_str(), x + k.S(12), y, 13, 0, i ? k.tx : k.da, a, kNoShade);
++        if (v.t > t0 + 0.14f && i < n - 1) k.text(kMono, "OK", x + w - k.S(12), y, 13, 2, k.da, a, kNoShade);
++        else if (std::fmod(v.t, 0.3f) < 0.18f) k.rect(x + w - k.S(20), y, k.S(8), k.S(11), k.da, a);
++    }
++}
+diff --git a/hud/hud_canopy.cpp b/hud/hud_canopy.cpp
+index 08dd06c..f2db8cd 100644
+--- a/hud/hud_canopy.cpp
++++ b/hud/hud_canopy.cpp
+@@ -273,10 +273,12 @@ void OSD::draw_canopy_hud(const CanopyIn& in) {
+     // Unknown (nothing said either way) draws the disarmed colour but no
+     // label, so we never assert an arm state we did not read.
+     const bool armed = (in.bf.arm == 1);
++    if (!hud_demo_) arm_anim_track(in);
+     if (in.bf.arm != canopy_arm_prev_) {
+         // The first reading settles rather than animating - the frame should
+         // not wipe itself in every time the goggle boots or the link returns.
+-        canopy_arm_change_ = (canopy_arm_prev_ == -2) ? 0 : now_us;
++        // 1.12.2-t6: nor at a pack's later arms (a crash, turtle), only the first.
++        canopy_arm_change_ = (canopy_arm_prev_ == -2 || (armed && arm_anim_age(1.8f) < 0)) ? 0 : now_us;
+         canopy_arm_prev_   = in.bf.arm;
+     }
+     float wipe = 1.0f;
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 8e89004..813b02f 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -388,6 +388,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             BfTelem& b = demo_in.bf;
+             b.timer_s = 84 + (int)t; demo_in.rec_secs = 84 + (unsigned)t;
+             b.arm = hud_demo_arm_;
++            b.turtle_switch = hud_demo_turtle_ > 0; b.turtle = hud_demo_turtle_ == 2;
+             b.pitch_deg = 2.0f + 7.0f * std::sin(t * 0.9f);
+             b.roll_deg = 14.0f * std::sin(t * 0.6f + 0.5f);
+             b.course_deg = std::fmod(352.0f + 24.0f * std::sin(t * 0.35f) + 360.0f, 360.0f);
+@@ -430,6 +431,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     const Rgb ground{TH.ground[0], TH.ground[1], TH.ground[2]};
+ 
+     const uint64_t now = get_time_us();
++    arm_anim_track(demo && hud_demo_ ? in : in0);   // 1.12.2-t6, before anything draws the arm
+     flight_report_track(in0);                // 1.1.3: the flight report's figures (the real ones)
+     const bool have_aircraft = hud_connected_ || demo;
+     const canopy::LinkVisual lv =
+@@ -1103,7 +1105,11 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             }
+         }
+         voice_block_said_ = arm_try;   // 1.9.1: said again only after the switch went back
+-        if ((quiet || why[0] || fc_menu || bf_blocked) && menu_t < 0.99f && !(report_up && !quiet)) {
++        // 1.12.2-t6: turtle mode, as Betaflight's own CRASH FLIP warning: armed in it, and
++        // its switch on while disarmed. The reasons above go first.
++        const bool turtle = menu_bfwarn_ && link_up && !quiet && !why[0] && !fc_menu && !bf_blocked &&
++                            (in.bf.turtle || (in.bf.turtle_switch && in.bf.arm == 0));
++        if ((quiet || why[0] || fc_menu || bf_blocked || turtle) && menu_t < 0.99f && !(report_up && !quiet)) {
+             char sub[160];
+             const char* msg;
+             Rgb col;
+@@ -1120,6 +1126,11 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 snprintf(sub, sizeof(sub), menu_de("Air unit linked, FC silent for %d s \xE2\x80\x93 check its power and UART"),
+                          (int)((now - fc_lost_since_us_) / 1000000ULL));
+                 col = kRed;
++            } else if (turtle) {
++                msg = in.bf.turtle ? menu_de("TURTLE MODE ON") : menu_de("TURTLE SWITCH ON");
++                snprintf(sub, sizeof(sub), "%s", in.bf.turtle ? menu_de("Upright again: disarm, switch turtle off, arm")
++                                                              : menu_de("Arm now to turn the quad over"));
++                col = kAmber;
+             } else if (arm_try) {
+                 msg = menu_de("WHY WON'T IT ARM?");
+                 sub[0] = 0;
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 91c76e0..324b606 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2170,7 +2170,7 @@ void OSD::draw_hud_style(const StyleIn& si) {
+         case kHudSquad: {
+             // the calls' times: the arm (a known state before it), the disarm, the red line
+             const int arm = bf.arm;
+-            if (arm == 1 && sq_arm_prev_ == 0) sq_arm_us_ = now;
++            if (arm == 1 && sq_arm_prev_ == 0) sq_arm_us_ = anim_level_ > 0 && arm_anim_age(1.8f) >= 0 ? now : 0;   // 1.12.2-t6: a pack's first arm only
+             if (arm == 0 && sq_arm_prev_ == 1) sq_disarm_us_ = now;
+             if (arm >= 0) sq_arm_prev_ = arm;
+             if (d.stage == 2 && sq_stage_prev_ != 2) sq_low_us_ = now;
+@@ -2284,7 +2284,10 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+     const int hl = dvr::highlights_progress(&hl_done, &hl_ok);
+     const uint64_t now = get_time_us();
+     const bool hl_show = hl >= 0 || (hl_done && now >= hl_done && now - hl_done < 5000000ULL);
+-    if (!compass_show_ && !banner && !replay && !hl_show) return;
++    // 1.12.2-t6: turtle mode in the ARENA styles, which have none of the Betaflight banners
++    const bool turtle = (hud_style == kHudArena || hud_style == kHudArenaFull) && menu_bfwarn_ && in.link_up && !compass_show_ &&
++                        (in.bf.turtle || (in.bf.turtle_switch && in.bf.arm == 0));
++    if (!compass_show_ && !banner && !replay && !hl_show && !turtle) return;
+     {
+         Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
+         if (compass_show_) {
+@@ -2314,6 +2317,12 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+             pill(k, 0, cy, w, h, 1.0f, c);
+             k.text(kSans, msg, 0, cy - k.S(4), em, 1, c, 1.0f, kNoShade);
+         };
++        if (turtle) {
++            const char* msg = in.bf.turtle ? tr("TURTLE MODE ON") : tr("TURTLE SWITCH ON");
++            const float w = k.width(kSans, msg, 16) + k.S(36), cy = k.yC(150);
++            pill(k, 0, cy, w, k.S(38), 1.0f, kAmberW);
++            k.text(kSans, msg, 0, cy - k.S(6), 16, 1, kAmberW, 1.0f, kNoShade);
++        }
+         if (banner)
+             call(crash_report_ok_ ? (de ? "CRASH-BERICHT DA  -  OK: \xC3\x96" "FFNEN" : "CRASH REPORT READY  -  OK: OPEN")
+                                   : (de ? "BILD WEG  -  OK: CRASH-ASSISTENT" : "PICTURE LOST  -  OK: CRASH ASSISTANT"),
+@@ -2493,8 +2502,94 @@ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     }
+ }
+ 
++#include "hud/hud_arming.inc"
++
+ }  // namespace
+ 
++// 1.12.2-t6: the arming animation belongs to a pack's FIRST arm. A crash, turtle and
++// the arm after it show none, nor does the link coming back with the same pack. A new
++// pack: the link was away and the cell is clearly higher than it was before (a pack let
++// go of under load recovers by itself: more is asked for then). In doubt: none.
++void OSD::arm_anim_track(const CanopyIn& in) {
++    const uint64_t now = get_time_us();
++    if (in.link_up && in.bf.turtle != turtle_said_) {   // for the log, every style's way through here
++        turtle_said_ = in.bf.turtle;
++        printf("hud: turtle mode %s\n", turtle_said_ ? "on" : "off");
++    }
++    if (!in.link_up) {
++        if (!arm_down_us_) arm_down_us_ = now;
++        if (now - arm_down_us_ >= 3000000ULL) arm_gap_ = true;   // changing a pack takes longer
++        arm_first_us_ = 0;
++        return;
++    }
++    arm_down_us_ = 0;
++    const int arm = in.bf.arm;
++    const float cell = in.bf.have_cell_v ? in.bf.cell_v : 0.0f;
++    if (arm != 0 && arm != 1) return;
++    if (arm_prev_ != arm) {
++        const bool known = arm_prev_ == 0 && now - arm_seen_us_ < 1000000ULL;   // seen disarmed just now
++        if (arm == 1) {
++            if (!arm_used_ && known && !in.bf.turtle_switch) arm_first_us_ = now;
++            printf("hud: armed - %s\n", arm_first_us_ ? "this pack's first arm: the animation" : "not this pack's first arm (or turtle): no animation");
++            arm_used_ = true;
++            arm_gap_ = false;
++            arm_ref_cell_ = cell;
++        } else {
++            arm_first_us_ = 0;
++        }
++        arm_prev_ = arm;
++    }
++    arm_seen_us_ = now;
++    if (!arm_gap_) {
++        if (cell > 0.5f) { arm_ref_cell_ = cell; arm_ref_loaded_ = arm == 1; }
++    } else if (arm == 0 && arm_used_ && cell > 0.5f && arm_ref_cell_ > 0.5f &&
++               cell > arm_ref_cell_ + (arm_ref_loaded_ ? 0.40f : 0.12f)) {
++        printf("hud: a new pack (%.2f V a cell, %.2f before)\n", cell, arm_ref_cell_);
++        arm_used_ = false;   // a new pack
++        arm_gap_ = false;
++    }
++}
++float OSD::arm_anim_age(float upto) const {
++    if (!arm_first_us_) return -1.0f;
++    const float a = (float)(get_time_us() - arm_first_us_) / 1e6f;
++    return a < upto ? a : -1.0f;
++}
++
++void OSD::draw_arming(const CanopyIn& in, const float* mvp, float dim) {
++    if (dim <= 0.004f || anim_level_ <= 0 || !in.link_up) return;
++    const float t = arm_anim_age(2.3f);
++    if (t < 0) return;
++    if (race::RaceMode::get().on()) return;   // the race's own times and gates stand there
++    ArmV v;
++    v.t = t;
++    v.link = in.link_up; v.mbps = in.mbps;
++    v.cell = in.bf.have_cell_v ? in.bf.cell_v : 0.0f;
++    {
++        Kit k(canvas_.get(), mvp, in.frustum_w, in.frustum_h, in.s, dim);
++        switch (hud_style) {
++            case kHudCanopy: arm_glass(k, v); break;
++            case kHudArena: case kHudArenaFull: arm_arena(k, v); break;
++            case kHudJet: arm_jet(k, v); break;
++            case kHudMinimal: arm_minimal(k, v); break;
++            case kHudRace: arm_race(k, v); break;
++            case kHudKino: arm_kino(k, v); break;
++            case kHudRand: arm_rand(k, v); break;
++            case kHudCockpit: arm_cockpit(k, v); break;
++            case kHudAnalog: arm_analog(k, v); break;
++            case kHudArcade: arm_arcade(k, v); break;
++            case kHudMecha: arm_mecha(k, v); break;
++            case kHudDash: arm_dash(k, v); break;
++            case kHudTicker: arm_ticker(k, v); break;
++            case kHudSticker: arm_sticker(k, v); break;
++            case kHudTaktik: arm_taktik(k, v); break;
++            case kHudTelem: arm_telem(k, v); break;
++            default: break;                       // SQUADDING QUADS: SEND IT! (style_squad)
++        }
++    }
++    canvas_->set_transform(mvp);
++    signal_render(prof::kWakeAnim);
++}
++
+ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+     if (dim <= 0.004f) return;
+     race::RaceMode& rm = race::RaceMode::get();
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index a453f9e..3ccbae1 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -17,7 +17,24 @@
+     {"Holiday Greeting", "Feiertagsgruß"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "An Weihnachten, Neujahr, Ostern, Halloween, dem 4. Juli und Thanksgiving schreiben die Quads einen Gruß auf den Startbildschirm. Der VRX hat keine eigene Uhr: das Datum kommt vom Handy, sobald es seine Webseite öffnet."},
+     {"Animations", "Animationen"},
+-    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight nothing moves but the warnings.", "Wie viel sich in Menü, Karten und Startbildschirm bewegt. VOLL, DEZENT (ohne Glanz und Glitch) oder AUS. Im Flug bewegt sich nichts außer den Warnungen."},
++    {"TURTLE MODE ON", "TURTLE-MODUS AN"},
++    {"TURTLE SWITCH ON", "TURTLE-SCHALTER AN"},
++    {"Upright again: disarm, switch turtle off, arm", "Steht sie wieder: disarmen, Turtle aus, armen"},
++    {"Arm now to turn the quad over", "Jetzt armen, um die Drohne umzudrehen"},
++    {"ARMED", "ARMED"},
++    {"ACTION", "ACTION"},
++    {"IGNITION", "ZÜNDUNG"},
++    {"READY!", "BEREIT!"},
++    {"POWER UP", "HOCHFAHREN"},
++    {"ONLINE", "ONLINE"},
++    {"START", "START"},
++    {"LET'S FLY!", "LOS GEHT'S!"},
++    {"MISSION START", "MISSIONSSTART"},
++    {"MASTER ARM", "MASTER ARM"},
++    {"READY FOR TAKE-OFF", "STARTKLAR"},
++    {"CELL", "ZELLE"},
++    {"LOGGING FLIGHT DATA", "FLUGDATEN WERDEN GELOGGT"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "Wie viel sich in Menü, Karten und Startbildschirm bewegt. VOLL, DEZENT (ohne Glanz und Glitch) oder AUS. Im Flug bewegen sich nur die Animation beim ersten Armen und die Warnungen."},
+     {"LIGHT", "DEZENT"},
+     {"< LIGHT >", "DEZENT"},
+     {"< OFF >", "AUS"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 0a6a63b..02c0321 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -202,7 +202,24 @@
+     {"Holiday Greeting", "Saludo festivo"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "En Navidad, Año Nuevo, Pascua, Halloween, el 4 de julio y Acción de Gracias, los quads escriben un saludo en la pantalla de inicio. El VRX no tiene reloj propio: toma la fecha de un móvil que abra su página web."},
+     {"Animations", "Animaciones"},
+-    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight nothing moves but the warnings.", "Cuánto se mueve en el menú, las tarjetas y la pantalla de inicio. COMPLETO, SUAVE (sin brillo ni glitch) o APAGADO. En vuelo solo se mueven los avisos."},
++    {"TURTLE MODE ON", "MODO TORTUGA ACTIVO"},
++    {"TURTLE SWITCH ON", "INTERRUPTOR TORTUGA ACTIVO"},
++    {"Upright again: disarm, switch turtle off, arm", "De pie otra vez: desarma, apaga tortuga y arma"},
++    {"Arm now to turn the quad over", "Arma ahora para voltear el dron"},
++    {"ARMED", "ARMADO"},
++    {"ACTION", "ACCIÓN"},
++    {"IGNITION", "ENCENDIDO"},
++    {"READY!", "¡LISTO!"},
++    {"POWER UP", "ACTIVANDO"},
++    {"ONLINE", "EN LÍNEA"},
++    {"START", "START"},
++    {"LET'S FLY!", "¡A VOLAR!"},
++    {"MISSION START", "INICIO DE MISIÓN"},
++    {"MASTER ARM", "ARMADO MAESTRO"},
++    {"READY FOR TAKE-OFF", "LISTO PARA DESPEGAR"},
++    {"CELL", "CELDA"},
++    {"LOGGING FLIGHT DATA", "REGISTRANDO EL VUELO"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "Cuánto se mueve en el menú, las tarjetas y la pantalla de inicio. COMPLETO, SUAVE (sin brillo ni glitch) o APAGADO. En vuelo solo se mueven la animación del primer armado y los avisos."},
+     {"LIGHT", "SUAVE"},
+     {"< LIGHT >", "SUAVE"},
+     {"< OFF >", "APAGADO"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index f153299..eafe672 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -202,7 +202,24 @@
+     {"Holiday Greeting", "Saluto festivo"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "A Natale, Capodanno, Pasqua, Halloween, il 4 luglio e il Ringraziamento i quad scrivono un saluto nella schermata di avvio. Il VRX non ha un orologio proprio: prende la data da un telefono che apre la sua pagina web."},
+     {"Animations", "Animazioni"},
+-    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight nothing moves but the warnings.", "Quanto si muove nel menu, nelle schede e nella schermata di avvio. PIENO, LEGGERO (senza riflesso né glitch) o SPENTO. In volo si muovono solo gli avvisi."},
++    {"TURTLE MODE ON", "MODALITÀ TARTARUGA ATTIVA"},
++    {"TURTLE SWITCH ON", "INTERRUTTORE TARTARUGA ATTIVO"},
++    {"Upright again: disarm, switch turtle off, arm", "Di nuovo dritto: disarma, spegni tartaruga, arma"},
++    {"Arm now to turn the quad over", "Arma ora per raddrizzare il drone"},
++    {"ARMED", "ARMATO"},
++    {"ACTION", "AZIONE"},
++    {"IGNITION", "ACCENSIONE"},
++    {"READY!", "PRONTO!"},
++    {"POWER UP", "AVVIO"},
++    {"ONLINE", "ONLINE"},
++    {"START", "START"},
++    {"LET'S FLY!", "SI VOLA!"},
++    {"MISSION START", "INIZIO MISSIONE"},
++    {"MASTER ARM", "ARMO PRINCIPALE"},
++    {"READY FOR TAKE-OFF", "PRONTO AL DECOLLO"},
++    {"CELL", "CELLA"},
++    {"LOGGING FLIGHT DATA", "REGISTRO DATI DI VOLO"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "Quanto si muove nel menu, nelle schede e nella schermata di avvio. PIENO, LEGGERO (senza riflesso né glitch) o SPENTO. In volo si muovono solo l'animazione del primo armo e gli avvisi."},
+     {"LIGHT", "LEGGERO"},
+     {"< LIGHT >", "LEGGERO"},
+     {"< OFF >", "SPENTO"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index ad6e16b..d905d52 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -202,7 +202,24 @@
+     {"Holiday Greeting", "祝日のあいさつ"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "クリスマス、新年、イースター、ハロウィン、7月4日、感謝祭には、起動画面でクアッドがあいさつを書きます。VRXには時計がないため、日付はWebページを開いたスマホから取得します。"},
+     {"Animations", "アニメーション"},
+-    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight nothing moves but the warnings.", "メニュー、カード、起動画面の動きの量。フル、ライト（光沢とグリッチなし）、オフ。飛行中は警告以外動きません。"},
++    {"TURTLE MODE ON", "タートルモード オン"},
++    {"TURTLE SWITCH ON", "タートルスイッチ オン"},
++    {"Upright again: disarm, switch turtle off, arm", "起き上がったら：ディスアーム、タートルをオフ、アーム"},
++    {"Arm now to turn the quad over", "今アームすると機体を起こせます"},
++    {"ARMED", "アーム"},
++    {"ACTION", "アクション"},
++    {"IGNITION", "点火"},
++    {"READY!", "準備！"},
++    {"POWER UP", "起動中"},
++    {"ONLINE", "オンライン"},
++    {"START", "始動"},
++    {"LET'S FLY!", "飛ぶぞ！"},
++    {"MISSION START", "ミッション開始"},
++    {"MASTER ARM", "マスターアーム"},
++    {"READY FOR TAKE-OFF", "離陸準備完了"},
++    {"CELL", "セル"},
++    {"LOGGING FLIGHT DATA", "飛行データ記録中"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "メニュー、カード、起動画面の動きの量。フル、ライト（光沢とグリッチなし）、オフ。飛行中に動くのは最初のアーム時のアニメーションと警告だけです。"},
+     {"LIGHT", "ライト"},
+     {"< LIGHT >", "ライト"},
+     {"< OFF >", "オフ"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 696b1d5..7d0b53f 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -202,7 +202,24 @@
+     {"Holiday Greeting", "节日问候"},
+     {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "在圣诞节、新年、复活节、万圣节、7月4日和感恩节，四轴会在启动画面上写下问候。VRX没有自己的时钟：日期来自打开其网页的手机。"},
+     {"Animations", "动画"},
+-    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight nothing moves but the warnings.", "菜单、卡片和启动画面中的动态程度。完整、简洁（无光泽和故障效果）或关闭。飞行中除警告外不会有动画。"},
++    {"TURTLE MODE ON", "反乌龟模式已开启"},
++    {"TURTLE SWITCH ON", "反乌龟开关已打开"},
++    {"Upright again: disarm, switch turtle off, arm", "翻正后：上锁，关闭反乌龟，再解锁"},
++    {"Arm now to turn the quad over", "现在解锁即可翻正"},
++    {"ARMED", "已解锁"},
++    {"ACTION", "开拍"},
++    {"IGNITION", "点火"},
++    {"READY!", "准备！"},
++    {"POWER UP", "启动中"},
++    {"ONLINE", "已上线"},
++    {"START", "启动"},
++    {"LET'S FLY!", "起飞吧！"},
++    {"MISSION START", "任务开始"},
++    {"MASTER ARM", "总解锁"},
++    {"READY FOR TAKE-OFF", "准备起飞"},
++    {"CELL", "单节"},
++    {"LOGGING FLIGHT DATA", "正在记录飞行数据"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "菜单、卡片和启动画面中的动态程度。完整、简洁（无光泽和故障效果）或关闭。飞行中只有首次解锁动画和警告会动。"},
+     {"LIGHT", "简洁"},
+     {"< LIGHT >", "简洁"},
+     {"< OFF >", "关"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 1545cf4..a053407 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1270,6 +1270,15 @@ class OSD : public display::VideoListener {
+         std::vector<float> tl_hist_[6];            // TELEMETRY: 30 s of latency, VRX temp, cell, Mbit/s, VTX temp, FC temp
+         uint64_t tl_last_us_ = 0;
+         // 1.10-sq: SQUADDING QUADS' calls - when the arm, the disarm and the battery's red line came
++        // 1.12.2-t6: the arming animation (hud/hud_arming.inc), at a pack's first arm only
++        void arm_anim_track(const CanopyIn& in);
++        float arm_anim_age(float upto) const;   // seconds since that arm; -1: none to show
++        void draw_arming(const CanopyIn& in, const float* mvp, float dim);
++        bool turtle_said_ = false;                  // the log's line: turtle mode on or off
++        int arm_prev_ = -1;
++        uint64_t arm_seen_us_ = 0, arm_first_us_ = 0, arm_down_us_ = 0;
++        bool arm_used_ = false, arm_gap_ = false, arm_ref_loaded_ = false;   // this pack has armed; the link was away since; armed before that
++        float arm_ref_cell_ = 0;                    // its last cell voltage before that
+         int sq_arm_prev_ = -1, sq_stage_prev_ = 0;
+         uint64_t sq_arm_us_ = 0, sq_disarm_us_ = 0, sq_low_us_ = 0, sq_warn_us_ = 0;
+         int      race_timer_prev_ = -1;            // RACE: the tenths between the timer's seconds
+@@ -1589,6 +1598,8 @@ class OSD : public display::VideoListener {
+         void test_hud_demo_tricks(bool on) { hud_demo_tricks_ = on; }
+         float hud_demo_t_ = -1.0f;
+         int   hud_demo_arm_ = 1;
++        int   hud_demo_turtle_ = 0;                                  // 1.12.2-t6: 1 its switch on, 2 armed in it
++        void test_turtle(int v) { hud_demo_turtle_ = v; }
+         // PandoraOS 1.8.1: Betaflight's own menu open, for hud_shot.
+         void test_fc_menu(bool on) { hud_demo_fc_menu_ = on; bf_cms_ = on; }
+         void test_arm_dis(uint32_t flags) { hud_demo_arm_dis_ = flags; }   // 1.9.1
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index a0ee6c0..0a2e611 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -722,9 +722,21 @@ void OSD::test_assist(int what) {
+ }
+ 
+ // ARENA, ARENA FULL: the canopy's figures without draw_pandora_hud (hud_canopy.cpp).
+-void OSD::draw_assist_legacy(const CanopyIn& in, const float* mvp) {
++void OSD::draw_assist_legacy(const CanopyIn& in0, const float* mvp) {
++    CanopyIn demo;   // the tests' sample flight (hud_shot), as draw_pandora_hud has it
++    const bool sample = hud_demo_ && hud_demo_t_ >= 0.0f;
++    if (sample) {
++        demo = in0;
++        demo.link_up = true;
++        demo.bf.arm = hud_demo_arm_;
++        demo.bf.turtle_switch = hud_demo_turtle_ > 0;
++        demo.bf.turtle = hud_demo_turtle_ == 2;
++    }
++    const CanopyIn& in = sample ? demo : in0;
++    arm_anim_track(in);   // ARENA's own path: the other styles' is in draw_pandora_hud
+     assist_track(in);
+     if (menu_open || bf_cms_) return;
++    draw_arming(in, mvp, 1.0f);   // 1.12.2-t6
+     draw_tricks(in, mvp, 1.0f);
+     draw_assist_marks(in, mvp, 1.0f);
+ }
+diff --git a/hud/osd_assist_hud.inc b/hud/osd_assist_hud.inc
+index cfa4f86..f8208f5 100644
+--- a/hud/osd_assist_hud.inc
++++ b/hud/osd_assist_hud.inc
+@@ -10,3 +10,4 @@
+         draw_tricks(in0, mvp, base_dim * (1.0f - menu_t));
+         draw_assist_marks(in0, mvp, base_dim);
+     }
++    if (!menu_open && (!demo || hud_demo_) && !bf_cms_) draw_arming(in, mvp, base_dim * (1.0f - menu_t));   // 1.12.2-t6
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 8c9e172..4f075ce 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1071,7 +1071,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         items.push_back({"Pilot Name", 3, "Your name on the start screen. Up/Down: the letter, Left/Right: the place, "
+                                           "OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "ENTER: EDIT"});
+         items.push_back({"Animations", 1, "How much moves in the menu, the cards and the start screen. FULL, LIGHT "
+-                                          "(no shine, no glitch) or OFF. In flight nothing moves but the warnings."});
++                                          "(no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move."});
+         items.push_back({"Holiday Greeting", 1, "At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving "
+                                                 "the quads write a greeting on the start screen. The VRX has no clock of its own: "
+                                                 "it takes the date from a phone that opens its web page."});   // 1.12
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 6566f86..96eae64 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -378,7 +378,7 @@ bool MspOsd::handle_batched_displayport(const uint8_t* payload, size_t size) {
+ // the fixed list rather than "any four capitals" keeps craft names, warnings
+ // and the post-flight stats screen from being read as a mode.
+ static const char* kBfModes[] = {
+-    "!FS!", "!ERR", "RESC", "HEAD", "ANGL", "HOR ", "ATRN", "AIR ", "ACRO"
++    "!FS!", "!ERR", "RESC", "HEAD", "POSH", "ALTH", "ANGL", "HOR ", "ATRN", "AIR ", "ACRO"
+ };
+ 
+ // Recover Pitch/Roll Angle straight off the raw MSP payload bytes, independent
+@@ -905,7 +905,7 @@ BfTelem MspOsd::get_telem() {
+         if (s.have_home && fresh(MspTelem::G_HOME, 4000)) {
+             t.have_home = true; t.home_dist_m = s.home_dist_m; t.home_dir_deg = s.home_dir_deg;
+         }
+-        if (s.have_modes && fresh(MspTelem::G_MODES, 2000)) { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", s.mode); t.osd_src &= ~BfTelem::kElMode; }
++        if (s.have_modes && fresh(MspTelem::G_MODES, 2000)) { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", s.mode); t.osd_src &= ~BfTelem::kElMode; t.turtle = s.turtle; t.turtle_switch = s.turtle_switch; }
+     }
+     for (int i = 0; i < 6; i++) if (mt_us_[i] > t.stamp_us) t.stamp_us = mt_us_[i];
+     // t.stamp_us so far is only the last successful FULL grid parse
+diff --git a/msp/msp_telem.cpp b/msp/msp_telem.cpp
+index 118fa7c..21bb178 100644
+--- a/msp/msp_telem.cpp
++++ b/msp/msp_telem.cpp
+@@ -13,7 +13,9 @@ int32_t  i32(const uint8_t* p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1
+ // Betaflight's permanent box ids (box.c) for the modes shown. The flight mode flags of
+ // MSP_STATUS are bits by position in the list MSP_BOXIDS answers with, so the id at
+ // that position says what the bit is.
+-const int kBoxAngle = 1, kBoxHorizon = 2, kBoxFailsafe = 27, kBoxGpsRescue = 46;
++const int kBoxAngle = 1, kBoxHorizon = 2, kBoxFailsafe = 27, kBoxGpsRescue = 46, kBoxCrashFlip = 35;
++// 1.12.2-t6: from Betaflight 2025.12 on (4.4 and 4.5 never send these ids); the autopilot from 2026.6.
++const int kBoxAltHold = 3, kBoxPosHold = 11, kBoxAutopilot = 56;
+ 
+ }  // namespace
+ 
+@@ -22,22 +24,34 @@ void MspTelem::reset() {
+     flags_ = 0;
+     have_flags_ = false;
+     n_boxes_ = 0;
++    armed_before_ = modes_seen_ = false;
+ }
+ 
+ // The mode the flags and the box list say: rescue and failsafe first, then angle and
+ // horizon, and acro when none of them is on. Not known until both have come.
+ void MspTelem::update_mode() {
+     if (!have_flags_ || !n_boxes_) return;
+-    bool angle = false, horizon = false, failsafe = false, rescue = false;
+-    for (int i = 0; i < n_boxes_ && i < 32; i++) {
+-        if (!(flags_ & (1u << i))) continue;
++    bool angle = false, horizon = false, failsafe = false, rescue = false, flip = false, althold = false, poshold = false, autopilot = false;
++    for (int i = 0; i < n_boxes_ && i < 64; i++) {
++        if (!(flags_ & (1ull << i))) continue;
+         const int id = box_ids_[i];
+         if (id == kBoxAngle) angle = true;
+         else if (id == kBoxHorizon) horizon = true;
+         else if (id == kBoxFailsafe) failsafe = true;
+         else if (id == kBoxGpsRescue) rescue = true;
++        else if (id == kBoxCrashFlip) flip = true;
++        else if (id == kBoxAltHold) althold = true;
++        else if (id == kBoxPosHold) poshold = true;
++        else if (id == kBoxAutopilot) autopilot = true;
+     }
+-    const char* m = rescue ? "RESC" : failsafe ? "FAIL" : angle ? "ANGL" : horizon ? "HOR" : "ACRO";
++    const char* m = rescue ? "RESC" : failsafe ? "FAIL" : autopilot ? "AUTO" : poshold ? "POSH" : althold ? "ALTH" : angle ? "ANGL" : horizon ? "HOR" : "ACRO";
++    // Taken at the arm: the switch as it was then, off again with it or the disarm.
++    const bool armed = flags_ & 1u;
++    if (!armed || !flip) st_.turtle = false;
++    else if (modes_seen_ && !armed_before_) st_.turtle = true;
++    armed_before_ = armed;
++    modes_seen_ = true;
++    st_.turtle_switch = flip;
+     st_.have_modes = true;
+     std::snprintf(st_.mode, sizeof(st_.mode), "%s", m);
+ }
+@@ -92,6 +106,9 @@ unsigned MspTelem::handle(uint16_t fn, const uint8_t* p, size_t n) {
+     case 150:
+         if (n < 10) return 0;
+         flags_ = (uint32_t)p[6] | (uint32_t)p[7] << 8 | (uint32_t)p[8] << 16 | (uint32_t)p[9] << 24;
++        // more than 32 modes set up: the rest after the count at 15 (Betaflight's msp.c)
++        if (n >= 16)
++            for (int i = 0; i < (p[15] & 0x0f) && i < 4 && (size_t)(16 + i) < n; i++) flags_ |= (uint64_t)p[16 + i] << (32 + 8 * i);
+         have_flags_ = true;
+         st_.have_arm = true;
+         st_.armed = flags_ & 1u;       // BOXARM is the first box
+diff --git a/msp/msp_telem.hpp b/msp/msp_telem.hpp
+index 4870f36..d3014cb 100644
+--- a/msp/msp_telem.hpp
++++ b/msp/msp_telem.hpp
+@@ -22,6 +22,9 @@ struct MspTelemState {
+     // MSP_STATUS flags + MSP_BOXIDS
+     bool have_modes = false; char mode[8] = {0};
+     bool have_arm = false;   bool armed = false;
++    // 1.12.2-t6: turtle mode (FLIP OVER AFTER CRASH): its switch is on; armed with it on,
++    // as Betaflight takes it (the switch flipped later in the flight does nothing).
++    bool turtle_switch = false, turtle = false;
+ };
+ 
+ class MspTelem {
+@@ -39,10 +42,11 @@ public:
+ private:
+     void update_mode();
+     MspTelemState st_;
+-    uint32_t flags_ = 0;
++    uint64_t flags_ = 0;
+     bool have_flags_ = false;
+     uint8_t box_ids_[64] = {0};
+     int n_boxes_ = 0;
++    bool armed_before_ = false, modes_seen_ = false;
+ };
+ 
+ #endif
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index 37c82f0..a94b37a 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -31,6 +31,7 @@ struct BfTelem {
+     bool  have_lq     = false;  int   lq_pct    = 0;     // 0-100
+     bool  have_timer  = false;  int   timer_s   = 0;     // seconds since arming
+     bool  have_mode   = false;  char  mode[8]   = {0};   // "ACRO", "ANGL", ...
++    bool  turtle = false, turtle_switch = false;         // 1.12.2-t6: armed in turtle mode; its switch on
+     // FC attitude, degrees, from the "Pitch/Roll Angle" OSD elements - the only
+     // way this air unit's link carries attitude (it never relays MSP_ATTITUDE
+     // or RAW_IMU). Positive pitch = nose up, positive roll = right side down,
+diff --git a/tools/test/bf_versions_test.cpp b/tools/test/bf_versions_test.cpp
+new file mode 100644
+index 0000000..d0bbb7c
+--- /dev/null
++++ b/tools/test/bf_versions_test.cpp
+@@ -0,0 +1,39 @@
++// 1.12.2-t6: the answers of real Betaflight versions (their PC simulation, driven through
++// arm, turtle and flight modes) against what the VRX makes of them.
++//   bf_versions_test <version> <answers.txt>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++#include "msp/msp_osd.hpp"
++
++int main(int argc, char** argv) {
++    if (argc < 3) { std::printf("bf_versions_test: no recorded answers, nothing to do\n"); return 0; }
++    const std::string ver = argv[1];
++    std::ifstream f(argv[2]);
++    MspOsd o;
++    std::string line;
++    int fails = 0, seen = 0;
++    while (std::getline(f, line)) {
++        std::istringstream s(line);
++        std::string what; s >> what;
++        if (what == "msp") {
++            int cmd; std::string hex; s >> cmd >> hex;
++            std::vector<uint8_t> b;
++            for (size_t i = 0; i + 1 < hex.size(); i += 2) b.push_back((uint8_t)std::stoi(hex.substr(i, 2), nullptr, 16));
++            o.handle_msp_frame((uint8_t)cmd, b.data(), b.size());
++            continue;
++        }
++        std::string p; s >> p;
++        const BfTelem t = o.get_telem();
++        const int arm = p == "disarmed" || p == "turtle_switch" ? 0 : 1;
++        const bool sw = p == "turtle_switch" || p == "turtle_armed" || p == "armed_switch", tu = p == "turtle_armed";
++        const std::string mode = p.compare(0, 5, "angle") == 0 ? "ANGL" : "ACRO";
++        const bool ok = t.arm == arm && t.turtle == tu && t.turtle_switch == sw && t.have_mode && mode == t.mode;
++        std::printf("%-10s %-15s arm %d turtle %d switch %d mode %-5s %s\n", ver.c_str(), p.c_str(), t.arm, t.turtle, t.turtle_switch, t.mode, ok ? "ok" : "FAIL");
++        fails += !ok; seen++;
++    }
++    return fails || !seen;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index f254afe..fab2d97 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -635,7 +635,10 @@ int main(int argc, char** argv) {
+                         }
+                     }
+                     r.publish();
++                    const clock_t b0 = clock();   // the CPU's: the test's clock is made up
+                     g_want = true; osd.test_frame(); g_want = false;
++                    if (getenv("HUD_CLIP_MS"))   // 1.12.2-t6: what each frame of the clip costs
++                        printf("ms %d %.2f\n", frame, (clock() - b0) * 1000.0 / CLOCKS_PER_SEC);
+                     char path[512]; snprintf(path, sizeof(path), "%s/%05d.png", dir, frame++);
+                     if (!skip_png) write_png(path);
+                 }
+@@ -951,6 +954,18 @@ int main(int argc, char** argv) {
+                     }
+                     osd.test_hud_fx(0);
+                 }
++            } else if (k == "arm") {
++                // 1.12.2-t6: the arming animation of the style HUD_CLIP_STYLE, a second disarmed
++                // before it; then a disarm and an arm again, which must show none.
++                osd.test_hud_demo(true);
++                osd.test_hud_style(atoi(getenv("HUD_CLIP_STYLE") ? getenv("HUD_CLIP_STYLE") : "4"));
++                float t = 0.0f;
++                auto run = [&](int armv, int n) { for (int i = 0; i < n; ++i) { osd.test_hud_demo_time(t, armv); step(1); t += 0.04f; } };
++                if (getenv("HUD_TURTLE")) {   // its switch on, armed in it, off again and an arm: no animation (the pack's first arm was the turtle's)
++                    run(0, 10); osd.test_turtle(1); run(0, 10); osd.test_turtle(2); run(1, 10); osd.test_turtle(0); run(0, 10); run(1, 20);
++                } else {
++                    run(0, 25); run(1, 65); run(0, 25); run(1, 25);
++                }
+             } else if (k == "sq") {
+                 // 1.10-sq: SQUADDING QUADS' calls on the sample flight - disarmed, the arm
+                 // (SEND IT!), a back flip and a roll in combo, the battery down to the red
+diff --git a/tools/test/msp_telem_test.cpp b/tools/test/msp_telem_test.cpp
+index 0bdf83c..2139d02 100644
+--- a/tools/test/msp_telem_test.cpp
++++ b/tools/test/msp_telem_test.cpp
+@@ -56,6 +56,28 @@ int main() {
+     CHECK(!strcmp(t.state().mode, "FAIL"));
+     feed(t, 101, status(1 | 1 << 1 | 1 << 5));
+     CHECK(!strcmp(t.state().mode, "RESC"));
++    // 1.12.2-t6: turtle mode - box 35, taken at the arm
++    boxes.push_back(35);
++    feed(t, 119, boxes);
++    feed(t, 101, status(0));
++    CHECK(!t.state().turtle && !t.state().turtle_switch);
++    feed(t, 101, status(1 << 6));                           // the switch, disarmed
++    CHECK(!t.state().turtle && t.state().turtle_switch);
++    feed(t, 101, status(1 | 1 << 6));                       // armed with it
++    CHECK(t.state().turtle);
++    feed(t, 101, status(1 << 6));
++    CHECK(!t.state().turtle);
++    feed(t, 101, status(0)); feed(t, 101, status(1));       // a normal arm, the switch in flight: nothing
++    feed(t, 101, status(1 | 1 << 6));
++    CHECK(!t.state().turtle && t.state().turtle_switch);
++    {                                                       // as the 34th mode: in the extra flag bytes
++        MspTelem u;
++        std::vector<uint8_t> many(34, 100); many[0] = 0; many[33] = 35;
++        feed(u, 119, many);
++        auto ex = [&](uint32_t lo, uint8_t hi) { std::vector<uint8_t> s = status(lo); s[15] = 1; s[16] = hi; return s; };
++        feed(u, 150, ex(0, 2)); CHECK(u.state().turtle_switch && !u.state().turtle);
++        feed(u, 150, ex(1, 2)); CHECK(u.state().turtle);
++    }
+     std::vector<uint8_t> shorts(9, 0);
+     CHECK(feed(t, 101, shorts) == 0);
+ 
+diff --git a/tools/test/sky_modes_test.cpp b/tools/test/sky_modes_test.cpp
+index 7f0c695..1c021b8 100644
+--- a/tools/test/sky_modes_test.cpp
++++ b/tools/test/sky_modes_test.cpp
+@@ -40,12 +40,12 @@ int main() {
+           sky::kFpvModes[m90].fps == 90 && sky::kFpvModes[m90].need);
+ 
+     // In place of a mode it does not run: the fastest it runs of that size,
+-    // else the default (1080p100) where it runs it, else the last it runs.
++    // else the default (720p100) where it runs it, else the last it runs.
+     const uint32_t p1 = sky::modes_of("1920x1080@60,1280x720@90");
+     CHECK(sky::fallback_mode_index(p1, 1280, 720) == m90);               // its 720p100 or 720p60
+     CHECK(sky::fallback_mode_index(p1, 1920, 1080) == index_of("1080p60")); // its 1080p100
+     CHECK(sky::fallback_mode_index(p1, 1536, 864) == index_of("1080p60"));  // its 864p
+-    CHECK(sky::fallback_mode_index(bit("1080p100") | bit("720p60"), 1536, 864) == sky::default_fpv_mode_index());
++    CHECK(sky::fallback_mode_index(bit("720p100") | bit("720p60"), 1536, 864) == sky::default_fpv_mode_index());
+     CHECK(sky::fallback_mode_index(bit("1080p60"), 1280, 720) == index_of("1080p60"));
+     CHECK(sky::fallback_mode_index(0, 1920, 1080) == -1);
+ 
+diff --git a/web/page_i18n.inc b/web/page_i18n.inc
+index 9778b9f..bdcac7f 100644
+--- a/web/page_i18n.inc
++++ b/web/page_i18n.inc
+@@ -41,6 +41,17 @@ const I18N = {
+ 'FREE':['FREI','LIBRE','LIBERO','可用','空き'],
+ 'NO LINK':['KEIN LINK','SIN ENLACE','NESSUN LINK','无连接','リンクなし'],
+ 'VRX NOT REACHABLE':['VRX NICHT ERREICHBAR','VRX SIN CONEXIÓN','VRX NON RAGGIUNGIBILE','无法连接 VRX','VRX に接続できません'],
++'SOUND':['TON','SONIDO','AUDIO','声音','サウンド'],
++'SOUND ON THIS PHONE':['TON AUF DIESEM HANDY','SONIDO EN ESTE TELÉFONO','AUDIO SU QUESTO TELEFONO','本机声音','このスマホで音声'],
++'IMPORTANT':['WICHTIGE','IMPORTANTES','IMPORTANTI','重要','重要のみ'],
++'ALL':['ALLE','TODOS','TUTTI','全部','すべて'],
++'Voice prompts and warnings':['Ansagen und Warnungen','Avisos de voz y alertas','Annunci vocali e avvisi','语音提示和警告','音声案内と警告'],
++'TAP TO TURN THE SOUND ON':['TIPPEN: TON EIN','TOCA PARA ACTIVAR EL SONIDO','TOCCA PER ATTIVARE L’AUDIO','点击开启声音','タップして音声オン'],
++'SOUND IS ON':['TON IST AN','SONIDO ACTIVADO','AUDIO ATTIVO','声音已开启','音声オン'],
++'Waiting for the VRX…':['Warte auf den VRX …','Esperando al VRX…','In attesa del VRX…','正在等待 VRX…','VRX を待っています…'],
++'Connected. Keep this page open.':['Verbunden. Lass diese Seite offen.','Conectado. Deja esta página abierta.','Connesso. Lascia aperta questa pagina.','已连接。请保持此页面打开。','接続済み。このページを開いたままにしてください。'],
++'IMPORTANT: battery, signal, picture, recording. ALL: also arming, flight time and tricks.':['WICHTIGE: Akku, Signal, Bild, Aufnahme. ALLE: dazu Armen, Flugzeit und Tricks.','IMPORTANTES: batería, señal, imagen, grabación. TODOS: también armado, tiempo de vuelo y trucos.','IMPORTANTI: batteria, segnale, immagine, registrazione. TUTTI: anche armo, tempo di volo e trick.','重要：电池、信号、图像、录制。全部：还包括解锁、飞行时间和花式动作。','重要のみ：バッテリー、信号、映像、録画。すべて：アーム、飛行時間、トリックも。'],
++'TEST':['TESTEN','PROBAR','PROVA','测试','テスト'],
+ 'QUICK SETTINGS':['SCHNELLEINSTELLUNGEN','AJUSTES RÁPIDOS','IMPOSTAZIONI RAPIDE','快捷设置','クイック設定'],
+ 'RECORDING':['AUFNAHME','GRABACIÓN','REGISTRAZIONE','录制','録画'],
+ 'START':['START','INICIAR','AVVIA','开始','開始'],
+@@ -116,3 +127,95 @@ function trDom() {
+   document.querySelectorAll('[data-tt]').forEach(e => { e.title = T(e.dataset.tt); e.setAttribute('aria-label', T(e.dataset.tt)); });
+ }
+ )JS";
++
++// 1.12.2-t6: the VRX's voice prompts on the phone, for goggles without HDMI sound.
++// /api/sound answers when there is something to say (or after 15 s); the page plays the
++// prompt's WAV (/voice/...) through Web Audio, which plain HTTP pages may use. A browser
++// lets a page make sound only after a tap. A quiet looping <audio> beside it keeps the
++// page going where the browser would put it to sleep. Used by the live page and /sound.
++static const char kSoundJs[] = R"JS(
++const Sound = (() => {
++  let ac = null, mode = 1, on = false, run = 0, ok = false, last = -1, busy = false, queue = [], keep = null, onchange = () => {};
++  const bufs = {};
++  try { const m = parseInt(localStorage.getItem('pandora-sound') || '1', 10); mode = m === 2 ? 2 : 1; } catch (e) {}
++  const hiss = () => {   // 2 s of 8 kHz, one step up and down now and then: not to be heard
++    const n = 16000, b = new Uint8Array(44 + n), d = new DataView(b.buffer);
++    const w = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
++    w(0, 'RIFF'); d.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
++    d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true);
++    d.setUint16(34, 8, true); w(36, 'data'); d.setUint32(40, n, true);
++    for (let i = 0; i < n; i++) b[44 + i] = i % 40 ? 128 : 129;
++    return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
++  };
++  const load = async f => {
++    if (!bufs[f]) {
++      const r = await fetch('/voice/' + f + '.wav');
++      if (!r.ok) throw new Error('no ' + f);
++      const a = await r.arrayBuffer();
++      bufs[f] = await new Promise((y, n) => ac.decodeAudioData(a, y, n));
++    }
++    return bufs[f];
++  };
++  const next = async () => {
++    if (busy) return;
++    busy = true;
++    while (on && queue.length) {
++      const e = queue.shift();
++      if (Date.now() - e.due > (e.l === 1 ? 6000 : 3000)) continue;   // too old to say
++      try {
++        const b = await load(e.f);
++        if (ac.state !== 'running') await ac.resume();
++        await new Promise(y => {
++          const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.onended = y; s.start();
++          setTimeout(y, b.duration * 1000 + 700);   // no 'ended' (the sound taken away): go on
++        });
++      } catch (x) {}
++    }
++    busy = false;
++  };
++  const push = e => {
++    if (e.l > mode || !e.f) return;
++    if (queue.length >= 2 && e.l > 1) return;       // a trick or the time: not into a backlog
++    if (queue.length >= 2) { const i = queue.findIndex(q => q.l > 1); if (i >= 0) queue.splice(i, 1); }
++    if (queue.length >= 4) return;
++    queue.push({ f: e.f, l: e.l, due: Date.now() - e.age });
++    next();
++  };
++  const loop = async id => {
++    while (on && id === run) {
++      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 22000);
++      try {
++        const r = await fetch('/api/sound?since=' + last, { cache: 'no-store', signal: ctl.signal });
++        if (!r.ok) throw new Error('status ' + r.status);
++        const j = await r.json();
++        clearTimeout(t);
++        if (!on || id !== run) return;
++        if (!ok) { ok = true; onchange(); }
++        last = j.id;
++        for (const e of j.say) push(e);
++      } catch (x) {
++        clearTimeout(t);
++        if (!on || id !== run) return;
++        if (ok) { ok = false; onchange(); }
++        await new Promise(y => setTimeout(y, 1000));
++      }
++    }
++  };
++  return {
++    get on() { return on; }, get ok() { return ok; }, get mode() { return mode; },
++    set onchange(f) { onchange = f; },
++    // From a tap: the browser asks for one.
++    start(m) {
++      if (m) { mode = m; try { localStorage.setItem('pandora-sound', m); } catch (e) {} }
++      if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
++      ac.resume();
++      if (!keep) { keep = new Audio(hiss()); keep.loop = true; }
++      keep.play().catch(() => {});
++      if (!on) { on = true; last = -1; queue = []; loop(++run); }
++      onchange();
++    },
++    stop() { on = false; ok = false; run++; queue = []; if (keep) keep.pause(); onchange(); },
++    test() { this.start(); push({ f: (LANG === 0 ? 'de' : 'en') + '/voice_on', l: 1, age: 0 }); },
++  };
++})();
++)JS";
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 0082508..1c47869 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -1,5 +1,6 @@
+ #include "web/webstream.hpp"
+ #include "web/test_api.hpp"
++#include "hal/hdmi_beep.hpp"
+ #include "base/web_link.hpp"
+ #include <sys/statvfs.h>
+ #include <chrono>
+@@ -142,7 +143,7 @@ section{display:none}section.on{display:block}
+ .qs{margin-top:14px;border-radius:12px;padding:12px 14px;background:color-mix(in srgb,var(--quiet) 12%,transparent)}
+ .qs h3{margin:0 0 6px;font-size:12px;letter-spacing:.16em;color:var(--quiet);font-weight:600}
+ .qrow{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:10px 0}
+-.qrow>span{min-width:9em;color:var(--quiet);font-size:13px;letter-spacing:.08em}
++.qrow>span,.qrow>a{min-width:9em;color:var(--quiet);font-size:13px;letter-spacing:.08em}
+ .seg{display:flex;flex-wrap:wrap;gap:6px}
+ .seg button{font:600 12px Chakra,system-ui;letter-spacing:.1em;padding:8px 11px;border-radius:8px;cursor:pointer;
+   border:1px solid color-mix(in srgb,var(--quiet) 40%,transparent);background:none;color:var(--quiet)}
+@@ -165,6 +166,7 @@ __BRAND__</style></head><body>
+   <button id="fs" data-tt="Full screen"><svg viewBox="0 0 24 24"><path id="fsi" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button></div>
+   <div class="qs" id="qs"><h3 data-t="QUICK SETTINGS">QUICK SETTINGS</h3>
+     <div class="qrow"><span data-t="RECORDING">RECORDING</span><button class="btn" id="qrec" data-t="START">START</button><span id="qrt"></span></div>
++    <div class="qrow"><a href="/sound" data-t="SOUND ON THIS PHONE">SOUND ON THIS PHONE</a><div class="seg" id="qv"></div></div>
+     <div class="qrow"><span data-t="NIGHT MODE">NIGHT MODE</span><div class="seg" id="qn"></div></div>
+     <div class="qrow"><span data-t="PROFILE">PROFILE</span><div class="seg" id="qp"></div></div>
+     <div class="qhint" id="qh"></div></div>
+@@ -180,6 +182,7 @@ __BRAND__</style></head><body>
+   <video id="pv" controls playsinline></video><div class="ex" id="px"></div></div>
+ <script>const LANG0 = __LANG__;</script>
+ <script src="/i18n.js"></script>
++<script src="/sound.js"></script>
+ <script>
+ trDom();
+ try { const d = new Date(); fetch('/api/date?ymd=' + (d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate()), { method: 'POST' }); } catch (e) {}   // 1.12: the VRX has no clock of its own
+@@ -531,6 +534,15 @@ function chip(label, value, cls) {
+   return d;
+ }
+ const temp = (n, t, warn, hot) => t > 0 ? chip(n, Math.round(t) + '°C', t >= hot ? 'hot' : t >= warn ? 'warn' : '') : null;
++function drawSound() {   // 1.12.2-t6
++  const q = $('qv'); q.innerHTML = '';
++  [[0, 'OFF'], [1, 'IMPORTANT'], [2, 'ALL']].forEach(([m, n]) => {
++    const b = document.createElement('button'); b.textContent = T(n); b.classList.toggle('on', Sound.on ? Sound.mode === m : m === 0);
++    b.onclick = () => m ? Sound.start(m) : Sound.stop();
++    q.append(b);
++  });
++}
++Sound.onchange = drawSound;
+ function drawStatus() {
+   const sb = $('sb'); sb.innerHTML = '';
+   if (!st) { sb.append(chip('', T('VRX NOT REACHABLE'), 'hot')); return; }
+@@ -555,6 +567,7 @@ function drawStatus() {
+   rec.textContent = st.rec ? T('STOP') : T('START');
+   rec.classList.toggle('on', st.rec);
+   $('qrt').textContent = st.rec ? '● ' + length(st.rec_secs || 1) : '';
++  drawSound();
+   const qn = $('qn'); qn.innerHTML = '';
+   NIGHTS.forEach((n, i) => {
+     const b = document.createElement('button'); b.textContent = T(n); b.classList.toggle('on', st.night === i);
+@@ -710,6 +723,59 @@ function kv(l,v){return `<div><span>${l}</span>${v}</div>`}
+ 
+ // PandoraOS 1.7.1: the menu's language into a page (__LANG__), as the HUD last
+ // published it (base/web_link.hpp); English until it has.
++// ---- 1.12.2-t6: the sound on its own (/sound) ----------------------------------
++// No picture and no encoder: a phone in the pocket, its headphones on (Bluetooth too).
++static const char kSoundPage[] = R"HTML(<!doctype html>
++<html><head><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
++<title>PandoraOS</title>
++<style>
++@font-face{font-family:Chakra;src:url(/font/ChakraPetch-Medium.ttf);font-weight:500}
++@font-face{font-family:Chakra;src:url(/font/ChakraPetch-SemiBold.ttf);font-weight:600}
++:root{--ground:#0a0614;--text:#edffff;--data:#19f5d3;--accent:#19f5d3;--quiet:#a99fd0;--hot:#ff2bd6}
++*{box-sizing:border-box}
++html,body{margin:0;background:var(--ground);color:var(--text);font:500 15px Chakra,-apple-system,system-ui,sans-serif}
++header{display:flex;align-items:center;gap:12px;padding:10px 16px;padding-top:max(10px,env(safe-area-inset-top));
++  border-bottom:1px solid color-mix(in srgb,var(--quiet) 25%,transparent)}
++.brand{font-weight:600;font-size:22px}.brand b{color:var(--accent)}
++header a{margin-left:auto;font:600 13px Chakra;letter-spacing:.14em;padding:8px 14px;border-radius:8px;
++  border:1px solid color-mix(in srgb,var(--quiet) 40%,transparent);color:var(--quiet);text-decoration:none}
++main{max-width:520px;margin:0 auto;padding:24px 16px;text-align:center}
++h2{font-size:14px;letter-spacing:.12em;color:var(--quiet);font-weight:600;margin:0 0 18px}
++button{font:600 13px Chakra,system-ui;letter-spacing:.1em;border-radius:10px;cursor:pointer}
++#go{width:100%;padding:44px 16px;font-size:19px;border:2px solid var(--accent);background:none;color:var(--accent)}
++#go.on{background:var(--accent);color:var(--ground)}
++.seg{display:flex;gap:8px;margin:18px 0 0}
++.seg button{flex:1;padding:14px 8px;border:1px solid color-mix(in srgb,var(--quiet) 40%,transparent);background:none;color:var(--quiet)}
++.seg button.on{border-color:var(--accent);color:var(--accent)}
++p{color:var(--quiet);font-size:13px;line-height:1.5}#st{min-height:1.5em;color:var(--text)}
++__BRAND__</style></head><body>
++<header><div class="brand">PANDORA<b>//OS</b></div><a href="/" data-t="BACK">BACK</a></header>
++<main><h2 data-t="Voice prompts and warnings">Voice prompts and warnings</h2>
++<button id="go"></button><p id="st"></p>
++<div class="seg"><button id="m1" data-t="IMPORTANT">IMPORTANT</button><button id="m2" data-t="ALL">ALL</button><button id="ts" data-t="TEST">TEST</button></div>
++<p data-t="IMPORTANT: battery, signal, picture, recording. ALL: also arming, flight time and tricks.">IMPORTANT: battery, signal, picture, recording. ALL: also arming, flight time and tricks.</p>
++</main>
++<script>const LANG0 = __LANG__;</script>
++<script src="/i18n.js"></script>
++<script src="/sound.js"></script>
++<script>
++trDom();
++const $ = id => document.getElementById(id);
++(async () => { try { const t = await (await fetch('/api/theme', { cache: 'no-store' })).json();
++  for (const k of ['ground', 'text', 'data', 'accent', 'quiet', 'hot']) document.documentElement.style.setProperty('--' + k, t[k]); } catch (e) {} })();
++const draw = () => {
++  $('go').textContent = T(Sound.on ? 'SOUND IS ON' : 'TAP TO TURN THE SOUND ON');
++  $('go').classList.toggle('on', Sound.on);
++  $('st').textContent = !Sound.on ? '' : T(Sound.ok ? 'Connected. Keep this page open.' : 'Waiting for the VRX…');
++  $('m1').classList.toggle('on', Sound.mode === 1); $('m2').classList.toggle('on', Sound.mode === 2);
++};
++Sound.onchange = draw; draw();
++$('go').onclick = () => Sound.on ? Sound.stop() : Sound.start();
++$('m1').onclick = () => Sound.start(1); $('m2').onclick = () => Sound.start(2); $('ts').onclick = () => Sound.test();
++</script></body></html>
++)HTML";
++
+ static void with_lang(std::string& page) {
+     const kg::WebStatus st = kg::web_link().get();
+     const int lang = st.t_ms ? st.lang : 1;
+@@ -751,6 +817,8 @@ struct Client {
+     int fd = -1;
+     uint64_t id = 0;                // for the worker's reply to find it
+     bool waiting = false;           // its reply is the worker's to make
++    unsigned sound_since = 0;       // 1.12.2-t6: /api/sound - what this phone has heard
++    uint64_t sound_until = 0;       // answered then at the latest, 0: not one of these
+     uint64_t since_us = 0;          // connected then
+     uint64_t moved_us = 0;          // its reply last moved then (or it connected)
+     std::string in;                 // request, until the blank line
+@@ -864,6 +932,8 @@ std::vector<std::vector<uint8_t>> split_nals(const uint8_t* p, size_t n) {
+ 
+ } // namespace
+ 
++namespace { std::atomic<int> g_said_fd{-1}; }   // the server's wake, for hal::say (1.12.2-t6)
++
+ struct WebStream::Impl {
+     int listen_fd = -1;
+     int wake_fd = -1;
+@@ -925,6 +995,7 @@ struct WebStream::Impl {
+                   const std::vector<std::vector<uint8_t>>& ps_now, int w_now, int h_now,
+                   int dur_now);
+     void drop(Client* c);
++    void sound_reply(Client* c);
+ };
+ 
+ WebStream& WebStream::instance() {
+@@ -953,6 +1024,8 @@ bool WebStream::start(int port) {
+     }
+     set_nonblock(d->listen_fd);
+     d->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++    g_said_fd = d->wake_fd;
++    hal::said_notify([] { const int fd = g_said_fd.load(); uint64_t one = 1; if (fd >= 0 && write(fd, &one, sizeof(one)) < 0) {} });
+     d->run = true;
+     impl_ = d;
+     d->worker = std::thread([d] { d->work(); });
+@@ -968,6 +1041,8 @@ bool WebStream::start(int port) {
+ void WebStream::stop() {
+     Impl* d = impl_;
+     if (!d) return;
++    hal::said_notify(nullptr);
++    g_said_fd = -1;
+     d->run = false;
+     uint64_t one = 1;
+     if (write(d->wake_fd, &one, sizeof(one)) < 0) {}
+@@ -1082,6 +1157,10 @@ void WebStream::Impl::loop() {
+                     }
+         }
+ 
++        // 1.12.2-t6: a prompt said - to the phones waiting for one.
++        for (Client* c : clients)
++            if (c->sound_until && c->fd >= 0 && (hal::said_last() != c->sound_since || get_time_us() >= c->sound_until)) sound_reply(c);
++
+         // New pictures: mux each one into every streaming viewer's buffer.
+         std::deque<Item> items;
+         std::vector<std::vector<uint8_t>> ps_now;
+@@ -1186,6 +1265,28 @@ void WebStream::Impl::loop() {
+     }
+ }
+ 
++// 1.12.2-t6: the prompts since the phone last asked, as JSON; the numbers go on from there.
++void WebStream::Impl::sound_reply(Client* c) {
++    const uint64_t now = get_time_us();
++    std::string b = "{\"id\":";
++    std::string say;
++    unsigned id = c->sound_since;
++    for (const hal::Said& e : hal::said_since(c->sound_since)) {
++        id = e.id;
++        const unsigned long long age = now > e.at_us ? (now - e.at_us) / 1000 : 0;
++        if (e.file.empty() || age > 6000) continue;
++        say += (say.empty() ? "" : ",") + std::string("{\"f\":\"") + e.file + "\",\"l\":" + std::to_string(e.level) + ",\"age\":" + std::to_string(age) + "}";
++        printf("webstream: \"%s\" to a phone (%llu ms after it was asked)\n", e.name.c_str(), age);
++    }
++    b += std::to_string(id) + ",\"say\":[" + say + "]}";
++    const std::string r = http_reply("200 OK", "application/json", b);
++    c->out.insert(c->out.end(), r.begin(), r.end());
++    c->sound_until = 0;
++    c->waiting = false;
++    c->close_after = true;
++    c->moved_us = now;
++}
++
+ void WebStream::Impl::accept_one() {
+     int fd = accept4(listen_fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+     if (fd < 0) return;
+@@ -1239,6 +1340,7 @@ header{background:color-mix(in srgb,var(--ground) 82%,transparent);-webkit-backd
+ .brand .sub{display:block;font:400 12px Mono,monospace;letter-spacing:.16em;color:var(--quiet);text-shadow:none;text-transform:uppercase}
+ nav button,.btn,.seg button,header a,.vid,#b{border-radius:0;clip-path:var(--cut);text-transform:uppercase}
+ nav{flex-wrap:nowrap;gap:5px}nav button{padding:8px 9px;letter-spacing:.08em;font-size:12px}
++@media (max-width:420px){header{gap:6px;padding-left:10px;padding-right:10px}nav{gap:4px}nav button{padding:8px 5px;letter-spacing:0;font-size:11px}.tz{flex-wrap:wrap}.tz button{white-space:normal}}
+ nav button.on,.btn.solid,.seg button.on,.vid,#b{background:var(--accent);color:var(--ground)}
+ .btn.quiet{border-color:color-mix(in srgb,var(--hot) 45%,transparent);color:var(--quiet)}
+ header a{border-color:color-mix(in srgb,var(--hot) 55%,transparent);color:var(--text)}
+@@ -1251,7 +1353,7 @@ header a{border-color:color-mix(in srgb,var(--hot) 55%,transparent);color:var(--
+ .shot{border-bottom:1px solid color-mix(in srgb,var(--data) 20%,transparent)}
+ .qs h3,h2{font:400 12px Mono,monospace;letter-spacing:.18em;color:var(--hot);text-transform:uppercase}
+ .qs h3::before,h2::before{content:'// ';color:var(--quiet)}
+-.qrow>span,.tz>span:first-child{font-size:12px;letter-spacing:.12em;text-transform:uppercase}
++.qrow>span,.qrow>a,.tz>span:first-child{font-size:12px;letter-spacing:.12em;text-transform:uppercase}
+ .sb{font-size:12px;letter-spacing:.08em;background:color-mix(in srgb,var(--ground) 70%,transparent);
+   border-bottom:1px solid color-mix(in srgb,var(--hot) 18%,transparent)}
+ .sb b,#qrt,.info .m,.top .q,.kv div,td{font-family:Mono,monospace;font-weight:400;font-size:15px}
+@@ -1511,6 +1613,37 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+         reply("200 OK", "font/woff2", std::string((const char*)kMonoWoff2, sizeof kMonoWoff2));
+     } else if (path == "/i18n.js") {
+         reply("200 OK", "text/javascript; charset=utf-8", kI18nJs);
++    } else if (path == "/sound") {
++        std::string page = kSoundPage;
++        with_lang(page);
++        with_brand(page);
++        reply("200 OK", "text/html; charset=utf-8", page);
++    } else if (path == "/sound.js") {
++        reply("200 OK", "text/javascript; charset=utf-8", kSoundJs);
++    } else if (path == "/api/sound") {
++        // 1.12.2-t6: answered at the next prompt (the loop above), 15 s at the latest. A new
++        // phone (since=-1), or a number from before the VRX was restarted: from now on.
++        const long since = query.compare(0, 6, "since=") == 0 ? atol(query.c_str() + 6) : -1;
++        const unsigned last = hal::said_last();
++        const uint64_t now = get_time_us();
++        if (since < 0 || (unsigned long)since > last) {
++            printf("webstream: a phone listens to the voice prompts\n");
++            reply("200 OK", "application/json", "{\"id\":" + std::to_string(last) + ",\"say\":[]}");
++        } else {
++            c->sound_since = (unsigned)since;
++            c->sound_until = now + 15000000;
++            c->waiting = true;
++            if (last != c->sound_since) sound_reply(c);
++        }
++    } else if (path.compare(0, 7, "/voice/") == 0) {
++        // <dir>/<name>.wav, both plain: de, en or a pack.
++        std::string f = path.substr(7);
++        const size_t sl = f.find('/');
++        bool good = sl != std::string::npos && sl > 0 && ends_with(f, ".wav") && f.size() < 64;
++        for (size_t i = 0; good && i + 4 < f.size(); i++)
++            good = i == sl || (f[i] >= 'a' && f[i] <= 'z') || (f[i] >= '0' && f[i] <= '9') || f[i] == '_';
++        if (!good) { reply("404 Not Found", "text/plain", "not found\n"); return; }
++        serve_file(c, method, std::string("/usr/share/pandora/voice/") + f, "audio/wav", req, "Cache-Control: max-age=3600\r\n");
+     } else if (path == "/api/flights") {
+         submit(c, false, "@flights");          // the worker's: it reads the card
+     } else if (path == "/api/recordings") {
+-- 
+2.43.0
+

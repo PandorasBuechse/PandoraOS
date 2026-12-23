@@ -1,0 +1,768 @@
+From 1cc243afb6f623202333edbd5ef9aa44fc0f862d Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:34:59 +0100
+Subject: [PATCH 118/138] 1.12.2-t7 (part): the race's clock on an even beat,
+ the web status and prompts in every HUD style, rescue as an autopilot
+ mission, turtle over the report, texts
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/web_link.hpp               |  16 +++
+ hud/hud_canopy.cpp              |   9 +-
+ hud/hud_pandora.cpp             | 207 +++++++++++++++++++-------------
+ hud/hud_styles.cpp              |  16 ++-
+ hud/lang_en.inc                 |   4 +
+ hud/lang_es.inc                 |   4 +
+ hud/lang_it.inc                 |   4 +
+ hud/lang_ja.inc                 |   4 +
+ hud/lang_zh.inc                 |   4 +
+ hud/osd.hpp                     |   7 +-
+ hud/osd_frame.cpp               |   2 +
+ msp/msp_osd.cpp                 |  10 +-
+ race/fc_imu.hpp                 |  23 +++-
+ race/race_mode.cpp              |   4 +-
+ race/race_mode.hpp              |   2 +-
+ tools/test/bf_versions_test.cpp |  14 ++-
+ tools/test/race_sim_test.cpp    |  17 ++-
+ web/test_api.cpp                |   5 +-
+ web/webstream.cpp               |   2 +-
+ 19 files changed, 242 insertions(+), 112 deletions(-)
+
+diff --git a/base/web_link.hpp b/base/web_link.hpp
+index 7c21632..9b5f478 100644
+--- a/base/web_link.hpp
++++ b/base/web_link.hpp
+@@ -9,6 +9,7 @@
+ // and the menu's Profile row do. Nothing on the server's thread touches the
+ // OSD, the DVR or the radio.
+ #include <atomic>
++#include <chrono>
+ #include <cstdint>
+ #include <deque>
+ #include <mutex>
+@@ -65,6 +66,13 @@ struct WebLink {
+         *k = keys.front(); keys.pop_front(); return true;
+     }
+ 
++    // 1.12.2-t7: every frame, whatever is drawn (OSD::frame_timers): what the server's refusals in
++    // flight and its pages' language rest on must not wait for a HUD style that publishes the rest.
++    void touch(int armed, bool linked, int lang, uint64_t ms) {
++        if (linked) last_linked_ms = ms;
++        std::lock_guard<std::mutex> g(mu);
++        st.armed = armed; st.linked = linked; st.lang = lang; st.t_ms = ms;
++    }
+     void publish(const WebStatus& s) { std::lock_guard<std::mutex> g(mu); st = s; }
+     WebStatus get() { std::lock_guard<std::mutex> g(mu); return st; }
+ };
+@@ -74,4 +82,12 @@ inline WebLink& web_link() {
+     return w;
+ }
+ 
++// 1.12.2-t7: published once, but nothing for 5 s (the HUD draws at least once a second): what it says
++// about flying or not is old, and counts as not known.
++inline bool web_status_stale(const WebStatus& s) {
++    const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
++                             std::chrono::steady_clock::now().time_since_epoch()).count();
++    return s.t_ms && now > s.t_ms + 5000;
++}
++
+ }  // namespace kg
+diff --git a/hud/hud_canopy.cpp b/hud/hud_canopy.cpp
+index f2db8cd..7bc515d 100644
+--- a/hud/hud_canopy.cpp
++++ b/hud/hud_canopy.cpp
+@@ -1053,7 +1053,8 @@ void OSD::draw_canopy(Frame& f) {
+     auto& video_active = f.video_active;
+     // PandoraOS 1.8.1-t3: ARENA and ARENA FULL take the same figures for the
+     // trick counter, the Signal Compass and the crash assistant.
+-    if (canopy_on || f.legacy_panels) {
++    // 1.12.2-t7: HUD OFF too - nothing drawn, but the web server's status and the prompts.
++    {
+         canopy.frustum_w = frustum_w;
+         canopy.frustum_h = frustum_h;
+         canopy.overscan  = 0.02f;
+@@ -1092,7 +1093,11 @@ void OSD::draw_canopy(Frame& f) {
+         }
+         prof::mark(prof::kDrawPre);
+         if (canopy_on) draw_pandora_hud(canopy, f.mvp_hud_c);
+-        else draw_assist_legacy(canopy, f.mvp_hud_c);
++        else {
++            other_style_track(canopy);
++            if (f.legacy_panels) draw_assist_legacy(canopy, f.mvp_hud_c);
++            else { arm_anim_track(canopy); assist_track(canopy); }
++        }
+         prof::mark(prof::kCanopy);
+     }
+ }
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 813b02f..a2fbfab 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -329,6 +329,119 @@ void OSD::flight_report_save() {
+     }).detach();
+ }
+ 
++// The flight battery's and the VRX's own supply's warnings: the stages, their tones and
++// prompts, once a frame whatever style is drawn. bf: its cell voltage filled in from the pack's.
++OSD::Supply OSD::supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft) {
++    const uint64_t now = get_time_us();
++    // Only the pack's voltage on the flight controller's OSD: count the cells
++    // the way Betaflight does, off the pack at its fullest (4.35 V a cell at
++    // most), and keep the highest count seen this link - a sagged pack would
++    // otherwise read as one cell fewer exactly when the warning matters.
++    if (!have_aircraft) pandora_cells_ = 0;
++    else if (bf.have_pack_v && bf.pack_v > 3.0f) {
++        const int est = (int)std::ceil(bf.pack_v / 4.35f);
++        if (est > pandora_cells_ && est <= 12) pandora_cells_ = est;
++    }
++    if (!bf.have_cell_v && bf.have_pack_v && pandora_cells_ > 0) {
++        bf.cell_v = bf.pack_v / (float)pandora_cells_;
++        bf.have_cell_v = true;
++    }
++    const bool have_cell = bf.have_cell_v && bf.cell_v > 2.0f;
++    int stage = 0;
++    {
++        const float v = have_cell ? bf.cell_v : 9.9f;
++        // stage n arms after kArmUs under its line, clears after kClearUs
++        // above line + hysteresis.
++        auto track = [&](int n, float line) {
++            uint64_t& under = pandora_under_us_[n];
++            uint64_t& over  = pandora_over_us_[n];
++            bool& on = pandora_stage_on_[n];
++            if (v <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
++            else if (v >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
++            else { under = 0; over = 0; }
++            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
++        };
++        if (!have_cell || !have_aircraft) {
++            for (int n = 0; n < 2; ++n) { pandora_stage_on_[n] = false; pandora_under_us_[n] = pandora_over_us_[n] = 0; }
++        } else {
++            track(0, kWarn1);
++            track(1, kWarn2);
++        }
++        stage = pandora_stage_on_[1] ? 2 : pandora_stage_on_[0] ? 1 : 0;
++        // PandoraOS 1.3: Warn Tones, once each time a stage is reached.
++        if (stage > beep_stage_) hal::beep(stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
++        if (stage > beep_stage_) hal::say(stage == 2 ? "batt_crit" : "batt_low", 1);   // 1.9.1
++        beep_stage_ = stage;
++    }
++    // PandoraOS 1.7: the VRX's own supply, per cell, with the battery's two
++    // stages (3.6 V amber, 3.5 V red). Its cells are counted once, from the
++    // first readings of this run (the box is switched on with a pack plugged
++    // in), the way Betaflight counts: the pack at 4.35 V a cell at most. A
++    // supply under 3.0 V a cell by that count is no lithium pack (USB, a
++    // mains adapter): its volts are shown as they are, and nothing warns.
++    int vrx_stage = 0;
++    float vrx_cell = 0.0f;
++    {
++        const float vv = vrx_volts;   // the real one, also while the editor shows samples (hud_shot: a sample)
++        if (vv > 2.0f) {
++            if (!vrx_seen_us_) vrx_seen_us_ = now;
++            // Counted after 2 s of readings (the ADC's average settles), and
++            // again upwards if the pack reads more than its count allows.
++            if (now - vrx_seen_us_ >= 2000000ULL) {
++                const int est = (int)std::ceil(vv / 4.35f);
++                if (vrx_cells_ == 0 || (vrx_cells_ > 0 && est > vrx_cells_ && vv > vrx_cells_ * 4.35f + 0.25f)) {
++                    vrx_cells_ = (est >= 1 && est <= 8 && vv / (float)est >= 3.0f) ? est : -1;
++                    printf("hud: VRX supply %.2f V - %s\n", vv, vrx_cells_ > 0 ? "lithium pack" : "no lithium pack, no warning");
++                    if (vrx_cells_ > 0) printf("hud: VRX supply counted as %dS\n", vrx_cells_);
++                }
++            }
++        }
++        if (vrx_cells_ > 0 && vv > 2.0f) vrx_cell = vv / (float)vrx_cells_;
++        auto vtrack = [&](int n, float line) {
++            uint64_t& under = vrx_under_us_[n];
++            uint64_t& over  = vrx_over_us_[n];
++            bool& on = vrx_stage_on_[n];
++            if (vrx_cell <= 0.0f) { under = over = 0; on = false; return; }
++            if (vrx_cell <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
++            else if (vrx_cell >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
++            else { under = 0; over = 0; }
++            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
++        };
++        vtrack(0, kWarn1);
++        vtrack(1, kWarn2);
++        vrx_stage = vrx_stage_on_[1] ? 2 : vrx_stage_on_[0] ? 1 : 0;
++        if (vrx_stage > vrx_beep_stage_) hal::beep(vrx_stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
++        if (vrx_stage > vrx_beep_stage_) hal::say("vrx_low", 1);   // 1.9.1
++        vrx_beep_stage_ = vrx_stage;
++    }
++    return Supply{have_cell, stage, vrx_stage, vrx_cell};
++}
++
++// 1.12.2-t7: ARENA, ARENA FULL and HUD OFF, which do not go through draw_pandora_hud: the web
++// server's status (it kept the one from before the style was changed, so it took a restart in
++// flight), and the prompts for the batteries and the flight controller.
++void OSD::other_style_track(const CanopyIn& in) {
++    web_status_publish(in);
++    BfTelem bf = in.bf;
++    supply_track(bf, in.vrx_volts, hud_connected_);
++    const bool up = osd_vars.radio_link.state == gnd::kLinkUp;
++    const bool quiet = up && bf.fc_seen && bf.fc_quiet_ms > 1500;
++    voice_fc_quiet(quiet);
++    const int n = bf.arm_dis_n;
++    voice_arm_blocked(menu_bfwarn_ && up && !quiet && !bf.fc_menu_open() && bf.have_arm_dis && bf.arm == 0 &&
++                      n > 0 && n <= 32 && (bf.arm_dis & (1u << (n - 1))));
++}
++
++// "Flight controller lost", once each time it goes quiet; "arming blocked", once a try.
++void OSD::voice_fc_quiet(bool quiet) {
++    if (quiet && !voice_fc_said_) hal::say("fc_lost", 1);
++    voice_fc_said_ = quiet;
++}
++void OSD::voice_arm_blocked(bool arm_try) {
++    if (arm_try && !voice_block_said_) hal::say("arm_blocked", 1);
++    voice_block_said_ = arm_try;   // said again only after the switch went back
++}
++
+ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     // PandoraOS 1.4: the HUD editor's move mode draws the HUD with sample
+     // values, so a block can be placed with no air unit on (the real one
+@@ -561,87 +674,11 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+ 
+     // ---- the battery's state -----------------------------------------------
+     BfTelem bf = in.bf;
+-    // Only the pack's voltage on the flight controller's OSD: count the cells
+-    // the way Betaflight does, off the pack at its fullest (4.35 V a cell at
+-    // most), and keep the highest count seen this link - a sagged pack would
+-    // otherwise read as one cell fewer exactly when the warning matters.
+-    if (!have_aircraft) pandora_cells_ = 0;
+-    else if (bf.have_pack_v && bf.pack_v > 3.0f) {
+-        const int est = (int)std::ceil(bf.pack_v / 4.35f);
+-        if (est > pandora_cells_ && est <= 12) pandora_cells_ = est;
+-    }
+-    if (!bf.have_cell_v && bf.have_pack_v && pandora_cells_ > 0) {
+-        bf.cell_v = bf.pack_v / (float)pandora_cells_;
+-        bf.have_cell_v = true;
+-    }
+-    const bool have_cell = bf.have_cell_v && bf.cell_v > 2.0f;
+-    int stage = 0;
+-    {
+-        const float v = have_cell ? bf.cell_v : 9.9f;
+-        // stage n arms after kArmUs under its line, clears after kClearUs
+-        // above line + hysteresis.
+-        auto track = [&](int n, float line) {
+-            uint64_t& under = pandora_under_us_[n];
+-            uint64_t& over  = pandora_over_us_[n];
+-            bool& on = pandora_stage_on_[n];
+-            if (v <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
+-            else if (v >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
+-            else { under = 0; over = 0; }
+-            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
+-        };
+-        if (!have_cell || !have_aircraft) {
+-            for (int n = 0; n < 2; ++n) { pandora_stage_on_[n] = false; pandora_under_us_[n] = pandora_over_us_[n] = 0; }
+-        } else {
+-            track(0, kWarn1);
+-            track(1, kWarn2);
+-        }
+-        stage = pandora_stage_on_[1] ? 2 : pandora_stage_on_[0] ? 1 : 0;
+-        // PandoraOS 1.3: Warn Tones, once each time a stage is reached.
+-        if (stage > beep_stage_) hal::beep(stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
+-        if (stage > beep_stage_) hal::say(stage == 2 ? "batt_crit" : "batt_low", 1);   // 1.9.1
+-        beep_stage_ = stage;
+-    }
+-    // PandoraOS 1.7: the VRX's own supply, per cell, with the battery's two
+-    // stages (3.6 V amber, 3.5 V red). Its cells are counted once, from the
+-    // first readings of this run (the box is switched on with a pack plugged
+-    // in), the way Betaflight counts: the pack at 4.35 V a cell at most. A
+-    // supply under 3.0 V a cell by that count is no lithium pack (USB, a
+-    // mains adapter): its volts are shown as they are, and nothing warns.
+-    int vrx_stage = 0;
+-    float vrx_cell = 0.0f;
+-    {
+-        const float vv = hud_demo_ ? 16.1f : in0.vrx_volts;   // the real one, also while the editor shows samples (hud_shot: a sample)
+-        if (vv > 2.0f) {
+-            if (!vrx_seen_us_) vrx_seen_us_ = now;
+-            // Counted after 2 s of readings (the ADC's average settles), and
+-            // again upwards if the pack reads more than its count allows.
+-            if (now - vrx_seen_us_ >= 2000000ULL) {
+-                const int est = (int)std::ceil(vv / 4.35f);
+-                if (vrx_cells_ == 0 || (vrx_cells_ > 0 && est > vrx_cells_ && vv > vrx_cells_ * 4.35f + 0.25f)) {
+-                    vrx_cells_ = (est >= 1 && est <= 8 && vv / (float)est >= 3.0f) ? est : -1;
+-                    printf("hud: VRX supply %.2f V - %s\n", vv, vrx_cells_ > 0 ? "lithium pack" : "no lithium pack, no warning");
+-                    if (vrx_cells_ > 0) printf("hud: VRX supply counted as %dS\n", vrx_cells_);
+-                }
+-            }
+-        }
+-        if (vrx_cells_ > 0 && vv > 2.0f) vrx_cell = vv / (float)vrx_cells_;
+-        auto vtrack = [&](int n, float line) {
+-            uint64_t& under = vrx_under_us_[n];
+-            uint64_t& over  = vrx_over_us_[n];
+-            bool& on = vrx_stage_on_[n];
+-            if (vrx_cell <= 0.0f) { under = over = 0; on = false; return; }
+-            if (vrx_cell <= line) { over = 0; if (!under) under = now; if (now - under >= kArmUs) on = true; }
+-            else if (vrx_cell >= line + kHyst) { under = 0; if (!over) over = now; if (now - over >= kClearUs) on = false; }
+-            else { under = 0; over = 0; }
+-            if ((under && !on) || (over && on)) signal_render(prof::kWakeAnim);
+-        };
+-        vtrack(0, kWarn1);
+-        vtrack(1, kWarn2);
+-        vrx_stage = vrx_stage_on_[1] ? 2 : vrx_stage_on_[0] ? 1 : 0;
+-        if (vrx_stage > vrx_beep_stage_) hal::beep(vrx_stage == 2 ? hal::Beep::BattLow : hal::Beep::BattWarn);
+-        if (vrx_stage > vrx_beep_stage_) hal::say("vrx_low", 1);   // 1.9.1
+-        vrx_beep_stage_ = vrx_stage;
+-    }
++    // 1.12.2-t7: counted, and warned of, in supply_track - for every style (ARENA and HUD OFF never warned)
++    const Supply sup = supply_track(bf, hud_demo_ ? 16.1f : in0.vrx_volts, have_aircraft);
++    const bool have_cell = sup.have_cell;
++    const int stage = sup.stage, vrx_stage = sup.vrx_stage;
++    const float vrx_cell = sup.vrx_cell;
+ 
+     const bool blink_on = ((now / 350000ULL) & 1ULL) == 0;
+     if (stage == 2 || vrx_stage == 2) signal_render(prof::kWakeAnim);
+@@ -1026,8 +1063,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         if (!quiet) fc_lost_since_us_ = 0;
+         else if (!fc_lost_since_us_) fc_lost_since_us_ = now - (uint64_t)in.bf.fc_quiet_ms * 1000ULL;
+         // 1.9.1: the voice, once each time the FC goes quiet
+-        if (quiet && !voice_fc_said_) { hal::say("fc_lost", 1); voice_fc_said_ = true; }
+-        if (!quiet) voice_fc_said_ = false;
++        voice_fc_quiet(quiet);
+         // Betaflight's arming disable flags: all of them while disarmed (why it
+         // won't arm), in flight only failsafe, RX loss and a crash.
+         static const char* const kArmDis[30] = {
+@@ -1088,7 +1124,6 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             const int n = in.bf.arm_dis_n;
+             size_t len = 0;
+             arm_try = !in_flight && n > 0 && n <= 32 && (fl & (1u << (n - 1)));
+-            if (arm_try && !voice_block_said_) hal::say("arm_blocked", 1);   // 1.9.1: once a try
+             if (arm_try) {
+                 for (int b = 0; b < n - 1 && b < 30 && why_n < 3; b++)
+                     if ((fl & (1u << b)) && kWhy[b]) why_lines[why_n++] = kWhy[b];
+@@ -1104,12 +1139,12 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 if (len >= sizeof(why) - 1) break;
+             }
+         }
+-        voice_block_said_ = arm_try;   // 1.9.1: said again only after the switch went back
++        voice_arm_blocked(arm_try);   // 1.9.1
+         // 1.12.2-t6: turtle mode, as Betaflight's own CRASH FLIP warning: armed in it, and
+         // its switch on while disarmed. The reasons above go first.
+         const bool turtle = menu_bfwarn_ && link_up && !quiet && !why[0] && !fc_menu && !bf_blocked &&
+                             (in.bf.turtle || (in.bf.turtle_switch && in.bf.arm == 0));
+-        if ((quiet || why[0] || fc_menu || bf_blocked || turtle) && menu_t < 0.99f && !(report_up && !quiet)) {
++        if ((quiet || why[0] || fc_menu || bf_blocked || turtle) && menu_t < 0.99f && !(report_up && !quiet && !turtle)) {   // 1.12.2-t7: turtle also over the report: right after a crash
+             char sub[160];
+             const char* msg;
+             Rgb col;
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 324b606..3631d7a 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -548,7 +548,7 @@ void style_jet(Kit& k, const Dat& d, const float* vp, const float* mvp) {
+     if (d.amps) b2 += fmt("%.1fA", d.amps_v);
+     if (d.mah) b2 += fmt("%s%dMAH", b2.empty() ? "" : "  ", d.mah_v);
+     k.text(kMono, b2.c_str(), k.xL(40), k.yB(510), 15, 0, da);
+-    std::string l1 = d.frozen ? std::string("LNK KEIN BILD") : "LNK " + mbps_txt(d) + "MB";
++    std::string l1 = d.frozen ? std::string("LNK ") + tr("KEIN BILD") : "LNK " + mbps_txt(d) + "MB";
+     if (d.snr >= 0) l1 += fmt("  %.0fDB", d.snr);
+     k.text(kMono, l1.c_str(), k.xR(920), k.yB(490), 15, 2, link_col(d, da));
+     std::string l2 = d.lat ? fmt("%.0fMS", d.lat_ms) : std::string();
+@@ -629,7 +629,7 @@ void style_race(Kit& k, const Dat& d, int tenths) {
+         k.fill({{k.xL(x), k.yB(530)}, {k.xL(x + 32), k.yB(530)}, {k.xL(x + 38), k.yB(516)}, {k.xL(x + 6), k.yB(516)}},
+                on ? batt_col(d, da) : gr, on ? batt_a(d) : 0.5f);
+     }
+-    std::string det = "V/ZELLE";
++    std::string det = tr("V/ZELLE");
+     if (d.pack) det += fmt("%s%.1f V", kMid, d.pack_v);
+     if (d.amps) det += fmt("%s%.1f A", kMid, d.amps_v);
+     row(k, {{kDisp, cell_txt(d), 24, batt_col(d, tx), batt_a(d), 6}, {kDisp, det, 14, qu}}, k.xL(22), k.yB(503), 0, kSoft, sh);
+@@ -670,7 +670,7 @@ void style_kino(Kit& k, const Dat& d) {
+     row(k, tp, k.xR(920), k.yT(36), 2, kNoShade);
+     // Bottom: the battery, a line of its charge, the link.
+     k.text(kSans, "AKKU", k.xL(40), k.yB(496), 10, 0, qu, 1.0f, kNoShade);
+-    std::string bd = " V/ZELLE ";
++    std::string bd = std::string(" ") + tr("V/ZELLE") + " ";
+     if (d.pack) bd += fmt("  %.1f V", d.pack_v);
+     if (d.amps) bd += fmt("%s%.1f A", kMid, d.amps_v);
+     if (d.mah) bd += fmt("%s%d mAh", kMid, d.mah_v);
+@@ -1046,7 +1046,7 @@ void style_sticker(Kit& k, const Dat& d) {
+     {
+         std::string v = cell_txt(d) + " V";
+         for (auto& c : v) if (c == '.') c = ',';
+-        const std::string l1 = d.pct ? fmt("AKKU %d%%", d.pct_v) : std::string("AKKU");
++        const std::string l1 = d.pct ? std::string(tr("AKKU")) + fmt(" %d%%", d.pct_v) : std::string("AKKU");
+         const float w = std::max(k.width(kBang, l1.c_str(), 16), k.width(kBang, v.c_str(), 46)) + k.S(28), h = k.S(70);
+         const float cx = k.xL(30) + rim + w * 0.5f, cy = k.yB(510) + rim + h * 0.5f;
+         sticker(k, cx, cy, w, h, k.S(14), 4, batt_col(d, da), kWhiteC, rim);
+@@ -1059,7 +1059,7 @@ void style_sticker(Kit& k, const Dat& d) {
+     {
+         std::string l1 = "SIGNAL";
+         if (d.snr >= 0) l1 += fmt("%sSNR %.0f", kMid, d.snr);
+-        const std::string v = d.frozen ? std::string("KEIN BILD!") : (d.video && d.mbps > 0 ? fmt("%.0f MBIT!", d.mbps) : std::string("--"));
++        const std::string v = d.frozen ? std::string(tr("KEIN BILD")) + "!" : (d.video && d.mbps > 0 ? fmt("%.0f MBIT!", d.mbps) : std::string("--"));
+         const float w = std::max(k.width(kBang, l1.c_str(), 16), k.width(kBang, v.c_str(), 46)) + k.S(28), h = k.S(70);
+         const float cx = k.xR(930) - rim - w * 0.5f, cy = k.yB(506) + rim + h * 0.5f;
+         const C3 lc = link_col(d, a2);
+@@ -2170,7 +2170,7 @@ void OSD::draw_hud_style(const StyleIn& si) {
+         case kHudSquad: {
+             // the calls' times: the arm (a known state before it), the disarm, the red line
+             const int arm = bf.arm;
+-            if (arm == 1 && sq_arm_prev_ == 0) sq_arm_us_ = anim_level_ > 0 && arm_anim_age(1.8f) >= 0 ? now : 0;   // 1.12.2-t6: a pack's first arm only
++            if (arm == 1 && sq_arm_prev_ == 0) sq_arm_us_ = anim_level_ > 0 && !race::RaceMode::get().on() && arm_anim_age(1.8f) >= 0 ? now : 0;   // 1.12.2-t6: a pack's first arm only
+             if (arm == 0 && sq_arm_prev_ == 1) sq_disarm_us_ = now;
+             if (arm >= 0) sq_arm_prev_ = arm;
+             if (d.stage == 2 && sq_stage_prev_ != 2) sq_low_us_ = now;
+@@ -2517,12 +2517,10 @@ void OSD::arm_anim_track(const CanopyIn& in) {
+         printf("hud: turtle mode %s\n", turtle_said_ ? "on" : "off");
+     }
+     if (!in.link_up) {
+-        if (!arm_down_us_) arm_down_us_ = now;
+-        if (now - arm_down_us_ >= 3000000ULL) arm_gap_ = true;   // changing a pack takes longer
++        arm_gap_ = true;   // link_up goes down 3 s after the loss (measure_link): changing a pack takes longer
+         arm_first_us_ = 0;
+         return;
+     }
+-    arm_down_us_ = 0;
+     const int arm = in.bf.arm;
+     const float cell = in.bf.have_cell_v ? in.bf.cell_v : 0.0f;
+     if (arm != 0 && arm != 1) return;
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index e1c7f3d..910834a 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -19,6 +19,10 @@
+     {"GUT", "GOOD"},
+     {"HEISS", "HOT"},
+     {"KALT", "COLD"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "VRX BATTERY LOW – LAND SOON"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRX BATTERY 3.6 V – CHANGE IT SOON"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "RADIO RETRIES SET BACK TO 3"},
++    {"TEMPERATUR", "TEMPERATURE"},
+     {"KEIN BILD", "NO PICTURE"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Turn slowly once around: where it says HOT, that is where the quad lies."},
+     {"MITTEL", "FAIR"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 02c0321..3797ae6 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -250,6 +250,10 @@
+     {"GUT", "BUENO"},
+     {"HEISS", "CALIENTE"},
+     {"KALT", "FRÍO"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "BATERÍA DEL VRX BAJA – ATERRIZA PRONTO"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "BATERÍA DEL VRX 3,6 V – CÁMBIALA PRONTO"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "REINTENTOS DE RADIO VUELTOS A 3"},
++    {"TEMPERATUR", "TEMPERATURA"},
+     {"KEIN BILD", "SIN IMAGEN"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Gira despacio una vuelta: donde ponga CALIENTE, ahí está el dron."},
+     {"MITTEL", "REGULAR"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index eafe672..29819c3 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -250,6 +250,10 @@
+     {"GUT", "BUONO"},
+     {"HEISS", "CALDO"},
+     {"KALT", "FREDDO"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "BATTERIA VRX SCARICA – ATTERRA PRESTO"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "BATTERIA VRX 3,6 V – CAMBIALA PRESTO"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "RITRASMISSIONI RADIO RIPORTATE A 3"},
++    {"TEMPERATUR", "TEMPERATURA"},
+     {"KEIN BILD", "NESSUNA IMMAGINE"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Gira lentamente su te stesso: dove compare CALDO, lì si trova il drone."},
+     {"MITTEL", "DISCRETO"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index d905d52..0c8738b 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -250,6 +250,10 @@
+     {"GUT", "良好"},
+     {"HEISS", "ホット"},
+     {"KALT", "コールド"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "VRXバッテリー低下 – まもなく着陸"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRXバッテリー 3.6 V – まもなく交換"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "無線再送を3に戻しました"},
++    {"TEMPERATUR", "温度"},
+     {"KEIN BILD", "映像なし"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "その場でゆっくり一周：「ホット」と出る方向にドローンがあります。"},
+     {"MITTEL", "普通"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 7d0b53f..a362699 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -250,6 +250,10 @@
+     {"GUT", "良好"},
+     {"HEISS", "热"},
+     {"KALT", "冷"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "VRX电池电量低 – 请尽快降落"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "VRX电池 3.6 V – 请尽快更换"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "无线重传已恢复为3"},
++    {"TEMPERATUR", "温度"},
+     {"KEIN BILD", "无画面"},
+     {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "原地慢慢转一圈：显示“热”的方向就是无人机所在处。"},
+     {"MITTEL", "一般"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index a053407..b1a2174 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1276,7 +1276,7 @@ class OSD : public display::VideoListener {
+         void draw_arming(const CanopyIn& in, const float* mvp, float dim);
+         bool turtle_said_ = false;                  // the log's line: turtle mode on or off
+         int arm_prev_ = -1;
+-        uint64_t arm_seen_us_ = 0, arm_first_us_ = 0, arm_down_us_ = 0;
++        uint64_t arm_seen_us_ = 0, arm_first_us_ = 0;
+         bool arm_used_ = false, arm_gap_ = false, arm_ref_loaded_ = false;   // this pack has armed; the link was away since; armed before that
+         float arm_ref_cell_ = 0;                    // its last cell voltage before that
+         int sq_arm_prev_ = -1, sq_stage_prev_ = 0;
+@@ -1448,6 +1448,11 @@ class OSD : public display::VideoListener {
+         void web_preset(int p);
+         void apply_link_preset(int p);
+         void web_status_publish(const CanopyIn& in);
++        struct Supply { bool have_cell; int stage, vrx_stage; float vrx_cell; };
++        Supply supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft);   // 1.12.2-t7 (hud_pandora.cpp)
++        void other_style_track(const CanopyIn& in);
++        void voice_fc_quiet(bool quiet);
++        void voice_arm_blocked(bool arm_try);
+         void set_ui_scale(float v);
+         void set_decoder_name(std::string name) { decoder_name = name; }
+         // The screen in use (display/screen_id.h, "" if none) and the settings
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 0b800f9..ddc1e9b 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -3,6 +3,7 @@
+ // snapshot under osd_mutex, the video's state, the panels' matrices, the
+ // link as measured.
+ #include <thread>
++#include "base/web_link.hpp"
+ #include "base/card_thread.hpp"
+ #include "base/uplink_probe.hpp"
+ #include "base/fc_stick_lock.hpp"
+@@ -238,6 +239,7 @@ void OSD::frame_timers() {
+         render_requested = true;
+     }
+     if (arm >= 0) arm_seen_ = arm;
++    kg::web_link().touch(arm_seen_, osd_vars.radio_link.state == 2, ui_lang(), get_time_us() / 1000);   // 1.12.2-t7
+     assist_flight(telem, link_snap.state);   // PandoraOS 1.12.2-t2: the crash assistant, whatever is drawn
+     // PandoraOS 1.8.1: Betaflight's own OSD menu came up (most likely by
+     // accident from the Stick Menu: yaw left is BACK here, pitch up is UP,
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 96eae64..787c16c 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -905,7 +905,13 @@ BfTelem MspOsd::get_telem() {
+         if (s.have_home && fresh(MspTelem::G_HOME, 4000)) {
+             t.have_home = true; t.home_dist_m = s.home_dist_m; t.home_dir_deg = s.home_dir_deg;
+         }
+-        if (s.have_modes && fresh(MspTelem::G_MODES, 2000)) { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", s.mode); t.osd_src &= ~BfTelem::kElMode; t.turtle = s.turtle; t.turtle_switch = s.turtle_switch; }
++        // 1.12.2-t7: from 2026.6 on Betaflight flies GPS Rescue as an autopilot mission: its flags say AUTOPILOT
++        // (with a failsafe FAILSAFE), only its OSD says "N-RESC" - then it is the rescue, while the OSD is live.
++        const bool osd_resc = t.have_mode && strcmp(t.mode, "RESC") == 0 && raw_values_us_ && now - raw_values_us_ < 1500000ULL &&
++                              strcmp(raw_mode_, "RESC") == 0;
++        if (s.have_modes && fresh(MspTelem::G_MODES, 2000) && osd_resc && (strcmp(s.mode, "AUTO") == 0 || strcmp(s.mode, "FAIL") == 0)) {
++            t.turtle = s.turtle; t.turtle_switch = s.turtle_switch;
++        } else if (s.have_modes && fresh(MspTelem::G_MODES, 2000)) { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", s.mode); t.osd_src &= ~BfTelem::kElMode; t.turtle = s.turtle; t.turtle_switch = s.turtle_switch; }
+     }
+     for (int i = 0; i < 6; i++) if (mt_us_[i] > t.stamp_us) t.stamp_us = mt_us_[i];
+     // t.stamp_us so far is only the last successful FULL grid parse
+@@ -1086,7 +1092,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+     double fc_t = -1;
+     switch (function) {
+         case 2: case 3: case 101: case 102: case 105: case 106: case 107: case 108: case 109: case 110: case 119: case 130:
+-            fc_t = race::RaceMode::get().fc_tick(rx_us_ ? rx_us_ : get_time_us());
++            fc_t = race::RaceMode::get().fc_tick(rx_us_ ? rx_us_ : get_time_us(), function);
+             break;
+         default: break;
+     }
+diff --git a/race/fc_imu.hpp b/race/fc_imu.hpp
+index e63d0c7..a83be9f 100644
+--- a/race/fc_imu.hpp
++++ b/race/fc_imu.hpp
+@@ -31,8 +31,19 @@ namespace race {
+ class FcClock {
+ public:
+     static inline double kHoleSlots = 4.0, kHoleS = 0.02;   // later than the usual lag by this much: answers went missing
+-    // A polled answer that came off the radio at rx_us: its time (s).
+-    double tick(uint64_t rx_us) {
++    static inline double kGain = 0.1, kLead = 0.010, kJump = 0.05;   // drawn to the arrivals, the lag taken off (s), an answer this far off: a new start
++    static inline bool kPairs = true;   // (race_sim_test: off, as up to 1.12.2-t6)
++    // A polled answer that came off the radio at rx_us: its time (s). fn: its MSP function.
++    double tick(uint64_t rx_us, int fn = 0) {
++        // 1.12.2-t7: Air 1.12 asks for the gyro and the attitude in one MSP_MULTIPLE_MSP and sends the
++        // answer on as an MSP_RAW_IMU and an MSP_ATTITUDE right after it: one question, one moment. Counted
++        // as two slots, the attitude came out ~10 ms later than the gyro it was measured with (all race
++        // flights of 1.12): 5 degrees in a 500 deg/s turn. An air unit that asks for them one by one
++        // (before 1.12, or a flight controller without the question) hardly ever has them come like that.
++        const bool follows = fn == 108 && last_fn_ == 102 && rx_us < last_fn_us_ + 1000 && rx_us + 1000 > last_fn_us_;
++        if (fn == 108) pair_share_ += ((follows ? 1.0 : 0.0) - pair_share_) * 0.1;
++        last_fn_ = fn; last_fn_us_ = rx_us;
++        if (kPairs && follows && pair_share_ > 0.6 && n_ > 0) return t_;
+         const double rx = rx_us * 1e-6;
+         if (n_ == 0 || rx - last_rx_ > 0.25 || rx < last_rx_ - 0.25) {
+             t_ = rx; last_rx_ = rx; lag_min_ = 0; n_ = 1; gaps_++;
+@@ -53,6 +64,13 @@ public:
+                 slot_ += (p - slot_) * (dev > 0.25 ? 1.0 : 0.3);
+             }
+         }
++        if (kGain > 0) {
++            // 1.12.2-t7: on an even beat, drawn gently to the arrivals. Following the earliest ones instead
++            // (below) ran ahead of them after every loss and was thrown back: 20 ms of scatter.
++            const double e = (rx - kLead) - (t_ + slot_);
++            t_ = std::max(t_, std::min(rx, t_ + slot_ + (std::fabs(e) > kJump ? e : kGain * e)));
++            return t_;
++        }
+         t_ += slot_;
+         double lag = rx - t_;
+         if (lag < 0) {                                      // ran ahead of the arrivals
+@@ -72,6 +90,7 @@ private:
+     void push(double rx) { ring_[ring_i_] = rx; ring_i_ = (ring_i_ + 1) % kRing; if (ring_n_ < kRing) ring_n_++; }
+     double t_ = 0, last_rx_ = 0, lag_min_ = 0, slot_ = 0.02;
+     double ring_[kRing] = {0};
++    int last_fn_ = 0; uint64_t last_fn_us_ = 0; double pair_share_ = 0;
+     int ring_n_ = 0, ring_i_ = 0, since_ = 0;
+     long n_ = 0, gaps_ = 0;
+ };
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index 8c750af..5d8408a 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -286,11 +286,11 @@ void RaceMode::imu(int64_t t_us, const double w_cam[3], const double a_cam_g[3])
+     advance(t_us * 1e-6);
+ }
+ 
+-double RaceMode::fc_tick(uint64_t rx_us) {
++double RaceMode::fc_tick(uint64_t rx_us, int fn) {
+     std::lock_guard<std::mutex> l(mu_);
+     last_rx_ = rx_us;
+     if (on_) { char b[40]; snprintf(b, sizeof b, "K,%llu", (unsigned long long)rx_us); raw_line(b); }
+-    return fclk_.tick(rx_us);
++    return fclk_.tick(rx_us, fn);
+ }
+ 
+ void RaceMode::fc_raw(double t, const double g[3], const double a_g[3], uint64_t now_us) {
+diff --git a/race/race_mode.hpp b/race/race_mode.hpp
+index ae6eeda..4fce7e3 100644
+--- a/race/race_mode.hpp
++++ b/race/race_mode.hpp
+@@ -59,7 +59,7 @@ public:
+     // answer's arrival ticks the clock and gets a time (s); an MSP_RAW_IMU at
+     // that time (Betaflight's axes: roll, pitch, yaw deg/s; accelerometer in
+     // g), an MSP_ATTITUDE (0.1 deg, 0.1 deg, deg). now_us: the VRX's clock.
+-    double fc_tick(uint64_t rx_us);
++    double fc_tick(uint64_t rx_us, int fn = 0);
+     void fc_raw(double t, const double gyro_dps[3], const double acc_g[3], uint64_t now_us);
+     void fc_att(double t, int roll_dd, int pitch_dd, int head_deg);
+     // 1.12-t4: Betaflight's height (MSP_ALTITUDE, m; the barometer's, when it has one).
+diff --git a/tools/test/bf_versions_test.cpp b/tools/test/bf_versions_test.cpp
+index d0bbb7c..a4aa5b7 100644
+--- a/tools/test/bf_versions_test.cpp
++++ b/tools/test/bf_versions_test.cpp
+@@ -30,10 +30,22 @@ int main(int argc, char** argv) {
+         const BfTelem t = o.get_telem();
+         const int arm = p == "disarmed" || p == "turtle_switch" ? 0 : 1;
+         const bool sw = p == "turtle_switch" || p == "turtle_armed" || p == "armed_switch", tu = p == "turtle_armed";
+-        const std::string mode = p.compare(0, 5, "angle") == 0 ? "ANGL" : "ACRO";
++        // hold_XXXX (1.12.2-t7): the mode flown. GPS Rescue: an autopilot mission from 2026.6 on (AUTO by the
++        // flags; RESC once the OSD says N-RESC, below); 2025.12's simulation has no rescue (it stays ACRO).
++        std::string mode = p.compare(0, 5, "angle") == 0 ? "ANGL" : p.compare(0, 5, "hold_") == 0 ? p.substr(5) : "ACRO";
++        const bool rescue = mode == "RESC";
++        if (rescue) mode = ver.compare(0, 4, "2026") == 0 ? "AUTO" : "ACRO";
+         const bool ok = t.arm == arm && t.turtle == tu && t.turtle_switch == sw && t.have_mode && mode == t.mode;
+         std::printf("%-10s %-15s arm %d turtle %d switch %d mode %-5s %s\n", ver.c_str(), p.c_str(), t.arm, t.turtle, t.turtle_switch, t.mode, ok ? "ok" : "FAIL");
+         fails += !ok; seen++;
++        if (rescue && mode == "AUTO") {   // Betaflight's OSD: a string at row 12, column 22
++            std::vector<uint8_t> d{3, 12, 22, 0};
++            for (char c : std::string("N-RESC")) d.push_back((uint8_t)c);
++            o.handle_msp_frame(182, d.data(), d.size());
++            const std::string m = o.get_telem().mode;
++            std::printf("%-10s %-15s with N-RESC on the OSD: mode %-5s %s\n", ver.c_str(), p.c_str(), m.c_str(), m == "RESC" ? "ok" : "FAIL");
++            fails += m != "RESC"; seen++;
++        }
+     }
+     return fails || !seen;
+ }
+diff --git a/tools/test/race_sim_test.cpp b/tools/test/race_sim_test.cpp
+index 9906c94..4c25bb4 100644
+--- a/tools/test/race_sim_test.cpp
++++ b/tools/test/race_sim_test.cpp
+@@ -113,6 +113,7 @@ static double g_wind = 0;   // m/s, steady, from the side (+y)
+ // chunks (one arrival time for all in a chunk, every 16.7 ms, 6-20 ms late).
+ static long bf_lost = 0, bf_wait_n = 0; static double bf_wait_sum = 0;
+ static int g_fc = 0;          // 2: the Lite+ way, MSP_RAW_IMU and MSP_ATTITUDE (race/fc_imu.hpp)
++static double g_clk_s = 0, g_clk_v = 0; static long g_clk_n = 0;
+ static double g_att_err_sum = 0, g_att_err_max = 0; static long g_att_err_n = 0;
+ static std::vector<double> g_disp_err;   // racemode: the shown attitude's error (deg), every 10 ms
+ static double envd(const char* k, double d) { const char* v = getenv(k); return v ? atof(v) : d; }
+@@ -149,6 +150,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     V3 acc_lp1{0, 0, 9.80665}, acc_lp2{0, 0, 9.80665};
+     std::uniform_real_distribution<double> U01(0, 1);
+     FcClock clk;
++    FcClock::kGain = envd("FC_GAIN", FcClock::kGain); FcClock::kLead = envd("FC_LEAD", FcClock::kLead); FcClock::kJump = envd("FC_JUMP", FcClock::kJump);
+     FcClock::kHoleSlots = envd("FC_HOLE_SLOTS", FcClock::kHoleSlots); FcClock::kHoleS = envd("FC_HOLE_S", FcClock::kHoleS);
+     FcFusion fus;
+     fus.re_zero({0, 0, 1});
+@@ -187,7 +189,7 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+     }
+     int credit[3] = {0, 0, 0};
+     const double tol_est = anchor ? 2.5 : 1.5;
+-    RaceCore truth(trk, 0.0), est(trk, tol_est);
++    RaceCore truth(trk, envd("SIM_TRUE_TOL", 0)), est(trk, tol_est);
+     std::vector<Event> ev_t, ev_e;
+     Result res; res.name = trk.name;
+     double t = 0, baro_t = 0;
+@@ -406,7 +408,14 @@ static Result run(const Track& trk, bool anchor, bool baro, double speed, unsign
+                 const Pending& pp = pend[used];
+                 if (g_fc == 3) {
+                     const uint64_t at = base_us + 1000000 + (uint64_t)std::llround(pp.at * 1e6);
+-                    double tr = rm.fc_tick(at);
++                    static const bool pairs = FcClock::kPairs = envd("FC_PAIRS", 1) > 0;
++                    (void)pairs;
++                    double tr = rm.fc_tick(at, pp.type == 0 ? 102 : pp.type == 1 ? 108 : 101);
++                    {   // how evenly the clock runs: the scatter of its times against the true ones, after 1 s
++                        static double cs, cs2; static long cn;
++                        if (pp.tt < 0.05) cs = cs2 = 0, cn = 0;
++                        if (pp.tt > 1 && pp.type < 2) { const double e = tr - (base_us + 1000000) * 1e-6 - pp.tt; cs += e; cs2 += e * e; cn++; g_clk_s += e; g_clk_v += cn > 20 ? (e - cs / cn) * (e - cs / cn) : 0; g_clk_n++; }
++                    }
+                     // SIM_EXACT: the air's own time of each answer (as it came off the UART, ~1 ms
+                     // after Betaflight read it), on the VRX's clock - instead of the slot clock's guess
+                     static const bool exact = getenv("SIM_EXACT") != nullptr;
+@@ -565,7 +574,7 @@ int main(int argc, char** argv) {
+     const char* modes[] = {"IMU allein            ", "IMU + Tor-Anker       ", "IMU + Tor-Anker + Baro"};
+     for (auto& tr : tracks) {
+         if (getenv("RACE_ONLY") && tr.id != getenv("RACE_ONLY")) continue;
+-        const double sp = tr.id == "builtin-whoop" ? 4 : 12;
++        const double sp = envd("SIM_SPEED", tr.id == "builtin-whoop" ? 4 : 12);
+         std::printf("\n%s (%.0f m je Runde, %d Runden, %.0f m/s)\n", tr.name.c_str(), tr.length_m(), tr.laps, sp);
+         for (int m = 0; m < 3; m++) {
+             if (getenv("SIM_MODE_ONLY") && m != (int)envd("SIM_MODE_ONLY", 2)) continue;
+@@ -592,6 +601,8 @@ int main(int argc, char** argv) {
+                 std::printf("      Lage im Bild: Fehler mittel %.1f Grad, 95 %% unter %.1f Grad, max %.1f Grad\n", m / g_disp_err.size(),
+                             g_disp_err[g_disp_err.size() * 95 / 100], g_disp_err.back());
+                 g_disp_err.clear();
++                if (g_clk_n) std::printf("      Uhr: Streuung %.1f ms gegen die wahre Messzeit\n", 1e3 * std::sqrt(g_clk_v / g_clk_n));
++                g_clk_s = g_clk_v = 0; g_clk_n = 0;
+                 if (bf_wait_n) std::printf("      Betaflight: Anfragen wartend im Schnitt %.0f ms, verloren %ld\n", 1e3 * bf_wait_sum / bf_wait_n, bf_lost);
+                 bf_wait_sum = 0; bf_wait_n = 0; bf_lost = 0;
+             }
+diff --git a/web/test_api.cpp b/web/test_api.cpp
+index a0aee5b..b21a01f 100644
+--- a/web/test_api.cpp
++++ b/web/test_api.cpp
+@@ -184,8 +184,9 @@ bool test_api_handle(const std::string& method, const std::string& path, const s
+         {
+             const uint64_t ll = wl.last_linked_ms.load();
+             // by the status's own clock (the HUD's, published every frame)
+-            const bool bench = st.t_ms && !st.linked && (ll == 0 || st.t_ms > ll + 60000);
+-            if (st.armed != 0 && !bench) {
++            const bool stale = kg::web_status_stale(st);   // 1.12.2-t7: nobody writes it any more: not known
++            const bool bench = !stale && st.t_ms && !st.linked && (ll == 0 || st.t_ms > ll + 60000);
++            if ((st.armed != 0 || stale) && !bench) {
+                 *status = "409 Conflict";
+                 *body = st.armed == 1 ? "{\"error\":\"armed\"}" : "{\"error\":\"arm state unknown - counted as armed\"}";
+                 return true;
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 1c47869..bfdbdb3 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -1511,7 +1511,7 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+             const int night = arg("night"), rec = arg("rec"), preset = arg("preset");
+             if (preset >= 0) {
+                 // A new profile re-forms parts of the link: not in flight.
+-                if (st.armed == 1) { reply("409 Conflict", "application/json", "{\"error\":\"armed\"}"); return; }
++                if (st.armed == 1 || (st.t_ms && kg::web_status_stale(st))) { reply("409 Conflict", "application/json", "{\"error\":\"armed\"}"); return; }
+                 if (preset > 4) { reply("400 Bad Request", "application/json", "{\"error\":\"preset\"}"); return; }
+                 wl.want_preset = preset;
+             }
+-- 
+2.43.0
+

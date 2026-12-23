@@ -1,0 +1,72 @@
+From 784ae7a013dd8af564a3f6b47d67890e1afa4aaa Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:54:01 +0100
+Subject: [PATCH 132/138] The gyro's unit: three rare cases closed
+
+The 1 g is learned only once the aircraft is said to be disarmed; a unit saved without its 1 g is checked too; and
+without an address an LSM6's unit does not stay for the next aircraft.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ msp/msp_osd.cpp                | 10 ++++++----
+ tools/test/gyro_scale_test.cpp |  9 +++++++++
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index a578079..d6f85e1 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1263,7 +1263,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                 {
+                     const double a = std::sqrt((double)ax * ax + (double)ay * ay + (double)az * az);
+                     const int gm = std::max(std::abs((int)fc_gyro_[0]), std::max(std::abs((int)fc_gyro_[1]), std::abs((int)fc_gyro_[2])));
+-                    if (msp_arm_ != 1 && gm < 40 && a > 150) {   // still on the ground: that is 1 g
++                    if (msp_arm_ == 0 && gm < 40 && a > 150) {   // still on the ground: that is 1 g (1.12.2-t17: said to be disarmed, not only not said to be armed)
+                         // 1.12.2-t15: far from it 8 times running is another aircraft's: started over, not
+                         // drawn across (2048 to 512 came past 1024, a 32 g sensor's).
+                         if (!acc_1g_n_ || std::fabs(a / acc_1g_ - 1) < 0.3) { acc_1g_ = acc_1g_n_ ? acc_1g_ + (a - acc_1g_) * 0.05 : a; acc_1g_n_++; acc_1g_off_ = 0; }
+@@ -1281,7 +1281,9 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     // Still for 8 readings, or 40 readings of any kind (in flight the
+                     // accelerometer still comes to about 1 g on average: 2048 against 512
+                     // is plain either way), or one reading no gyro in deg/s can give.
+-                    if (gyro_kept_ && gyro_kept_g_ > 0 && acc_1g_n_ >= 40 && std::fabs(acc_1g_ / gyro_kept_g_ - 1) > 0.35) {
++                    // 1.12.2-t17: saved without its 1 g (first met in flight): a 32 g sensor's unit and 1024 go together, any other's not
++                    if (gyro_kept_ && acc_1g_n_ >= 8 && gyro_kept_g_ <= 0 && gyro_div_ > 1 && (gyro_div_ < 10) != (acc_1g_ > 800 && acc_1g_ < 1400)) gyro_kept_g_ = 1;
++                    if (gyro_kept_ && gyro_kept_g_ > 0 && (acc_1g_n_ >= 40 || gyro_kept_g_ == 1) && std::fabs(acc_1g_ / gyro_kept_g_ - 1) > 0.35) {
+                         gyro_known_ = gyro_learnt_ = gyro_kept_ = false;   // another flight controller behind this air unit, or another firmware
+                         printf("fc imu: 1 g = %.0f, not %.0f as before - the gyro is found out again\n", acc_1g_, gyro_kept_g_);
+                     }
+@@ -1292,8 +1294,8 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     if (!gyro_learnt_ && (gm > 2300 || acc_1g_n_ >= 8 || acc_all_n_ >= 40)) {
+                         const bool rest = acc_1g_n_ >= 8;
+                         const double unit = fc_inav_ == 1 ? 1.0 : rest && acc_1g_ > 800 && acc_1g_ < 1400 ? 8.192 : 16.4;
+-                        // known already: only at rest or by INAV's word, and not for the little between 16.4 and 14.3
+-                        if (!gyro_known_ || (std::fabs(gyro_div_ / unit - 1) > 0.3 && (fc_inav_ == 1 || (rest && msp_arm_ == 0)))) {
++                        // known already, but not learned on this aircraft: only at rest or by INAV's word
++                        if (!gyro_known_ || (std::fabs(gyro_div_ / unit - 1) > 0.01 && (fc_inav_ == 1 || (rest && msp_arm_ == 0)))) {
+                             gyro_known_ = true;
+                             gyro_div_ = unit;
+                             printf("fc imu: the gyro comes %s%.1f a deg/s (1 g = %.0f)\n", unit > 1 ? "as the sensor's readings, " : "in deg/s, ", unit, rest ? acc_1g_ : acc_all_);
+diff --git a/tools/test/gyro_scale_test.cpp b/tools/test/gyro_scale_test.cpp
+index 92abb1d..855b481 100644
+--- a/tools/test/gyro_scale_test.cpp
++++ b/tools/test/gyro_scale_test.cpp
+@@ -91,6 +91,15 @@ int main() {
+         if (std::fabs(u.seen() - 100) > 1) { std::printf("%.1f/%.0f behind %.1f/%.0f's air unit (restart %d, moved %d): read as %.0f\n", q.unit, q.g, p.unit, p.g, restart, relearn, u.seen()); bad++; }
+         std::string v2; u.arm(true); u.fly(40, 300); CHECK(std::fabs(u.seen() - 100) < 1); if (p.unit != q.unit) CHECK(u.o.take_gyro_to_save(&id, &v2));
+     }
++    // First met in flight, so saved without its 1 g; then the VRX new and another sensor behind the air unit (reviewer B's, t16).
++    for (bool wide : {false, true}) { std::string id, v; { Quad f(wide ? 8.192 : 16.384, wide ? 1024 : 2048); f.o.set_aircraft("AAAAAAAA", ""); f.arm(true); f.fly(40, 300); CHECK(f.o.take_gyro_to_save(&id, &v)); }
++        Quad n(wide ? 16.384 : 8.192, wide ? 2048 : 1024); n.o.set_aircraft("AAAAAAAA", v); n.arm(false); n.fly(5, 0); CHECK(std::fabs(n.seen() - 100) < 1);
++        Quad m(wide ? 8.192 : 16.384, wide ? 1024 : 2048); m.o.set_aircraft("AAAAAAAA", v); m.arm(false); m.fly(5, 0); CHECK(std::fabs(m.seen() - 100) < 1); }
++    // The VRX new in mid-air, before the arming is said: a calm moment under thrust is no 1 g (reviewer A's, t16).
++    { Quad f(1 / 0.07, 1300); f.o.set_aircraft("AAAAAAAA", "14.286 2048"); f.fly(3, 0); f.arm(true); f.fly(3, 0); f.g1 = 2048; f.arm(false); f.fly(5, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
++    // Without an address an LSM6's unit does not stay for the next aircraft.
++    { Quad f(1 / 0.07, 2048); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300); f.arm(false); f.fly(1, 0); CHECK(std::fabs(f.seen() - 100) < 1);
++      f.o.reset_screen(); f.unit = 16.384; f.arm(false); f.fly(5, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
+     // Without an address (the stock radio firmware): as before, each connecting finds out anew.
+     { Quad f(8.192, 1024); f.o.set_aircraft("AAAAAAAA", "8.192 1024"); f.o.set_aircraft("", ""); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1);
+       f.o.reset_screen(); f.unit = 16.384; f.g1 = 2048; f.arm(false); f.fly(5, 0); CHECK(std::fabs(f.seen() - 100) < 1); std::string i, w; CHECK(!f.o.take_gyro_to_save(&i, &w)); }
+-- 
+2.43.0
+

@@ -1,0 +1,288 @@
+From 7943cfc783974e161d358946584d6edb08def825 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:40:30 +0100
+Subject: [PATCH 137/138] Guided test: the props go on once; the trick counter
+ off clears everything at once
+
+All steps that need the props off come first, the power cut before the flight,
+the new pack is checked on the next normal flight. BACK at step 1 goes straight
+to the flying part. Also: repeat without a restart, restart in step 4, verdict of
+the new pack after a flight that was not ok, no flight time without a link, BACK
+stops the test's own recording, the old result goes into the log first.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 47 ++++++++++++++++++++-------------
+ hud/hud_pandora.cpp             |  2 +-
+ hud/hud_styles.cpp              |  2 +-
+ hud/osd_assist.cpp              |  4 +++
+ hud/osd_guided.cpp              |  1 +
+ tools/test/guided_test_test.cpp | 19 +++++++++----
+ tools/test/hud_shot.cpp         |  3 +++
+ 7 files changed, 52 insertions(+), 26 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 24ba4c1..e9927ce 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -4,6 +4,9 @@
+ // goes on. hud/osd_guided.cpp feeds and draws it; this decides. No GL and no clock of its own
+ // (tools/test/guided_test_test.cpp).
+ //
++// The props go on once: everything that needs them off comes first, then two normal flights. BACK at
++// the first step goes straight to what can be done with them on.
++//
+ // OK answers a question, BACK leaves a step out. Nothing is shown while it is flown: not in the flight
+ // step, nor in any other after kHideUs armed in one go (without a picture for a second it is: the drone
+ // has no power then, "armed" is only the last word from it).
+@@ -16,7 +19,7 @@ namespace hud {
+ 
+ class GuidedTest {
+ public:
+-    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kFly, kPack, kPower, kCheck, kSteps };
++    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kPower, kCheck, kFly, kPack, kSteps };
+     static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
+ 
+     struct In {
+@@ -44,6 +47,7 @@ public:
+     explicit GuidedTest(bool german = true) : de_(german) { for (char& c : res_) c = '-'; res_[kSteps] = 0; }
+     void german(bool d) { de_ = d; }
+     int  step() const { return step_; }
++    bool first_arm_next() const { return step_ == kArm && sub_ == 0; }         // the caller: this pack counts as not armed yet
+     // What to keep: from the power cut's recording on, the next start goes on with kCheck.
+     int  keep_step() const { return step_ == kPower && sub_ == 2 ? (int)kCheck : step_; }
+     std::string keep_results() const { std::string r = res_; if (step_ == kPower && sub_ == 2) r[kPower] = 'o'; return r; }
+@@ -53,7 +57,7 @@ public:
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+-                                  "auto record off", "auto record on", "phone sound", "flight", "new pack", "power cut", "file after power cut"};
++                                  "auto record off", "auto record on", "phone sound", "power cut", "file after power cut", "flight", "new pack"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+     // Kept from before a restart. The step under way begins again.
+@@ -61,6 +65,7 @@ public:
+         if (step < 0 || step > kSteps || (int)res.size() != kSteps) return;
+         for (int i = 0; i < kSteps; ++i) res_[i] = res[i];
+         step_ = step; sub_ = 0;
++        if (step_ == kRearm) { step_ = kArm; res_[kArm] = '-'; }                // a VRX just started takes the next arming for the first
+         if (step_ == kSteps) { end_us_ = 0; offer_ = true; }                   // done before this start: once more?
+     }
+     bool key(bool ok) {                         // OK or BACK; true: taken
+@@ -77,16 +82,21 @@ public:
+         line.clear(); mood = 0; bar = -1; asks_ = false; shown_ = false;
+         if (step_ >= kSteps) { ending(in); return; }
+         if (said_us_) {                         // how the last step went, for a moment
+-            if (in.now < said_us_ + (said_bad_ ? 6 * kS : 2 * kS)) { line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear(); return; }
++            if (in.now < said_us_ + (said_bad_ || said_.size() > 40 ? 6 * kS : 2 * kS)) { line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear(); return; }
+             said_us_ = 0;
+             next(in);
+             if (step_ >= kSteps) { ending(in); return; }
+         }
+-        if (no_) { no_ = ok_ = false; end('s', tx("Übersprungen", "Skipped"), in); return; }
++        if (no_) {
++            no_ = ok_ = false;
++            if (step_ == kProps) { for (int i = kProps; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; }   // the props stay on: all that arms on the bench is left out
++            if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
++            end('s', tx("Übersprungen", "Skipped"), in); return;
++        }
+         const int was = step_;
+         // The battery still off from the step before (or fallen off): that first.
+         const bool needs = step_ == kArm || step_ == kRearm || step_ == kTurtle || step_ == kRecOff || step_ == kPhone || (step_ == kKnock && sub_ < 2) ||
+-                           (step_ == kCrash && sub_ == 0) || (step_ == kRecOn && (sub_ < 2 || sub_ == 3)) || (step_ == kFly && sub_ == 0) || (step_ == kPack && sub_ == 3);
++                           (step_ == kCrash && sub_ == 0) || (step_ == kRecOn && (sub_ < 2 || sub_ == 3)) || (step_ == kFly && sub_ == 1 && !flown_) || (step_ == kPack && sub_ == 2);
+         ever_ |= in.picture;
+         if (needs && dark_us_ && (!ever_ || in.now > dark_us_ + 2 * kS)) { at_ = in.now; say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
+         else one(in, armed);
+@@ -96,7 +106,7 @@ public:
+ 
+ private:
+     const char* tx(const char* d, const char* e) const { return de_ ? d : e; }
+-    bool visible(const In& in) const { return (!flying() || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs || (dark_us_ && in.now > dark_us_ + kS)); }
++    bool visible(const In& in) const { return ((!flying() && step_ != kPack) || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs || (dark_us_ && in.now > dark_us_ + kS)); }
+     void title() { char b[48]; snprintf(b, sizeof b, "TEST %d/%d", std::min(step_ + 1, (int)kSteps), (int)kSteps); head = b; }
+     void go(int s, const In& in) { sub_ = s; at_ = in.now; }
+     double in_sub(const In& in) const { return (double)(in.now - at_) / 1e6; }
+@@ -116,7 +126,7 @@ private:
+         const bool again = ok_, away = no_;
+         ok_ = no_ = false;
+         if (!end_us_ && !offer_) return;
+-        if (again) { const bool d = de_; *this = GuidedTest(d); save = true; printf("guided test: once more, from the start\n"); return; }
++        if (again) { const bool d = de_; printf("guided test: the result until now %s\n", res_); *this = GuidedTest(d); save = true; printf("guided test: once more, from the start\n"); return; }
+         if (away) { end_us_ = 0; offer_ = false; return; }
+         const double t = (double)(in.now - (end_us_ ? end_us_ : t0_)) / 1e6;
+         int f = 0; std::string which;
+@@ -138,7 +148,7 @@ private:
+         const double s = in_sub(in);
+         switch (step_) {
+         case kProps:
+-            asks_ = true; say("Props ab? Dann OK drücken", "Props off? Then press OK");
++            asks_ = true; say("Props ab? OK drücken. ZURÜCK = nur den Flugteil", "Props off? Press OK. BACK = the flying part only");
+             if (ok_) good(in);
+             break;
+         case kConnect:
+@@ -211,14 +221,13 @@ private:
+             break;
+         case kFly: fly(in, armed); break;
+         case kPack:
+-            if (sub_ == 0) { asks_ = true; say("Props ab? Dann OK drücken", "Props off? Then press OK"); if (ok_) go(1, in); }
+-            else if (sub_ == 1) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne abziehen", "Unplug the drone's battery"); if (!in.picture && !armed) go(2, in); }
+-            else if (sub_ == 2) { in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (pic_us_ && in.now > pic_us_ + 5 * kS) go(3, in); }
+-            else if (sub_ == 3) { say("Armen", "Arm"); if (armed) { anim_ = false; go(4, in); } }
+-            else if (sub_ == 4) { anim_ |= in.anim; say("Gearmt lassen", "Stay armed"); if (s > 3 || !armed) go(5, in); }
+-            else { say("Disarmen", "Disarm"); if (armed) break;
++            // The next flight, as always: a full battery, arm, fly. The verdict after it.
++            if (sub_ == 0) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne abziehen", "Unplug the drone's battery"); if (dark_us_ && !armed) go(1, in); }
++            else if (sub_ == 1) { in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (pic_us_ && in.now > pic_us_ + 5 * kS) go(2, in); }
++            else if (sub_ == 2) { say("Armen und losfliegen, wie immer", "Arm and fly, as always"); if (armed) { anim_ = false; go(3, in); } }
++            else { anim_ |= in.anim; if (armed) break;
+                 if (anim_) good(in);
+-                else if (res_[kFly] == 'o') bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in);
++                else if (res_[kFly] != 's') bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in);
+                 else end('s', tx("Nicht prüfbar: ohne Testflug war der erste Akku noch zu voll", "Cannot tell: without the flight the first battery was still too full"), in); }
+             break;
+         case kPower:
+@@ -309,16 +318,16 @@ private:
+     // Two halves by turns, with and without the replay's pictures: the caller counts the frames.
+     void fly(const In& in, bool armed) {
+         if (sub_ == 0) {
+-            if (armed) { say("Disarmen", "Disarm"); return; }
++            if (armed && in.picture) { say("Disarmen", "Disarm"); return; }
+             asks_ = true;
+-            say("Props dran, OK drücken, dann 2 Minuten normal fliegen", "Props on, press OK, then fly normally for 2 minutes");
++            say("Akku der Drohne ab, Props dran, dann OK drücken", "Drone's battery off, props on, then press OK");
+             if (ok_) { flown_ = 0; last_ = in.now; go(1, in); }
+             return;
+         }
+-        if (armed) flown_ += in.now - last_;
++        if (armed && in.picture) flown_ += in.now - last_;                       // (without a link nothing is measured)
+         last_ = in.now;
+         clip_off = (flown_ / kPhaseUs) % 2 == 1;
+-        if (!armed && flown_ < kFlyUs) count(flown_ ? "Es fehlen noch %d Sekunden Flug" : "Fliegen, noch %d Sekunden", flown_ ? "%d more seconds of flight to go" : "Fly, %d seconds to go", (double)(kFlyUs - flown_) / 1e6);
++        if (!armed && flown_ < kFlyUs) count(flown_ ? "Es fehlen noch %d Sekunden Flug" : "Jetzt normal fliegen, %d Sekunden", flown_ ? "%d more seconds of flight to go" : "Fly normally now, %d seconds", (double)(kFlyUs - flown_) / 1e6);
+         if (!armed && flown_ >= kFlyUs) cost_bad ? bad("Mitschneiden kostet Bilder", "Keeping the replay costs frames", in) : good(in);
+     }
+ public:
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 6681b40..e03d01b 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -1494,7 +1494,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+         const FlightReport& f = *fptr;
+         // 1.8.1-t3: the flight's tricks, a row of their own over the signal curve.
+         const motion::TrickCounter::Flight tfr = motion::TrickCounter::get().flight();
+-        const bool trk = tfr.points > 0 && !tfr.active;
++        const bool trk = menu_tricks_ && tfr.points > 0 && !tfr.active;
+         // 1.8.1-t4: each trick and how often, the first-time ones marked - laid
+         // out here (one or two lines) so the curve can make room.
+         struct TrkItem { std::string s; bool first; };
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 01fad8d..71d9986 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2217,7 +2217,7 @@ void OSD::draw_hud_style(const StyleIn& si) {
+ // 1.8.1-t3: the trick counter in the look of the HUD style (the tricks_*
+ // above), for GLASS, ARENA, ARENA FULL and the 1.8 styles.
+ void OSD::draw_tricks(const CanopyIn& in, const float* mvp, float dim) {
+-    if (dim <= 0.004f) return;
++    if (dim <= 0.004f || !menu_tricks_) return;   // the counter off: nothing of it, a trick just landed included
+     const uint64_t now = get_time_us();
+     const motion::TrickCounter::Flight tf = motion::TrickCounter::get().flight();
+     TrickV v;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 4d87ea8..3a219af 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -52,6 +52,7 @@ void OSD::assist_track(const CanopyIn& in) {
+     // ---- the trick counter ----
+     motion::TrickCounter& T = motion::TrickCounter::get();
+     T.set_enabled(menu_tricks_ != 0);
++    if (!menu_tricks_) { trick_pops_.clear(); trick_last_us_ = 0; }   // switched off: gone at once
+     if (menu_tricks_) {
+         T.set_pilot(pilot_name_);
+         if (in.link_up) T.set_air_version(air_unit_.info.get("ver"));   // 1.11: the flight file says which air app read the gyro
+@@ -704,6 +705,9 @@ void OSD::test_assist(int what) {
+         assist_page_ = 1;
+         break;
+     }
++    case 7:   // the trick counter switched off, as its menu row does
++        menu_tricks_ = 0; motion::TrickCounter::get().set_enabled(false);
++        break;
+     case 6:   // ARENA's result card: the flight just ended
+         trick_result_us_ = now;
+         break;
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index ef755b6..d9d5795 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -26,6 +26,7 @@ void OSD::guided_step(const BfTelem& telem) {
+     G::In in;
+     in.now = now;
+     const uint64_t last = last_fpv_frame_us_;
++    if (guided_.first_arm_next() && arm_prev_ == 0) { arm_used_ = false; arm_first_us_ = 0; }   // armed before the step, or the test once more
+     in.picture = last && (now <= last || now - last < 300000ULL);
+     in.arm = crash_last_arm_;
+     in.turtle = telem.turtle; in.turtle_switch = telem.turtle_switch;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index a9b586c..19f2d65 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -23,7 +23,8 @@ struct Bench {
+     bool has(const char* s) const { return g.line.find(s) != std::string::npos; }
+     void pilot() {
+         if (g.line != prev) { prev = g.line; act = t + (f == kSlowPilot && has("AT ONCE") ? (slow++ < 2 ? 6000000 : 700000) : 700000); moving = false; }
+-        if (g.flying() && !has("Press OK")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
++        if (g.flying() && !has("Plug")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
++        if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+         if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(true);
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+@@ -65,8 +66,9 @@ struct Bench {
+     }
+ };
+ int main() {
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooos---"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooo---"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
+     { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+     { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+@@ -78,10 +80,17 @@ int main() {
+       CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
++    { Bench b(kNone); b.g.key(false); GuidedTest::In in; in.now = 1; b.g.run(in); b.g.key(false);      // BACK first: the flying part only, never armed on the bench
++      for (int i = 0; i < 400 && b.g.step() < GuidedTest::kPower; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kPower);
++      const std::string r = b.all(); CHECK(r == "ssssssssssoooo"); if (r != "ssssssssssoooo") printf("%s\n", r.c_str()); }
++    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo-----------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "oooooooooo----");      // BACK in the recording stops it
++      uint64_t t = 1000000; for (; t < 3000000; t += 16667) { in.now = t; g.run(in); if (g.rec_req == 1) { in.recording = true; g.rec_req = 0; } }
++      CHECK(in.recording); CHECK(g.key(false)); in.now = t; g.run(in); CHECK(g.rec_req == 2); }
+     { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooofooo");   // done before: offered for a minute
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooooofo");   // done before: offered for a minute
+       uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
+-      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("11") != std::string::npos);
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("13") != std::string::npos);
+       GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
+       h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
+       in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "--------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index e92a1da..45b64f2 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -730,6 +730,9 @@ int main(int argc, char** argv) {
+                         gyro(0, 0, 0, 8); named(fmt_style("st%02d_a", st));     // the back flip landed
+                         gyro(0, 0, 0, 18); named(fmt_style("st%02d_b", st));    // the roll in combo
+                         gyro(0, 0, 0, 45); named(fmt_style("st%02d_c", st));    // the points alone
++                        if (getenv("HUD_TRICKS_OFF")) {                         // switched off in the menu right after a trick: nothing of it left
++                            gyro(760, 0, 0, 12); gyro(0, 0, 0, 6); osd.test_assist(7); step(1); named(fmt_style("st%02d_off", st));
++                        }
+                         if (st == 2) {                                         // ARENA: the result card
+                             T.set_armed(false, (uint64_t)clk); osd.test_assist(6);
+                             step(15); named("st02_result");
+-- 
+2.43.0
+

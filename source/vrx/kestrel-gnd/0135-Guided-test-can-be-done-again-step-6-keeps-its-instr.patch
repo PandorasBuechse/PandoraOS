@@ -1,0 +1,169 @@
+From d868e08b2f18c8988386690bacd54b42db4d5bb1 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:54:05 +0100
+Subject: [PATCH 135/138] Guided test: can be done again; step 6 keeps its
+ instruction without power; new pack not judged without the flight
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 35 ++++++++++++++++++++++-----------
+ hud/osd_guided.cpp              |  1 +
+ tools/test/guided_test_test.cpp | 17 +++++++++++++---
+ 3 files changed, 39 insertions(+), 14 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 5569a2b..24ba4c1 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -5,7 +5,8 @@
+ // (tools/test/guided_test_test.cpp).
+ //
+ // OK answers a question, BACK leaves a step out. Nothing is shown while it is flown: not in the flight
+-// step, nor in any other after kHideUs armed in one go.
++// step, nor in any other after kHideUs armed in one go (without a picture for a second it is: the drone
++// has no power then, "armed" is only the last word from it).
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdio>
+@@ -47,8 +48,8 @@ public:
+     int  keep_step() const { return step_ == kPower && sub_ == 2 ? (int)kCheck : step_; }
+     std::string keep_results() const { std::string r = res_; if (step_ == kPower && sub_ == 2) r[kPower] = 'o'; return r; }
+     const char* results() const { return res_; }
+-    bool done() const { return step_ >= kSteps && !end_us_; }
+-    bool wants_keys() const { return step_ < kSteps && shown_; }
++    bool done() const { return step_ >= kSteps && !end_us_ && !offer_; }
++    bool wants_keys() const { return shown_ && (step_ < kSteps || asks_); }
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+@@ -60,7 +61,7 @@ public:
+         if (step < 0 || step > kSteps || (int)res.size() != kSteps) return;
+         for (int i = 0; i < kSteps; ++i) res_[i] = res[i];
+         step_ = step; sub_ = 0;
+-        if (step_ == kSteps) end_us_ = 0;
++        if (step_ == kSteps) { end_us_ = 0; offer_ = true; }                   // done before this start: once more?
+     }
+     bool key(bool ok) {                         // OK or BACK; true: taken
+         if (!wants_keys() || said_us_) return false;
+@@ -95,7 +96,7 @@ public:
+ 
+ private:
+     const char* tx(const char* d, const char* e) const { return de_ ? d : e; }
+-    bool visible(const In& in) const { return (!flying() || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs); }
++    bool visible(const In& in) const { return (!flying() || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs || (dark_us_ && in.now > dark_us_ + kS)); }
+     void title() { char b[48]; snprintf(b, sizeof b, "TEST %d/%d", std::min(step_ + 1, (int)kSteps), (int)kSteps); head = b; }
+     void go(int s, const In& in) { sub_ = s; at_ = in.now; }
+     double in_sub(const In& in) const { return (double)(in.now - at_) / 1e6; }
+@@ -112,16 +113,25 @@ private:
+     void next(const In& in) { step_++; if (step_ == kCheck && res_[kPower] != 'o') { res_[kCheck] = 's'; step_++; }
+         sub_ = 0; at_ = in.now; seen_ = false; save = true; if (step_ >= kSteps) end_us_ = in.now; }
+     void ending(const In& in) {
+-        if (!end_us_) return;
+-        const double t = (double)(in.now - end_us_) / 1e6;
++        const bool again = ok_, away = no_;
++        ok_ = no_ = false;
++        if (!end_us_ && !offer_) return;
++        if (again) { const bool d = de_; *this = GuidedTest(d); save = true; printf("guided test: once more, from the start\n"); return; }
++        if (away) { end_us_ = 0; offer_ = false; return; }
++        const double t = (double)(in.now - (end_us_ ? end_us_ : t0_)) / 1e6;
+         int f = 0; std::string which;
+         for (int i = 0; i < kSteps; ++i) if (res_[i] == 'f') { f++; which += (which.empty() ? "" : ", ") + std::to_string(i + 1); }
+         head = f ? std::string(tx("FERTIG, NICHT OK: ", "DONE, NOT OK: ")) + which : tx("FERTIG, ALLES OK", "DONE, ALL GOOD");
+         mood = f ? 2 : 1;
+-        if (t < 60) { count("Bitte noch %d Sekunden anlassen", "Leave it on for %d more seconds", 60 - t); bar = (float)(t / 60); }
+-        else if (t < 180) say("Jetzt VRX ausschalten und Karte in den PC", "Switch the VRX off, card into the PC");
++        if (offer_) {
++            if (t > 60) { offer_ = false; mood = 0; head.clear(); return; }
++            asks_ = true; say("OK = Test noch einmal von vorn, ZURÜCK = ausblenden", "OK = the test once more, BACK = hide this");
++        }
++        else if (t < 60) { count("Bitte noch %d Sekunden anlassen", "Leave it on for %d more seconds", 60 - t); bar = (float)(t / 60); }
++        else if (t < 180) { asks_ = true; say("Jetzt VRX ausschalten und Karte in den PC (OK = noch einmal testen)", "Switch the VRX off, card into the PC (OK = test once more)"); }
+         else end_us_ = 0;
+         if (in.arm == 1) line.clear();
++        shown_ = !line.empty();
+     }
+ 
+     void one(const In& in, bool armed) {
+@@ -206,7 +216,10 @@ private:
+             else if (sub_ == 2) { in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (pic_us_ && in.now > pic_us_ + 5 * kS) go(3, in); }
+             else if (sub_ == 3) { say("Armen", "Arm"); if (armed) { anim_ = false; go(4, in); } }
+             else if (sub_ == 4) { anim_ |= in.anim; say("Gearmt lassen", "Stay armed"); if (s > 3 || !armed) go(5, in); }
+-            else { say("Disarmen", "Disarm"); if (!armed) anim_ ? good(in) : bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in); }
++            else { say("Disarmen", "Disarm"); if (armed) break;
++                if (anim_) good(in);
++                else if (res_[kFly] == 'o') bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in);
++                else end('s', tx("Nicht prüfbar: ohne Testflug war der erste Akku noch zu voll", "Cannot tell: without the flight the first battery was still too full"), in); }
+             break;
+         case kPower:
+             if (sub_ == 0) {
+@@ -317,7 +330,7 @@ private:
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+     std::string said_;
+-    bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false;
++    bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false, offer_ = false;
+ };
+ 
+ }  // namespace hud
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index 5f7b2f5..ef755b6 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -56,6 +56,7 @@ void OSD::guided_step(const BfTelem& telem) {
+ 
+     const int was = guided_.step();
+     guided_.run(in);
++    if (was == G::kSteps && guided_.step() == 0) { guided_half_[0] = guided_half_[1] = GuidedHalf{}; guided_file_.clear(); guided_file_s_ = -2; }   // once more
+     if (was == G::kFly && guided_.step() != was)
+         for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_half_[i];
+             printf("guided test: flight %s the replay's pictures: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "without" : "with",
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 67d2b57..a9b586c 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,13 +7,13 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle };
++enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+     std::string prev, log; int shown_fly = 0; uint64_t fly_dark = 0;
+     explicit Bench(Fault x) : f(x) {}
+-    void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim) anim_from = 0; used = true;
++    void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim || f == kNoAnimPack) anim_from = 0; used = true;
+             if ((g.auto_rec == 1 || (g.auto_rec < 0 && own_auto)) && f != kNoRec && !rec) { rec = rec_auto = true; }
+             if (g.auto_rec == 0 && f == kRecAnyway) { rec = true; }
+         } else turtle = false; }
+@@ -65,6 +65,8 @@ struct Bench {
+     }
+ };
+ int main() {
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooos---"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooo---"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
+     { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+     { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+@@ -76,7 +78,16 @@ int main() {
+       CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
+-    { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); g.restore(GuidedTest::kSteps, "oooooooooooooo"); CHECK(g.done()); }
++    { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooofooo");   // done before: offered for a minute
++      uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("11") != std::string::npos);
++      GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
++      h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
++      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "--------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo---------");      // slow: unplugged 50 s after arming
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
++      go(3); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+

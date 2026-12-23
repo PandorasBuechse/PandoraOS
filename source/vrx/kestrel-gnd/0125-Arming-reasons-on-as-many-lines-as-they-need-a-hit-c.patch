@@ -1,0 +1,194 @@
+From 86a2c1b1e76fb3b26ced515838116a7ebfa465bc Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:15:34 +0100
+Subject: [PATCH 125/138] Arming reasons on as many lines as they need, a hit
+ counts over re-arming in the fall, the report's wait starts from nothing
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/crash_clip.hpp             |  5 ++++-
+ hud/hud_pandora.cpp            | 24 +++++++++++++++---------
+ hud/hud_replay.inc             |  2 +-
+ hud/lang_es.inc                |  1 +
+ hud/lang_it.inc                |  1 +
+ hud/lang_ja.inc                |  1 +
+ hud/lang_zh.inc                |  1 +
+ tools/test/crash_clip_test.cpp |  6 ++++++
+ 8 files changed, 30 insertions(+), 11 deletions(-)
+
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index a9e8722..3a11193 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -54,8 +54,11 @@ public:
+             const bool turtle = in.turtle || in.turtle_switch;
+             if (!turtle && in.picture && n_ && disarm_us_ && in.now < disarm_us_ + kHitWaitUs) {
+                 // armed again in the fall: the same flight goes on, the time in between left out
+-                closed_ = false; len_ = 0; end_ = 0;
++                closed_ = false; len_ = 0;
+                 if (in.now > last_) dark_ += in.now - last_;
++                // The hit still counts: disarmed again before the impact, or landed softly without a
++                // second one, the clip is that of the first. Flying on for kHitWaitUs: a bump after all.
++                if (end_) { until_ = in.now + kHitWaitUs; slow_ = in.now + kAfterHitUs; }
+             } else clear();
+             turtle_ = turtle;
+             arm_us_ = in.now;
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 7386d84..6681b40 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -1075,7 +1075,7 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             "CALIBRATING", "CLI OPEN", "BETAFLIGHT MENU OPEN", "BST", "CONFIGURATOR", "PARALYZE",
+             "GPS: NO FIX", "RESCUE SWITCH", "NO RPM TELEMETRY", "REBOOT REQUIRED", "DSHOT BITBANG",
+             "ACC NOT CALIBRATED", "MOTOR PROTOCOL", "CRASHFLIP", "ALT HOLD", "POS HOLD", "AUTOPILOT", "ARM SWITCH ON"};
+-        char why[240] = "";
++        std::vector<std::string> why;   // the reasons, as many a line as fit (none: nothing is wrong)
+         bool in_flight = false;
+         // PandoraOS 1.9.1: WHY WON'T IT ARM? - once the arm switch is flipped
+         // (Betaflight's ARM SWITCH flag) while something else blocks arming, the
+@@ -1125,7 +1125,6 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             in_flight = in.bf.arm == 1;
+             const uint32_t fl = in.bf.arm_dis;
+             const int n = in.bf.arm_dis_n;
+-            size_t len = 0;
+             arm_try = !in_flight && n > 0 && n <= 32 && (fl & (1u << (n - 1)));
+             if (arm_try) {
+                 for (int b = 0; b < n - 1 && b < 30 && why_n < 3; b++)
+@@ -1138,19 +1137,23 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 // ARM_SWITCH is always Betaflight's last flag; older ones have fewer.
+                 const char* lab = b == n - 1 ? "ARM SWITCH ON" : b < 29 ? kArmDis[b] : nullptr;
+                 if (!lab) continue;
+-                len += snprintf(why + len, sizeof(why) - len, "%s%s", len ? "  \xC2\xB7  " : "", menu_de(lab));
+-                if (len >= sizeof(why) - 1) break;
++                const std::string one = menu_de(lab);
++                const std::string longer = why.empty() ? one : why.back() + "  \xC2\xB7  " + one;
++                if (why.empty() || width(longer.c_str(), 19.0f) > std::min(1.5f * fw, scale_for(19.0f) * 2040.0f / 64.0f))
++                    why.push_back(one);   // clear of the edges, and no longer than one text texture (text_cache.cpp: 2048)
++                else why.back() = longer;
+             }
+         }
+         voice_arm_blocked(arm_try);   // 1.9.1
+         // 1.12.2-t6: turtle mode, as Betaflight's own CRASH FLIP warning: armed in it, and
+         // its switch on while disarmed. The reasons above go first.
+-        const bool turtle = menu_bfwarn_ && link_up && !quiet && !why[0] && !fc_menu && !bf_blocked &&
++        const bool turtle = menu_bfwarn_ && link_up && !quiet && why.empty() && !fc_menu && !bf_blocked &&
+                             (in.bf.turtle || (in.bf.turtle_switch && in.bf.arm == 0));
+-        if ((quiet || why[0] || fc_menu || bf_blocked || turtle) && menu_t < 0.99f && !(report_up && !quiet && !turtle)) {   // 1.12.2-t7: turtle also over the report: right after a crash
+-            char sub[160];
++        if ((quiet || !why.empty() || fc_menu || bf_blocked || turtle) && menu_t < 0.99f && !(report_up && !quiet && !turtle)) {   // 1.12.2-t7: turtle also over the report: right after a crash
++            char sub[256] = "";
+             const char* msg;
+             Rgb col;
++            bool rows = false;
+             if (fc_menu && !quiet) {
+                 msg = menu_de("BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED");
+                 snprintf(sub, sizeof(sub), "%s", menu_de("Close it: yaw right, then roll right (EXIT). Nothing is saved."));
+@@ -1175,15 +1178,16 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                 col = kAmber;
+             } else {
+                 msg = in_flight ? menu_de("BETAFLIGHT WARNING") : menu_de("ARMING BLOCKED");
+-                snprintf(sub, sizeof(sub), "%s", why);
++                rows = true;
+                 col = in_flight ? kRed : kAmber;
+             }
+             const bool many = arm_try && !fc_menu && !bf_blocked && !quiet && why_n > 0;
+             const float cap = 28.0f, cap2 = 19.0f, line_h = P(34.0f);
+             float wl = width(sub, cap2);
+             if (many) for (int i = 0; i < why_n; i++) wl = std::max(wl, width(why_lines[i], cap2) + P(22.0f));
++            if (rows) for (const std::string& r : why) wl = std::max(wl, width(r.c_str(), cap2));
+             const float w = std::max(width(msg, cap), wl) + P(64.0f) + P(80.0f);
+-            const float h = many ? P(96.0f) + line_h * why_n : P(104.0f);
++            const float h = many ? P(96.0f) + line_h * why_n : P(104.0f) + (rows ? line_h * (why.size() - 1) : 0.0f);
+             const float x0 = -w * 0.5f;
+             // Under the middle banners (battery, radio retries), clear of them.
+             float y0 = fh * 0.42f - h * 0.5f - P(128.0f);
+@@ -1208,6 +1212,8 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+                                    {tx + ts + P(28.0f), ly + P(16.0f)}, {tx + ts + P(18.0f), ly + P(16.0f)}}, dim, col.r, col.g, col.b);
+                     text(why_lines[i], tx + ts + P(40.0f), ly, cap2, 0, kWhite);
+                 }
++            } else if (rows) {
++                for (size_t i = 0; i < why.size(); i++) text(why[i].c_str(), tx + ts + P(18.0f), y0 + P(20.0f) + line_h * (why.size() - 1 - i), cap2, 0, kWhite);
+             } else {
+                 text(sub, tx + ts + P(18.0f), y0 + P(20.0f), cap2, 0, kWhite);
+             }
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index a32b707..2f21dce 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -228,7 +228,7 @@ int mem_available_mb() {
+ // then. Up once the quad has lain still for a second; the FC not telling: after 3 s; never still: 8 s.
+ void OSD::flight_report_wait(uint64_t now) {
+     if (!flight_.wait_us) return;
+-    if (crash_last_arm_ == 1) { flight_.wait_us = 0; return; }
++    if (crash_last_arm_ == 1) { flight_.wait_us = 0; report_still_us_ = 0; return; }   // the next wait starts from nothing
+     if (!msp_osd.fc_still(now) || !report_still_us_) report_still_us_ = now;
+     const uint64_t waited = now - flight_.wait_us;
+     if (now - report_still_us_ >= 1000000ULL || waited > (msp_osd.fc_feels(now) ? 8000000ULL : 3000000ULL)) {
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index a2e40da..43f4847 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -448,6 +448,7 @@
+     {"Betaflight Warnings", "Avisos de Betaflight"},
+     {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Por qué la controladora de vuelo no arma (gas no abajo, demasiado inclinado, interruptor de armado activo, CLI abierta ...) mientras está desarmado, y FAILSAFE, SIN SEÑAL RC y CHOQUE en vuelo. Se lee de Betaflight por MSP, sin necesidad de ningún elemento del OSD."},
+     {"NO DATA FROM THE FLIGHT CONTROLLER", "SIN DATOS DE LA CONTROLADORA"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "Unidad aérea conectada, FC sin responder desde hace %d s – revisa alimentación y UART"},
+     {"ARMING BLOCKED", "ARMADO BLOQUEADO"},
+     {"Voice", "Voz"},
+     {"IMPORTANT", "IMPORTANTE"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 76dfc0c..e69403c 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -448,6 +448,7 @@
+     {"Betaflight Warnings", "Avvisi Betaflight"},
+     {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Perché il flight controller non si arma (gas non al minimo, troppo inclinato, interruttore arm attivo, CLI aperta ...) mentre è disarmato, e FAILSAFE, SEGNALE RC PERSO e SCHIANTO in volo. Letto da Betaflight via MSP, non serve alcun elemento OSD."},
+     {"NO DATA FROM THE FLIGHT CONTROLLER", "NESSUN DATO DAL FLIGHT CONTROLLER"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "Unità aerea collegata, FC muto da %d s – controlla alimentazione e UART"},
+     {"ARMING BLOCKED", "ARM BLOCCATO"},
+     {"Voice", "Voce"},
+     {"IMPORTANT", "IMPORTANTI"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 7d74e29..5b5f91c 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -449,6 +449,7 @@
+     {"Betaflight Warnings", "Betaflight 警告"},
+     {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "ディスアーム中はフライトコントローラーがアームできない理由（スロットルが下がっていない、傾きすぎ、アームスイッチがオン、CLI が開いている…）、飛行中はフェイルセーフ、RC 信号なし、クラッシュを表示します。Betaflight から MSP で読み取るため、OSD の要素は不要です。"},
+     {"NO DATA FROM THE FLIGHT CONTROLLER", "FC からのデータなし"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "エアユニット接続中、FC が %d 秒間応答なし – 電源と UART を確認"},
+     {"ARMING BLOCKED", "アーム不可"},
+     {"Voice", "音声案内"},
+     {"IMPORTANT", "重要のみ"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 6b51a48..67d3ecb 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -448,6 +448,7 @@
+     {"Betaflight Warnings", "Betaflight 警告"},
+     {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "未解锁时显示飞控无法解锁的原因（油门未收到底、倾斜过大、解锁开关已打开、CLI 已打开……），飞行中显示 FAILSAFE、遥控信号丢失和坠机。通过 MSP 从 Betaflight 读取，无需 OSD 元素。"},
+     {"NO DATA FROM THE FLIGHT CONTROLLER", "无飞控数据"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "天空端已连接，飞控已 %d 秒无响应 – 请检查供电和 UART"},
+     {"ARMING BLOCKED", "禁止解锁"},
+     {"Voice", "语音提示"},
+     {"IMPORTANT", "重要"},
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index 54b5e71..272073d 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -93,6 +93,12 @@ int main() {
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = s.in.still = false; s.run(1.5);
+       s.in.armed = true; s.run(1.5); CHECK(!s.c.showing()); const uint64_t h = s.t; s.in.hit_us = h; s.run(0.5); s.in.armed = false; s.run(1); s.in.still = true; s.run(4);
+       CHECK(s.c.showing() && s.last() > h && s.c.at(0).len > 8.5f); }                 // armed again in the fall, and down: the whole crash
++    for (double w : {0.5, 2.0, 5.0}) for (bool soft : {false, true}) {                 // ... disarmed again before the impact, or a soft landing: that crash
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); const uint64_t h = s.t; s.in.hit_us = h; s.run(0.5); s.in.armed = s.in.still = false; s.run(1.5);
++      s.in.armed = true; for (int i = 0; i < (int)(w * 60); ++i) { s.run(0.0166); CHECK(!s.c.showing()); }
++      s.in.still = soft; s.in.armed = false; s.run(3.9); CHECK(!s.c.showing()); s.in.still = true; s.run(1.3); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); }
++    { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = false; s.run(1.5);     // ... and flew on: no crash
++      s.in.armed = true; s.run(10.5); s.in.armed = false; s.run(9); CHECK(!s.c.showing()); }
+     // Never in flight: 400 flights with bumps, drops short and long, one after the other. The crash
+     // assistant as in osd_assist.cpp: lost after 1 s without a picture, over after 6 s with one.
+     { unsigned seed = 1; auto rnd = [&](double a, double b) { seed = seed * 1103515245u + 12345u; return a + (b - a) * ((seed >> 8) & 0xffff) / 65535.0; };
+-- 
+2.43.0
+

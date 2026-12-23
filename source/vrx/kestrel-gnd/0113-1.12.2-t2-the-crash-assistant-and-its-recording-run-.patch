@@ -1,0 +1,279 @@
+From 42add45250b635b053fe19a409c8de61ecffcaaf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 23:11:43 +0100
+Subject: [PATCH 113/138] 1.12.2-t2: the crash assistant and its recording run
+ every frame, whatever is drawn (the crash page, the gallery and HUD Style OFF
+ held up the black box and the recording's end); the arm state read off the
+ OSD's picture only from a picture still coming (a moving timer kept a quad
+ unplugged after disarming "armed": the recording ran on); the replay starts
+ 15 s before the loss in the recording that ran then, whoever ended it, and
+ says so when the flight was not recorded; help text: RECORDING > Auto Record
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/lang_de.inc       |  2 +-
+ hud/osd.hpp           | 11 ++++--
+ hud/osd_assist.cpp    | 80 +++++++++++++++++++++++++++++++------------
+ hud/osd_frame.cpp     |  1 +
+ hud/osd_menu_rows.cpp |  2 +-
+ msp/msp_osd.cpp       |  5 +++
+ 6 files changed, 75 insertions(+), 26 deletions(-)
+
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 4d44b07..af1eedf 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -249,7 +249,7 @@
+     {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Zählt deine Tricks im Flug und gibt Punkte: Flips, Rolls, Rubik's Cube, Juicy Flip, Power Loop, Split-S, Yaw Spins. Jeder Trick wird angezeigt, sobald er steht. Die Wertung eines Flugs ist seine beste Minute; derselbe Trick innerhalb einer Minute zählt weniger (100, 75, 50, 25 %), Tricks direkt hintereinander zählen mehr. Die besten Flüge kommen auf die Highscore-Liste auf der Karte, und jeder Flug mit Tricks wird für die Online-Bestenliste in PandoraOS/Flights gespeichert. Braucht das Gyro des Flugcontrollers: PandoraOS Air 1.9 liest es oft genug. Ein Crash ist kein Trick."},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Die zehn besten Flüge des Trick-Zählers nach ihrer besten Minute, gespeichert auf der Karte (PandoraOS/highscores.txt). Neu flashen behält sie; der Patcher setzt sie nur zurück, wenn du das in seinen Einstellungen ankreuzt."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Wenn das Bild im Flug schwach wird: ein Pfeil zurück dorthin, wo das Signal zuletzt gut war, und wie weit du drehen musst. Mit GPS zeigt er auf diesen Ort, ohne GPS zurück auf dem Weg, den du gekommen bist. Braucht PandoraOS Air 1.9 (Kurs vom Flugcontroller); mit einer älteren wird das Gyro aufsummiert."},
+-    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (DVR > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab, wenn der Flug aufgenommen wurde (DVR > Auto-Aufnahme, REC oder Crash-Aufnahme). Black Box: PandoraOS Air 1.9."},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab, wenn der Flug aufgenommen wurde (AUFNAHME > Auto-Aufnahme, REC oder Crash-Aufnahme). Black Box: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "AN: Auch bei Auto-Aufnahme AUS wird jeder Flug für die Wiederholung des Crash-Assistenten aufgenommen und 5 s nach dem Disarmen gelöscht, wenn nichts passiert ist. Nach REC, dem Schalter an der Funke oder der Handy-Seite gehört sie dir und bleibt. AUS: Bei Auto-Aufnahme AUS nimmt nichts von selbst auf."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "Die Seite des Crash-Assistenten: der letzte Crash seit dem Start, die ausgelesene Black Box, die Wiederholung und der Drohnenfinder."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Beim ersten Mal braucht die Air Unit PandoraOS Air 1.12 aus dem Patcher (ältere nehmen es nicht an). Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 56fa0cd..407f835 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -885,10 +885,17 @@ class OSD : public display::VideoListener {
+         bool crash_report_ok_ = false;
+         std::atomic<int> assist_rec_req_{0};      // 1 start the replay's recording, 2 stop it, 3 stop for the replay
+         std::atomic<int> replay_state_{0};        // 0 none, 1 waiting for the recording to be closed, 2 open
+-        uint64_t replay_asked_us_ = 0, replay_loss_ago_ms_ = 0;
++        uint64_t replay_asked_us_ = 0;
++        std::string replay_file_;                 // 1.12.2-t2: the recording to play ("": the newest) and the loss in it
++        uint64_t replay_loss_ms_ = 0;
+         std::string replay_msg_;
+         std::atomic<bool> replay_keep_{false};    // 1.12.2: a crash since its recording began: kept
+-        std::atomic<uint64_t> replay_end_us_{0};  // 1.12.2: when the crash's recording was ended (a minute after)
++        void assist_flight(const BfTelem& telem, int link_state);   // 1.12.2-t2: every frame (frame_timers)
++        uint64_t flight_link_us_ = 0, flight_link_since_us_ = 0;    // the link's last good status, and since when it is up
++        uint64_t rec_since_us_ = 0;               // the recording running since (0: none)
++        std::string crash_rec_file_;              // the recording that ran as the picture went, and when in it
++        uint64_t crash_rec_loss_ms_ = 0;
++        bool flight_was_armed_ = false;
+         bool assist_was_armed_ = false;
+         uint64_t assist_disarm_us_ = 0;
+         std::vector<motion::Highscore> hs_view_;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 6683e27..956dc50 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -48,7 +48,6 @@ void OSD::assist_track(const CanopyIn& in) {
+     const bool good = in.link_up && !in.frozen && in.link_warn == 0 && in.quality >= 0.5f;
+     air_prompt_track(in, now);   // 1.12-t7: the air unit out of date (hud/osd_air_prompt.cpp)
+     tilt_prompt_track(in, now);  // 1.12-t10: the camera's tilt, once (hud/osd_tilt_prompt.cpp)
+-    if (in.link_up && (arm == 0 || arm == 1)) crash_last_arm_ = arm;
+     // ---- the trick counter ----
+     motion::TrickCounter& T = motion::TrickCounter::get();
+     T.set_enabled(menu_tricks_ != 0);
+@@ -115,18 +114,13 @@ void OSD::assist_track(const CanopyIn& in) {
+     while (!trick_pops_.empty() && now - trick_pops_.front().t_us > 2200000ULL) trick_pops_.erase(trick_pops_.begin());
+     kg::air_ota_link().armed.store(crash_last_arm_ == 1);
+ 
+-    // ---- the replay's recording: only with Crash Recording on (1.12.2), Auto Record off ----
++    // The arming, the crash and the replay's recording: assist_flight, whatever is drawn (1.12.2-t2).
+     const bool armed_now = crash_last_arm_ == 1;
+     if (armed_now && !assist_was_armed_) {
+-        crash_active_ = false; crash_report_ok_ = false; crash_bbox_asked_ = false; crash_prompted_ = false;
+-        if (dvr::ReplayRules::start(menu_crash_ != 0, menu_crash_rec_ != 0, menu_dvr_auto != 0, in.rec_active))
+-            assist_rec_req_.store(1);
+         compass_hist_.clear();
+-        assist_disarm_us_ = 0;
+         trick_hist_.clear(); trick_last_us_ = 0; trick_result_us_ = 0;
+     }
+     if (!armed_now && assist_was_armed_) {
+-        assist_disarm_us_ = now;
+         if (menu_tricks_) trick_result_us_ = now;   // ARENA's result card (the others have the flight report)
+     }
+     // ---- 1.9.1: the voice - armed and disarmed, every minute (EXTENDED),
+@@ -171,9 +165,6 @@ void OSD::assist_track(const CanopyIn& in) {
+             if (now - voice_back_since_us_ > 500000ULL) { hal::say("video_back", 1); voice_lost_said_ = false; voice_weak_us_ = now; }
+         } else if (lost_now) voice_back_since_us_ = 0;
+     }
+-    if (DvrRecorder::instance().is_for_replay() &&
+-        dvr::ReplayRules::stop(armed_now, assist_disarm_us_, crash_active_, crash_loss_us_, !in.link_up || in.frozen, now))
+-        assist_rec_req_.store(2);
+     assist_was_armed_ = armed_now;
+ 
+     // ---- the Signal Compass ----
+@@ -224,22 +215,59 @@ void OSD::assist_track(const CanopyIn& in) {
+     }
+     if (compass_show_ && (!armed_now || !menu_compass_ || (compass_good_since_us_ && now - compass_good_since_us_ > 1500000ULL)))
+         compass_show_ = false;
++}
++
++// PandoraOS 1.12.2-t2: the arming, the crash assistant and the replay's recording.
++// Every frame from frame_timers, under osd_mutex - with the gallery, a page or HUD Style
++// OFF on the screen too: from assist_track (the drawn HUD) the crash page held up its own
++// black box and the recording's end, and with the HUD off no flight was recorded.
++void OSD::assist_flight(const BfTelem& telem, int link_state) {
++    const uint64_t now = get_time_us();
++    // The link as the HUD takes it (measure_link): up until 3 s without a good status,
++    // frozen after 400 ms without a picture on a link that brought one.
++    if (link_state == gnd::kLinkUp) {
++        if (!flight_link_us_ || now - flight_link_us_ >= 3000000ULL) flight_link_since_us_ = now;
++        flight_link_us_ = now;
++    }
++    const bool link_up = flight_link_us_ && now - flight_link_us_ < 3000000ULL;
++    const uint64_t last = last_fpv_frame_us_;
++    const bool frozen = link_up && !gallery_.active() && last > flight_link_since_us_ && now > last && now - last > 400000ULL;
++    const bool lost = !link_up || frozen;
++
++    const bool recording = DvrRecorder::instance().is_recording();
++    if (!recording) rec_since_us_ = 0;
++    else if (!rec_since_us_) rec_since_us_ = now;
++
++    if (link_up && (telem.arm == 0 || telem.arm == 1)) crash_last_arm_ = telem.arm;
++    const bool armed_now = crash_last_arm_ == 1;
++    if (armed_now && !flight_was_armed_) {
++        crash_active_ = false; crash_report_ok_ = false; crash_bbox_asked_ = false; crash_prompted_ = false;
++        crash_rec_file_.clear();
++        if (assist_page_ == 1) { assist_page_ = 0; render_requested = true; }   // the next flight: the picture
++        assist_disarm_us_ = 0;
++        if (dvr::ReplayRules::start(menu_crash_ != 0, menu_crash_rec_ != 0, menu_dvr_auto != 0, recording))
++            assist_rec_req_.store(1);
++    }
++    if (!armed_now && flight_was_armed_) assist_disarm_us_ = now;
++    flight_was_armed_ = armed_now;
+ 
+-    // ---- the crash assistant ----
+-    const bool lost = !in.link_up || in.frozen;
+     if (lost) { if (!crash_bad_since_us_) crash_bad_since_us_ = now; crash_good_since_us_ = 0; }
+     else { if (!crash_good_since_us_) crash_good_since_us_ = now; crash_bad_since_us_ = 0; }
+     if (menu_crash_ && armed_now && lost && crash_bad_since_us_ && now - crash_bad_since_us_ > 1000000ULL && !crash_active_) {
+         crash_active_ = true;
+         crash_loss_us_ = crash_bad_since_us_;
+         replay_keep_.store(true);
++        // Its recording and where in it the picture went: from its beginning - the end moves on.
++        const bool rec = rec_since_us_ && DvrRecorder::instance().is_recording();
++        crash_rec_file_ = rec ? DvrRecorder::instance().current_file() : std::string();
++        crash_rec_loss_ms_ = rec && crash_loss_us_ > rec_since_us_ ? (crash_loss_us_ - rec_since_us_) / 1000 : 0;
+         crash_report_ok_ = false; crash_bbox_asked_ = false; crash_prompted_ = false;
+         kg::blackbox_link().state.store(0);
+         printf("crash assist: the picture is gone in flight - the crash assistant is ready (OK)\n");
+     }
+     if (crash_active_) {
+         // The link back: the air unit's black box, once.
+-        if (in.link_up && crash_good_since_us_ && now - crash_good_since_us_ > 800000ULL && !crash_bbox_asked_) {
++        if (link_up && crash_good_since_us_ && now - crash_good_since_us_ > 800000ULL && !crash_bbox_asked_) {
+             crash_bbox_asked_ = true;
+             kg::blackbox_link().request.store(1);
+         }
+@@ -258,7 +286,7 @@ void OSD::assist_track(const CanopyIn& in) {
+             if (r.have_gps) {   // the drone finder's map link
+                 gps_lat_ = r.lat; gps_lon_ = r.lon; gps_us_ = now; gps_from_file_ = false;
+             }
+-            signal_render(prof::kWakeAnim);
++            render_requested = true;
+         }
+         // A short drop and flying on: the assistant goes again.
+         if (armed_now && crash_good_since_us_ && now - crash_good_since_us_ > 6000000ULL && assist_page_ != 1) {
+@@ -266,6 +294,9 @@ void OSD::assist_track(const CanopyIn& in) {
+             printf("crash assist: the picture is back in flight - put away\n");
+         }
+     }
++    if (DvrRecorder::instance().is_for_replay() &&
++        dvr::ReplayRules::stop(armed_now, assist_disarm_us_, crash_active_, crash_loss_us_, lost, now))
++        assist_rec_req_.store(2);
+ }
+ 
+ // ---- the DVR's part (osd_frame, off the render thread) ----
+@@ -280,7 +311,6 @@ void OSD::assist_dvr_service() {
+         // 1.12.2: only its own, and by its name - the newest on the card may be the pilot's.
+         std::string file;
+         if (DvrRecorder::instance().stop_for_replay(&file)) {
+-            replay_end_us_.store(get_time_us());
+             // No crash since it began: the recording was only for a replay - it goes.
+             if (!replay_keep_.load() && !file.empty()) {
+                 std::thread([file]() {
+@@ -298,7 +328,9 @@ void OSD::assist_dvr_service() {
+             }
+         }
+     } else if (req == 3) {
+-        if (DvrRecorder::instance().is_recording()) DvrRecorder::instance().stop_if_recording();
++        if (DvrRecorder::instance().is_recording() &&
++            (replay_file_.empty() || DvrRecorder::instance().current_file() == replay_file_))
++            DvrRecorder::instance().stop_if_recording();
+     }
+     // The replay: the recording closed and readable, then into the gallery.
+     if (replay_state_.load() == 1) {
+@@ -306,10 +338,14 @@ void OSD::assist_dvr_service() {
+         auto recs = dvr_lib::list_recordings();
+         for (const auto& r : recs) {
+             if (!dvr_lib::ends_with(r.name, ".mp4")) continue;
++            if (!replay_file_.empty() && r.name != replay_file_) continue;   // 1.12.2-t2: the crash's own
+             const double dur = dvr_lib::mp4_duration(dvr_lib::dir() + "/" + r.name);
+             if (dur <= 0) break;   // the newest is still being closed: wait
+-            // 15 s before the loss (the recording went on until the stop).
+-            const int64_t start = (int64_t)(dur * 1000) - (int64_t)replay_loss_ago_ms_ - 15000;
++            // 15 s before the loss - without a crash the last 15 s. Counted from the recording's
++            // beginning (1.12.2-t2): its end moves on with the link back, and Auto Record or the
++            // pilot ends it long before OK.
++            const int64_t loss = replay_file_.empty() ? (int64_t)(dur * 1000) : std::min<int64_t>((int64_t)(dur * 1000), (int64_t)replay_loss_ms_);
++            const int64_t start = loss - 15000;
+             gallery_.open_replay(r.name, dur, (int)std::max<int64_t>(0, start));
+             replay_state_.store(2);
+             printf("crash assist: replay of %s (%.0f s) from %.1f s\n", r.name.c_str(), dur, std::max<int64_t>(0, start) / 1000.0);
+@@ -363,12 +399,12 @@ bool OSD::assist_key(int key) {
+             auto recs = dvr_lib::list_recordings();
+             if (!rec && recs.empty()) {
+                 replay_msg_ = ui_lang() == 0 ? "KEINE AUFNAHME DA" : "NO RECORDING";
++            } else if (crash_active_ && crash_rec_file_.empty()) {   // 1.12.2-t2: not some older flight
++                replay_msg_ = ui_lang() == 0 ? "DIESER FLUG WURDE NICHT AUFGENOMMEN" : "THIS FLIGHT WAS NOT RECORDED";
+             } else {
+                 const uint64_t now = get_time_us();
+-                // 1.12.2: its recording may have ended by itself, a minute after the loss
+-                const uint64_t ended = replay_end_us_.load();
+-                const uint64_t end = !rec && ended > crash_loss_us_ ? ended : now;
+-                replay_loss_ago_ms_ = crash_active_ && crash_loss_us_ ? (end - crash_loss_us_) / 1000 : 0;
++                replay_file_ = crash_active_ ? crash_rec_file_ : std::string();
++                replay_loss_ms_ = crash_rec_loss_ms_;
+                 if (rec) assist_rec_req_.store(3);
+                 replay_asked_us_ = now;
+                 replay_state_.store(1);
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 3f99eeb..99a6048 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -230,6 +230,7 @@ void OSD::frame_timers() {
+         render_requested = true;
+     }
+     if (arm >= 0) arm_seen_ = arm;
++    assist_flight(telem, link_snap.state);   // PandoraOS 1.12.2-t2: the crash assistant, whatever is drawn
+     // PandoraOS 1.8.1: Betaflight's own OSD menu came up (most likely by
+     // accident from the Stick Menu: yaw left is BACK here, pitch up is UP,
+     // and with the throttle in the middle the two together open Betaflight's
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index c9b8ff3..b095d96 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1121,7 +1121,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         items.push_back({"Crash Assistant", 1, "After the picture goes in flight: OK shows what the quad did after it - "
+                                                "from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its "
+                                                "turn, GPS), once the link is back - and replays the last seconds in slow "
+-                                               "motion, if the flight was recorded (DVR > Auto Record, REC or Crash Recording). "
++                                               "motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). "
+                                                "Black box: PandoraOS Air 1.9."});
+         items.push_back({"Crash Recording", 1, "ON: with Auto Record off, each flight is still recorded for the crash "
+                                                "assistant's replay, and the recording deleted 5 s after disarming when "
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 4dbfe9e..b8cde51 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -796,6 +796,11 @@ BfTelem MspOsd::get_telem() {
+     BfTelem t = telem;      // whatever the last screen's glyphs yielded
+     uint64_t now = get_time_us();
+ 
++    // PandoraOS 1.12.2-t2: the arm state read off the OSD's picture only from a
++    // picture that is still coming, and with an FC that answers MSP only once
++    // it has been quiet for 2 s before that picture. A quad unplugged just
++    // after disarming left its last picture's "the timer moved: armed".
++    if (now - telem.stamp_us > 2000000ULL || (msp_status_us_ && telem.stamp_us < msp_status_us_ + 2000000ULL)) t.arm = -1;
+ 
+     // The structured replies win wherever they exist: more precision, no
+     // dependency on the pilot having enabled an OSD element, and for arm state
+-- 
+2.43.0
+

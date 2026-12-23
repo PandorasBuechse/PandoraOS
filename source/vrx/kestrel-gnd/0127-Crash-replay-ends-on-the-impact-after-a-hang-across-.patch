@@ -1,0 +1,218 @@
+From 02ae77a5aa8ef15e22a84444d889b6c75e940642 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:11:43 +0100
+Subject: [PATCH 127/138] Crash replay ends on the impact after a hang across
+ re-arming, no crash made up after connecting in flight, time zone notice on
+ the phone page (1.12.2-t12)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  1 +
+ cmake/ascent.cmake             |  2 +-
+ hud/crash_clip.hpp             |  5 +++--
+ msp/msp_osd.cpp                | 16 ++++++++++++----
+ msp/msp_osd.hpp                |  1 +
+ tools/test/crash_clip_test.cpp | 10 ++++++++++
+ tools/test/msp_hit_test.cpp    | 32 ++++++++++++++++++++++++++++++++
+ web/page_i18n.inc              |  1 +
+ web/webstream.cpp              | 11 ++++++++---
+ 9 files changed, 69 insertions(+), 10 deletions(-)
+ create mode 100644 tools/test/msp_hit_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9e61888..e85b353 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -350,6 +350,7 @@ if(KESTREL_TESTS)
+     kestrel_test(bf_versions_test msp)   # 1.12.2-t6
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
++    kestrel_test(msp_hit_test msp)   # 1.12.2-t12
+     # PandoraOS 1.7: the pilot's radio as a remote - switches and sticks.
+     add_executable(rc_control_test tools/test/rc_control_test.cpp)
+     target_include_directories(rc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 84b035c..ab4c7b9 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -90,7 +90,7 @@ if(KESTREL_TESTS)
+     add_executable(zones_location_test tools/test/zones_location_test.cpp)
+     target_link_libraries(zones_location_test PRIVATE kg_region)
+     add_test(NAME zones_location COMMAND zones_location_test)
+-    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test)
++    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test msp_hit_test)
+         add_executable(${msp_test} tools/test/${msp_test}.cpp)
+         target_link_libraries(${msp_test} PRIVATE kg_msp)
+         add_test(NAME ${msp_test} COMMAND ${msp_test})
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index 0b5ce52..10de88b 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -55,7 +55,7 @@ public:
+             if (!turtle && n_ && disarm_us_ && in.now < disarm_us_ + kHitWaitUs) {
+                 // armed again in the fall: the same flight goes on, the time in between left out
+                 closed_ = false; len_ = 0;
+-                if (in.now > last_) dark_ += in.now - last_;
++                if (in.now > last_) { dark_ += in.now - last_; last_ = in.now; }   // once: it may be armed again before the next picture
+                 gone_us_ = in.picture ? 0 : in.now;     // the picture hangs just now: the time before is left out already
+                 picture_ = in.picture;
+                 // The hit still counts: disarmed again before the impact, or landed softly without a
+@@ -90,7 +90,8 @@ public:
+                 until_ = in.hit_us + kHitWaitUs;
+                 slow_ = in.hit_us + kAfterHitUs;
+             }
+-            if (in.lost && !lost_ && !closed_) { ends_ = in.lost_us; end_ = in.lost_us - dark_; closed_now = close(end_); }
++            if (in.lost && !lost_ && !closed_) { ends_ = std::max(in.lost_us, arm_us_); end_ = ends_ - dark_;   // gone before arming again: that time is left out already
++                closed_now = close(end_); }
+             else if (in.lost && !closed_ && in.armed && !in.picture && in.now >= gone_us_ + kGoneUs && n_) { ends_ = gone_us_; end_ = gone_us_ - dark_; closed_now = close(end_); }
+             else if (disarmed && end_ && !closed_) { ends_ = std::min(in.now, end_ + dark_); closed_now = close(end_); }
+             if (end_ && !closed_ && in.now > until_) end_ = 0;       // flew on
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 0445038..7621541 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1225,10 +1225,18 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     double w[3] = {-fc_gyro_[1] / gyro_div_, -fc_gyro_[2] / gyro_div_, fc_gyro_[0] / gyro_div_};
+                     motion::TrickCounter::get().sample(tnow, w, acc_1g_ > 1 ? a / acc_1g_ : -1.0, 0);
+                     // 1.9.1: a knock over 6 g armed - a crash, for the voice (the 1 g learned first)
+-                    // 1.12.2-t11: connected with the quad armed already - no rest to learn it from, so the average
+-                    // of the readings, which in flight is 1 g or somewhat more.
+-                    const double g1 = acc_1g_n_ >= 8 ? acc_1g_ : acc_all_n_ >= 40 ? acc_all_ : 0;
+-                    if (msp_arm_ == 1 && g1 > 0 && a / g1 > 6.0) {
++                    // 1.12.2-t12: connected with the quad armed already, there was no rest to learn it from.
++                    // Betaflight 4.5 and later send 2048 for 1 g, 4.4 and INAV 512. An average is no 1 g (0.2 g
++                    // falling, 2 g in a turn), but over 10 s and more it tells 512 from 2048; until then 2048,
++                    // which can miss a crash of the old ones but never makes one up.
++                    if (acc_long_us_ && tnow > acc_long_us_ && tnow - acc_long_us_ < 500000ULL) {
++                        const double dt = (tnow - acc_long_us_) / 1e6;
++                        acc_long_s_ = std::min(20.0, acc_long_s_ + dt);
++                        acc_long_ += (a - acc_long_) * dt / acc_long_s_;
++                    }
++                    acc_long_us_ = tnow;
++                    const double g1 = acc_1g_n_ >= 8 ? acc_1g_ : acc_long_s_ >= 10 && acc_long_ < 1400 ? 512 : 2048;
++                    if (msp_arm_ == 1 && a / g1 > 6.0) {
+                         impact_g_.store((float)(a / g1));
+                         impact_us_.store(tnow);
+                     }
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index ac0d1f7..0e8ebfd 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -107,6 +107,7 @@ class MspOsd {
+         std::atomic<uint64_t> impact_us_{0};
+         std::atomic<float> impact_g_{0.0f};
+         std::atomic<uint64_t> moved_us_{0}, imu_us_{0};
++        double   acc_long_ = 0, acc_long_s_ = 0; uint64_t acc_long_us_ = 0;   // 1.12.2-t12: |acc| over the last 20 s
+         double   acc_all_ = 0; int acc_all_n_ = 0;   // 1.8.1-t4: |acc| over every reading, moving or not
+         // PandoraOS 1.8.1-t4: what MSP_RAW_IMU's gyro is in. Betaflight sends deg/s
+         // with its accelerometer scaled to 256 or 512 for 1 g; newer firmware sends
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index 5b825c0..70a5d31 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -107,6 +107,16 @@ int main() {
+       s.in.armed = false; s.run(1); s.in.still = true; s.run(4.2); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); if (hit) CHECK(s.last() > h); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = s.in.still = false; s.run(1); s.in.picture = false; s.run(0.5);
+       s.in.armed = true; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1.7); CHECK(!s.c.showing()); s.run(0.4); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); }   // ... and it stays away
++    // 1.12.2-t12: the picture gone before arming again, once or twice, and still gone after it; lost_us is when it went.
++    for (double before : {0.3, 1.0, 1.3, 3.0}) for (double after : {0.2, 0.7, 1.1, 2.5}) for (int again : {1, 2, 3}) {
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); const uint64_t h1 = s.t; s.in.hit_us = h1; s.run(0.5); s.in.armed = s.in.still = false; s.run(0.5);
++      s.in.picture = false; const uint64_t gone = s.t;
++      auto go = [&](double sec) { for (int i = 0; i < (int)(sec * 60); ++i) { if (s.t - gone > 1000000 && !s.in.lost) { s.in.lost = true; s.in.lost_us = gone; } s.run(0.0166); } };
++      go(before);
++      for (int k = 0; k < again; ++k) { if (k) { s.in.armed = false; go(0.4); } s.in.armed = true; s.in.lost = false; go(k + 1 < again ? 0.4 : after); }
++      s.in.picture = true; s.in.lost = false; s.run(0.5);
++      s.in.armed = false; s.in.still = true; s.run(6);
++      if (s.c.showing()) CHECK(s.last() >= h1 && s.c.at(0).len > 8.0f); }
+     // Never in flight: 400 flights with bumps, drops short and long, one after the other. The crash
+     // assistant as in osd_assist.cpp: lost after 1 s without a picture, over after 6 s with one.
+     { unsigned seed = 1; auto rnd = [&](double a, double b) { seed = seed * 1103515245u + 12345u; return a + (b - a) * ((seed >> 8) & 0xffff) / 65535.0; };
+diff --git a/tools/test/msp_hit_test.cpp b/tools/test/msp_hit_test.cpp
+new file mode 100644
+index 0000000..6ea2078
+--- /dev/null
++++ b/tools/test/msp_hit_test.cpp
+@@ -0,0 +1,32 @@
++// The crash knock out of MSP_RAW_IMU (msp/msp_osd.cpp), with the VRX connected before the flight or in it.
++#include <cmath>
++#include <cstdio>
++#include <vector>
++#include "msp/msp_osd.hpp"
++static int bad = 0;
++#define CHECK(c) do { if (!(c)) { std::printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++struct Fc {
++    MspOsd o; uint64_t t = 50000000; double unit;
++    explicit Fc(double u) : unit(u) {}
++    void arm(bool on) { std::vector<uint8_t> p(16, 0); p[6] = on; o.set_rx_time(t); o.handle_msp_frame(101, p.data(), p.size()); }
++    void fly(double g, double s, int rate = 200) {
++        for (int i = 0, n = std::max(1, (int)(s * 20)); i < n; ++i) {
++            std::vector<uint8_t> p; auto le = [&](int v) { p.push_back(v & 255); p.push_back((v >> 8) & 255); };
++            le(0); le(0); le((int)std::lround(g * unit)); le(rate); le(0); le(0); le(0); le(0); le(0);
++            o.set_rx_time(t); o.handle_msp_frame(102, p.data(), p.size()); t += 50000;
++        }
++    }
++    bool hit() const { return o.impact_us() != 0; }
++};
++int main() {
++    for (double u : {2048.0, 512.0}) {
++        { Fc f(u); f.arm(false); f.fly(1, 3, 0); f.arm(true); f.fly(0.2, 3); f.fly(3, 1); f.fly(5.5, 0.1); CHECK(!f.hit()); f.fly(8, 0.05); CHECK(f.hit()); }  // from the ground
++        for (double g : {0.05, 0.2, 0.5}) for (double s : {0.5, 2.0, 3.0, 12.0, 25.0})    // connected falling, then caught
++            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(3, 1); f.fly(1.2, 5); f.fly(3, 1); if (u > 1000 && s < 10) CHECK(!f.hit()); }
++        for (double g : {1.0, 1.5, 2.2}) for (double s : {3.0, 12.0, 60.0})               // connected flying: no turn is a hit, a hit is
++            { Fc f(u); f.arm(true); f.fly(g, s); f.fly(4, 1); CHECK(!f.hit()); f.fly(7.5, 0.05); if (u > 1000 || s > 10) CHECK(f.hit()); }
++    }
++    for (double s : {12.0, 25.0}) { Fc f(2048); f.arm(true); f.fly(0.2, s); f.fly(1, 1); f.fly(3, 1); std::printf("0.2 g for %.0f s from the connecting on, caught with 3 g: %s\n", s, f.hit() ? "a crash" : "none"); }
++    std::printf(bad ? "msp_hit_test: %d FAILED\n" : "msp_hit_test: all passed\n", bad);
++    return bad != 0;
++}
+diff --git a/web/page_i18n.inc b/web/page_i18n.inc
+index bdcac7f..8b01a4b 100644
+--- a/web/page_i18n.inc
++++ b/web/page_i18n.inc
+@@ -68,6 +68,7 @@ const I18N = {
+ 'RANGE':['REICHWEITE','ALCANCE','PORTATA','远距离','長距離'],
+ 'CADDX ORIGINAL':['CADDX ORIGINAL','CADDX ORIGINAL','CADDX ORIGINALE','CADDX 原厂','CADDX 純正'],
+ 'CUSTOM - set in the VRX menu':['EIGENE – im VRX-Menü eingestellt','PERSONALIZADO: ajustado en el menú del VRX','PERSONALIZZATO: impostato nel menu del VRX','自定义——在 VRX 菜单中设置','カスタム（VRX のメニューで設定）'],
++'The time zone can only be changed while disarmed.':['Die Zeitzone lässt sich nur ändern, solange die Drohne nicht scharf ist.','La zona horaria solo se puede cambiar con el dron desarmado.','Il fuso orario si può cambiare solo con il drone disarmato.','只能在未解锁时更改时区。','タイムゾーンはディスアーム中のみ変更できます。'],
+ 'The profile can only be changed while disarmed.':['Das Profil lässt sich nur ändern, solange die Drohne nicht scharf ist.','El perfil solo se puede cambiar con el dron desarmado.','Il profilo si può cambiare solo con il drone disarmato.','只能在未解锁时更改配置。','プロファイルはディスアーム中のみ変更できます。'],
+ 'The VRX did not take it.':['Der VRX hat es nicht übernommen.','El VRX no lo aceptó.','Il VRX non l’ha accettato.','VRX 未接受。','VRX が受け付けませんでした。'],
+ 'Flight reports':['Flugberichte','Informes de vuelo','Rapporti di volo','飞行报告','フライトレポート'],
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 8b4a5c0..19ceae1 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -470,7 +470,7 @@ $('pc').onclick = () => {
+ // ---- time zone ----------------------------------------------------------------
+ // SYSTEM > Time Zone sets the goggle's clock and the country whose channel rules
+ // its channel page shows. A phone knows its own zone, so one tap copies it over.
+-async function tz() {
++async function tz(note) {
+   const el = $('tz');
+   let mine = '';
+   try { mine = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+@@ -482,6 +482,7 @@ async function tz() {
+   const t = document.createElement('span');
+   t.textContent = T('VRX time zone: {0}', cur.zone ? cur.zone + ' (' + cur.country_name + ')' : T('not set'));
+   el.appendChild(t);
++  if (note) { const w = document.createElement('span'); w.textContent = note; el.appendChild(w); }
+   if (!mine) return;
+   if (!cur.phone) {
+     const n = document.createElement('span');
+@@ -493,8 +494,12 @@ async function tz() {
+     btn.textContent = T('USE THIS PHONE’S: {0}', cur.phone);
+     btn.onclick = async () => {
+       btn.disabled = true;
+-      try { await fetch('/api/timezone?zone=' + encodeURIComponent(cur.phone), { method: 'POST' }); } catch (e) {}
+-      tz();
++      let note = '';
++      try {
++        const r = await fetch('/api/timezone?zone=' + encodeURIComponent(cur.phone), { method: 'POST' });
++        if (r.status === 409) note = T('The time zone can only be changed while disarmed.');
++      } catch (e) { note = T('not reachable'); }
++      tz(note);
+     };
+     el.appendChild(btn);
+   }
+-- 
+2.43.0
+

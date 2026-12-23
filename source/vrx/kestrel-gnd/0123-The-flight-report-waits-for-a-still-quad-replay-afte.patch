@@ -1,0 +1,751 @@
+From de58b654c3b445557ff3d548851e8df371c3ba06 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:41:19 +0100
+Subject: [PATCH 123/138] The flight report waits for a still quad; replay
+ after crashflip_auto_rearm and re-arming in the fall; 130 texts in es, it,
+ zh, ja
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/crash_clip.hpp             |  19 +++--
+ hud/hud_pandora.cpp            |   3 +-
+ hud/hud_replay.inc             |  17 ++++-
+ hud/lang_es.inc                | 131 ++++++++++++++++++++++++++++++++
+ hud/lang_it.inc                | 131 ++++++++++++++++++++++++++++++++
+ hud/lang_ja.inc                | 131 ++++++++++++++++++++++++++++++++
+ hud/lang_zh.inc                | 132 +++++++++++++++++++++++++++++++++
+ hud/osd.hpp                    |   3 +
+ hud/osd_assist.cpp             |   1 +
+ msp/msp_osd.hpp                |   1 +
+ tools/test/crash_clip_test.cpp |   6 ++
+ 11 files changed, 568 insertions(+), 7 deletions(-)
+
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index 8fae4f1..a9e8722 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -51,11 +51,18 @@ public:
+         bool closed_now = false;
+         now_ = in.now;
+         if (in.armed && !armed_) {              // the next flight, or turtle mode: the clip goes at once
+-            clear();
+-            turtle_ = in.turtle || in.turtle_switch;
++            const bool turtle = in.turtle || in.turtle_switch;
++            if (!turtle && in.picture && n_ && disarm_us_ && in.now < disarm_us_ + kHitWaitUs) {
++                // armed again in the fall: the same flight goes on, the time in between left out
++                closed_ = false; len_ = 0; end_ = 0;
++                if (in.now > last_) dark_ += in.now - last_;
++            } else clear();
++            turtle_ = turtle;
+             arm_us_ = in.now;
+         }
+         if (in.armed && in.turtle && !turtle_ && !closed_) { clear(); turtle_ = true; }
++        // Betaflight's crashflip_auto_rearm: turtle mode ends armed, and the flight begins there.
++        if (turtle_ && in.armed && !in.turtle && !in.turtle_switch) { clear(); arm_us_ = in.now; }
+         const bool disarmed = !in.armed && armed_;
+         armed_ = in.armed;
+         if (disarmed) { disarm_us_ = in.now; landed_ = false; }
+@@ -78,9 +85,9 @@ public:
+                 until_ = in.hit_us + kHitWaitUs;
+                 slow_ = in.hit_us + kAfterHitUs;
+             }
+-            if (in.lost && !lost_ && !closed_) { end_ = in.lost_us - dark_; closed_now = close(end_); }
+-            else if (in.lost && !closed_ && in.armed && !in.picture && in.now >= gone_us_ + kGoneUs && n_) { end_ = gone_us_ - dark_; closed_now = close(end_); }
+-            else if (disarmed && end_ && !closed_) closed_now = close(end_);
++            if (in.lost && !lost_ && !closed_) { ends_ = in.lost_us; end_ = in.lost_us - dark_; closed_now = close(end_); }
++            else if (in.lost && !closed_ && in.armed && !in.picture && in.now >= gone_us_ + kGoneUs && n_) { ends_ = gone_us_; end_ = gone_us_ - dark_; closed_now = close(end_); }
++            else if (disarmed && end_ && !closed_) { ends_ = std::min(in.now, end_ + dark_); closed_now = close(end_); }
+             if (end_ && !closed_ && in.now > until_) end_ = 0;       // flew on
+         }
+         lost_ = in.lost;
+@@ -112,6 +119,7 @@ public:
+         return closed_ && len_ > 0 && (dark || (!armed_ && landed_));
+     }
+     struct Pic { int slot = -1; float at = 0, len = 0, to_end = 0; bool held = false; unsigned round = 0; };
++    uint64_t ends_us() const { return ends_; }      // when the clip's last moment was, on the clock
+     // The picture up `played` us into the show, round and round.
+     Pic at(uint64_t played) const {
+         Pic p;
+@@ -159,6 +167,7 @@ private:
+     uint64_t every_us_ = kEveryUs;
+     uint64_t last_ = 0, hit_done_ = 0, arm_us_ = 0, now_ = 0, gone_us_ = 0, disarm_us_ = 0, still_us_ = 0;
+     bool landed_ = false;
++    uint64_t ends_ = 0;
+     uint64_t end_ = 0, until_ = 0, slow_ = 0, dark_ = 0;     // where the clip would end, if a disarming comes until until_
+     bool armed_ = false, picture_ = false, lost_ = false, closed_ = false, recording_ = false, turtle_ = false;
+ };
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 174a4bf..7386d84 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -248,7 +248,8 @@ void OSD::flight_report_track(const CanopyIn& in) {
+     for (int i = 0; i < n; ++i) { worst = std::max(worst, gs[i]); mean += gs[i]; }
+     mean /= n;
+     f.grade = std::min(5, std::max(1, (int)std::lround(0.5 * worst + 0.5 * mean)));
+-    f.show_until_us = now + 15000000ULL;
++    f.show_until_us = 0;
++    f.wait_us = now;          // up once the quad lies (flight_report_wait)
+     printf("flight: report - %u s, radio frames with errors %.2f%% (%llu of %llu), pictures lost %llu of %llu (%.2f%%),"
+            " freezes %d (%.1f s), link drops %d, SNR worst 5%% %.1f dB avg %.1f dB, MCS min %d, %.1f Mbit/s, %.1f ms -> grade %d\n",
+            f.secs, f.flagged_pct, (unsigned long long)flagged, (unsigned long long)frames,
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index 0b3b666..a32b707 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -223,6 +223,21 @@ int mem_available_mb() {
+ }
+ }  // namespace
+ 
++// 1.12.2-t9: the flight report waits like the crash replay. A pilot who hit something disarms and
++// arms again a second or two later, the quad still falling: no board in the middle of the picture
++// then. Up once the quad has lain still for a second; the FC not telling: after 3 s; never still: 8 s.
++void OSD::flight_report_wait(uint64_t now) {
++    if (!flight_.wait_us) return;
++    if (crash_last_arm_ == 1) { flight_.wait_us = 0; return; }
++    if (!msp_osd.fc_still(now) || !report_still_us_) report_still_us_ = now;
++    const uint64_t waited = now - flight_.wait_us;
++    if (now - report_still_us_ >= 1000000ULL || waited > (msp_osd.fc_feels(now) ? 8000000ULL : 3000000ULL)) {
++        flight_.wait_us = 0; report_still_us_ = 0;
++        flight_.show_until_us = now + 15000000ULL;
++        render_requested = true;
++    }
++}
++
+ void OSD::crash_clip_step(const BfTelem& telem, uint64_t now) {
+     if (!menu_crash_ || !hud_layout_.shown(hudlayout::kReplay)) { clip_.clear(); return; }
+     hud::CrashClip::In in;
+@@ -239,7 +254,7 @@ void OSD::crash_clip_step(const BfTelem& telem, uint64_t now) {
+     if (clip_.step(in)) {
+         const hud::CrashClip::Pic p = clip_.at(0);
+         printf("crash replay: %d pictures, %.1f s, ending %.1f s ago (%s) - kept at %.2f ms each, at most %.2f, room for %d\n",
+-               clip_.pictures(), p.len, (now - (in.lost ? in.lost_us : in.hit_us)) / 1e6, in.lost ? "the picture went" : "a hard hit, disarmed",
++               clip_.pictures(), p.len, (double)(int64_t)(now - clip_.ends_us()) / 1e6, in.lost ? "the picture went" : "a hard hit, disarmed",
+                clip_cost_n_ ? clip_cost_us_ / 1000.0 / clip_cost_n_ : 0.0, clip_cost_max_ / 1000.0, clip_made_);
+         render_requested = true;
+     }
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 5d1be17..a2e40da 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -443,3 +443,134 @@
+     {"Block: VRX Battery", "Bloque: batería del VRX"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "Tras un choque, los últimos 10 segundos se reproducen solos en una imagen pequeña, una y otra vez hasta que armes. En todos los estilos de HUD; el asistente de choque debe estar activado. OCULTO: tampoco se guarda nada en vuelo. MOVER: las flechas la mueven, OK guarda el sitio."},
+     {"SHOWN or HIDDEN. MOVE: OK closes the menu and the arrows nudge the block across the picture, 1% a step; OK or BACK keeps the place. Saved at once.", "VISIBLE u OCULTO. MOVER: OK cierra el menú y las flechas desplazan el bloque por la imagen, 1% por paso; OK o ATRÁS guarda el sitio. Se guarda al momento."},
++    // 1.12.2-t9: the texts that were still English here
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "Cuánto está inclinada la cámara hacia arriba en el dron. Con ello, el horizonte de JET y las puertas de la carrera quedan sobre el horizonte real. IZQUIERDA/DERECHA: un grado; OK: la página con el horizonte dibujado sobre la imagen, para alinearlo con el dron en el suelo."},
++    {"Betaflight Warnings", "Avisos de Betaflight"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Por qué la controladora de vuelo no arma (gas no abajo, demasiado inclinado, interruptor de armado activo, CLI abierta ...) mientras está desarmado, y FAILSAFE, SIN SEÑAL RC y CHOQUE en vuelo. Se lee de Betaflight por MSP, sin necesidad de ningún elemento del OSD."},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "SIN DATOS DE LA CONTROLADORA"},
++    {"ARMING BLOCKED", "ARMADO BLOQUEADO"},
++    {"Voice", "Voz"},
++    {"IMPORTANT", "IMPORTANTE"},
++    {"EXTENDED", "AMPLIADO"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio. With the SQUADDING QUADS HUD: its own voice, in English; Send it! and That's a wrap! (armed, disarmed) come with IMPORTANT too.", "Avisos hablados por el audio HDMI, solo en alemán o inglés (según el idioma del menú). IMPORTANTE: batería baja y crítica, señal débil, vídeo perdido y recuperado, grabación, sin datos de la FC, armado bloqueado. AMPLIADO: además armado y desarmado, cada truco (un roll simple solo la primera vez), un choque, un nuevo récord y cada minuto de vuelo. Solo si las gafas reproducen audio HDMI. Con el HUD SQUADDING QUADS: su propia voz, en inglés; Send it! y That's a wrap! (armado, desarmado) suenan también con IMPORTANTE."},
++    {"WHY WON'T IT ARM?", "¿POR QUÉ NO ARMA?"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "No se encuentra el giroscopio – revisa la controladora"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "Failsafe – ¿está la emisora encendida y emparejada?"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "Sin señal de la emisora – enciéndela, revisa el receptor"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "Tras perder la señal – apaga primero el interruptor de armado"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "El interruptor de failsafe está activo – apágalo"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Saltó la protección runaway takeoff – desconecta la batería y vuelve a conectarla"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "Se detectó un choque – apaga y enciende el interruptor de armado"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "El gas no está abajo del todo – bájalo"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "Demasiado inclinado – pon el dron en horizontal"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "La controladora aún está arrancando – espera unos segundos"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "Falta el prearm – activa primero el interruptor de prearm"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "Controladora sobrecargada – baja la frecuencia del loop o quita funciones"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "Calibrando el giroscopio – mantén el dron quieto"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "La CLI de Betaflight está abierta – desconecta el configurador"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "El configurador de Betaflight está conectado – desconecta el USB"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze está activo – desconecta la batería y vuelve a conectarla"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "Sin fix GPS – espera a tener suficientes satélites (GPS Rescue)"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "El interruptor de rescate está activo – apágalo"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "Sin RPM de los ESC – revisa el DShot bidireccional"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "Hay que reiniciar – desconecta la batería y vuelve a conectarla"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "Error de DShot bitbang – revisa los ajustes de motor"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "Acelerómetro sin calibrar – calíbralo en Betaflight"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "Sin protocolo de motor – ajústalo en Betaflight"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "El interruptor de tortuga está activo – apágalo"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold está activo – apágalo"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold está activo – apágalo"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "El interruptor de autopiloto está activo – apágalo"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "El interruptor de armado ya estaba activo – apágalo y enciéndelo otra vez"},
++    {"BETAFLIGHT WARNING", "AVISO DE BETAFLIGHT"},
++    {"NO GYRO", "SIN GIROSCOPIO"},
++    {"RX LOSS", "SIN SEÑAL RC"},
++    {"DISARM FIRST", "DESARMA PRIMERO"},
++    {"FAILSAFE SWITCH", "INTERR. FAILSAFE"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY TAKEOFF"},
++    {"CRASH DETECTED", "CHOQUE DETECTADO"},
++    {"THROTTLE NOT LOW", "GAS NO ABAJO"},
++    {"TOO TILTED", "MUY INCLINADO"},
++    {"STILL BOOTING", "ARRANCANDO"},
++    {"PREARM", "FALTA PREARM"},
++    {"CPU LOAD", "CARGA DE CPU"},
++    {"CALIBRATING", "CALIBRANDO"},
++    {"CLI OPEN", "CLI ABIERTA"},
++    {"BETAFLIGHT MENU OPEN", "MENÚ BETAFLIGHT ABIERTO"},
++    {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENÚ BETAFLIGHT ABIERTO – ARMADO BLOQUEADO"},
++    {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Para cerrarlo: yaw a la derecha, luego roll a la derecha (EXIT). No se guarda nada."},
++    {"BETAFLIGHT MENU BLOCKED", "MENÚ BETAFLIGHT BLOQUEADO"},
++    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "El OSD de Betaflight está apagado en el VRX (HUD > OSD de Betaflight). Enciéndelo para usar el menú."},
++    {"CONFIGURATOR", "CONFIGURADOR"},
++    {"GPS: NO FIX", "GPS: SIN FIX"},
++    {"RESCUE SWITCH", "INTERR. RESCATE"},
++    {"NO RPM TELEMETRY", "SIN TELEMETRÍA RPM"},
++    {"REBOOT REQUIRED", "HAY QUE REINICIAR"},
++    {"ACC NOT CALIBRATED", "ACC SIN CALIBRAR"},
++    {"MOTOR PROTOCOL", "PROTOCOLO MOTOR"},
++    {"CRASHFLIP", "MODO TORTUGA"},
++    {"ARM SWITCH ON", "INTERR. ARMADO ON"},
++    {"Object Warning", "Aviso de objetos"},
++    {"PERSON", "PERSONA"},
++    {"VEHICLE", "VEHÍCULO"},
++    {"PERSON + VEHICLE", "PERSONA + VEHÍCULO"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Un marco alrededor de las personas (naranja) y los vehículos (amarillo) que el chip de IA del VRX encuentra en la imagen, y arriba una línea que dice qué hay. PERSONS: solo personas. ALL: personas y vehículos. Requiere el runtime de Rockchip, que el Patcher instala junto con el modelo. La latencia de la imagen no cambia; el marco aparece unos 20 ms después de la imagen."},
++    {"Sound", "Sonido"},
++    {"Screen Size", "Tamaño de grabación"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "El tamaño de una grabación de pantalla. PANTALLA: tal como la muestra la pantalla (1080p en la mayoría de las gafas). 720P: reducida a 1280 de ancho - el vídeo ya es 720p, el HUD queda algo menos nítido, cerca de la mitad de trabajo para el VRX y archivos más pequeños. Se aplica a partir de la próxima grabación."},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "ENCENDIDO: el micrófono de la unidad aérea se graba con la imagen, sincronizado con ella. Requiere PandoraOS Air 1.6 o posterior en la unidad aérea. Se aplica a partir de la próxima grabación."},
++    {"RANGE", "ALCANCE"},
++    {"RANGE: the rate drops only after many errored frames and holds a narrow, slow link longer (MCS 6 at most) - the picture stays up further out, at less bitrate. Best with Max Bandwidth 10 MHz and Radio Frame STANDARD. Enter applies it, no restart.", "ALCANCE: la tasa solo baja tras muchas tramas con errores y mantiene más tiempo un enlace estrecho y lento (MCS 6 como máximo) - la imagen aguanta más lejos, con menos bitrate. Mejor con Ancho de banda máx. en 10 MHz y Radio Frame en STANDARD. OK lo aplica, sin reinicio."},
++    {"Encoder Profile", "Perfil del codificador"},
++    {"How the air unit's encoder spends its bits. STANDARD: stock. DETAIL: finer block decisions and no coarse edge - more detail per bit on a good link. RANGE: the outer picture only a little coarser when the link is thin, instead of stock's flat grey edge - more picture at the edge of range. Live, nothing saved on the air unit.", "En qué gasta sus bits el codificador de la unidad aérea. STANDARD: como de fábrica. DETAIL: decisiones de bloque más finas y sin borde tosco - más detalle por bit con buen enlace. ALCANCE: con enlace débil, el exterior de la imagen solo se ve algo más tosco, en vez del borde gris plano de fábrica - más imagen al límite del alcance. En vivo, no se guarda nada en la unidad aérea."},
++    {"Needs PandoraOS Air 1.4 or newer.", "Requiere PandoraOS Air 1.4 o posterior."},
++    {"Heal Speed", "Velocidad de reparación"},
++    {"FASTEST", "MÁS RÁPIDO"},
++    {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "Lo rápido que se repara una franja perdida: el codificador refresca 4 columnas de cada imagen en NORMAL, 6 en RÁPIDO u 8 en MÁS RÁPIDO. Más rápido repara antes un corte, a cambio de algo de bitrate. OK lo aplica (un fotograma clave)."},
++    {"Profile", "Perfil"},
++    {"Smoothing", "Suavizado"},
++    {"LATENCY", "LATENCIA"},
++    {"QUALITY", "CALIDAD"},
++    {"CADDX ORIGINAL", "CADDX ORIGINAL"},
++    {"CUSTOM", "PERSONALIZADO"},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Ajusta de una vez todo lo de la imagen. LATENCIA: el menor retraso - sin reenvíos de radio, sin suavizado. BALANCED: para el día a día. CALIDAD: la mejor imagen de cerca. ALCANCE: lo más lejos, con menos bitrate. CADDX ORIGINAL: como el firmware de fábrica - sin reparación, reenvíos de fábrica. PERSONALIZADO: muestra todas las filas para ajustarlas a mano. OK lo aplica (la radio se reinicia por la trama; un cambio de reenvíos requiere apagar y encender la unidad aérea)."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Dos imágenes que caen en un mismo refresco (una llegó algo tarde por radio) se muestran una tras otra en vez de solo la más nueva: sin repetir ni saltar imágenes, a cambio de hasta un refresco más de latencia, que se recupera en un cuarto de segundo. Solo si el refresco de la pantalla es el de la cámara. En vivo."},
++    {"ENTER: APPLY", "OK: APLICAR"},
++    {"HOT 100 mW", "CALIENTE 100 mW"},
++    {"Settings Backup", "Copia de ajustes"},
++    {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "ENCENDIDO: una copia de todos los ajustes va a la tarjeta de grabaciones (PandoraOS/settings-backup.yaml). Tras un flasheo limpio, el VRX recupera sus ajustes de esa copia en el primer arranque. APAGADO: ni se hace copia ni se recupera nada."},
++    {"REPAIR", "REPARAR"},
++    {"NO BASE LAYER", "SIN CAPA BASE"},
++    {"BASE ERROR", "ERROR DE BASE"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Cómo se ve una franja de imagen que la radio perdió. GRIS (por defecto): esa franja se cubre de gris solo en esa imagen, así un hueco se ve claro en vez de un trozo de imagen viejo. IMAGEN: lo que muestra el decodificador, a menudo un trozo viejo. RUIDO: como GRIS, pero la franja muestra ruido de estilo analógico. REPARAR (1.4): la franja se rellena con la imagen anterior y la capa base de 160x90 de la unidad aérea (PandoraOS Air 1.4: la misma imagen, diminuta, enviada junto al vídeo) - el contenido general correcto con el detalle anterior, sin nada dibujado encima. Con GRIS, RUIDO o REPARAR una unidad aérea PandoraOS también envía franjas pequeñas en SOFT, así una pérdida cuesta menos imagen."},
++    {"Uplink Test", "Prueba de subida"},
++    {"ENTER: START", "OK: INICIAR"},
++    {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "Versión de prueba: mide cuánto transporta la radio del VRX a la unidad aérea, para una actualización de la unidad aérea por el enlace. Pon el dron junto al VRX, desarmado, y pulsa OK. Tarda alrededor de un minuto; mientras tanto la imagen puede ir a tirones. Cada línea es un tamaño de trama: lo que llegó a la unidad aérea por segundo. Los datos también van a la carpeta de grabaciones (uplink-test-....txt)."},
++    {"One frame size of the uplink test: what arrived at the air unit a second, what the VRX wrote, and the share that did not arrive.", "Un tamaño de trama de la prueba de subida: lo que llegó a la unidad aérea por segundo, lo que escribió el VRX y la parte que no llegó."},
++    {"EXTRAS", "EXTRAS"},
++    {"Games", "Juegos"},
++    {"VRX PRO ONLY", "SOLO VRX PRO"},
++    {"Not on the Ascent VRX: the games need the VRX Pro.", "No disponible en el Ascent VRX: los juegos requieren el VRX Pro."},
++    {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Abre la lista de juegos: DOOM, el PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) y tus propios juegos de NES y Game Boy - pon los archivos .nes, .gb, .gbc o .zip de juegos que tengas en PandoraOS/Games en la tarjeta; tu propio DOOM.WAD o DOOM2.WAD va en PandoraOS/Doom. Sonido por el audio HDMI. Solo mientras está desarmado: armar termina el juego. Mantén BACK dos segundos para salir de un juego al instante."},
++    {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "La cámara sigue a la pantalla: sus imágenes duran una línea del sensor más o menos hasta que cada\nimagen llega justo antes de un refresco. La pantalla no se toca. Requiere PandoraOS Air 1.8."},
++    {"Trick Counter", "Contador de trucos"},
++    {"Highlight Clips", "Clips destacados"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "Tras una grabación con trucos: un clip corto solo con los trucos, junto a ella en la tarjeta (..._highlights.mp4, también en la galería) - desde unos segundos antes de cada truco hasta justo después, como máximo un minuto. Se copia, no se vuelve a codificar: misma imagen, tarda unos segundos. Requiere el contador de trucos."},
++    {"Highscores", "Récords"},
++    {"Signal Compass", "Brújula de señal"},
++    {"Crash Assistant", "Asistente de choque"},
++    {"Crash Recording", "Grabación de choque"},
++    {"Crash Report", "Informe de choque"},
++    {"UPDATE", "ACTUALIZAR"},
++    {"Air Update", "Actualizar unidad aérea"},
++    {"Previous Air", "Versión aérea anterior"},
++    {"ENTER: UPDATE", "OK: ACTUALIZAR"},
++    {"ENTER: GO BACK", "OK: VOLVER"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Cuenta tus trucos en vuelo y da puntos: flips, rolls, un Rubik's cube, un juicy flip, un power loop, split-S, yaw spins. Cada truco aparece en cuanto lo completas. La puntuación de un vuelo es su mejor minuto; el mismo truco repetido en menos de un minuto cuenta menos (100, 75, 50, 25 %), los trucos seguidos cuentan más. Los mejores vuelos entran en la lista de récords de la tarjeta, y cada vuelo con trucos se guarda en PandoraOS/Flights para los récords en línea. Requiere el giroscopio de la controladora: PandoraOS Air 1.9 lo lee con suficiente frecuencia. Un choque no es un truco."},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Los diez mejores vuelos del contador de trucos según su mejor minuto, guardados en la tarjeta (PandoraOS/highscores.txt). Se conservan al volver a flashear PandoraOS; el Patcher solo los borra si lo marcas en sus ajustes."},
++    {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Cuando la imagen se debilita en vuelo: una flecha de vuelta a donde la señal fue buena por última vez, y cuánto girar. Con GPS apunta a ese lugar; sin GPS, de vuelta por donde viniste. Requiere PandoraOS Air 1.9 (el rumbo de la controladora); con una anterior va sumando el giroscopio."},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Cuando la imagen se pierde en vuelo: OK muestra lo que hizo el dron después - de la caja negra de la unidad aérea (los últimos 30 s: sticks, el golpe, cómo ha quedado, su giro, GPS), en cuanto vuelve el enlace - y repite los últimos segundos a cámara lenta, si el vuelo se grabó (GRABACIÓN > Grabación auto, REC o Grabación de choque). Caja negra: PandoraOS Air 1.9."},
++    {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ENCENDIDO: con Grabación auto apagada, cada vuelo se graba igualmente para la repetición del asistente de choque, y la grabación se borra 5 s después de desarmar si no pasó nada. Tras REC, el interruptor de la emisora o la página del móvil, es tuya y se queda. APAGADO: con Grabación auto apagada no se graba nada por sí solo."},
++    {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La página del asistente de choque: el último choque de esta sesión, la lectura de la caja negra, la repetición y el buscador de dron."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. La primera vez, la unidad aérea necesita PandoraOS Air 1.12 del Patcher (las anteriores lo rechazan). En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
++    {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Vuelve al programa aéreo anterior a la última actualización (guardado en la unidad aérea). Desarmado; la unidad aérea se reinicia."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 93d833a..76dfc0c 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -443,3 +443,134 @@
+     {"Block: VRX Battery", "Blocco: batteria VRX"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "Dopo uno schianto gli ultimi 10 secondi partono da soli in una piccola immagine, in ciclo finché non armi. In ogni stile HUD; l'assistente schianto deve essere attivo. NASCOSTO: in volo non viene conservato nulla. SPOSTA: le frecce la muovono, OK conferma il posto."},
+     {"SHOWN or HIDDEN. MOVE: OK closes the menu and the arrows nudge the block across the picture, 1% a step; OK or BACK keeps the place. Saved at once.", "VISIBILE o NASCOSTO. SPOSTA: OK chiude il menu e le frecce spostano il blocco sull'immagine, 1% a passo; OK o INDIETRO conferma il posto. Salvato subito."},
++    // 1.12.2-t9: the texts that were still English here
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "Quanto la camera è inclinata verso l'alto sul drone. Con questo valore l'orizzonte di JET e i gate della gara stanno sull'orizzonte reale. SINISTRA/DESTRA: un grado; OK: la pagina con l'orizzonte disegnato sull'immagine, per allinearlo con il drone a terra."},
++    {"Betaflight Warnings", "Avvisi Betaflight"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Perché il flight controller non si arma (gas non al minimo, troppo inclinato, interruttore arm attivo, CLI aperta ...) mentre è disarmato, e FAILSAFE, SEGNALE RC PERSO e SCHIANTO in volo. Letto da Betaflight via MSP, non serve alcun elemento OSD."},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "NESSUN DATO DAL FLIGHT CONTROLLER"},
++    {"ARMING BLOCKED", "ARM BLOCCATO"},
++    {"Voice", "Voce"},
++    {"IMPORTANT", "IMPORTANTI"},
++    {"EXTENDED", "ESTESI"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio. With the SQUADDING QUADS HUD: its own voice, in English; Send it! and That's a wrap! (armed, disarmed) come with IMPORTANT too.", "Messaggi vocali sull'audio HDMI, solo in tedesco o inglese (in tedesco con il menu in tedesco, altrimenti in inglese). IMPORTANTI: batteria scarica e critica, segnale debole, video perso e tornato, registrazione, nessun dato dal flight controller, arm bloccato. ESTESI: anche armato e disarmato, ogni trick (un roll semplice solo la prima volta), uno schianto, un nuovo record e ogni minuto di volo. Solo se il visore riproduce l'audio HDMI. Con l'HUD SQUADDING QUADS: voce propria, in inglese; Send it! e That's a wrap! (armato, disarmato) ci sono già con IMPORTANTI."},
++    {"WHY WON'T IT ARM?", "PERCHÉ NON SI ARMA?"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "Nessun giroscopio trovato – controlla il flight controller"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "Failsafe – il radiocomando è acceso e abbinato?"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "Nessun segnale dal radiocomando – accendilo, controlla la ricevente"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "Dopo una perdita di segnale – prima spegni l'interruttore arm"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "L'interruttore failsafe è attivo – spegnilo"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Bloccato dalla protezione runaway takeoff – stacca e riattacca la batteria"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "Schianto rilevato – spegni e riaccendi l'interruttore arm"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "Gas non del tutto al minimo – portalo giù"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "Troppo inclinato – metti il drone in piano"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "Il flight controller si sta ancora avviando – attendi qualche secondo"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "Manca il prearm – aziona prima l'interruttore prearm"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "Flight controller sovraccarico – riduci il loop rate o le funzioni"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "Calibrazione del giroscopio – tieni fermo il drone"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "La CLI di Betaflight è aperta – scollega il configurator"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "Il Betaflight Configurator è connesso – stacca l'USB"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze è attivo – stacca e riattacca la batteria"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "Nessun fix GPS – attendi abbastanza satelliti (GPS Rescue)"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "L'interruttore rescue è attivo – spegnilo"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "Nessun RPM dagli ESC – controlla il DShot bidirezionale"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "Riavvio necessario – stacca e riattacca la batteria"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "Errore DShot bitbang – controlla le impostazioni dei motori"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "Accelerometro non calibrato – calibralo in Betaflight"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "Nessun protocollo motori – impostalo in Betaflight"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "L'interruttore tartaruga è attivo – spegnilo"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold è attivo – spegnilo"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold è attivo – spegnilo"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "L'interruttore autopilota è attivo – spegnilo"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "L'interruttore arm era già attivo – spegnilo e riaccendilo"},
++    {"BETAFLIGHT WARNING", "AVVISO BETAFLIGHT"},
++    {"NO GYRO", "NESSUN GIROSCOPIO"},
++    {"RX LOSS", "SEGNALE RC PERSO"},
++    {"DISARM FIRST", "PRIMA DISARMA"},
++    {"FAILSAFE SWITCH", "INTERRUTTORE FAILSAFE"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY TAKEOFF"},
++    {"CRASH DETECTED", "SCHIANTO RILEVATO"},
++    {"THROTTLE NOT LOW", "GAS NON AL MINIMO"},
++    {"TOO TILTED", "TROPPO INCLINATO"},
++    {"STILL BOOTING", "AVVIO IN CORSO"},
++    {"PREARM", "PREARM"},
++    {"CPU LOAD", "CARICO CPU"},
++    {"CALIBRATING", "CALIBRAZIONE"},
++    {"CLI OPEN", "CLI APERTA"},
++    {"BETAFLIGHT MENU OPEN", "MENU BETAFLIGHT APERTO"},
++    {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU BETAFLIGHT APERTO – ARM BLOCCATO"},
++    {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Per chiuderlo: yaw a destra, poi roll a destra (EXIT). Non viene salvato nulla."},
++    {"BETAFLIGHT MENU BLOCKED", "MENU BETAFLIGHT BLOCCATO"},
++    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "L'OSD di Betaflight è spento nel VRX (HUD > OSD Betaflight). Accendilo per usare il menu."},
++    {"CONFIGURATOR", "CONFIGURATOR"},
++    {"GPS: NO FIX", "GPS: NESSUN FIX"},
++    {"RESCUE SWITCH", "INTERRUTTORE RESCUE"},
++    {"NO RPM TELEMETRY", "NESSUNA TELEMETRIA RPM"},
++    {"REBOOT REQUIRED", "RIAVVIO NECESSARIO"},
++    {"ACC NOT CALIBRATED", "ACC NON CALIBRATO"},
++    {"MOTOR PROTOCOL", "PROTOCOLLO MOTORI"},
++    {"CRASHFLIP", "MODALITÀ TARTARUGA"},
++    {"ARM SWITCH ON", "INTERRUTTORE ARM ATTIVO"},
++    {"Object Warning", "Avviso oggetti"},
++    {"PERSON", "PERSONA"},
++    {"VEHICLE", "VEICOLO"},
++    {"PERSON + VEHICLE", "PERSONA + VEICOLO"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Un riquadro attorno a persone (arancione) e veicoli (giallo) che il chip IA del VRX trova nell'immagine, e in alto una riga che dice cosa c'è. PERSONS: solo persone. ALL: persone e veicoli. Richiede il runtime di Rockchip, che il Patcher installa insieme al modello. La latenza dell'immagine resta uguale; il riquadro appare circa 20 ms dopo l'immagine."},
++    {"Sound", "Audio"},
++    {"Screen Size", "Dimensione schermo"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "La dimensione di una registrazione dello schermo. SCHERMO: come la mostra lo schermo (1080p sulla maggior parte dei visori). 720P: ridotta a 1280 di larghezza - il video è comunque 720p, l'HUD un po' meno nitido, circa metà del lavoro per il VRX e file più piccoli. Vale dalla prossima registrazione."},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "ACCESO: il microfono dell'unità aerea viene registrato con l'immagine, in sincrono. Richiede PandoraOS Air 1.6 o successivo sull'unità aerea. Vale dalla prossima registrazione."},
++    {"RANGE", "PORTATA"},
++    {"RANGE: the rate drops only after many errored frames and holds a narrow, slow link longer (MCS 6 at most) - the picture stays up further out, at less bitrate. Best with Max Bandwidth 10 MHz and Radio Frame STANDARD. Enter applies it, no restart.", "PORTATA: il rate scende solo dopo molti frame con errori e mantiene più a lungo un link stretto e lento (al massimo MCS 6) - l'immagine resta visibile più lontano, con meno bitrate. Ideale con Larghezza di banda max 10 MHz e Radio Frame STANDARD. OK applica, senza riavvio."},
++    {"Encoder Profile", "Profilo encoder"},
++    {"How the air unit's encoder spends its bits. STANDARD: stock. DETAIL: finer block decisions and no coarse edge - more detail per bit on a good link. RANGE: the outer picture only a little coarser when the link is thin, instead of stock's flat grey edge - more picture at the edge of range. Live, nothing saved on the air unit.", "Come l'encoder dell'unità aerea spende i suoi bit. STANDARD: come di fabbrica. DETAIL: decisioni più fini sui blocchi e nessun bordo grossolano - più dettaglio per bit con un buon link. PORTATA: con un link debole la parte esterna dell'immagine è solo un po' più grossolana, invece del bordo grigio piatto di fabbrica - più immagine al limite della portata. Dal vivo, nulla viene salvato sull'unità aerea."},
++    {"Needs PandoraOS Air 1.4 or newer.", "Richiede PandoraOS Air 1.4 o successivo."},
++    {"Heal Speed", "Velocità riparazione"},
++    {"FASTEST", "MASSIMA"},
++    {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "Quanto velocemente si ripara una striscia persa: in ogni immagine l'encoder rinnova 4 colonne con NORMALE, 6 con VELOCE o 8 con MASSIMA. Più veloce ripara prima un disturbo, al costo di un po' di bitrate. OK applica (un fotogramma chiave)."},
++    {"Profile", "Profilo"},
++    {"Smoothing", "Fluidità"},
++    {"LATENCY", "LATENZA"},
++    {"QUALITY", "QUALITÀ"},
++    {"CADDX ORIGINAL", "CADDX ORIGINALE"},
++    {"CUSTOM", "PERSONALIZZATO"},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Imposta in una volta tutto ciò che riguarda l'immagine. LATENZA: il minimo ritardo - nessuna ritrasmissione radio, nessuna fluidità aggiunta. BALANCED: la scelta di ogni giorno. QUALITÀ: la migliore immagine da vicino. PORTATA: arriva più lontano, meno bitrate. CADDX ORIGINALE: come il firmware di fabbrica - nessuna riparazione, ritrasmissioni di fabbrica. PERSONALIZZATO: mostra tutte le righe da impostare a mano. OK applica (la radio si riavvia per il frame; se cambiano le ritrasmissioni, l'unità aerea va spenta e riaccesa)."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Due immagini che arrivano nello stesso refresh (una un po' in ritardo via radio) vengono mostrate una dopo l'altra invece della sola più recente: nessuna ripetizione e nessun salto, al costo di al massimo un refresh di latenza in più, recuperato entro un quarto di secondo. Solo quando il refresh dello schermo è quello della camera. Dal vivo."},
++    {"ENTER: APPLY", "OK: APPLICA"},
++    {"HOT 100 mW", "CALDO 100 mW"},
++    {"Settings Backup", "Backup impostazioni"},
++    {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "ACCESO: una copia di tutte le impostazioni va sulla scheda delle registrazioni (PandoraOS/settings-backup.yaml). Dopo un nuovo flash il VRX riprende le sue impostazioni da quella copia al primo avvio. SPENTO: nessuna copia, e nulla viene ripreso."},
++    {"REPAIR", "RIPARA"},
++    {"NO BASE LAYER", "NESSUN LIVELLO BASE"},
++    {"BASE ERROR", "ERRORE BASE"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Come appare una striscia d'immagine persa dalla radio. GRIGIO (predefinito): quella striscia viene coperta di grigio solo per quell'immagine, così un buco si vede chiaramente invece di un vecchio pezzo d'immagine. IMMAGINE: ciò che mostra il decoder, spesso un pezzo vecchio. RUMORE: come GRIGIO, ma la striscia mostra rumore in stile analogico. RIPARA (1.4): la striscia viene riempita con l'immagine precedente e il livello base 160x90 dell'unità aerea (PandoraOS Air 1.4: la stessa immagine, minuscola, inviata accanto al video) - il contenuto giusto, grossolano, con il vecchio dettaglio, senza coprire nulla. Con GRIGIO, RUMORE o RIPARA un'unità aerea PandoraOS invia strisce piccole anche in SOFT, così una perdita costa meno immagine."},
++    {"Uplink Test", "Test uplink"},
++    {"ENTER: START", "OK: AVVIA"},
++    {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "Versione di prova: misura quanto riesce a trasportare la radio dal VRX all'unità aerea, per un aggiornamento Air via radio. Metti il drone accanto al VRX, disarmato, e premi OK. Dura circa un minuto; nel frattempo l'immagine può andare a scatti. Ogni riga è una dimensione di frame: quanto è arrivato all'unità aerea al secondo. I valori vanno anche nella cartella delle registrazioni (uplink-test-....txt)."},
++    {"One frame size of the uplink test: what arrived at the air unit a second, what the VRX wrote, and the share that did not arrive.", "Una dimensione di frame del test uplink: quanto è arrivato all'unità aerea al secondo, quanto ha scritto il VRX e la quota che non è arrivata."},
++    {"EXTRAS", "EXTRA"},
++    {"Games", "Giochi"},
++    {"VRX PRO ONLY", "SOLO VRX PRO"},
++    {"Not on the Ascent VRX: the games need the VRX Pro.", "Non sull'Ascent VRX: i giochi richiedono il VRX Pro."},
++    {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Apre la lista dei giochi: DOOM, la PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) e i tuoi giochi NES e Game Boy - metti i file .nes, .gb, .gbc o .zip dei giochi che possiedi in PandoraOS/Games sulla scheda; un tuo DOOM.WAD o DOOM2.WAD va in PandoraOS/Doom. Suono sull'audio HDMI. Solo mentre è disarmato: armare chiude il gioco. Tieni premuto INDIETRO per due secondi per uscire subito da un gioco."},
++    {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "La camera segue lo schermo: i suoi frame si allungano o accorciano di una riga del sensore finché ogni\nimmagine arriva appena prima di un refresh. Lo schermo non viene toccato. Richiede PandoraOS Air 1.8."},
++    {"Trick Counter", "Contatore trick"},
++    {"Highlight Clips", "Clip highlight"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "Dopo una registrazione con dei trick: una breve clip con i soli trick, accanto a essa sulla scheda (..._highlights.mp4, anche nella galleria) - da qualche secondo prima di ogni trick a subito dopo, al massimo un minuto. Copiata, non ricodificata: stessa immagine, richiede qualche secondo. Serve il contatore trick."},
++    {"Highscores", "Record"},
++    {"Signal Compass", "Bussola segnale"},
++    {"Crash Assistant", "Assistente schianto"},
++    {"Crash Recording", "Registrazione schianto"},
++    {"Crash Report", "Rapporto schianto"},
++    {"UPDATE", "AGGIORNAMENTO"},
++    {"Air Update", "Aggiornamento Air"},
++    {"Previous Air", "Air precedente"},
++    {"ENTER: UPDATE", "OK: AGGIORNA"},
++    {"ENTER: GO BACK", "OK: TORNA INDIETRO"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Conta i tuoi trick in volo e assegna punti: flip, roll, Rubik's cube, juicy flip, power loop, split-S, yaw spin. Ogni trick compare appena è riuscito. Il punteggio di un volo è il suo minuto migliore; lo stesso trick ripetuto entro un minuto vale meno (100, 75, 50, 25 %), i trick in serie valgono di più. I voli migliori vanno nella lista dei record sulla scheda, e ogni volo con trick viene conservato in PandoraOS/Flights per la classifica online. Richiede il giroscopio del flight controller: PandoraOS Air 1.9 lo legge abbastanza spesso. Uno schianto non è un trick."},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "I dieci voli migliori del contatore trick in base al loro minuto migliore, conservati sulla scheda (PandoraOS/highscores.txt). Restano anche se flashi di nuovo PandoraOS; il Patcher li azzera solo se lo spunti nelle sue impostazioni."},
++    {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Quando l'immagine si indebolisce in volo: una freccia indica la via del ritorno verso il punto in cui il segnale era ancora buono, e di quanto girare. Con il GPS punta a quel luogo; senza, indietro lungo la strada da cui sei venuto. Richiede PandoraOS Air 1.9 (la rotta del flight controller); con una versione precedente somma i dati del giroscopio."},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quando l'immagine sparisce in volo: OK mostra cosa ha fatto il drone dopo - dalla scatola nera dell'unità aerea (gli ultimi 30 s: stick, impatto, come è posato, rotazione, GPS), appena il link è tornato - e riproduce gli ultimi secondi al rallentatore, se il volo è stato registrato (REGISTRAZIONE > Registrazione auto, REC o Registrazione schianto). Scatola nera: PandoraOS Air 1.9."},
++    {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ACCESO: anche con Registrazione auto su SPENTO ogni volo viene registrato per il replay dell'assistente schianto, e la registrazione viene cancellata 5 s dopo il disarmo se non è successo nulla. Dopo REC, l'interruttore del radiocomando o la pagina sul telefono è tua e resta. SPENTO: con Registrazione auto su SPENTO nulla si registra da solo."},
++    {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La pagina dell'assistente schianto: l'ultimo schianto di questa sessione, la scatola nera letta, il replay e Trova drone."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. La prima volta l'unità aerea richiede PandoraOS Air 1.12 dal Patcher (le versioni precedenti lo rifiutano). A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
++    {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Torna al programma Air di prima dell'ultimo aggiornamento (conservato sull'unità aerea). Disarmato; l'unità aerea si riavvia."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 9bc6c1a..7d74e29 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -444,3 +444,134 @@
+     {"Block: VRX Battery", "ブロック：VRXバッテリー"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "クラッシュ後、直前の10秒が小さな画面で自動再生され、アームするまで繰り返します。すべてのHUDスタイルで有効、クラッシュアシスタントはオンが必要です。非表示：飛行中も何も保存しません。移動：矢印で動かし、OKで確定します。"},
+     {"SHOWN or HIDDEN. MOVE: OK closes the menu and the arrows nudge the block across the picture, 1% a step; OK or BACK keeps the place. Saved at once.", "表示または非表示。移動：OKでメニューが閉じ、矢印でブロックを画面上で1%ずつ動かします。OKまたは戻るで確定。すぐに保存されます。"},
++    // 1.12.2-t9: the texts that were still English here
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "機体のカメラが上に何度傾いているか。JET の水平線とレースのゲートがこれで実際の水平線に合います。左/右：1 度ずつ；OK：映像に水平線を重ねたページを開き、地面に置いた機体で合わせます。"},
++    {"Betaflight Warnings", "Betaflight 警告"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "ディスアーム中はフライトコントローラーがアームできない理由（スロットルが下がっていない、傾きすぎ、アームスイッチがオン、CLI が開いている…）、飛行中はフェイルセーフ、RC 信号なし、クラッシュを表示します。Betaflight から MSP で読み取るため、OSD の要素は不要です。"},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "FC からのデータなし"},
++    {"ARMING BLOCKED", "アーム不可"},
++    {"Voice", "音声案内"},
++    {"IMPORTANT", "重要のみ"},
++    {"EXTENDED", "拡張"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio. With the SQUADDING QUADS HUD: its own voice, in English; Send it! and That's a wrap! (armed, disarmed) come with IMPORTANT too.", "HDMI 音声で流れる音声案内。ドイツ語または英語のみ（日本語メニューでは英語）。重要のみ：バッテリー低下と残量わずか、信号低下、映像の途切れと復帰、録画、FC からのデータなし、アーム不可。拡張：さらにアームとディスアーム、各トリック（単純なロールは初回のみ）、クラッシュ、ハイスコア更新、飛行 1 分ごと。ゴーグルが HDMI 音声を再生する場合のみ。SQUADDING QUADS の HUD では専用の英語音声になり、Send it! と That's a wrap!（アーム、ディスアーム）は「重要のみ」でも流れます。"},
++    {"WHY WON'T IT ARM?", "アームできない理由"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "ジャイロが見つかりません – フライトコントローラーを確認"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "フェイルセーフ – プロポの電源とバインドを確認"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "プロポの信号なし – 電源を入れ、受信機を確認"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "信号喪失の後です – まずアームスイッチをオフに"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "フェイルセーフスイッチがオン – オフにしてください"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Runaway Takeoff 保護が作動 – バッテリーを抜いて挿し直す"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "クラッシュを検出 – アームスイッチを一度オフにしてオンに"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "スロットルが下がりきっていません – 一番下まで下げる"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "傾きすぎ – 機体を水平に置く"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "フライトコントローラーが起動中 – 数秒待つ"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "プリアームされていません – 先にプリアームスイッチを入れる"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "フライトコントローラーが過負荷 – ループレートか機能を減らす"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "ジャイロ校正中 – 機体を動かさない"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "Betaflight の CLI が開いています – Configurator を切断"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "Betaflight Configurator が接続中 – USB を抜く"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze がオン – バッテリーを抜いて挿し直す"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "GPS 測位なし – 衛星が十分に増えるまで待つ（GPS レスキュー）"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "レスキュースイッチがオン – オフにしてください"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "ESC から回転数が届きません – 双方向 DShot を確認"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "再起動が必要 – バッテリーを抜いて挿し直す"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "DShot bitbang エラー – モーター設定を確認"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "加速度センサーが未校正 – Betaflight で校正"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "モータープロトコル未設定 – Betaflight で設定"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "タートルスイッチがオン – オフにしてください"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold がオン – オフにしてください"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold がオン – オフにしてください"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "オートパイロットスイッチがオン – オフにしてください"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "アームスイッチが最初からオンでした – 一度オフにしてからオンに"},
++    {"BETAFLIGHT WARNING", "BETAFLIGHT 警告"},
++    {"NO GYRO", "ジャイロなし"},
++    {"RX LOSS", "RC 信号なし"},
++    {"DISARM FIRST", "先にディスアーム"},
++    {"FAILSAFE SWITCH", "フェイルセーフスイッチ"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY 保護"},
++    {"CRASH DETECTED", "クラッシュ検出"},
++    {"THROTTLE NOT LOW", "スロットルが高い"},
++    {"TOO TILTED", "傾きすぎ"},
++    {"STILL BOOTING", "起動中"},
++    {"PREARM", "プリアーム"},
++    {"CPU LOAD", "CPU 負荷"},
++    {"CALIBRATING", "校正中"},
++    {"CLI OPEN", "CLI 接続中"},
++    {"BETAFLIGHT MENU OPEN", "BETAFLIGHT メニュー表示中"},
++    {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "BETAFLIGHT メニュー表示中 – アーム不可"},
++    {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "閉じる：ヨー右、次にロール右（EXIT）。何も保存されません。"},
++    {"BETAFLIGHT MENU BLOCKED", "BETAFLIGHT メニュー無効"},
++    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "VRX で Betaflight OSD がオフです（HUD > Betaflight OSD）。メニューを使うにはオンにしてください。"},
++    {"CONFIGURATOR", "CONFIGURATOR 接続中"},
++    {"GPS: NO FIX", "GPS：測位なし"},
++    {"RESCUE SWITCH", "レスキュースイッチ"},
++    {"NO RPM TELEMETRY", "RPM テレメトリーなし"},
++    {"REBOOT REQUIRED", "再起動が必要"},
++    {"ACC NOT CALIBRATED", "加速度センサー未校正"},
++    {"MOTOR PROTOCOL", "モータープロトコル"},
++    {"CRASHFLIP", "タートルモード"},
++    {"ARM SWITCH ON", "アームスイッチ オン"},
++    {"Object Warning", "物体警告"},
++    {"PERSON", "人"},
++    {"VEHICLE", "車両"},
++    {"PERSON + VEHICLE", "人 + 車両"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "VRX の AI チップが映像内で見つけた人（オレンジ）と車両（黄）を枠で囲み、何があるかを上部に 1 行で表示します。PERSONS：人のみ。ALL：人と車両。Rockchip のランタイムが必要で、Patcher がモデルと一緒にインストールします。映像の遅延は変わらず、枠は映像の約 20 ms 後に表示されます。"},
++    {"Sound", "音声"},
++    {"Screen Size", "録画サイズ"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "画面録画のサイズ。画面：画面の表示そのまま（多くのゴーグルで 1080p）。720P：幅 1280 に縮小 - 映像はもともと 720p で、HUD が少し柔らかくなり、VRX の負荷は約半分、ファイルも小さくなります。次の録画から有効です。"},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "オン：エアユニットのマイクの音を映像に同期して録音します。エアユニットに PandoraOS Air 1.6 以降が必要です。次の録画から有効です。"},
++    {"RANGE", "距離優先"},
++    {"RANGE: the rate drops only after many errored frames and holds a narrow, slow link longer (MCS 6 at most) - the picture stays up further out, at less bitrate. Best with Max Bandwidth 10 MHz and Radio Frame STANDARD. Enter applies it, no restart.", "距離優先：エラーフレームが多く続いて初めてレートを下げ、狭く遅いリンクを長く維持します（最大 MCS 6） - ビットレートは減りますが、より遠くまで映像が残ります。最大帯域幅 10 MHz と Radio Frame STANDARD の組み合わせが最適。OK で適用、再起動なし。"},
++    {"Encoder Profile", "エンコーダープロファイル"},
++    {"How the air unit's encoder spends its bits. STANDARD: stock. DETAIL: finer block decisions and no coarse edge - more detail per bit on a good link. RANGE: the outer picture only a little coarser when the link is thin, instead of stock's flat grey edge - more picture at the edge of range. Live, nothing saved on the air unit.", "エアユニットのエンコーダーがビットをどう配分するか。STANDARD：純正。DETAIL：ブロックをより細かく判定し、端も粗くしない - 良好なリンクで同じビット数でも精細に。距離優先：リンクが細いとき、純正のように端が平坦なグレーにならず、外側が少し粗くなるだけ - 距離の限界でも見える範囲が広がります。即時反映、エアユニットには何も保存されません。"},
++    {"Needs PandoraOS Air 1.4 or newer.", "PandoraOS Air 1.4 以降が必要です。"},
++    {"Heal Speed", "修復速度"},
++    {"FASTEST", "最速"},
++    {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "失われた帯が修復される速さ：エンコーダーは 1 枚ごとに標準で 4 列、速いで 6 列、最速で 8 列を更新します。速いほど乱れが早く直りますが、ビットレートを少し使います。OK で適用（キーフレーム 1 枚）。"},
++    {"Profile", "プロファイル"},
++    {"Smoothing", "スムージング"},
++    {"LATENCY", "低遅延"},
++    {"QUALITY", "画質優先"},
++    {"CADDX ORIGINAL", "CADDX ORIGINAL"},
++    {"CUSTOM", "カスタム"},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "映像の設定をまとめて切り替えます。低遅延：遅れが最小 - 無線の再送もスムージングもなし。BALANCED：普段使い向け。画質優先：近距離で最高の画質。距離優先：最も遠くまで、ビットレートは低め。CADDX ORIGINAL：純正ファームウェアと同じ - 修復なし、再送は純正値。カスタム：すべての行を表示して手動で設定。OK で適用（無線フレームの変更で無線が再起動します。再送の変更はエアユニットの電源を入れ直してから有効）。"},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "1 回の画面更新の間に 2 枚の画像が届いたとき（1 枚が無線で少し遅れた場合）、新しい方だけでなく順番に両方表示します：重複もコマ飛びもなし。その分、遅延が最大で更新 1 回分増えますが、4 分の 1 秒以内に元に戻ります。画面の更新レートがカメラと同じ場合のみ。即時反映。"},
++    {"ENTER: APPLY", "OK：適用"},
++    {"HOT 100 mW", "高温 100 mW"},
++    {"Settings Backup", "設定のバックアップ"},
++    {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "オン：すべての設定のコピーを録画用カードに保存します（PandoraOS/settings-backup.yaml）。新しく書き込んだ後、VRX は最初の起動時にそのコピーから設定を復元します。オフ：コピーも復元もしません。"},
++    {"REPAIR", "修復"},
++    {"NO BASE LAYER", "ベースレイヤーなし"},
++    {"BASE ERROR", "ベースエラー"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "無線で失われた映像の帯の見え方。グレー（既定）：その帯をその1枚だけグレーで覆うので、古い映像片ではなく欠けがはっきり見えます。映像：デコーダーの表示、多くは古い映像片。ノイズ：グレーと同じですが、帯にアナログ風ノイズを表示。修復（1.4）：直前の映像とエアユニットの 160x90 ベースレイヤー（PandoraOS Air 1.4：同じ映像の極小版を映像と並行して送信）で帯を埋めます - 大まかな内容は正しく、細部は前の映像のもので、上から何も覆いません。グレー、ノイズ、修復では PandoraOS エアユニットが SOFT でも小さな帯を送り、欠けによる損失が減ります。"},
++    {"Uplink Test", "アップリンクテスト"},
++    {"ENTER: START", "OK：開始"},
++    {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "テスト版：無線が VRX からエアユニットへどれだけ送れるかを測定します（リンク経由のエア更新のため）。機体を VRX の隣に置き、ディスアームした状態で OK を押してください。約 1 分かかり、その間映像がカクつくことがあります。各行は 1 つのフレームサイズで、エアユニットに届いた 1 秒あたりの量です。数値は録画フォルダにも保存されます（uplink-test-....txt）。"},
++    {"One frame size of the uplink test: what arrived at the air unit a second, what the VRX wrote, and the share that did not arrive.", "アップリンクテストの 1 つのフレームサイズ：エアユニットに届いた 1 秒あたりの量、VRX が書き込んだ量、届かなかった割合。"},
++    {"EXTRAS", "その他"},
++    {"Games", "ゲーム"},
++    {"VRX PRO ONLY", "VRX PRO のみ"},
++    {"Not on the Ascent VRX: the games need the VRX Pro.", "Ascent VRX では使えません：ゲームには VRX Pro が必要です。"},
++    {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "ゲーム一覧を開きます：DOOM、PandoraOS Arcade（BLOCKS、SNAKE、BRICKS、PADDLE、DRONE RUN）、自分の NES と Game Boy のゲーム - 自分が所有するゲームの .nes、.gb、.gbc、.zip ファイルをカードの PandoraOS/Games に入れてください。自分の DOOM.WAD や DOOM2.WAD は PandoraOS/Doom へ。音は HDMI 音声で出ます。ディスアーム中のみ：アームするとゲームは終了します。BACK を 2 秒長押しすると、すぐにゲームを終了します。"},
++    {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "カメラが画面に追従します：各画像が更新の直前に届くまで、カメラのフレームをセンサーのライン単位で\n伸縮させます。画面側は変更しません。PandoraOS Air 1.8 が必要です。"},
++    {"Trick Counter", "トリックカウンター"},
++    {"Highlight Clips", "ハイライトクリップ"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "トリックのある録画の後、トリックだけの短いクリップをカード上の録画の隣に作ります（..._highlights.mp4、ギャラリーにも表示） - 各トリックの数秒前から直後まで、最長 1 分。再エンコードせずコピー：画質は同じで、数秒で終わります。トリックカウンターが必要です。"},
++    {"Highscores", "ハイスコア"},
++    {"Signal Compass", "シグナルコンパス"},
++    {"Crash Assistant", "クラッシュアシスタント"},
++    {"Crash Recording", "クラッシュ録画"},
++    {"Crash Report", "クラッシュレポート"},
++    {"UPDATE", "更新"},
++    {"Air Update", "エア更新"},
++    {"Previous Air", "以前のエア"},
++    {"ENTER: UPDATE", "OK：更新"},
++    {"ENTER: GO BACK", "OK：元に戻す"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "飛行中のトリックを数えて得点を付けます：フリップ、ロール、ルービックキューブ、ジューシーフリップ、パワーループ、スプリット S、ヨースピン。各トリックは決まった時点で表示されます。フライトの得点は最も良かった 1 分間の得点です。1 分以内に同じトリックを繰り返すと得点が下がり（100、75、50、25 %）、続けて決めると上がります。上位のフライトはカードのハイスコア一覧に載り、トリックのある各フライトはオンラインハイスコア用に PandoraOS/Flights に保存されます。フライトコントローラーのジャイロが必要です：PandoraOS Air 1.9 なら十分な頻度で読み取ります。クラッシュはトリックに数えません。"},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "トリックカウンターの上位 10 フライト（最も良かった 1 分間の順）。カードに保存されます（PandoraOS/highscores.txt）。PandoraOS を書き込み直しても残り、Patcher の設定でチェックを入れたときだけリセットされます。"},
++    {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "飛行中に映像が弱くなると、最後に信号が良かった場所へ戻る方向とどれだけ向きを変えるかを矢印で示します。GPS があればその場所を指し、なければ来た経路を戻る方向を指します。PandoraOS Air 1.9 が必要です（フライトコントローラーの方位）。古いバージョンではジャイロの値を積算します。"},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飛行中に映像が途切れた後：OK で、その後の機体の動きを表示します - リンクが戻り次第、エアユニットのブラックボックスから（直近 30 秒：スティック、衝撃、機体の姿勢、回転、GPS）。フライトが録画されていれば（録画 > 自動録画、REC またはクラッシュ録画）、最後の数秒をスローモーションで再生します。ブラックボックス：PandoraOS Air 1.9。"},
++    {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "オン：自動録画がオフでも、クラッシュアシスタントの再生用に各フライトを録画し、何も起きなければディスアームの 5 秒後に削除します。REC、プロポのスイッチ、スマホのページで操作した録画は自分の録画として残ります。オフ：自動録画がオフなら、自動では何も録画しません。"},
++    {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "クラッシュアシスタントのページ：今回のセッションの最後のクラッシュ、読み出したブラックボックス、再生、ドローン探索。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。初回はエアユニットに Patcher で入れた PandoraOS Air 1.12 が必要です（古いものは受け付けません）。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
++    {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "前回の更新より前のエアプログラムに戻します（エアユニットに保存済み）。ディスアーム中のみ。エアユニットは再起動します。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index e9a6b7a..6b51a48 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -443,3 +443,135 @@
+     {"Block: VRX Battery", "模块：VRX 电池"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "坠机后，最后 10 秒会在小画面中自动循环播放，直到再次解锁。适用于所有 HUD 样式；坠机助手必须开启。隐藏：飞行中也不保存任何画面。移动：方向键移动，OK 保存位置。"},
+     {"SHOWN or HIDDEN. MOVE: OK closes the menu and the arrows nudge the block across the picture, 1% a step; OK or BACK keeps the place. Saved at once.", "显示或隐藏。移动：OK 关闭菜单，用方向键在画面上移动模块，每步 1%；OK 或返回键保存位置。立即保存。"},
++    // 1.12.2-t9: the texts that were still English here
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "无人机上的摄像头向上倾斜的角度。据此 JET 的地平线和竞速的门会落在真实地平线上。左/右：每次一度；OK：打开在画面上叠加地平线的页面，无人机放在地面时用来对准。"},
++    {"Betaflight Warnings", "Betaflight 警告"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "未解锁时显示飞控无法解锁的原因（油门未收到底、倾斜过大、解锁开关已打开、CLI 已打开……），飞行中显示 FAILSAFE、遥控信号丢失和坠机。通过 MSP 从 Betaflight 读取，无需 OSD 元素。"},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "无飞控数据"},
++    {"ARMING BLOCKED", "禁止解锁"},
++    {"Voice", "语音提示"},
++    {"IMPORTANT", "重要"},
++    {"EXTENDED", "扩展"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio. With the SQUADDING QUADS HUD: its own voice, in English; Send it! and That's a wrap! (armed, disarmed) come with IMPORTANT too.", "通过 HDMI 音频播放语音提示，只有德语和英语（菜单为德语时用德语，其他语言用英语）。重要：电池电量低和严重不足、信号弱、画面丢失和恢复、录像、无飞控数据、禁止解锁。扩展：另加解锁和上锁、每个花式动作（普通横滚只在第一次播报）、坠机、新的最高分以及每飞行一分钟。仅当眼镜播放 HDMI 音频时有效。使用 SQUADDING QUADS HUD 时：使用其自带的英语语音；Send it! 和 That's a wrap!（解锁、上锁）在“重要”下也会播放。"},
++    {"WHY WON'T IT ARM?", "为什么无法解锁？"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "未检测到陀螺仪 – 请检查飞控"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "Failsafe – 遥控器是否已开机并对频？"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "无遥控器信号 – 请打开遥控器，检查接收机"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "信号丢失后 – 请先关闭解锁开关"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "Failsafe 开关已打开 – 请关闭"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Runaway Takeoff 保护已触发 – 请拔下电池再重新插上"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "检测到坠机 – 请将解锁开关关闭再打开"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "油门未收到底 – 请拉到最低"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "倾斜过大 – 请将无人机放平"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "飞控仍在启动 – 请等待几秒"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "缺少 Prearm – 请先拨动 Prearm 开关"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "飞控过载 – 请降低循环频率或减少功能"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "陀螺仪校准中 – 请保持无人机静止"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "Betaflight CLI 已打开 – 请断开 Configurator"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "Betaflight Configurator 已连接 – 请拔下 USB"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze 已开启 – 请拔下电池再重新插上"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "无 GPS 定位 – 请等待足够的卫星（GPS Rescue）"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "救援开关已打开 – 请关闭"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "电调无转速数据 – 请检查双向 DShot"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "需要重启 – 请拔下电池再重新插上"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "DShot Bitbang 错误 – 请检查电机设置"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "加速度计未校准 – 请在 Betaflight 中校准"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "无电机协议 – 请在 Betaflight 中设置"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "反乌龟开关已打开 – 请关闭"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold 已开启 – 请关闭"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold 已开启 – 请关闭"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "自动驾驶开关已打开 – 请关闭"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "解锁开关之前已打开 – 请关闭再打开"},
++    {"BETAFLIGHT WARNING", "BETAFLIGHT 警告"},
++    {"NO GYRO", "无陀螺仪"},
++    {"RX LOSS", "遥控信号丢失"},
++    {"DISARM FIRST", "请先上锁"},
++    {"FAILSAFE SWITCH", "FAILSAFE 开关"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY 保护"},
++    {"CRASH DETECTED", "检测到坠机"},
++    {"THROTTLE NOT LOW", "油门未收到底"},
++    {"TOO TILTED", "倾斜过大"},
++    {"STILL BOOTING", "仍在启动"},
++    {"PREARM", "PREARM 开关"},
++    {"CPU LOAD", "CPU 负载过高"},
++    {"CALIBRATING", "校准中"},
++    {"CLI OPEN", "CLI 已打开"},
++    {"BETAFLIGHT MENU OPEN", "BETAFLIGHT 菜单已打开"},
++    {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "BETAFLIGHT 菜单已打开 – 禁止解锁"},
++    {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "关闭方法：偏航向右，然后横滚向右（EXIT）。不会保存任何内容。"},
++    {"BETAFLIGHT MENU BLOCKED", "BETAFLIGHT 菜单已锁定"},
++    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "VRX 中的 Betaflight OSD 已关闭（HUD > Betaflight OSD）。要使用该菜单请将其打开。"},
++    {"CONFIGURATOR", "CONFIGURATOR 已连接"},
++    {"GPS: NO FIX", "GPS：无定位"},
++    {"RESCUE SWITCH", "救援开关"},
++    {"NO RPM TELEMETRY", "无 RPM 遥测"},
++    {"REBOOT REQUIRED", "需要重启"},
++    {"ACC NOT CALIBRATED", "加速度计未校准"},
++    {"MOTOR PROTOCOL", "电机协议"},
++    {"CRASHFLIP", "反乌龟模式"},
++    {"ARM SWITCH ON", "解锁开关已打开"},
++    {"Object Warning", "目标警告"},
++    {"PERSON", "人员"},
++    {"VEHICLE", "车辆"},
++    {"PERSON + VEHICLE", "人员 + 车辆"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "用方框标出 VRX 的 AI 芯片在画面中识别到的人员（橙色）和车辆（黄色），并在顶部用一行文字说明有什么。PERSONS：仅人员。ALL：人员和车辆。需要 Rockchip 运行库，由 Patcher 随模型一起安装。画面延迟不变；方框比画面晚约 20 ms 显示。"},
++    {"Sound", "声音"},
++    {"Screen Size", "录像尺寸"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "屏幕录像的尺寸。屏幕：与屏幕显示相同（多数眼镜为 1080p）。720P：缩小到 1280 像素宽 - 视频本来就是 720p，HUD 稍软，VRX 的工作量约减半，文件更小。从下一次录像起生效。"},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "开：天空端麦克风的声音与画面同步录制。天空端需要 PandoraOS Air 1.6 或更新版本。从下一次录像起生效。"},
++    {"RANGE", "距离优先"},
++    {"RANGE: the rate drops only after many errored frames and holds a narrow, slow link longer (MCS 6 at most) - the picture stays up further out, at less bitrate. Best with Max Bandwidth 10 MHz and Radio Frame STANDARD. Enter applies it, no restart.", "距离优先：出现许多错误帧后才降低速率，并更久地保持窄带低速链路（最高 MCS 6） - 画面在更远处仍能保持，码率更低。最好配合最大带宽 10 MHz 和 Radio Frame STANDARD。按 OK 应用，无需重启。"},
++    {"Encoder Profile", "编码器配置"},
++    {"How the air unit's encoder spends its bits. STANDARD: stock. DETAIL: finer block decisions and no coarse edge - more detail per bit on a good link. RANGE: the outer picture only a little coarser when the link is thin, instead of stock's flat grey edge - more picture at the edge of range. Live, nothing saved on the air unit.", "天空端编码器如何分配码率。STANDARD：原厂设置。DETAIL：更精细的块决策，边缘不变粗糙 - 信号好时同码率下细节更多。距离优先：链路变弱时画面外围只是稍微粗糙，而不像原厂那样边缘变成一片灰 - 在距离边缘能看到更多画面。实时生效，不在天空端保存任何内容。"},
++    {"Needs PandoraOS Air 1.4 or newer.", "需要 PandoraOS Air 1.4 或更新版本。"},
++    {"Heal Speed", "修复速度"},
++    {"FASTEST", "最快"},
++    {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "丢失条带的修复速度：编码器每帧刷新 4 列（普通）、6 列（快）或 8 列（最快）。越快，花屏恢复越早，但会占用一些码率。按 OK 应用（产生一个关键帧）。"},
++    {"Profile", "配置"},
++    {"Smoothing", "平滑"},
++    {"LATENCY", "延迟"},
++    {"QUALITY", "画质优先"},
++    {"CADDX ORIGINAL", "CADDX 原厂"},
++    {"CUSTOM", "自定义"},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "一次设好所有画面相关选项。延迟：延迟最小 - 无线不重传，不做平滑。BALANCED：日常之选。画质优先：近距离画质最好。距离优先：传得最远，码率更低。CADDX 原厂：与原厂固件相同 - 不修复，原厂重传。自定义：显示所有行，可手动设置。按 OK 应用（无线模块会因帧长改变而重启；重传的更改须将天空端断电再上电后才生效）。"},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "两帧画面落在同一次刷新内时（其中一帧经无线传输稍晚到达），依次显示，而不是只显示较新的一帧：不会重复和跳帧，代价是最多增加一次刷新的延迟，并在四分之一秒内恢复。仅当屏幕刷新率与摄像头一致时有效。实时生效。"},
++    {"ENTER: APPLY", "OK：应用"},
++    {"HOT 100 mW", "过热 100 mW"},
++    {"Settings Backup", "设置备份"},
++    {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "开：所有设置的副本会保存到录像卡（PandoraOS/settings-backup.yaml）。重新刷机后，VRX 首次启动时从该副本恢复设置。关：不保存副本，也不恢复。"},
++    {"REPAIR", "修复"},
++    {"NO BASE LAYER", "无基础层"},
++    {"BASE ERROR", "基础层错误"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "无线丢失的画面条带如何显示。灰色（默认）：该条带仅在这一帧覆盖为灰色，空洞一目了然，而不是留下旧的画面碎片。画面：解码器显示的内容，常是旧碎片。噪点：同灰色，但条带显示模拟风格噪点。修复（1.4）：用上一帧画面和天空端的 160x90 基础层（PandoraOS Air 1.4：同一画面的极小版本，随视频一起发送）填充该条带 - 大致内容正确，并保留旧的细节，不覆盖任何东西。选灰色、噪点或修复时，PandoraOS 天空端在 SOFT 下也发送小条带，丢失损失更少画面。"},
++    {"Uplink Test", "上行测试"},
++    {"ENTER: START", "OK：开始"},
++    {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "测试版本：测量无线从 VRX 到天空端能传输多少数据，用于通过链路更新天空端。将无人机放在 VRX 旁边，保持上锁，然后按 OK。约需一分钟；期间画面可能卡顿。每行为一种帧大小：天空端每秒收到的数据量。数据也会保存到录像文件夹（uplink-test-....txt）。"},
++    {"One frame size of the uplink test: what arrived at the air unit a second, what the VRX wrote, and the share that did not arrive.", "上行测试的一种帧大小：天空端每秒收到的数据量、VRX 写入的数据量，以及未到达的比例。"},
++    {"EXTRAS", "附加功能"},
++    {"Games", "游戏"},
++    {"VRX PRO ONLY", "仅限 VRX PRO"},
++    {"Not on the Ascent VRX: the games need the VRX Pro.", "Ascent VRX 不可用：游戏需要 VRX Pro。"},
++    {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "打开游戏列表：DOOM、PandoraOS Arcade（BLOCKS、SNAKE、BRICKS、PADDLE、DRONE RUN）以及你自己的 NES 和 Game Boy 游戏 - 将你拥有的游戏的 .nes、.gb、.gbc 或 .zip 文件放入卡上的 PandoraOS/Games；你自己的 DOOM.WAD 或 DOOM2.WAD 放入 PandoraOS/Doom。声音通过 HDMI 音频播放。仅在未解锁时可用：解锁会结束游戏。按住 BACK 两秒可立即退出游戏。"},
++    {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "摄像头跟随屏幕：其每帧增减传感器行数，直到每帧\n画面都恰好在刷新前到达。屏幕不受影响。需要 PandoraOS Air 1.8。"},
++    {"Trick Counter", "花式计数"},
++    {"Highlight Clips", "精彩片段"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "录像中有花式动作时：在卡上录像旁边生成只含花式动作的短片（..._highlights.mp4，图库中也有） - 从每个动作前几秒到动作刚结束，最长一分钟。直接复制，不重新编码：画质相同，只需几秒。需要开启花式计数。"},
++    {"Highscores", "高分榜"},
++    {"Signal Compass", "信号罗盘"},
++    {"Crash Assistant", "坠机助手"},
++    {"Crash Recording", "坠机录像"},
++    {"Crash Report", "坠机报告"},
++    {"UPDATE", "更新"},
++    {"Air Update", "天空端更新"},
++    {"Previous Air", "上一版天空端程序"},
++    {"ENTER: UPDATE", "OK：更新"},
++    {"ENTER: GO BACK", "OK：恢复旧版"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "统计你飞行中的花式动作并计分：Flip、Roll、Rubik's Cube、Juicy Flip、Power Loop、Split-S、Yaw Spin。每个动作完成时立即显示。一次飞行的得分是其最佳一分钟；一分钟内重复同一动作得分递减（100、75、50、25 %），连续动作得分更多。最好的飞行会进入卡上的高分榜，每次有花式动作的飞行都会保存到 PandoraOS/Flights，用于在线高分榜。需要飞控的陀螺仪：PandoraOS Air 1.9 的读取频率足够高。坠机不算花式动作。"},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "花式计数中按最佳一分钟排名的十次最好飞行，保存在卡上（PandoraOS/highscores.txt）。重新刷入 PandoraOS 会保留；只有在 Patcher 的设置中勾选后才会重置。"},
++    {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "飞行中画面变弱时：用箭头指出返回上次信号良好处的方向，以及需要转多少。有 GPS 时指向该位置；没有 GPS 时指向你来时的路线。需要 PandoraOS Air 1.9（飞控的航向）；使用更旧的版本时用陀螺仪数据累加推算。"},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飞行中画面丢失后：链路恢复后，按 OK 显示无人机随后发生了什么 - 来自天空端的黑匣子（最后 30 秒：摇杆、撞击、落地姿态、转向、GPS） - 并以慢动作回放最后几秒，前提是该次飞行已录像（录像 > 自动录像、REC 或坠机录像）。黑匣子：PandoraOS Air 1.9。"},
++    {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "开：自动录像关闭时，每次飞行仍会录像，供坠机助手回放；如果没有发生坠机，上锁 5 秒后删除该录像。按过 REC、用过遥控器开关或手机网页后，录像归你并保留。关：自动录像关闭时不会自动录制任何内容。"},
++    {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "坠机助手页面：本次运行中的最近一次坠机、读出的黑匣子数据、回放和寻找无人机。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。首次使用时，天空端需要由 Patcher 刷入的 PandoraOS Air 1.12（更旧的版本会拒绝）。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
++    {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "恢复到上次更新前的天空端程序（保存在天空端）。需上锁；天空端会重启。"},
++    {"Tricks & Rennen", "花式与竞速"},   // 1.12: the menu section
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index d7be857..3fc6fcf 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -515,6 +515,7 @@ class OSD : public display::VideoListener {
+             uint64_t freeze_us = 0, freeze_t0 = 0;
+             // The result, shown until show_until_us.
+             uint64_t show_until_us = 0;
++            uint64_t wait_us = 0;       // 1.12.2-t9: ready since, not up yet - the quad may still fall
+             unsigned secs = 0;
+             double   flagged_pct = -1, lost_pct = 0;
+             uint64_t lost = 0, pics = 0;
+@@ -1281,10 +1282,12 @@ class OSD : public display::VideoListener {
+         int      clip_made_ = 0;                    // pictures there is memory for so far
+         bool     clip_full_ = false;                // no memory for more
+         float    clip_box_[4] = {};                 // x, y, w, h on the HUD plane: the flight report keeps clear of it
++        uint64_t report_still_us_ = 0;
+         float    clip_p_ = 0;                       // 0 away .. 1 in place
+         uint64_t clip_show_us_ = 0, clip_last_us_ = 0, clip_pts_ = 0, replay_edit_us_ = 0;
+         uint32_t clip_cost_n_ = 0; uint64_t clip_cost_us_ = 0, clip_cost_max_ = 0;
+         std::atomic<bool> clip_wants_frame_{false};
++        void flight_report_wait(uint64_t now);
+         void crash_clip_step(const BfTelem& telem, uint64_t now);   // under osd_mutex, every frame
+         void crash_clip_keep();                     // before the frame is drawn: a due picture into the ring
+         void crash_clip_release();
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 9b2d259..2d1ef25 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -308,6 +308,7 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+         }
+     }
+     crash_clip_step(telem, now);   // 1.12.2-t7
++    flight_report_wait(now);
+     if (DvrRecorder::instance().is_for_replay() &&
+         dvr::ReplayRules::stop(armed_now, assist_disarm_us_, crash_active_, crash_loss_us_, lost, now))
+         assist_rec_req_.store(2);
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index c03c1f1..ac0d1f7 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -228,6 +228,7 @@ class MspOsd {
+         // PandoraOS 1.12.2-t8: the FC's gyro and accelerometer have felt no movement for 0.3 s
+         // (lying there; falling reads as moving). False too when it sends no readings.
+         bool fc_still(uint64_t now) const { const uint64_t m = moved_us_.load(), g = imu_us_.load(); return g && now < g + 500000ULL && now > m + 300000ULL; }
++        bool fc_feels(uint64_t now) const { const uint64_t g = imu_us_.load(); return g && now < g + 500000ULL; }   // readings come in
+         // What this end has received and understood, for AIR UNIT > SERIAL: MSP frames
+         // and their bytes, and whether one came in the last 3 s.
+         struct MspCounts { uint32_t frames = 0, bytes = 0; bool active = false; };
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index 0e2366e..54b5e71 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -87,6 +87,12 @@ int main() {
+       s.in.still = true; s.run(1.2); CHECK(s.c.showing() && s.last() > h); s.in.still = false; s.run(5); CHECK(s.c.showing()); }   // lies; picked up: stays
+     { Sim s; s.in.still = false; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = false;
+       s.run(7.9); CHECK(!s.c.showing()); s.run(0.3); CHECK(s.c.showing()); }            // an FC that tells nothing
++    { Sim s; s.in.picture = s.in.armed = s.in.turtle = s.in.turtle_switch = true; s.run(3); CHECK(s.kept == 0);   // crashflip_auto_rearm
++      s.in.turtle = s.in.turtle_switch = false; s.run(20); s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l; s.run(1.1); s.in.lost = true; s.run(2.2);
++      CHECK(s.c.showing() && l - s.last() < 200000 && s.c.at(0).len > 9.4f); }
++    { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = s.in.still = false; s.run(1.5);
++      s.in.armed = true; s.run(1.5); CHECK(!s.c.showing()); const uint64_t h = s.t; s.in.hit_us = h; s.run(0.5); s.in.armed = false; s.run(1); s.in.still = true; s.run(4);
++      CHECK(s.c.showing() && s.last() > h && s.c.at(0).len > 8.5f); }                 // armed again in the fall, and down: the whole crash
+     // Never in flight: 400 flights with bumps, drops short and long, one after the other. The crash
+     // assistant as in osd_assist.cpp: lost after 1 s without a picture, over after 6 s with one.
+     { unsigned seed = 1; auto rnd = [&](double a, double b) { seed = seed * 1103515245u + 12345u; return a + (b - a) * ((seed >> 8) & 0xffff) / 65535.0; };
+-- 
+2.43.0
+

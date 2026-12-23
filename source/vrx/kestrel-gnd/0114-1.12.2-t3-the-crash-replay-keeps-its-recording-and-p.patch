@@ -1,0 +1,82 @@
+From 00a3bd0c606bc6c6981e7467ac8f0924cadce1fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 23:30:05 +0100
+Subject: [PATCH 114/138] 1.12.2-t3: the crash replay keeps its recording and
+ place until the next arming, also once the assistant was put away (6 s armed
+ with the picture back: an older flight or the wrong place played); a race
+ goes on through a link loss of up to 10 s with the arm state unknown
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_styles.cpp | 5 ++++-
+ hud/osd.hpp        | 1 +
+ hud/osd_assist.cpp | 8 ++++----
+ 3 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 30e0e2b..8edeb8b 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2467,7 +2467,10 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+     if (dim <= 0.004f) return;
+     race::RaceMode& rm = race::RaceMode::get();
+     if (!rm.on()) return;
+-    rm.set_armed(in.bf.arm == 1, get_time_us());
++    // 1.12.2-t3: the arm state not known in a short loss of the link: the race goes on (10 s).
++    const uint64_t arm_now = get_time_us();
++    const bool held = in.bf.arm < 0 && crash_last_arm_ == 1 && crash_bad_since_us_ && arm_now - crash_bad_since_us_ < 10000000ULL;
++    rm.set_armed(in.bf.arm == 1 || held, arm_now);
+     rm.set_cam_tilt(cam_tilt_effective());   // 1.12-t12
+     const race::View v = rm.view(get_time_us());
+     if (!v.on || v.track.gates.empty()) return;
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 407f835..21b5b90 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -895,6 +895,7 @@ class OSD : public display::VideoListener {
+         uint64_t rec_since_us_ = 0;               // the recording running since (0: none)
+         std::string crash_rec_file_;              // the recording that ran as the picture went, and when in it
+         uint64_t crash_rec_loss_ms_ = 0;
++        bool crash_known_ = false;                // the picture went this flight - also once the assistant was put away (1.12.2-t3)
+         bool flight_was_armed_ = false;
+         bool assist_was_armed_ = false;
+         uint64_t assist_disarm_us_ = 0;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 956dc50..b1a46c5 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -242,7 +242,7 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+     const bool armed_now = crash_last_arm_ == 1;
+     if (armed_now && !flight_was_armed_) {
+         crash_active_ = false; crash_report_ok_ = false; crash_bbox_asked_ = false; crash_prompted_ = false;
+-        crash_rec_file_.clear();
++        crash_rec_file_.clear(); crash_known_ = false;
+         if (assist_page_ == 1) { assist_page_ = 0; render_requested = true; }   // the next flight: the picture
+         assist_disarm_us_ = 0;
+         if (dvr::ReplayRules::start(menu_crash_ != 0, menu_crash_rec_ != 0, menu_dvr_auto != 0, recording))
+@@ -254,7 +254,7 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+     if (lost) { if (!crash_bad_since_us_) crash_bad_since_us_ = now; crash_good_since_us_ = 0; }
+     else { if (!crash_good_since_us_) crash_good_since_us_ = now; crash_bad_since_us_ = 0; }
+     if (menu_crash_ && armed_now && lost && crash_bad_since_us_ && now - crash_bad_since_us_ > 1000000ULL && !crash_active_) {
+-        crash_active_ = true;
++        crash_active_ = true; crash_known_ = true;
+         crash_loss_us_ = crash_bad_since_us_;
+         replay_keep_.store(true);
+         // Its recording and where in it the picture went: from its beginning - the end moves on.
+@@ -399,11 +399,11 @@ bool OSD::assist_key(int key) {
+             auto recs = dvr_lib::list_recordings();
+             if (!rec && recs.empty()) {
+                 replay_msg_ = ui_lang() == 0 ? "KEINE AUFNAHME DA" : "NO RECORDING";
+-            } else if (crash_active_ && crash_rec_file_.empty()) {   // 1.12.2-t2: not some older flight
++            } else if (crash_known_ && crash_rec_file_.empty()) {   // 1.12.2-t2: not some older flight
+                 replay_msg_ = ui_lang() == 0 ? "DIESER FLUG WURDE NICHT AUFGENOMMEN" : "THIS FLIGHT WAS NOT RECORDED";
+             } else {
+                 const uint64_t now = get_time_us();
+-                replay_file_ = crash_active_ ? crash_rec_file_ : std::string();
++                replay_file_ = crash_known_ ? crash_rec_file_ : std::string();
+                 replay_loss_ms_ = crash_rec_loss_ms_;
+                 if (rec) assist_rec_req_.store(3);
+                 replay_asked_us_ = now;
+-- 
+2.43.0
+

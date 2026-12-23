@@ -1,0 +1,95 @@
+From 20292e51009b4ea683f061bf5053a902a8ad12a2 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:44:55 +0100
+Subject: [PATCH 126/138] Crash replay: a picture hanging while re-arming; hits
+ count without a rest first; no time zone change in flight
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/crash_clip.hpp             | 4 +++-
+ msp/msp_osd.cpp                | 9 ++++++---
+ tools/test/crash_clip_test.cpp | 8 ++++++++
+ web/webstream.cpp              | 3 +++
+ 4 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index 3a11193..0b5ce52 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -52,10 +52,12 @@ public:
+         now_ = in.now;
+         if (in.armed && !armed_) {              // the next flight, or turtle mode: the clip goes at once
+             const bool turtle = in.turtle || in.turtle_switch;
+-            if (!turtle && in.picture && n_ && disarm_us_ && in.now < disarm_us_ + kHitWaitUs) {
++            if (!turtle && n_ && disarm_us_ && in.now < disarm_us_ + kHitWaitUs) {
+                 // armed again in the fall: the same flight goes on, the time in between left out
+                 closed_ = false; len_ = 0;
+                 if (in.now > last_) dark_ += in.now - last_;
++                gone_us_ = in.picture ? 0 : in.now;     // the picture hangs just now: the time before is left out already
++                picture_ = in.picture;
+                 // The hit still counts: disarmed again before the impact, or landed softly without a
+                 // second one, the clip is that of the first. Flying on for kHitWaitUs: a bump after all.
+                 if (end_) { until_ = in.now + kHitWaitUs; slow_ = in.now + kAfterHitUs; }
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index a065e17..0445038 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1205,7 +1205,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                         acc_1g_n_++;
+                     }
+                     // 1.8.1-t4: the gyro's unit (see gyro_div_).
+-                    if (a > 50) { acc_all_ += (a - acc_all_) / (acc_all_n_ < 50 ? acc_all_n_ + 1 : 50); acc_all_n_++; }
++                    if (a > 50 && !(acc_all_n_ >= 40 && a > 4 * acc_all_)) { acc_all_ += (a - acc_all_) / (acc_all_n_ < 50 ? acc_all_n_ + 1 : 50); acc_all_n_++; }
+                     // Still for 8 readings, or 40 readings of any kind (in flight the
+                     // accelerometer still comes to about 1 g on average: 2048 against 512
+                     // is plain either way), or one reading no gyro in deg/s can give.
+@@ -1225,8 +1225,11 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     double w[3] = {-fc_gyro_[1] / gyro_div_, -fc_gyro_[2] / gyro_div_, fc_gyro_[0] / gyro_div_};
+                     motion::TrickCounter::get().sample(tnow, w, acc_1g_ > 1 ? a / acc_1g_ : -1.0, 0);
+                     // 1.9.1: a knock over 6 g armed - a crash, for the voice (the 1 g learned first)
+-                    if (msp_arm_ == 1 && acc_1g_n_ >= 8 && a / acc_1g_ > 6.0) {
+-                        impact_g_.store((float)(a / acc_1g_));
++                    // 1.12.2-t11: connected with the quad armed already - no rest to learn it from, so the average
++                    // of the readings, which in flight is 1 g or somewhat more.
++                    const double g1 = acc_1g_n_ >= 8 ? acc_1g_ : acc_all_n_ >= 40 ? acc_all_ : 0;
++                    if (msp_arm_ == 1 && g1 > 0 && a / g1 > 6.0) {
++                        impact_g_.store((float)(a / g1));
+                         impact_us_.store(tnow);
+                     }
+                     if (!acc_1g_n_ || gm / gyro_div_ > 15 || std::abs(a / acc_1g_ - 1.0) > 0.25) moved_us_.store(tnow);
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index 272073d..5b825c0 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -99,6 +99,14 @@ int main() {
+       s.in.still = soft; s.in.armed = false; s.run(3.9); CHECK(!s.c.showing()); s.in.still = true; s.run(1.3); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = false; s.run(1.5);     // ... and flew on: no crash
+       s.in.armed = true; s.run(10.5); s.in.armed = false; s.run(9); CHECK(!s.c.showing()); }
++    for (double gap : {0.2, 0.5, 1.0, 2.5}) for (double off : {0.1, 0.6, 1.4}) for (bool hit : {false, true}) {   // ... the picture hanging while arming
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = s.in.still = false; s.run(1.5 - std::min(off, gap));
++      s.in.picture = false; s.run(std::min(off, gap)); s.in.armed = true; s.run(std::max(0.0, gap - off)); CHECK(!s.c.showing());
++      s.in.picture = true; for (int i = 0; i < 120; ++i) { s.run(0.0166); CHECK(!s.c.showing()); }
++      const uint64_t h = s.t; if (hit) { s.in.hit_us = h; s.run(0.5); }
++      s.in.armed = false; s.run(1); s.in.still = true; s.run(4.2); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); if (hit) CHECK(s.last() > h); }
++    { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(0.5); s.in.armed = s.in.still = false; s.run(1); s.in.picture = false; s.run(0.5);
++      s.in.armed = true; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1.7); CHECK(!s.c.showing()); s.run(0.4); CHECK(s.c.showing() && s.c.at(0).len > 8.0f); }   // ... and it stays away
+     // Never in flight: 400 flights with bumps, drops short and long, one after the other. The crash
+     // assistant as in osd_assist.cpp: lost after 1 s without a picture, over after 6 s with one.
+     { unsigned seed = 1; auto rnd = [&](double a, double b) { seed = seed * 1103515245u + 12345u; return a + (b - a) * ((seed >> 8) & 0xffff) / 65535.0; };
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index bfdbdb3..8b4a5c0 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -1583,6 +1583,9 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+             return o;
+         };
+         if (method == "POST") {
++            // It may move AUTO's channel: not in flight, as with the profile.
++            const kg::WebStatus st = kg::web_link().get();
++            if (st.armed == 1 || (st.t_ms && kg::web_status_stale(st))) { reply("409 Conflict", "application/json", "{\"error\":\"armed\"}"); return; }
+             const int z = zones::find(arg("zone"));
+             if (z < 0) {
+                 reply("404 Not Found", "application/json", "{\"error\":\"no such time zone\"}");
+-- 
+2.43.0
+

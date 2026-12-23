@@ -1,0 +1,1267 @@
+From 97ddf325a80c3aedcb3a1f7002c0f2926e5e0704 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 00:03:16 +0100
+Subject: [PATCH 115/138] 1.12.2-t4: the review of the whole code
+
+Radio: the picture 0.2 s after a link-up (was 2.8 s), no restart of the
+video into a link that is down, the update's stop, slices' late ends.
+Picture: a late picture no longer keeps the rest a refresh behind.
+Recordings: safe when the power goes at the stop, the oldest go first on a
+full card, starts off the HUD's thread, files onto the card at once.
+Race: goes on over a loss of the link, ends with the disarming under any
+page, the last lap counts as the best. Turtle keeps the crash's recording.
+HUD: large draws in parts, thin curves mitred, no 60 a second for the REC dot.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/card_thread.hpp        | 30 +++++++++++
+ base/shell.cpp              |  8 ++-
+ display/display_lock.cpp    | 10 ++--
+ display/renderer.cpp        |  6 ++-
+ dvr/dvr.cpp                 |  1 +
+ dvr/writer.cpp              | 30 +++++++++++
+ hal/rockchip/vdec_rk.cpp    |  3 ++
+ hud/hud_pandora.cpp         |  4 +-
+ hud/hud_race_page.cpp       | 17 +++++--
+ hud/hud_styles.cpp          | 43 +++++++++++++---
+ hud/lang_de.inc             |  2 +-
+ hud/lang_es.inc             |  2 +-
+ hud/lang_it.inc             |  2 +-
+ hud/lang_ja.inc             |  2 +-
+ hud/lang_zh.inc             |  2 +-
+ hud/latency_ring.hpp        |  2 +-
+ hud/osd.cpp                 | 25 +++++++---
+ hud/osd.hpp                 |  4 +-
+ hud/osd_assist.cpp          | 40 ++++++++++-----
+ hud/osd_frame.cpp           | 31 ++++++++----
+ hud/osd_keys.cpp            |  3 +-
+ hud/osd_menu_rows.cpp       |  4 +-
+ hud/osd_video.cpp           |  3 +-
+ motion/flight_file.cpp      |  5 +-
+ motion/tricks.cpp           | 10 +++-
+ msp/msp_osd.cpp             | 10 +++-
+ msp/msp_osd.hpp             |  2 +
+ radio/ar8030_link.cpp       |  4 +-
+ radio/ar8030_link_air.cpp   | 23 ++++++---
+ radio/ar8030_link_stats.cpp |  2 +-
+ radio/video_out.cpp         |  3 +-
+ render/softgl.cpp           | 99 +++++++++++++++++++++++++------------
+ web/webstream.cpp           |  4 +-
+ 33 files changed, 336 insertions(+), 100 deletions(-)
+ create mode 100644 base/card_thread.hpp
+
+diff --git a/base/card_thread.hpp b/base/card_thread.hpp
+new file mode 100644
+index 0000000..e305a01
+--- /dev/null
++++ b/base/card_thread.hpp
+@@ -0,0 +1,30 @@
++// For work beside the picture: threads that write the card.
++#pragma once
++#include <fcntl.h>
++#include <pthread.h>
++#include <sched.h>
++#include <string>
++#include <unistd.h>
++
++namespace base {
++
++// First thing in a thread made from the HUD's: that one is real-time and pinned to
++// core 0, and a new thread inherits both - the HUD then waited behind the card's work.
++inline void ordinary_thread() {
++    struct sched_param sp = {};
++    pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
++    cpu_set_t all;
++    CPU_ZERO(&all);
++    const long n = sysconf(_SC_NPROCESSORS_CONF);
++    for (long i = 0; i < n && i < CPU_SETSIZE; ++i) CPU_SET(i, &all);
++    pthread_setaffinity_np(pthread_self(), sizeof all, &all);
++}
++
++// After a rename in dir: the new name onto the card. fsync alone left it out of the
++// folder (exFAT) when the VRX was switched off soon after.
++inline void sync_card(const std::string& dir) {
++    const int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (fd >= 0) { syncfs(fd); close(fd); }
++}
++
++}  // namespace base
+diff --git a/base/shell.cpp b/base/shell.cpp
+index cc9cf34..00c57cc 100644
+--- a/base/shell.cpp
++++ b/base/shell.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdlib>
+ #include <dirent.h>
+ 
++#include <sched.h>
+ #include <signal.h>
+ #include <spawn.h>
+ #include <sys/wait.h>
+@@ -46,7 +47,12 @@ int run_shell(const char* cmd) {
+     sigset_t none;
+     sigemptyset(&none);
+     posix_spawnattr_setsigmask(&at, &none);
+-    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK);
++    // Not the caller's realtime priority: the restart of the radio comes from its
++    // receive thread (FIFO), and everything started from there would keep it.
++    struct sched_param sp = {};
++    posix_spawnattr_setschedpolicy(&at, SCHED_OTHER);
++    posix_spawnattr_setschedparam(&at, &sp);
++    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSCHEDULER);
+     pid_t pid = -1;
+     const int err = posix_spawn(&pid, "/bin/sh", &fa, &at, argv, environ);
+     posix_spawn_file_actions_destroy(&fa);
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 462c9a3..e999bb6 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -245,8 +245,7 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     const int n = display::cam_step(cs_.step, e, now, Pm, 8, 150, 300, kg::cam_sync().neg.load() ? -8 : 0);
+     if (n != was) kg::cam_sync().want = n;
+     const int air_now = kg::cam_sync().air_now.load();
+-    const bool step = std::fabs(e) < 1000;
+-    in_step_.store(step, std::memory_order_relaxed);
++    in_step_.store(std::fabs(e) < (in_step() ? 2500 : 1000), std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
+         printf("display lock: Camera Sync %+d lines (air unit %+d), pictures %+.0f us from the best, drifting %+.2f us a frame, "
+@@ -362,7 +361,7 @@ void DisplayLock::camera_frac(uint64_t vb, uint64_t now, double Pm, double e, do
+     }
+     cam.want_h = (int)std::lround(cs_.pll.out * 100);
+     cam.want = (int)std::lround(cs_.pll.out);
+-    in_step_.store(std::fabs(e) < 1000, std::memory_order_relaxed);
++    in_step_.store(std::fabs(e) < (in_step() ? 2500 : 1000), std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
+         if (cs_.sync)
+@@ -511,7 +510,9 @@ void DisplayLock::run() {
+             why_said = "switching";
+         }
+         on_lock_ = on ? lock : 0;
+-        in_step_.store(on && mode_vtotal_, std::memory_order_relaxed);
++        // CAMERA (3) says so itself, every 10th vblank (camera_step): written here
++        // too, it was false for 9 of 10 (mode_vtotal_ is NUDGE's and FOLLOW's).
++        if (!on || lock != 3) in_step_.store(on && mode_vtotal_, std::memory_order_relaxed);
+         g_dl_mode_hz.store(Pm > 0 ? (float)(1e6 / Pm) : 0.0f, std::memory_order_relaxed);
+         g_dl_camera_fps.store(Pc > 0 ? (float)(1e6 / Pc) : 0.0f, std::memory_order_relaxed);
+         g_dl_why.store(on ? nullptr : why, std::memory_order_relaxed);
+@@ -551,6 +552,7 @@ void DisplayLock::run() {
+                 fflush(stdout);
+                 cs_.reset(now);
+                 win_.clear();
++                in_step_.store(false, std::memory_order_relaxed);
+             }
+             camera_step(vb, now, Pm);
+             continue;
+diff --git a/display/renderer.cpp b/display/renderer.cpp
+index 47a6a0e..6914c0e 100644
+--- a/display/renderer.cpp
++++ b/display/renderer.cpp
+@@ -740,6 +740,10 @@ void Renderer::run(){
+                 smooth_q_.pop_front();
+                 if (!smooth_behind_since_) smooth_behind_since_ = get_time_us();
+             }
++        } else if (render_mode == Atomic) {
++            // Refused (no CRTC running after an unplug, EBUSY): not again at
++            // once - at SCHED_FIFO that took a whole core until it was taken.
++            usleep(300);
+         }
+     }
+ }
+@@ -1188,7 +1192,7 @@ void Renderer::halves_step() {
+         nanosleep(&ts, nullptr);
+         return;
+     }
+-    if (!halves_commit(top_du, low_du, cut)) return;
++    if (!halves_commit(top_du, low_du, cut)) { usleep(300); return; }
+     if (ltrace::on())
+         ltrace::rec(ltrace::kHalves, t, (uint32_t)top_du->pts,
+                     (low_du ? (low_du->pts & 0xffffffffu) : 0) | ((uint64_t)cut << 32) |
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 86ad820..8c751ac 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -348,6 +348,7 @@ void DVR::run_screen_rga() {
+ 				? base_slot + llround((double)(vb - base_vb) / stamp_us)
+ 				: base_slot + ((int64_t)(uint32_t)(seq - base_seq) + div / 2) / div;
+ 			if (slot <= last_slot) continue;      // the sampled parity moved, or two refreshes in one slot
++			if (have_last && slot > last_slot + 1) n_late += (uint64_t)(slot - last_slot - 1);   // the composite took longer than a slot
+ 			// Just after the vblank, so its flip event is in.
+ 			const uint64_t at = vb + 1500;
+ 			struct timespec ts = { (time_t)(at / 1000000), (long)((at % 1000000) * 1000) };
+diff --git a/dvr/writer.cpp b/dvr/writer.cpp
+index 59857e9..0f8d3ab 100644
+--- a/dvr/writer.cpp
++++ b/dvr/writer.cpp
+@@ -9,11 +9,28 @@
+ #include <ctime>
+ #include <dirent.h>
+ #include <pthread.h>
++#include <set>
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+ #include <unistd.h>
+ namespace {
+ using dvr_lib::ends_with;
++// The recordings made since the program started, by name: the clock says the same
++// date after every switch-on (no RTC is read), so no date tells them from the
++// last flying day's.
++std::mutex g_own_m;
++std::set<std::string> g_own;
++void own_add(const std::string& name) {
++    std::lock_guard<std::mutex> lk(g_own_m);
++    if (!name.empty()) g_own.insert(name);
++}
++bool own(const std::string& path) {
++    std::string n = path.substr(path.find_last_of('/') + 1);
++    const size_t hl = n.rfind("_highlights.mp4");   // a clip: as its recording
++    if (hl != std::string::npos) n = n.substr(0, hl) + ".mp4";
++    std::lock_guard<std::mutex> lk(g_own_m);
++    return g_own.count(n) != 0;
++}
+ // A recording purge_oldest_recordings may delete.
+ bool purgeable(const std::string& name, const std::string& keep) {
+     if (name.rfind("PandoraOS_", 0) != 0 && name.rfind("fpvOS_", 0) != 0 && name.rfind("kestrel_", 0) != 0 && name.rfind("recording_", 0) != 0) return false;
+@@ -47,6 +64,8 @@ std::vector<std::pair<time_t, std::string>> recordings_in(const std::string& dir
+     }
+     closedir(d);
+     std::sort(files.begin(), files.end(), [&](const auto& a, const auto& b) {
++        const bool oa = own(a.second), ob = own(b.second);   // this run's own: last of all
++        if (oa != ob) return ob;
+         const bool na = this_boot(a.first), nb = this_boot(b.first);
+         return na != nb ? nb : a < b;
+     });
+@@ -70,6 +89,7 @@ constexpr uint64_t kSpaceCheckUs    = 5000000;
+ DvrWriter::DvrWriter(int fd, std::string dir, std::string name, std::function<void(const char*)> on_fail, size_t max_queued)
+ 	: fd_(fd), max_queued_(max_queued), dir_(std::move(dir)), name_(std::move(name)), on_fail_(std::move(on_fail)) {
+ 	start_us_ = checked_us_ = get_time_us();
++	own_add(name_);
+ 	t_ = std::thread([this] { run(); });
+ }
+ 
+@@ -111,6 +131,7 @@ int DvrWriter::write(int64_t offset, const void* buf, size_t size) {
+ void DvrWriter::run() {
+ 	pthread_setname_np(pthread_self(), "dvr-writer");
+ 	uint64_t last_sync_us = get_time_us();
++	int64_t end = 0;             // the furthest byte written
+ 	for (;;) {
+ 		std::deque<Chunk> batch;
+ 		bool done;
+@@ -125,6 +146,15 @@ void DvrWriter::run() {
+ 		for (const Chunk& c : batch) {
+ 			size_t off = 0;
+ 			int room_tries = 0;
++			// Back into the file: the muxer covering the fragments over, its plain
++			// index written behind them. That index has to be on the card first - fsync
++			// writes a file from its beginning, and a power cut in between left
++			// neither index: the whole recording lost.
++			if (c.offset < end && !failed_ && fsync(fd_) && !failed_.exchange(true)) {
++				room_.notify_all();
++				if (on_fail_) on_fail_("CARD ERROR");
++			}
++			end = std::max(end, c.offset + (int64_t)c.data.size());
+ 			while (off < c.data.size() && !failed_) {
+ 				ssize_t n = pwrite(fd_, c.data.data() + off, c.data.size() - off, (off_t)(c.offset + off));
+ 				if (n > 0) { off += (size_t)n; written_ += (uint64_t)n; continue; }
+diff --git a/hal/rockchip/vdec_rk.cpp b/hal/rockchip/vdec_rk.cpp
+index 541287a..079503b 100644
+--- a/hal/rockchip/vdec_rk.cpp
++++ b/hal/rockchip/vdec_rk.cpp
+@@ -243,6 +243,9 @@ void VdecRK::init_buffer(MppFrame frame) {
+ 		if (renderer && dev) dev->drop_screen_pictures();
+ 		// The prime_fds' numbers may come back for the new buffers: a new epoch.
+ 		s_buf_epoch++;
++		// REPAIR's pictures were in them: their mappings go with the group.
++		repair_prev_ptr_ = repair_prev2_ptr_ = nullptr;
++		repair_prev_fd_ = repair_prev2_fd_ = -1;
+ 		free_frame_buffers();
+ 	}
+ 
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index 8dbf80a..8e89004 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -12,6 +12,7 @@
+ // Coordinates: the HUD plane (mvp_hud_c), centred, y up, frustum_w/h the half
+ // extents. Everything below is laid out in 1080p pixels (P) and scaled by the
+ // UI setting.
++#include "base/card_thread.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "motion/tricks.hpp"
+ #include "hud/osd.hpp"
+@@ -301,6 +302,7 @@ void OSD::flight_report_save() {
+     j += js + "]," + jd + "]}\n";
+     const std::string dir = dvr_lib::dir() + "/flights";
+     std::thread([j, dir, clock_set, t]() {
++        base::ordinary_thread();
+         mkdir(dir.c_str(), 0755);
+         // Named so they sort: the date where the clock is set, else the
+         // number after the last one on the card.
+@@ -322,6 +324,7 @@ void OSD::flight_report_save() {
+         fwrite(j.data(), 1, j.size(), fp);
+         fflush(fp); fsync(fileno(fp)); fclose(fp);
+         rename((path + ".tmp").c_str(), path.c_str());
++        base::sync_card(dir);
+         printf("flight: report saved - %s\n", path.c_str());
+     }).detach();
+ }
+@@ -742,7 +745,6 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             dot(x + sep * 0.5f, mid, P(5.0f), quiet);
+             x += sep;
+             const bool lit = rec_bad || ((now / 600000ULL) & 1ULL) == 0;
+-            if (in.rec_active || rec_bad) signal_render(prof::kWakeAnim);
+             dot(x + dotd * 0.5f, mid, dotd, kRed, lit ? 1.0f : 0.25f);
+             x += dotd + P(10.0f);
+             text(rec, x, chip_base, chip_cap, 0, kRed);
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index f2f1d16..dbf15da 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -1,3 +1,4 @@
++#include "base/card_thread.hpp"
+ #include "kestrel_gnd_features.h"
+ // PandoraOS 1.12 (virtual race): TRICKS & RACE > Race Tracks - the tracks
+ // to race (the built-in ones and those on the card, PandoraOS/Tracks/*.json,
+@@ -73,7 +74,9 @@ void OSD::race_note(const race::View& v) {
+     if (!race_best_loaded_) race_best_load();
+     RaceBest& b = race_best_[race_best_key(v.track.id, v.scale)];
+     bool better = false;
+-    if (v.last.kind == race::Event::Lap && v.last.time > 0.5 && (b.lap < 0 || v.last.time < b.lap)) { b.lap = v.last.time; better = true; }
++    // The last lap's own event is gone under the Finish of the same moment: the race's best lap then.
++    const double lap = v.last.kind == race::Event::Lap ? v.last.time : v.best;
++    if (lap > 0.5 && (b.lap < 0 || lap < b.lap)) { b.lap = lap; better = true; }
+     if (v.last.kind == race::Event::Finish && v.last.t > 0.5 && (b.race < 0 || v.last.t < b.race)) { b.race = v.last.t; better = true; }
+     if (!better) return;
+     const time_t now = time(nullptr);
+@@ -93,6 +96,7 @@ void OSD::race_note(const race::View& v) {
+     printf("race: new best on %s at %d %% - lap %.2f s, race %.2f s\n", v.track.id.c_str(), v.scale, b.lap, b.race);
+     const std::string path = best_path();
+     std::thread([text, path]() {   // the card may be slow: not in the frame
++        base::ordinary_thread();
+         const std::string tmp = path + ".part";
+         if (FILE* f = fopen(tmp.c_str(), "w")) {
+             const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+@@ -220,10 +224,17 @@ void OSD::render_race_page(int W, int H) {
+             text(de ? "kein Rennen" : "no race", lx + 120 * u, y + 40 * u, 22 * u, 0, quiet, 0.8f);
+         } else {
+             const race::Track& t = race_list_[i - 1];
+-            std::string nm = t.name.size() > 26 ? t.name.substr(0, 25) + "\xE2\x80\xA6" : t.name;
++            // Not inside a letter of two bytes: cairo draws nothing of such a text.
++            auto cut = [](const std::string& s, size_t max) {
++                if (s.size() <= max) return s;
++                size_t k = max - 1;
++                while (k && ((unsigned char)s[k] & 0xC0) == 0x80) --k;
++                return s.substr(0, k) + "\xE2\x80\xA6";
++            };
++            const std::string nm = cut(t.name, 26);
+             text(nm, lx, y + 32 * u, 28 * u, 0, sel ? ink : ink, sel ? 1.0f : 0.85f);
+             const std::string sub = !t.race.empty() ? t.race : t.id.rfind("builtin-", 0) == 0 ? (de ? "eingebaut" : "built in") : t.author;
+-            text(sub.size() > 40 ? sub.substr(0, 39) + "\xE2\x80\xA6" : sub, lx, y + 52 * u, 18 * u, 0, quiet, 0.85f);
++            text(cut(sub, 40), lx, y + 52 * u, 18 * u, 0, quiet, 0.85f);
+         }
+         if (active) text(de ? "AKTIV" : "ACTIVE", lx + lw, y + 38 * u, 18 * u, 2, data, 1.0f);
+     }
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 8edeb8b..91c76e0 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -109,6 +109,35 @@ public:
+         quad(P(p, core), P(q, core), P(q, out), P(p, out), c, aa, aa, 0, 0);
+     }
+     void polyline(const std::vector<V2>& p, float w, C3 c, float a = 1.0f) {
++        // A thin line of many short pieces (TELEMETRY's curves, 120 points
++        // each): its joins mitred. A disc at every join was 90 of the 108
++        // vertices a piece - 80000 a frame.
++        if (w <= 4.0f * px && p.size() > 8) {
++            anc_ok_ = false;
++            const float f = 0.5f * px, hw = 0.5f * w, core = std::max(0.0f, hw - f), out = hw + f;
++            const float aa = a * std::min(1.0f, w / px);
++            V2 b0{}, n0{};
++            for (size_t i = 0; i < p.size(); ++i) {
++                V2 b = p[i], q = p[i ? i - 1 : i], r = p[i + 1 < p.size() ? i + 1 : i];
++                xf(b); xf(q); xf(r);
++                auto nrm = [](V2 s, V2 t) { const float dx = t.x - s.x, dy = t.y - s.y, l = std::sqrt(dx * dx + dy * dy); return l > 0 ? V2{-dy / l, dx / l} : V2{0, 0}; };
++                const V2 na = nrm(q, b), nb = nrm(b, r);
++                V2 n{na.x + nb.x, na.y + nb.y};
++                const float l = std::sqrt(n.x * n.x + n.y * n.y);
++                if (l > 0) { n.x /= l; n.y /= l; }
++                const V2& s = (na.x != 0 || na.y != 0) ? na : nb;
++                const float d = std::max(0.5f, n.x * s.x + n.y * s.y);
++                n.x /= d; n.y /= d;
++                if (i) {
++                    auto P = [](V2 c0, V2 m, float o) { return V2{c0.x + m.x * o, c0.y + m.y * o}; };
++                    quad(P(b0, n0, -out), P(b, n, -out), P(b, n, -core), P(b0, n0, -core), c, 0, 0, aa, aa);
++                    quad(P(b0, n0, -core), P(b, n, -core), P(b, n, core), P(b0, n0, core), c, aa, aa, aa, aa);
++                    quad(P(b0, n0, core), P(b, n, core), P(b, n, out), P(b0, n0, out), c, aa, aa, 0, 0);
++                }
++                b0 = b; n0 = n;
++            }
++            return;
++        }
+         for (size_t i = 1; i < p.size(); ++i) line(p[i - 1].x, p[i - 1].y, p[i].x, p[i].y, w, c, a);
+         for (size_t i = 1; i + 1 < p.size(); ++i) disc(p[i].x, p[i].y, w * 0.5f, c, a);   // the joins
+     }
+@@ -1266,7 +1295,7 @@ const char* const kFirst = "NEU!";
+ void add_first(std::vector<Piece>& r, const TrickPopV& p, int face, float em, float a, float gap = 8) {
+     if (!p.first) return;
+     if (!r.empty()) r.back().gap = std::max(r.back().gap, gap);
+-    r.push_back({face, kFirst, em, kAmberW, a});
++    r.push_back({face, tr(kFirst), em, kAmberW, a});
+ }
+ 
+ // GLASS: glass pills, as its chips - the points under the centre chip, the
+@@ -1332,7 +1361,7 @@ void tricks_arena(Kit& k, const TrickV& v) {
+         for (const auto& kv : v.r_list) {
+             const bool fst = std::find(v.r_firsts.begin(), v.r_firsts.end(), kv.first) != v.r_firsts.end();
+             std::vector<Piece> it{{kSans, fmt("%s \xC3\x97%d", kv.first.c_str(), kv.second), 12, kWhiteC, a, fst ? 5.0f : 0.0f}};
+-            if (fst) it.push_back({kSans, kFirst, 11, kAmberW, a});
++            if (fst) it.push_back({kSans, tr(kFirst), 11, kAmberW, a});
+             std::vector<Piece> trial = lines.back();
+             if (!trial.empty()) { trial.back().gap = 7; trial.push_back({kSans, "\xC2\xB7", 12, k.qu, a, 7}); }
+             trial.insert(trial.end(), it.begin(), it.end());
+@@ -2108,7 +2137,10 @@ void OSD::draw_hud_style(const StyleIn& si) {
+     for (int i = 0; i < d.nt; ++i) { if (d.t[i].lvl == 2) d.bad_warn = true; if (d.t[i].lvl == 1) d.any_warn = true; }
+     if (d.stage == 2 || d.frozen || d.lw == 2 || si.vrx_stage == 2) d.bad_warn = true;
+     if (d.stage == 1 || d.lw == 1 || si.vrx_stage == 1) d.any_warn = true;
+-    if (d.rec) signal_render(prof::kWakeAnim);   // the blinking dot
++    // JET's horizon turns with the gyro between the readings: a frame after the other. (Only the
++    // REC dot asked before, for every style: the whole HUD at 60 a second for a dot that blinks
++    // every 600 ms - it goes with the 10 a second of next_render_interval_us now.)
++    if (hud_style == kHudJet && d.att) signal_render(prof::kWakeAnim);
+ 
+     Kit k(canvas_.get(), si.mvp, in.frustum_w, in.frustum_h, in.s, si.dim);
+     switch (hud_style) {
+@@ -2467,10 +2499,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+     if (dim <= 0.004f) return;
+     race::RaceMode& rm = race::RaceMode::get();
+     if (!rm.on()) return;
+-    // 1.12.2-t3: the arm state not known in a short loss of the link: the race goes on (10 s).
+-    const uint64_t arm_now = get_time_us();
+-    const bool held = in.bf.arm < 0 && crash_last_arm_ == 1 && crash_bad_since_us_ && arm_now - crash_bad_since_us_ < 10000000ULL;
+-    rm.set_armed(in.bf.arm == 1 || held, arm_now);
++    // (armed and disarmed: assist_flight, whatever is drawn)
+     rm.set_cam_tilt(cam_tilt_effective());   // 1.12-t12
+     const race::View v = rm.view(get_time_us());
+     if (!v.on || v.track.gates.empty()) return;
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index af1eedf..a453f9e 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -204,7 +204,7 @@
+     {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Bewegte Farben fürs HUD, in jedem Stil: Akzentfarbe und zweite Neonfarbe ändern sich mit der Zeit. Weiße Zahlen, die Grautöne und das Gelb und Rot der Warnungen bleiben, wie sie sind. AKKU-AMPEL, SIGNAL-PULS, GAS-GLÜHEN und ZEITFARBE folgen Akku, Link, Strom und Flugzeit. Solange sich einer bewegt, wird das HUD 30-mal pro Sekunde gezeichnet."},
+     {"How fast the colour effect moves.", "Wie schnell sich der Farbeffekt bewegt."},
+     {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "LÄUFT: Der Effekt läuft auch im Flug. RUHIG: Er blendet beim Armen aus und kommt beim Disarmen wieder."},
+-    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Farben: DISPLAY > Akzentfarbe, bewegte Farben: DISPLAY > Farbeffekt. Der HUD-EDITOR verschiebt nur die Blöcke von GLAS. Ohne GPS bleiben Tempo und Kurs leer; der Horizont (JET) braucht Pitch Angle und Roll Angle im Betaflight-OSD."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "Farben: DISPLAY > Akzentfarbe, bewegte Farben: DISPLAY > Farbeffekt. Der HUD-EDITOR verschiebt nur die Blöcke von GLAS. Ohne GPS bleiben Tempo und Kurs leer; der Horizont (JET) kommt vom Flugcontroller, im Betaflight-OSD ist nichts einzuschalten."},
+     {"SLOW", "LANGSAM"},
+     {"RUNS", "LÄUFT"},
+     {"CALM", "RUHIG"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 81ca1ca..0a6a63b 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -356,7 +356,7 @@
+     {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Colores en movimiento para el HUD, en todos los estilos: el acento y el segundo neón cambian con el tiempo. Las cifras blancas, los grises y el ámbar y rojo de las advertencias no cambian. SEMÁFORO BATERÍA, PULSO DE SEÑAL, BRILLO DE GAS y COLOR DE TIEMPO siguen la batería, el enlace, la corriente y el tiempo de vuelo. Mientras uno se mueve, el HUD se dibuja 30 veces por segundo."},
+     {"How fast the colour effect moves.", "Lo rápido que se mueve el efecto de color."},
+     {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "SIGUE: el efecto también se mueve en vuelo. CALMA: se desvanece al armar y vuelve al desarmar."},
+-    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Colores: Pantalla > Acento; en movimiento: Pantalla > Efecto de color. El EDITOR HUD solo mueve los bloques de CRISTAL. Sin GPS, velocidad y rumbo quedan vacíos; el horizonte (JET) necesita Pitch y Roll Angle activados en el OSD de Betaflight."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "Colores: Pantalla > Acento; en movimiento: Pantalla > Efecto de color. El EDITOR HUD solo mueve los bloques de CRISTAL. Sin GPS, velocidad y rumbo quedan vacíos; el horizonte (JET) viene del controlador de vuelo, no hay que activar nada en el OSD de Betaflight."},
+     {"SLOW", "LENTO"},
+     {"RUNS", "SIGUE"},
+     {"CALM", "CALMA"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 7679896..f153299 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -356,7 +356,7 @@
+     {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Colori in movimento per l'HUD, in ogni stile: l'accento e il secondo neon cambiano nel tempo. Le cifre bianche, i grigi e l'ambra e il rosso degli avvisi restano come sono. SEMAFORO BATTERIA, IMPULSO SEGNALE, BAGLIORE GAS e COLORE TEMPO seguono batteria, link, corrente e tempo di volo. Mentre uno si muove, l'HUD viene disegnato 30 volte al secondo."},
+     {"How fast the colour effect moves.", "Quanto velocemente si muove l'effetto colore."},
+     {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "CONTINUA: l'effetto si muove anche in volo. CALMO: svanisce all'arm e torna al disarm."},
+-    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "Colori: Display > Accento; in movimento: Display > Effetto colore. L'EDITOR HUD sposta solo i blocchi di VETRO. Senza GPS velocità e rotta restano vuote; l'orizzonte (JET) richiede Pitch e Roll Angle attivi nell'OSD di Betaflight."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "Colori: Display > Accento; in movimento: Display > Effetto colore. L'EDITOR HUD sposta solo i blocchi di VETRO. Senza GPS velocità e rotta restano vuote; l'orizzonte (JET) arriva dal flight controller, nell'OSD di Betaflight non serve attivare nulla."},
+     {"SLOW", "LENTO"},
+     {"RUNS", "CONTINUA"},
+     {"CALM", "CALMO"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index edc43a5..ad6e16b 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -356,7 +356,7 @@
+     {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "HUD の動く色。すべてのスタイルで使えます：アクセントと 2 つ目のネオンが時間とともに変わります。白い数字、グレー、警告の黄色と赤は変わりません。バッテリーライト、シグナルパルス、スロットルグロー、タイムカラーはバッテリー、リンク、電流、飛行時間に連動します。動いている間、HUD は毎秒 30 回描画されます。"},
+     {"How fast the colour effect moves.", "カラーエフェクトの速さ。"},
+     {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "動く：飛行中もエフェクトが動きます。静か：アーム時にフェードアウトし、ディスアームで戻ります。"},
+-    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "色：ディスプレイ > アクセント、動く色：ディスプレイ > カラーエフェクト。HUD エディターはガラスのブロックだけを動かします。GPS がないと速度と方位は空です。水平線（JET）には Betaflight OSD の Pitch と Roll Angle が必要です。"},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "色：ディスプレイ > アクセント、動く色：ディスプレイ > カラーエフェクト。HUD エディターはガラスのブロックだけを動かします。GPS がないと速度と方位は空です。水平線（JET）はフライトコントローラーから届き、Betaflight OSD での設定は不要です。"},
+     {"SLOW", "遅い"},
+     {"RUNS", "動く"},
+     {"CALM", "静か"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 8a65e5e..696b1d5 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -355,7 +355,7 @@
+     {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "HUD 的动态颜色，适用于所有样式：强调色和第二霓虹色随时间变化。白色数字、灰色以及警告的琥珀色和红色保持不变。电池信号灯、信号脉冲、油门辉光和时间颜色跟随电池、链路、电流和飞行时间。效果运行时 HUD 每秒绘制 30 次。"},
+     {"How fast the colour effect moves.", "颜色效果的变化速度。"},
+     {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "运行：飞行中效果继续。安静：解锁时淡出，上锁后恢复。"},
+-    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs Pitch and Roll Angle on in Betaflight's OSD.", "颜色：显示 > 强调色；动态颜色：显示 > 颜色效果。HUD 编辑器只移动玻璃样式的区块。没有 GPS 时速度和航向为空；地平线（JET）需要在 Betaflight OSD 中开启 Pitch 和 Roll Angle。"},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "颜色：显示 > 强调色；动态颜色：显示 > 颜色效果。HUD 编辑器只移动玻璃样式的区块。没有 GPS 时速度和航向为空；地平线（JET）来自飞控，无需在 Betaflight OSD 中开启任何项目。"},
+     {"SLOW", "慢"},
+     {"RUNS", "运行"},
+     {"CALM", "安静"},
+diff --git a/hud/latency_ring.hpp b/hud/latency_ring.hpp
+index 0151590..b7c221e 100644
+--- a/hud/latency_ring.hpp
++++ b/hud/latency_ring.hpp
+@@ -69,7 +69,7 @@ class LatencyRing {
+             int ns = 0;
+             size_t k = 0;
+             if (n > 256) n = 256;
+-            for (size_t i = 0; i < count_ && k < n; i++) {
++            for (size_t i = 0; i < count_ && i < 2 * n + 88 && k < n; i++) {   // without slices: not the whole ring each frame
+                 const LatencyFrame& f = at(count_ - 1 - i);
+                 if (f.nslices < 2) continue;
+                 if (!ns) ns = f.nslices;
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 3cd20d5..b6ab8fc 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -1,5 +1,6 @@
+ // The OSD: its construction, the HUD's thread (run) and how often it draws.
+ #include <algorithm>
++#include "base/card_thread.hpp"
+ #include "base/grey_slices.hpp"
+ #include "base/audio_link.hpp"
+ #include "hud/osd_detail.hpp"
+@@ -436,7 +437,8 @@ uint64_t OSD::next_render_interval_us() {
+     // is settling - see render_frame.)
+     // Connected: figures, freshness and stall detection (the red rails come
+     // up 400 ms into a stall) - 10 Hz is ample for all of them.
+-    if (link_watch_ || hud_connected_)
++    // Recording: the REC dot's blinking (600 ms) goes with it.
++    if (link_watch_ || hud_connected_ || DvrRecorder::instance().is_recording())
+         us = std::min<uint64_t>(us, 100000);
+     return us;
+ }
+@@ -467,13 +469,20 @@ void OSD::gps_load() {
+ }
+ 
+ void OSD::gps_save() {
+-    const std::string path = dvr_dir_ + "/last_gps.txt", tmp = path + ".tmp";
+-    FILE* f = fopen(tmp.c_str(), "w");
+-    if (!f) return;
+-    const bool ok = fprintf(f, "%.7f %.7f %d %d\n", gps_lat_, gps_lon_, gps_sats_, gps_fix_) > 0;
+-    const bool closed = fclose(f) == 0;
+-    if (ok && closed) rename(tmp.c_str(), path.c_str());
+-    else remove(tmp.c_str());
++    // At most every 10 s; a write still under way on a slow card: the next one takes the place.
++    static std::atomic<bool> busy{false};
++    if (busy.exchange(true)) return;
++    std::thread([dir = dvr_dir_, lat = gps_lat_, lon = gps_lon_, sats = gps_sats_, fix = gps_fix_] {
++        base::ordinary_thread();
++        const std::string path = dir + "/last_gps.txt", tmp = path + ".tmp";
++        if (FILE* f = fopen(tmp.c_str(), "w")) {
++            const bool ok = fprintf(f, "%.7f %.7f %d %d\n", lat, lon, sats, fix) > 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
++            const bool closed = fclose(f) == 0;
++            if (ok && closed) { rename(tmp.c_str(), path.c_str()); base::sync_card(dir); }
++            else remove(tmp.c_str());
++        }
++        busy = false;
++    }).detach();
+ }
+ 
+ // PandoraOS 1.3, for hud_shot.
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 21b5b90..1545cf4 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -885,7 +885,7 @@ class OSD : public display::VideoListener {
+         bool crash_report_ok_ = false;
+         std::atomic<int> assist_rec_req_{0};      // 1 start the replay's recording, 2 stop it, 3 stop for the replay
+         std::atomic<int> replay_state_{0};        // 0 none, 1 waiting for the recording to be closed, 2 open
+-        uint64_t replay_asked_us_ = 0;
++        uint64_t replay_asked_us_ = 0, replay_looked_us_ = 0;
+         std::string replay_file_;                 // 1.12.2-t2: the recording to play ("": the newest) and the loss in it
+         uint64_t replay_loss_ms_ = 0;
+         std::string replay_msg_;
+@@ -895,6 +895,7 @@ class OSD : public display::VideoListener {
+         uint64_t rec_since_us_ = 0;               // the recording running since (0: none)
+         std::string crash_rec_file_;              // the recording that ran as the picture went, and when in it
+         uint64_t crash_rec_loss_ms_ = 0;
++        uint64_t arm_known_us_ = 0;               // when the flight controller last said armed or not
+         bool crash_known_ = false;                // the picture went this flight - also once the assistant was put away (1.12.2-t3)
+         bool flight_was_armed_ = false;
+         bool assist_was_armed_ = false;
+@@ -963,6 +964,7 @@ class OSD : public display::VideoListener {
+         int  menu_dvr_auto = 0;          // PandoraOS 1.3: DVR > Auto Record (dvr_auto)
+         int  menu_dvr_audio = 1;         // PandoraOS 1.6: DVR > Sound (dvr_audio)
+         int  menu_dvr_size = 0;          // PandoraOS 1.10.1: DVR > Screen Size (dvr_screen_size)
++        bool auto_starting_ = false;     // its start under way on a thread of its own (osd_mutex)
+         bool auto_rec_started_ = false;  // the recording running is Auto Record's
+         dvr::AutoRecordStop auto_rec_stop_;   // disarmed since, while auto_rec_started_
+         int  dvr_source_now() const;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index b1a46c5..a0ee6c0 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -3,6 +3,7 @@
+ // read out) and the air update's menu rows. The figures come from
+ // motion/tricks.hpp, base/crash_analysis.hpp and base/assist.hpp; the HUD's
+ // in-flight drawing of these is hud/osd_assist_hud.inc (in draw_pandora_hud).
++#include "base/card_thread.hpp"
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "race/flight_est.hpp"
+@@ -240,9 +241,21 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+ 
+     if (link_up && (telem.arm == 0 || telem.arm == 1)) crash_last_arm_ = telem.arm;
+     const bool armed_now = crash_last_arm_ == 1;
++    // 1.12.2-t4: the race's arming here, not where it is drawn - under the flight report or a menu
++    // it missed the disarming, and the next flight went on in the old race. The arm state not known
++    // (a loss of the link, and until the first status after it): the race goes on, up to 10 s.
++    if (telem.arm >= 0) arm_known_us_ = now;
++    race::RaceMode& rm = race::RaceMode::get();
++    if (rm.on())
++        rm.set_armed(telem.arm == 1 || (telem.arm < 0 && armed_now && arm_known_us_ && now - arm_known_us_ < 10000000ULL), now);
+     if (armed_now && !flight_was_armed_) {
+-        crash_active_ = false; crash_report_ok_ = false; crash_bbox_asked_ = false; crash_prompted_ = false;
+-        crash_rec_file_.clear(); crash_known_ = false;
++        crash_active_ = false; crash_prompted_ = false;
++        // Armed again within 30 s of a flight with a crash (turtle mode wants it): still that crash,
++        // its recording and its place.
++        if (!(crash_known_ && assist_disarm_us_ && now - assist_disarm_us_ < 30000000ULL)) {
++            crash_report_ok_ = false; crash_bbox_asked_ = false;
++            crash_rec_file_.clear(); crash_known_ = false;
++        }
+         if (assist_page_ == 1) { assist_page_ = 0; render_requested = true; }   // the next flight: the picture
+         assist_disarm_us_ = 0;
+         if (dvr::ReplayRules::start(menu_crash_ != 0, menu_crash_rec_ != 0, menu_dvr_auto != 0, recording))
+@@ -265,7 +278,7 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+         kg::blackbox_link().state.store(0);
+         printf("crash assist: the picture is gone in flight - the crash assistant is ready (OK)\n");
+     }
+-    if (crash_active_) {
++    if (crash_known_) {
+         // The link back: the air unit's black box, once.
+         if (link_up && crash_good_since_us_ && now - crash_good_since_us_ > 800000ULL && !crash_bbox_asked_) {
+             crash_bbox_asked_ = true;
+@@ -289,7 +302,7 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+             render_requested = true;
+         }
+         // A short drop and flying on: the assistant goes again.
+-        if (armed_now && crash_good_since_us_ && now - crash_good_since_us_ > 6000000ULL && assist_page_ != 1) {
++        if (crash_active_ && armed_now && crash_good_since_us_ && now - crash_good_since_us_ > 6000000ULL && assist_page_ != 1) {
+             crash_active_ = false;
+             printf("crash assist: the picture is back in flight - put away\n");
+         }
+@@ -303,10 +316,12 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+ void OSD::assist_dvr_service() {
+     const int req = assist_rec_req_.exchange(0);
+     if (req == 1) {
+-        if (DvrRecorder::instance().start_for_replay()) {
+-            replay_keep_.store(false);
+-            printf("crash assist: recording for the replay (Crash Recording is on, Auto Record off)\n");
+-        }
++        replay_keep_.store(false);
++        std::thread([] {   // not on the HUD's thread (as Auto Record's start)
++            base::ordinary_thread();
++            if (DvrRecorder::instance().start_for_replay())
++                printf("crash assist: recording for the replay (Crash Recording is on, Auto Record off)\n");
++        }).detach();
+     } else if (req == 2) {
+         // 1.12.2: only its own, and by its name - the newest on the card may be the pilot's.
+         std::string file;
+@@ -314,6 +329,7 @@ void OSD::assist_dvr_service() {
+             // No crash since it began: the recording was only for a replay - it goes.
+             if (!replay_keep_.load() && !file.empty()) {
+                 std::thread([file]() {
++                    base::ordinary_thread();
+                     for (int i = 0; i < 240; i++) {   // until it is closed (a slow card: up to a minute)
+                         usleep(250000);
+                         const int rc = dvr_lib::delete_recording(file, DvrRecorder::instance().current_file());
+@@ -335,6 +351,8 @@ void OSD::assist_dvr_service() {
+     // The replay: the recording closed and readable, then into the gallery.
+     if (replay_state_.load() == 1) {
+         const uint64_t now = get_time_us();
++        if (now - replay_looked_us_ < 250000 && now - replay_asked_us_ <= 10000000ULL) return;   // not the card every frame
++        replay_looked_us_ = now;
+         auto recs = dvr_lib::list_recordings();
+         for (const auto& r : recs) {
+             if (!dvr_lib::ends_with(r.name, ".mp4")) continue;
+@@ -504,7 +522,7 @@ bool OSD::render_assist_page(int W, int H) {
+     float y = py + 240 * u;
+     const float lh = 56 * u;
+     auto line = [&](const char* s, const float* c, float px2 = 34) { text(s, x0, y, px2 * u, 0, c, 1.0f); y += lh; };
+-    if (crash_active_ && crash_loss_us_) {
++    if ((crash_active_ || crash_known_) && crash_loss_us_) {
+         snprintf(b, sizeof(b), de ? "Bild weg seit %u s" : "Picture gone %u s ago", (unsigned)((now - crash_loss_us_) / 1000000ULL));
+         line(b, amber);
+     } else if (!crash_report_ok_) {
+@@ -558,7 +576,7 @@ bool OSD::render_assist_page(int W, int H) {
+             snprintf(b, sizeof(b), "GPS: %.6f, %.6f (%d %s)", r.lat, r.lon, r.sats, de ? "Sat." : "sats");
+             line(b, data);
+         }
+-    } else if (crash_active_) {
++    } else if (crash_active_ || crash_known_) {
+         y += 10 * u;
+         const int st = B.state.load();
+         if (!B.air_has.load() && osd_vars.radio_link.state == 2)
+@@ -655,7 +673,7 @@ void OSD::test_assist(int what) {
+     const uint64_t now = get_time_us();
+     switch (what) {
+     case 0:
+-        compass_show_ = false; crash_active_ = false; crash_report_ok_ = false; assist_page_ = 0; trick_pops_.clear();
++        compass_show_ = false; crash_active_ = false; crash_known_ = false; crash_report_ok_ = false; assist_page_ = 0; trick_pops_.clear();
+         break;
+     case 1:
+         menu_tricks_ = 1;
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 99a6048..0b800f9 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -2,6 +2,8 @@
+ // (the Frame) for the screens to draw from: the GL and the matrices, the
+ // snapshot under osd_mutex, the video's state, the panels' matrices, the
+ // link as measured.
++#include <thread>
++#include "base/card_thread.hpp"
+ #include "base/uplink_probe.hpp"
+ #include "base/fc_stick_lock.hpp"
+ #include "base/rc_control.hpp"
+@@ -180,10 +182,10 @@ void OSD::frame_timers() {
+     const int arm = telem.arm;
+     // PandoraOS 1.3: DVR > Auto Record. Decided under the lock, done after it
+     // (a start opens files and can take a moment).
+-    const bool recording_now = DvrRecorder::instance().is_recording();
+     bool auto_start = false, auto_stop = false;
+     gnd::LinkStats link_snap;
+     pthread_mutex_lock(&osd_mutex);
++    const bool recording_now = DvrRecorder::instance().is_recording();   // under the lock: after auto_rec_started_
+     link_snap = osd_vars.radio_link;
+     // PandoraOS 1.3: the last GPS position, kept however old it gets (0,0 is
+     // no fix, not a place).
+@@ -198,7 +200,13 @@ void OSD::frame_timers() {
+         gps_saved_lat_ = gps_lat_; gps_saved_lon_ = gps_lon_; gps_saved_us_ = get_time_us();
+         gps_write = true;
+     }
+-    if (menu_dvr_auto == 1 && arm == 1 && arm_seen_ == 0 && !recording_now) auto_start = true;
++    if (menu_dvr_auto == 1 && arm == 1 && arm_seen_ == 0 && !recording_now && !auto_starting_) {
++        auto_start = auto_starting_ = true;
++        auto_rec_stop_.reset();
++    }
++    // The start still waits (the last recording being written out): a disarming meanwhile counts -
++    // the quad may be unplugged by the time it runs. One start at a time.
++    if (auto_starting_) auto_rec_stop_.step(arm, get_time_us());
+     if (auto_rec_started_) {
+         if (!recording_now) {
+             auto_rec_started_ = false; auto_rec_stop_.reset();    // stopped by hand, or failed
+@@ -347,7 +355,7 @@ void OSD::frame_timers() {
+         kestrel_request_restart();
+     }
+     pthread_mutex_unlock(&osd_mutex);
+-    if (gps_write) gps_save();   // gps_* change only on this thread
++    if (gps_write) gps_save();   // gps_* change only on this thread; written on its own
+     // PandoraOS 1.3: Warn Tones for REC on and off, however it changed.
+     if (recording_now != beep_rec_) {
+         beep_rec_ = recording_now;
+@@ -374,12 +382,17 @@ void OSD::frame_timers() {
+     }
+     assist_dvr_service();   // PandoraOS 1.8.1-t3: the crash assistant's recording and replay
+     if (auto_start) {
+-        const bool on = DvrRecorder::instance().start_if_idle();
+-        pthread_mutex_lock(&osd_mutex);
+-        auto_rec_started_ = on; auto_rec_stop_.reset();
+-        render_requested = true;
+-        pthread_mutex_unlock(&osd_mutex);
+-        printf("dvr: auto record %s (armed)\n", on ? "started" : "could not start");
++        // Not on this thread: a start waits for the last recording to be written
++        // out and clears room on the card - the HUD stood still for it at take-off.
++        std::thread([this] {
++            base::ordinary_thread();
++            const bool on = DvrRecorder::instance().start_if_idle();
++            pthread_mutex_lock(&osd_mutex);
++            auto_rec_started_ = on; auto_starting_ = false;   // (disarmed since: auto_rec_stop_ knows)
++            render_requested = true;
++            pthread_mutex_unlock(&osd_mutex);
++            printf("dvr: auto record %s (armed)\n", on ? "started" : "could not start");
++        }).detach();
+     } else if (auto_stop) {
+         DvrRecorder::instance().stop_if_recording();
+         pthread_mutex_lock(&osd_mutex);
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index c000365..0e3dd27 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -1,4 +1,5 @@
+ // The keys: the menu, the canopy, the channel page and the gallery.
++#include "base/shell.hpp"
+ #include "base/uplink_probe.hpp"
+ #include "base/grey_slices.hpp"
+ #include "base/tlayer_link.hpp"
+@@ -779,7 +780,7 @@ void OSD::handle_key(int key) {
+                     else {
+                         hdz_msg_ = "STARTING";
+                         printf("menu: HDZero capture started\n"); fflush(stdout);
+-                        if (system("setsid /usr/bin/pandora-hdzcap < /dev/null > /dev/null 2>&1 &") != 0) hdz_msg_ = "START FAILED";
++                        if (run_shell("setsid /usr/bin/pandora-hdzcap < /dev/null > /dev/null 2>&1 &") != 0) hdz_msg_ = "START FAILED";
+                     }
+                 } else
+ #endif
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index b095d96..8c9e172 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -560,8 +560,8 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+     }
+     if (tab == 2 && i == kHudRowStyle && menu_hud_style >= kHudJet)
+         return "Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves "
+-               "GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) needs "
+-               "Pitch and Roll Angle on in Betaflight's OSD.";
++               "GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes "
++               "from the flight controller, nothing to turn on in Betaflight's OSD.";
+     if (tab == 2 && i == kHudRowStyle && menu_hud_style == kHudCanopy)
+         return "Battery, flight mode and GPS come from the flight controller "
+                "(polled over MSP) and the HUD's movement from the camera's IMU.\n"
+diff --git a/hud/osd_video.cpp b/hud/osd_video.cpp
+index 349c733..fd6e119 100644
+--- a/hud/osd_video.cpp
++++ b/hud/osd_video.cpp
+@@ -144,7 +144,8 @@ void OSD::log_csv_row() {
+ }
+ 
+ void OSD::update_stats(int current_framerate, latency_stats stats) {
+-    pthread_mutex_lock(&osd_mutex);
++    // The renderer's: never behind a page that reads the card under the lock - the next period's figures then.
++    if (pthread_mutex_trylock(&osd_mutex) != 0) return;
+ 	osd_vars.proc_latency_avg = stats.proc_latency.avg;
+ 	osd_vars.proc_latency_max = stats.proc_latency.max;
+ 	osd_vars.proc_latency_min = stats.proc_latency.min;
+diff --git a/motion/flight_file.cpp b/motion/flight_file.cpp
+index fdd9001..532328f 100644
+--- a/motion/flight_file.cpp
++++ b/motion/flight_file.cpp
+@@ -1,4 +1,5 @@
+ // PandoraOS 1.11: the trick counter's flight files (motion/flight_file.hpp).
++#include "base/card_thread.hpp"
+ #include "motion/flight_file.hpp"
+ 
+ #include <fcntl.h>
+@@ -69,7 +70,9 @@ bool write_atomic(const std::string& p, const void* data, size_t n) {
+     const bool ok = fwrite(data, 1, n, f) == n;
+     fflush(f); fsync(fileno(f)); fclose(f);
+     if (!ok) { unlink(tmp.c_str()); return false; }
+-    return rename(tmp.c_str(), p.c_str()) == 0;
++    if (rename(tmp.c_str(), p.c_str()) != 0) return false;
++    base::sync_card(p.substr(0, p.rfind('/')));
++    return true;
+ }
+ 
+ bool random_bytes(uint8_t* p, size_t n) {
+diff --git a/motion/tricks.cpp b/motion/tricks.cpp
+index 26acd92..29c383b 100644
+--- a/motion/tricks.cpp
++++ b/motion/tricks.cpp
+@@ -1,6 +1,7 @@
+ // PandoraOS 1.8.1-t3: the trick counter (motion/tricks.hpp). 1.11: the
+ // finding and the points in motion/trick_core.cpp; here the HUD's events,
+ // the card's lists and the flight files.
++#include "base/card_thread.hpp"
+ #include "motion/tricks.hpp"
+ 
+ #include <sys/stat.h>
+@@ -262,7 +263,11 @@ void TrickCounter::load_locked() {
+     }
+     const std::string p = dir_ + "/highscores.txt";
+     FILE* f = fopen(p.c_str(), "r");
+-    if (!f) return;
++    if (!f) {
++        // A card that could not be read is no empty list: not written over it, read again next time.
++        if (errno != ENOENT) { printf("tricks: cannot read %s (%d)\n", p.c_str(), errno); loaded_ = false; }
++        return;
++    }
+     char line[256];
+     bool v2 = false, first = true, any = false;
+     while (fgets(line, sizeof(line), f)) {
+@@ -308,12 +313,14 @@ void TrickCounter::save_locked() {
+     const std::string dir = dir_;
+     std::thread([text, dir]() {
+         mkdir(dir.c_str(), 0755);
++        base::ordinary_thread();
+         const std::string p = dir + "/highscores.txt";
+         FILE* f = fopen((p + ".tmp").c_str(), "w");
+         if (!f) { printf("tricks: cannot write %s\n", p.c_str()); return; }
+         fwrite(text.data(), 1, text.size(), f);
+         fflush(f); fsync(fileno(f)); fclose(f);
+         rename((p + ".tmp").c_str(), p.c_str());
++        base::sync_card(dir);
+     }).detach();
+ }
+ 
+@@ -324,6 +331,7 @@ void TrickCounter::save_done_locked() {
+     const std::string dir = dir_;
+     std::thread([text, dir]() {
+         mkdir(dir.c_str(), 0755);
++        base::ordinary_thread();   // (in flight too: no syncfs with the recording's data here)
+         const std::string p = dir + "/tricks-done.txt";
+         FILE* f = fopen((p + ".tmp").c_str(), "w");
+         if (!f) { printf("tricks: cannot write %s\n", p.c_str()); return; }
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index b8cde51..b1d5271 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -936,7 +936,9 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+     // Our own flight timer, run off the arm transition rather than read back
+     // out of Betaflight's timer element - so it exists whether or not the
+     // pilot enabled that element, which this aircraft had not.
+-    if (armed && msp_arm_ != 1) msp_armed_since_ = now;
++    if (armed && msp_arm_ != 1)   // back after a loss of the link in flight: the same flight goes on
++        msp_armed_since_ = msp_arm_ < 0 && kept_since_ && now - kept_us_ < 30000000ULL ? kept_since_ : now;
++    kept_since_ = 0;
+     // The camera's tilt: disarmed and still, note the camera's pitch against gravity; the moment it
+     // goes from disarmed to armed the aircraft is level, so that is the tilt (and is saved).
+     if (!armed) {
+@@ -1201,11 +1203,15 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     // Still for 8 readings, or 40 readings of any kind (in flight the
+                     // accelerometer still comes to about 1 g on average: 2048 against 512
+                     // is plain either way), or one reading no gyro in deg/s can give.
++                    if (gm > 2300) gyro_fast_ = true;
+                     if (!gyro_known_ && (gm > 2300 || acc_1g_n_ >= 8 || acc_all_n_ >= 40)) {
+                         gyro_known_ = true;
+                         gyro_div_ = (gm > 2300 || (acc_1g_n_ >= 8 ? acc_1g_ : acc_all_) > 1000) ? 16.4 : 1.0;
+                         printf("fc imu: the gyro comes %s (1 g = %.0f%s)\n", gyro_div_ > 1 ? "as the sensor's readings, 16.4 a deg/s" : "in deg/s",
+                                acc_1g_, gm > 2300 ? ", a reading over 2000 deg/s" : "");
++                    } else if (gyro_known_ && gyro_div_ > 1 && !gyro_fast_ && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ < 800) {
++                        gyro_div_ = 1.0;   // another aircraft since: its 1 g at rest is deg/s firmware's
++                        printf("fc imu: the gyro comes in deg/s now (1 g = %.0f)\n", acc_1g_);
+                     } else if (gyro_known_ && gyro_div_ == 1.0 && gm > 2300) {
+                         gyro_div_ = 16.4;
+                         printf("fc imu: a gyro reading of %d - it comes as the sensor's readings, 16.4 a deg/s\n", gm);
+@@ -1541,9 +1547,11 @@ void MspOsd::reset_screen() {
+     mt_.reset();
+     for (auto& u : mt_us_) u = 0;
+ 
++    if (msp_arm_ == 1 && msp_armed_since_) { kept_since_ = msp_armed_since_; kept_us_ = get_time_us(); }
+     msp_arm_ = -1;
+     kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
++    gyro_fast_ = false;
+     msp_status_us_   = 0;
+     msp_have_arm_dis_ = false;
+     msp_arm_dis_logged_ = 0;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index ddd20a9..b749004 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -114,6 +114,8 @@ class MspOsd {
+         // or by a gyro reading over 2300 (more than 2000 deg/s cannot be).
+         double   gyro_div_ = 1.0;
+         bool     gyro_known_ = false;
++        bool     gyro_fast_ = false;                 // a reading over 2300 since the link came up
++        uint64_t kept_since_ = 0, kept_us_ = 0;     // the flight's start, over a loss of the link
+         uint64_t rx_us_ = 0;         // when the bytes being parsed came off the radio (0: now)
+         // Without MSP_ATTITUDE (an older air unit): the heading from the gyro's yaw, added up.
+         double   yaw_int_ = 0; uint64_t yaw_int_us_ = 0;
+diff --git a/radio/ar8030_link.cpp b/radio/ar8030_link.cpp
+index c5044a7..ed4c90b 100644
+--- a/radio/ar8030_link.cpp
++++ b/radio/ar8030_link.cpp
+@@ -527,7 +527,9 @@ void Ar8030Link::run() {
+                 // restarted (2026-11-04). Its telemetry kept the idle reads
+                 // from counting, so the reopen below never came either.
+                 bool cooled      = (t_now - last_rehandshake_ms) > (rehandshakes < 4 ? 6000u : 15000u);
+-                if (air_talking && video_gone && cooled) {
++                // Not into a link that is down: 2.5 s in which it read nothing and missed the link's return
++                // (which sends the handshake itself).
++                if (air_talking && video_gone && cooled && link_state_.load() == 2) {
+                     last_rehandshake_ms = t_now;
+                     rehandshakes++;
+                     if (rehandshakes <= 4)
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index b707112..4732614 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -316,17 +316,28 @@ void Ar8030Link::send_air_handshake(bool link_up) {
+         const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+         printf("ar8030: handshake[-] seq=0x%02X len=%zu -> %d   (start the video, first)\n", f[3], f.size(), w);
+     }
+-    // Between the frames: the video socket emptied rather than left to fill
+-    // (2.5 s of a restarting stream piled up in the radio's ring, overflowing
+-    // it and played back at many times real time before the picture was live).
+-    // The resync after a link-up drops what arrives meanwhile anyway.
++    // Between the frames: the video taken as ever (1.12.2-t4) - thrown away, the picture
++    // came 2.8 s after every link-up, though the encoder runs from the frame above on.
++    // The resync still drops what piled up. What the picture asks of the air unit
++    // meanwhile (keyframes) goes out with numbers of its own, 0x40 and up: the next
++    // number would be the next frame's, and the air app ignores a frame that repeats
++    // the number before it - the handshake's frame would be lost.
++    uint8_t gap_seq = 0x40;
+     // Only at a link-up: any other handshake keeps stock's plain wait.
+     auto hs_gap = [&](int ms) {
+         if (!link_up) { usleep((useconds_t)ms * 1000); return; }
+         const uint64_t until = now_ms() + (uint64_t)ms;
++        sky_proto.set_seq(gap_seq); gap_seq += 8;
+         while (now_ms() < until && !*should_stop) {
+-            drain_video_socket();
+-            usleep(5000);
++            uint8_t b[16384];
++            const int n = sockfd >= 0 ? read_queued(sockfd, b, sizeof b) : 0;
++            if (n > 0) {
++                read_rx_us = arlink_socket_rx_ns ? arlink_socket_rx_ns(sockfd) / 1000 : 0;
++                last_data_ms = now_ms();
++                consume(b, (size_t)n);
++            } else {
++                usleep(1000);
++            }
+         }
+     };
+     if (link_up) hs_gap(250);   // the PA burst spacing, after the frame above
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 60c042d..9bbcfd1 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -372,7 +372,7 @@ void Ar8030Link::start_stats() {
+ 
+ void Ar8030Link::stop_stats() {
+     stop_probe();
+-    if (ota_thread_.joinable()) ota_thread_.join();   // PandoraOS 1.8.1-t3: it ends on should_stop
++    if (*should_stop && ota_thread_.joinable()) ota_thread_.join();   // it ends on should_stop only
+     frame_clock_.stop();
+     if (!stats_thread.joinable()) return;
+     {
+diff --git a/radio/video_out.cpp b/radio/video_out.cpp
+index b5f4dc6..3c2452c 100644
+--- a/radio/video_out.cpp
++++ b/radio/video_out.cpp
+@@ -388,7 +388,8 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
+                 // Mostly the air unit's stray fragments (28 bytes, reserved
+                 // types - they used to be appended to the next picture); a
+                 // run of them means the learned end was wrong, so relearn.
+-                late_slice();
++                // (the first slice of the NEXT picture lost is no wrong end: its number says so)
++                if (hseq < 0 || au_hseq_ < 0 || hseq == au_hseq_) late_slice();
+                 return false;
+             }
+             // A buffer for the new picture; none (the consumers hold them
+diff --git a/render/softgl.cpp b/render/softgl.cpp
+index a375e7f..baae4d9 100644
+--- a/render/softgl.cpp
++++ b/render/softgl.cpp
+@@ -42,11 +42,12 @@ int g_trace = 0;   // softgl::trace
+ 
+ using Pixels = std::vector<uint32_t>;   // as GL holds RGBA bytes: R | G<<8 | B<<16 | A<<24
+ 
++uint64_t g_tex_writes = 0;
+ struct Texture {
+     int w = 0, h = 0;
+     std::shared_ptr<Pixels> px = std::make_shared<Pixels>();
+     bool repeat_s = true, repeat_t = true;
+-    uint64_t version = 0;
++    uint64_t version = 0;   // of its pixels: one number for every write to any texture (the tiles' digests)
+     // Before writing: recorded draws keep the pixels they were recorded with.
+     void own() { if (px.use_count() > 1) px = std::make_shared<Pixels>(*px); }
+ };
+@@ -55,6 +56,7 @@ struct Texture {
+ struct TexView {
+     std::shared_ptr<const Pixels> px;
+     int w = 0, h = 0;
++    uint64_t version = 0;
+     bool repeat_s = true, repeat_t = true;
+     bool valid() const { return px && w > 0 && h > 0 && px->size() >= (size_t)w * h; }
+     uint32_t at(int x, int y) const { return (*px)[(size_t)y * w + x]; }
+@@ -147,8 +149,8 @@ State& S() { static State s; return s; }
+ inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+ // A window coordinate to whole pixels, far off-screen ones (a vertex just in
+ // front of the eye) and NaN kept inside int.
+-inline int ifloor(float v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::floor(v); }
+-inline int iceil(float v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::ceil(v); }
++inline int ifloor(double v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::floor(v); }
++inline int iceil(double v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::ceil(v); }
+ inline uint32_t to8(float v) { return (uint32_t)(clamp01(v) * 255.0f + 0.5f); }
+ 
+ inline uint64_t mix(uint64_t h, uint64_t v) {
+@@ -328,9 +330,9 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+     const int maxy = std::min(clip.y1 - 1, iceil(std::max({A.y, B.y, C.y})));
+     if (minx > maxx || miny > maxy) return;
+     // Edge functions E(x, y) = A x + B y + C, positive inside.
+-    struct Edge { float A, B, C; bool tl; };
++    struct Edge { float A, B; double C; bool tl; };
+     auto edge = [](float x0, float y0, float x1, float y1) {
+-        Edge e{y0 - y1, x1 - x0, x0 * y1 - x1 * y0, false};
++        Edge e{y0 - y1, x1 - x0, (double)x0 * y1 - (double)x1 * y0, false};
+         // Top-left rule (y up): a top edge runs right-to-left horizontally, a left edge runs downwards.
+         e.tl = (e.A == 0.0f && e.B < 0.0f) || e.A > 0.0f;
+         return e;
+@@ -363,12 +365,12 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+         int first = minx, last = maxx;
+         bool empty = false;
+         for (const Edge& e : E) {
+-            const float rest = e.B * py + e.C;
++            const double rest = (double)e.B * py + e.C;
+             if (e.A == 0.0f) {
+                 if (rest < 0.0f || (rest == 0.0f && !e.tl)) { empty = true; break; }
+                 continue;
+             }
+-            const float xc = -rest / e.A;   // E = 0 here
++            const double xc = -rest / e.A;   // E = 0 here
+             if (e.A > 0.0f) {               // inside to the right: px >= xc
+                 int f = iceil(xc - 0.5f);
+                 if (!e.tl && f + 0.5f == xc) ++f;
+@@ -708,7 +710,6 @@ void submit(Cmd&& c, const Target& t) {
+ // ---- softgl's own ---------------------------------------------------------------------
+ 
+ namespace softgl {
+-
+ void bind_screen(uint32_t* argb, int w, int h) {
+     State& s = S();
+     s.screen = argb; s.sw = w; s.sh = h;
+@@ -783,7 +784,7 @@ GL_APICALL void GL_APIENTRY glTexImage2D(GLenum, GLint, GLint, GLsizei w, GLsize
+     auto px = std::make_shared<Pixels>((size_t)w * h, 0u);   // new pixels: recorded draws keep the old
+     if (pixels) std::memcpy(px->data(), pixels, (size_t)w * h * 4);
+     tx->px = px;
+-    ++tx->version;
++    tx->version = ++g_tex_writes;
+ }
+ // What the read framebuffer holds at (x, y, w, h) into the bound texture.
+ GL_APICALL void GL_APIENTRY glCopyTexImage2D(GLenum, GLint, GLenum, GLint x, GLint y, GLsizei w, GLsizei h, GLint) {
+@@ -800,7 +801,7 @@ GL_APICALL void GL_APIENTRY glCopyTexImage2D(GLenum, GLint, GLenum, GLint x, GLi
+             (*px)[(size_t)r * w + c] = src.screen
+                 ? ((p & 0xff000000u) | ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255)) : p;
+         }
+-    tx->w = w; tx->h = h; tx->px = px; ++tx->version;
++    tx->w = w; tx->h = h; tx->px = px; tx->version = ++g_tex_writes;
+ }
+ 
+ GL_APICALL void GL_APIENTRY glGenBuffers(GLsizei n, GLuint* b) {
+@@ -901,6 +902,28 @@ GL_APICALL void GL_APIENTRY glVertexAttrib1f(GLuint i, GLfloat v) {
+     a.value[0] = v; a.value[1] = 0; a.value[2] = 0; a.value[3] = 1;
+ }
+ 
++static void finish(Cmd&& c, const Target& t, int count) {
++    // What it covers.
++    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
++    for (const Win& w : c.tris) { x0 = std::min(x0, w.x); y0 = std::min(y0, w.y); x1 = std::max(x1, w.x); y1 = std::max(y1, w.y); }
++    c.bbox = Box{std::max(c.clip.x0, ifloor(x0)), std::max(c.clip.y0, ifloor(y0)),
++                 std::min(c.clip.x1, iceil(x1) + 1), std::min(c.clip.y1, iceil(y1) + 1)};
++    if (c.bbox.x0 >= c.bbox.x1 || c.bbox.y0 >= c.bbox.y1) return;
++    // Its digest: everything its pixels depend on.
++    uint64_t h = mix_bytes(0x51f7, &c.u, sizeof c.u);
++    h = mix(h, c.tex.version);
++    h = mix(h, ((uint64_t)c.tex.w << 32) | (uint32_t)c.tex.h);
++    h = mix(h, (c.tex.repeat_s ? 1 : 0) | (c.tex.repeat_t ? 2 : 0) | (c.blend ? 4 : 0));
++    h = mix_bytes(h, &c.clip, sizeof c.clip);
++    h = mix_bytes(h, c.tris.data(), c.tris.size() * sizeof(Win));
++    c.hash = h;
++    if (g_trace) {
++        const long px = (long)(c.bbox.x1 - c.bbox.x0) * (c.bbox.y1 - c.bbox.y0);
++        if (px > 20000) fprintf(stderr, "softgl draw bbox %8ld px kind=%d text=%d n=%d\n", px, (int)c.u.kind, c.u.is_text, count);
++    }
++    submit(std::move(c), t);
++}
++
+ GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+     State& s = S();
+     Program* p = cur();
+@@ -910,7 +933,7 @@ GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count
+     Cmd c;
+     c.u = p->u;
+     if (auto tx = texture(s.bound_tex)) {
+-        c.tex.px = tx->px; c.tex.w = tx->w; c.tex.h = tx->h;
++        c.tex.px = tx->px; c.tex.version = tx->version; c.tex.w = tx->w; c.tex.h = tx->h;
+         c.tex.repeat_s = tx->repeat_s; c.tex.repeat_t = tx->repeat_t;
+     }
+     c.blend = s.blend;
+@@ -929,25 +952,39 @@ GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count
+         for (GLsizei i = 1; i + 1 < count; ++i) add_triangle(c, v[0], v[i], v[i + 1]);
+     }
+     if (c.tris.empty()) return;
+-    // What it covers.
+-    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+-    for (const Win& w : c.tris) { x0 = std::min(x0, w.x); y0 = std::min(y0, w.y); x1 = std::max(x1, w.x); y1 = std::max(y1, w.y); }
+-    c.bbox = Box{std::max(c.clip.x0, ifloor(x0)), std::max(c.clip.y0, ifloor(y0)),
+-                 std::min(c.clip.x1, iceil(x1) + 1), std::min(c.clip.y1, iceil(y1) + 1)};
+-    if (c.bbox.x0 >= c.bbox.x1 || c.bbox.y0 >= c.bbox.y1) return;
+-    // Its digest: everything its pixels depend on.
+-    uint64_t h = mix_bytes(0x51f7, &c.u, sizeof c.u);
+-    h = mix(h, (uint64_t)(uintptr_t)c.tex.px.get());
+-    h = mix(h, ((uint64_t)c.tex.w << 32) | (uint32_t)c.tex.h);
+-    h = mix(h, (c.tex.repeat_s ? 1 : 0) | (c.tex.repeat_t ? 2 : 0) | (c.blend ? 4 : 0));
+-    h = mix_bytes(h, &c.clip, sizeof c.clip);
+-    h = mix_bytes(h, c.tris.data(), c.tris.size() * sizeof(Win));
+-    c.hash = h;
+-    if (g_trace) {
+-        const long px = (long)(c.bbox.x1 - c.bbox.x0) * (c.bbox.y1 - c.bbox.y0);
+-        if (px > 20000) fprintf(stderr, "softgl draw bbox %8ld px kind=%d text=%d n=%d\n", px, (int)c.u.kind, c.u.is_text, (int)count);
++    // A big draw of triangles goes in as several, in the same order, each a
++    // stretch of neighbouring ones: a tile then depends on (and draws) only
++    // what lies on it. A HUD style is one draw with parts in every corner -
++    // as one, each figure changed drew every tile again, and each tile went
++    // through every triangle of the frame.
++    if (t.screen && !s.immediate && c.tris.size() > 24) {
++        const float T = (float)softgl::kTile;
++        const std::vector<Win> all = std::move(c.tris);
++        size_t from = 0;
++        float x0 = 0, y0 = 0, x1 = 0, y1 = 0, sum = 0;
++        auto put = [&](size_t to) {
++            Cmd part;
++            part.u = c.u; part.tex = c.tex; part.blend = c.blend; part.clip = c.clip;
++            part.tris.assign(all.begin() + from, all.begin() + to);
++            finish(std::move(part), t, (int)(to - from));
++            from = to;
++        };
++        for (size_t i = 0; i + 2 < all.size(); i += 3) {
++            const Win &A = all[i], &B = all[i + 1], &C = all[i + 2];
++            const float a0 = std::min({A.x, B.x, C.x}), b0 = std::min({A.y, B.y, C.y});
++            const float a1 = std::max({A.x, B.x, C.x}), b1 = std::max({A.y, B.y, C.y});
++            const float own = (a1 - a0 + T) * (b1 - b0 + T);
++            if (i > from) {
++                const float u0 = std::min(x0, a0), v0 = std::min(y0, b0), u1 = std::max(x1, a1), v1 = std::max(y1, b1);
++                if (i - from >= 96 || (u1 - u0 + T) * (v1 - v0 + T) > 1.5f * (sum + own)) put(i);
++                else { x0 = u0; y0 = v0; x1 = u1; y1 = v1; sum = (u1 - u0 + T) * (v1 - v0 + T); continue; }
++            }
++            x0 = a0; y0 = b0; x1 = a1; y1 = b1; sum = own;
++        }
++        put(all.size());
++        return;
+     }
+-    submit(std::move(c), t);
++    finish(std::move(c), t, (int)count);
+ }
+ 
+ GL_APICALL void GL_APIENTRY glEnable(GLenum cap) {
+@@ -1008,13 +1045,13 @@ GL_APICALL void GL_APIENTRY glBindFramebuffer(GLenum, GLuint f) {
+     State& s = S();
+     s.bound_fbo = f;
+     // Drawing into a texture: recorded draws keep the pixels they sampled.
+-    if (f) if (auto tx = texture(s.fbo_tex[f])) { tx->own(); ++tx->version; }
++    if (f) if (auto tx = texture(s.fbo_tex[f])) { tx->own(); tx->version = ++g_tex_writes; }
+ }
+ GL_APICALL void GL_APIENTRY glFramebufferTexture2D(GLenum, GLenum, GLenum, GLuint tex, GLint) {
+     State& s = S();
+     if (!s.bound_fbo) return;
+     s.fbo_tex[s.bound_fbo] = tex;
+-    if (auto tx = texture(tex)) { tx->own(); ++tx->version; }
++    if (auto tx = texture(tex)) { tx->own(); tx->version = ++g_tex_writes; }
+ }
+ GL_APICALL GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum) {
+     const Target t = current_target();
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 13c438a..0082508 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -271,10 +271,12 @@ const live = (() => {
+     };
+     v.onerror = () => { const e = v.error; fail(e ? 'error ' + e.code + (e.message ? ': ' + e.message : '') : 'error'); };
+     v.disableRemotePlayback = true;
+-    v.src = URL.createObjectURL(ms);
++    const msUrl = URL.createObjectURL(ms);
++    v.src = msUrl;
+     if (DEBUG) for (const e of ['startstreaming', 'endstreaming', 'sourceclose', 'sourceended'])
+       ms.addEventListener(e, () => plog('ms ' + e));
+     ms.addEventListener('sourceopen', async () => {
++      URL.revokeObjectURL(msUrl);   // attached: each reconnect left one behind
+       if (!alive()) return;
+       const sb = ms.addSourceBuffer(TYPE);
+       try { sb.mode = 'sequence'; } catch (e) {}
+-- 
+2.43.0
+

@@ -1,0 +1,257 @@
+From 67d2f5499c503b397ab84cc482e86a4a578fa234 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:06:09 +0100
+Subject: [PATCH 120/138] Crash replay: goes on after a bump and ends at the
+ crash, room for lying there armed, goes round in the slots there is memory
+ for, the turtle switch counts when arming only; Reset Layout's text in es,
+ it, ja, zh
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/crash_clip.hpp             | 45 +++++++++++++++++++++-------------
+ hud/hud_replay.inc             |  3 ++-
+ hud/lang_es.inc                |  2 ++
+ hud/lang_it.inc                |  2 ++
+ hud/lang_ja.inc                |  2 ++
+ hud/lang_zh.inc                |  2 ++
+ tools/test/crash_clip_test.cpp | 25 +++++++++++++++++--
+ 7 files changed, 61 insertions(+), 20 deletions(-)
+
+diff --git a/hud/crash_clip.hpp b/hud/crash_clip.hpp
+index 3be5a5a..3df9c04 100644
+--- a/hud/crash_clip.hpp
++++ b/hud/crash_clip.hpp
+@@ -10,14 +10,18 @@
+ //  - the picture goes in flight (the crash assistant's own sign, osd_assist.cpp): the clip
+ //    ends where the picture went;
+ //  - a hard hit (over 6 g) and a disarming within kHitWaitUs, the picture still there: the
+-//    clip ends kAfterHitUs after the hit. No disarming: it was a bump, and it goes on.
++//    clip ends kAfterHitUs after the last hit. No disarming: it was a bump, and it goes on.
++// Pictures are kept all the while: the crash may follow a bump. From kAfterHitUs after a hit
++// only half as many, so that the time before it is not pushed out while the quad lies there.
++#include <algorithm>
+ #include <cstdint>
+ 
+ namespace hud {
+ 
+ class CrashClip {
+ public:
+-    static constexpr int kSlots = 160;                      // 10 s at 15 a second, and some
++    static constexpr int kSlots = 200;                      // 10 s at 15 a second, and some for lying there after a hit
++    static constexpr int kFewest = 20;                      // fewer slots than that are no clip
+     static constexpr uint64_t kEveryUs = 62000;             // at most 16 a second
+     static constexpr uint64_t kClipUs = 10000000;
+     static constexpr uint64_t kAfterHitUs = 1500000;
+@@ -28,6 +32,7 @@ public:
+     struct In {
+         uint64_t now = 0;
+         bool armed = false, turtle = false;     // as last known (a lost link keeps it)
++        bool turtle_switch = false;             // counts when arming only: armed with it on is turtle mode
+         bool picture = false;                   // pictures are coming in
+         bool lost = false;                      // the crash assistant: the picture went in flight ...
+         uint64_t lost_us = 0;                   // ... then
+@@ -39,7 +44,7 @@ public:
+         bool closed_now = false;
+         if (in.armed && !armed_) {              // the next flight, or turtle mode: the clip goes at once
+             clear();
+-            turtle_ = in.turtle;
++            turtle_ = in.turtle || in.turtle_switch;
+             arm_us_ = in.now;
+         }
+         if (in.armed && in.turtle && !turtle_ && !closed_) { clear(); turtle_ = true; }
+@@ -47,29 +52,33 @@ public:
+         armed_ = in.armed;
+         picture_ = in.picture;
+         if (!turtle_) {
+-            if (in.armed && !closed_ && !hit_ && in.hit_us > arm_us_ && in.hit_us + kHitWaitUs > in.now && in.hit_us > hit_done_)
+-                hit_ = hit_done_ = in.hit_us;
+-            if (in.lost && !lost_ && !closed_) closed_now = close(hit_ ? hit_ + kAfterHitUs : in.lost_us, in.now);
++            if (in.armed && !closed_ && in.hit_us > arm_us_ && in.hit_us + kHitWaitUs > in.now && in.hit_us > hit_done_)
++                hit_ = hit_done_ = in.hit_us;                                  // the last one counts
++            if (in.lost && !lost_ && !closed_) closed_now = close(in.lost_us, in.now);
+             else if (disarmed && hit_ && !closed_) closed_now = close(hit_ + kAfterHitUs, in.now);
+             if (hit_ && !closed_ && in.now > hit_ + kHitWaitUs) hit_ = 0;       // flew on
+             if (!in.lost && lost_ && in.armed) clear();                        // a short drop, and flew on
+         }
+         lost_ = in.lost;
+-        recording_ = in.armed && !turtle_ && !closed_ && in.picture && !(hit_ && in.now > hit_ + kAfterHitUs);
++        recording_ = in.armed && !turtle_ && !closed_ && in.picture;
++        every_us_ = std::max(kEveryUs, kClipUs / (uint64_t)cap_) * (hit_ && in.now > hit_ + kAfterHitUs ? 2 : 1);
+         return closed_now;
+     }
+ 
+     // A picture is due: keep it in slot(), then kept(). slot(): 0..kSlots-1.
+-    bool due(uint64_t now) const { return recording_ && (!last_ || now >= last_ + kEveryUs); }
++    bool due(uint64_t now) const { return recording_ && (!last_ || now >= last_ + every_us_); }
+     int slot() const { return head_; }
+     void kept(uint64_t now) {
+         t_[head_] = now;
+         last_ = now;
+-        head_ = (head_ + 1) % kSlots;
+-        if (n_ < kSlots) n_++;
++        head_ = (head_ + 1) % cap_;
++        if (n_ < cap_) n_++;
++    }
++    // No memory for slot(): the ring goes round in the slots it has, with fewer pictures a second.
++    void not_kept(uint64_t now) {
++        if (head_ >= kFewest && n_ == head_) { cap_ = head_; head_ = 0; }       // its first round: 0..head_-1 are there
++        else last_ = now;
+     }
+-    // No memory for more: the ring stays at the slots it has.
+-    void not_kept(uint64_t now) { last_ = now; }
+ 
+     // On the screen: closed on a crash, and not (still or again) flying with a picture.
+     bool showing() const { return closed_ && len_ > 0 && !(armed_ && picture_); }
+@@ -93,30 +102,32 @@ public:
+     int pictures() const { return closed_ ? len_ : n_; }
+     void clear() {
+         n_ = head_ = len_ = first_ = 0;
++        cap_ = kSlots; every_us_ = kEveryUs;
+         last_ = 0; hit_ = 0;
+         closed_ = recording_ = turtle_ = false;
+     }
+ 
+ private:
+-    int idx(int i) const { return (first_ + i) % kSlots; }
++    int idx(int i) const { return (first_ + i) % cap_; }
+     bool close(uint64_t end, uint64_t now) {
+         if (end > now) end = now;
+         int hi = n_;
+-        const int oldest = (head_ + kSlots - n_) % kSlots;
+-        auto t = [&](int i) { return t_[(oldest + i) % kSlots]; };
++        const int oldest = (head_ + cap_ - n_) % cap_;
++        auto t = [&](int i) { return t_[(oldest + i) % cap_]; };
+         while (hi > 0 && t(hi - 1) > end) hi--;
+         int lo = hi;
+         while (lo > 0 && t(lo - 1) + kClipUs >= end) lo--;
+         recording_ = false;
+         if (hi - lo < 2 || t(hi - 1) - t(lo) < kShortestUs) { clear(); return false; }
+-        first_ = (oldest + lo) % kSlots;
++        first_ = (oldest + lo) % cap_;
+         len_ = hi - lo;
+         closed_ = true;
+         return true;
+     }
+ 
+     uint64_t t_[kSlots] = {};
+-    int head_ = 0, n_ = 0, first_ = 0, len_ = 0;
++    int head_ = 0, n_ = 0, first_ = 0, len_ = 0, cap_ = kSlots;
++    uint64_t every_us_ = kEveryUs;
+     uint64_t last_ = 0, hit_ = 0, hit_done_ = 0, arm_us_ = 0;
+     bool armed_ = false, picture_ = false, lost_ = false, closed_ = false, recording_ = false, turtle_ = false;
+ };
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index c7adeb4..bfb324a 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -228,7 +228,8 @@ void OSD::crash_clip_step(const BfTelem& telem, uint64_t now) {
+     hud::CrashClip::In in;
+     in.now = now;
+     in.armed = crash_last_arm_ == 1;
+-    in.turtle = telem.turtle || (telem.turtle_switch && !clip_.showing());
++    in.turtle = telem.turtle;
++    in.turtle_switch = telem.turtle_switch;
+     const uint64_t last = last_fpv_frame_us_;
+     in.picture = last && (now <= last || now - last < 300000ULL);
+     in.lost = crash_active_;
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 1822dfa..6f502f1 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -432,6 +432,8 @@
+     {"HIDDEN", "OCULTO"},
+     {"MOVE", "MOVER"},
+     {"Reset Layout", "Restablecer diseño"},
++    {"Every block shown again, back at its built-in place.", "Todos los bloques visibles de nuevo y en su lugar original."},
++    {"ENTER: RESET", "OK: RESTABLECER"},
+     {"Block: Mode", "Bloque: modo"},
+     {"Block: Pilot / Time", "Bloque: piloto / tiempo"},
+     {"Block: Temperatures", "Bloque: temperaturas"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 209c6b8..e40e610 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -432,6 +432,8 @@
+     {"HIDDEN", "NASCOSTO"},
+     {"MOVE", "SPOSTA"},
+     {"Reset Layout", "Ripristina layout"},
++    {"Every block shown again, back at its built-in place.", "Tutti i blocchi di nuovo visibili e al loro posto originale."},
++    {"ENTER: RESET", "OK: RIPRISTINA"},
+     {"Block: Mode", "Blocco: modalità"},
+     {"Block: Pilot / Time", "Blocco: pilota / tempo"},
+     {"Block: Temperatures", "Blocco: temperature"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 6bd635c..5941df2 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -433,6 +433,8 @@
+     {"HIDDEN", "非表示"},
+     {"MOVE", "移動"},
+     {"Reset Layout", "配置をリセット"},
++    {"Every block shown again, back at its built-in place.", "すべてのブロックを再び表示し、元の位置に戻します。"},
++    {"ENTER: RESET", "OK：リセット"},
+     {"Block: Mode", "ブロック：モード"},
+     {"Block: Pilot / Time", "ブロック：パイロット / 時間"},
+     {"Block: Temperatures", "ブロック：温度"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 96410c1..be1805a 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -432,6 +432,8 @@
+     {"HIDDEN", "隐藏"},
+     {"MOVE", "移动"},
+     {"Reset Layout", "重置布局"},
++    {"Every block shown again, back at its built-in place.", "重新显示所有模块，并恢复到默认位置。"},
++    {"ENTER: RESET", "OK：重置"},
+     {"Block: Mode", "模块：模式"},
+     {"Block: Pilot / Time", "模块：飞手 / 时间"},
+     {"Block: Temperatures", "模块：温度"},
+diff --git a/tools/test/crash_clip_test.cpp b/tools/test/crash_clip_test.cpp
+index b29bd84..617484f 100644
+--- a/tools/test/crash_clip_test.cpp
++++ b/tools/test/crash_clip_test.cpp
+@@ -6,11 +6,15 @@ using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+ struct Sim {
+-    CrashClip c; CrashClip::In in; uint64_t t = 1000000; int closed = 0, kept = 0;
++    CrashClip c; CrashClip::In in; uint64_t t = 1000000; int closed = 0, kept = 0, room = CrashClip::kSlots;
++    uint64_t stamp[CrashClip::kSlots] = {};
++    uint64_t last() const { const auto p = c.at((uint64_t)(c.at(0).len * 1e6) + 1000); return p.slot < 0 ? 0 : stamp[p.slot]; }
+     void run(double s, uint64_t dt = 16667) {
+         for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += dt) {
+             in.now = t; closed += c.step(in);
+-            if (c.due(t)) { CHECK(c.slot() >= 0 && c.slot() < CrashClip::kSlots); c.kept(t); kept++; }
++            if (c.due(t)) { CHECK(c.slot() >= 0 && c.slot() < CrashClip::kSlots);
++                if (c.slot() >= room) { c.not_kept(t); continue; }
++                stamp[c.slot()] = t; c.kept(t); kept++; }
+         }
+     }
+ };
+@@ -45,6 +49,23 @@ int main() {
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30);                             // a hit, then the picture goes
+       const uint64_t hit = s.t; s.in.hit_us = hit; s.run(3); s.in.picture = false; const uint64_t l = s.t; s.run(1);
+       s.in.lost = true; s.in.lost_us = l; s.run(1); CHECK(s.c.showing()); CHECK(s.c.at(0).len > 9.0f); }
++    for (double w : {1.0, 3.0, 5.0, 8.0, 9.9, 10.1, 12.0, 15.0}) {                  // a bump, and w seconds on the crash
++      { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(w);
++        s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l; s.run(1.1); s.in.lost = true; s.run(0.2);
++        CHECK(s.c.showing() && l - s.last() < 200000 && s.c.at(0).len > 9.4f); }
++      { Sim s; s.in.picture = s.in.armed = true; s.run(30); s.in.hit_us = s.t; s.run(w); const uint64_t h = s.t; s.in.hit_us = h;
++        s.run(3); s.in.armed = false; s.run(0.2);
++        CHECK(s.c.showing() && s.last() <= h + CrashClip::kAfterHitUs && s.last() + 200000 > h + CrashClip::kAfterHitUs && s.c.at(0).len > 7.0f); } }
++    for (double w : {0.1, 2.0, 5.0, 9.8}) {                                          // lying there for w seconds before the disarming
++      Sim s; s.in.picture = s.in.armed = true; s.run(30); const uint64_t h = s.t; s.in.hit_us = h; s.run(w);
++      s.in.turtle_switch = true; s.run(0.1); s.in.armed = false; s.run(0.2);          // the turtle switch already on
++      CHECK(s.c.showing() && s.c.at(0).len > 5.0f); CHECK(w < 1.5 || s.last() + 200000 > h + CrashClip::kAfterHitUs);
++      s.in.armed = true; s.run(2); CHECK(!s.c.showing()); const int k = s.kept; s.run(3); CHECK(s.kept == k); }   // armed with it on: turtle
++    for (int room : {199, 160, 120, 80, 40, 20}) for (uint64_t dt : {16667u, 33333u}) {      // memory for so many pictures only
++      Sim s; s.room = room; s.in.picture = s.in.armed = true; s.run(60, dt); s.in.picture = false; const uint64_t l = s.t; s.in.lost_us = l;
++      s.run(1.1, dt); s.in.lost = true; s.run(0.2, dt);
++      CHECK(s.c.showing() && l - s.last() < 600000 && s.c.at(0).len > 8.5f); }
++    { Sim s; s.room = 10; s.in.picture = s.in.armed = true; s.run(60); s.in.lost_us = s.t; s.in.lost = true; s.in.picture = false; s.run(1); CHECK(!s.c.showing() || s.last() + 2000000 > s.in.lost_us); }
+     { Sim s; s.in.picture = s.in.armed = true; s.run(30);                             // a short drop, flew on
+       s.in.picture = false; s.in.lost_us = s.t; s.run(1.1); s.in.lost = true; s.run(1); CHECK(s.c.showing());
+       s.in.picture = true; s.run(6); CHECK(!s.c.showing()); s.in.lost = false; s.run(20);
+-- 
+2.43.0
+

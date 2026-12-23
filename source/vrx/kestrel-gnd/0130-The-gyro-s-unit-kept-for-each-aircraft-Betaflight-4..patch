@@ -1,0 +1,321 @@
+From 3ad1cc965c1fbfb8467962862b1b2bdfd1b78aee Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:16:25 +0100
+Subject: [PATCH 130/138] The gyro's unit kept for each aircraft, Betaflight
+ 4.4 read right
+
+Learned once, the unit is saved under the air unit's address and used from the first reading on. Betaflight up to
+4.4 sends 512 for 1 g but the sensor's own gyro readings: no longer taken for deg/s, which only INAV sends.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd_frame.cpp              |  7 +++
+ hud/osd_radio.cpp              |  6 +++
+ hud/settings.hpp               |  2 +
+ msp/msp_osd.cpp                | 96 ++++++++++++++++++++++++++--------
+ msp/msp_osd.hpp                | 15 +++++-
+ tools/test/gyro_scale_test.cpp | 37 +++++++++++--
+ 6 files changed, 136 insertions(+), 27 deletions(-)
+
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 7ad382c..5a157f7 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -502,6 +502,13 @@ void OSD::frame_take(Frame& f) {
+             printf("hud: camera tilt %d deg, taken at arming, saved\n", tilt_deg);
+         }
+     }
++    {
++        std::string air, v;
++        if (msp_osd.take_gyro_to_save(&air, &v)) {
++            settings_.set(hud::setting::gyro_unit(air), v);
++            printf("hud: this aircraft's gyro unit saved: %s\n", v.c_str());
++        }
++    }
+     if (menu_open_at_start) {
+         menu_open = true;
+         menu_open_at_start = false;
+diff --git a/hud/osd_radio.cpp b/hud/osd_radio.cpp
+index 25c6219..067395f 100644
+--- a/hud/osd_radio.cpp
++++ b/hud/osd_radio.cpp
+@@ -56,6 +56,12 @@ void OSD::sync_radio() {
+     air_synced_ = parts_.air_unit.version() + parts_.camera.version();
+     const gnd::RadioState rs = parts_.radio.state();
+     osd_vars.radio_link = rs.link;
++    if (rs.link.state == gnd::kLinkUp) {   // which aircraft this is: its gyro's unit is kept from flight to flight
++        std::string air;
++        for (const char* p = rs.link.peer_mac; *p; p++) if (*p != ':') air += *p;
++        if (air.size() == 8 && air != "00000000" && air != "FFFFFFFF" && air != msp_osd.aircraft())
++            msp_osd.set_aircraft(air, settings_.get(hud::setting::gyro_unit(air)));
++    }
+     link_distance_raw = rs.dist_raw;
+     dist_m_ = rs.dist_m;
+     rf_caps = rs.rf_caps;
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index e43a1cb..048bb84 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -45,6 +45,8 @@ inline constexpr Setting<bool> link_edge_warning{"link_edge_warning", true};
+ inline constexpr Setting<int> signal_border{"signal_border", 3};
+ // How far up the air unit's camera is tilted on the airframe, degrees: found
+ // at each arming, saved for the next flight.
++// 1.12.2-t15: an aircraft's gyro unit and 1 g (msp_osd.hpp), by its air unit's address without colons.
++inline MadeSetting<std::string> gyro_unit(const std::string& air) { return {"gyro_unit_" + air, ""}; }
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
+ inline constexpr Setting<bool> cam_tilt_asked{"cam_tilt_asked", false};
+ inline constexpr Setting<int> cam_tilt_measured{"cam_tilt_measured", -1};
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 767b6fc..9154e9d 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1035,6 +1035,42 @@ uint32_t MspOsd::content_version() {
+     return content_ver_.load(std::memory_order_relaxed);
+ }
+ 
++void MspOsd::set_aircraft(const std::string& id, const std::string& saved) {
++    std::lock_guard<std::mutex> lock(mtx);
++    if (id.empty() || id == aircraft_) return;
++    const bool other = !aircraft_.empty();
++    aircraft_ = id;
++    gyro_saved_ = saved;
++    gyro_save_.clear();
++    if (other) {   // all of it was the aircraft's before
++        gyro_div_ = 1.0;
++        gyro_known_ = gyro_learnt_ = gyro_kept_ = false;
++        fc_inav_ = -1;
++        gyro_scale_.reset();
++        acc_1g_ = 2048.0; acc_1g_n_ = acc_1g_off_ = 0; g1_ = 2048.0;
++        acc_all_ = 0; acc_all_n_ = 0;
++        acc_long_ = acc_long_s_ = 0; acc_long_us_ = 0;
++    }
++    double unit = 0, g = 0;
++    if (gyro_learnt_ || sscanf(saved.c_str(), "%lf %lf", &unit, &g) != 2) return;
++    for (double u : msp::GyroScale::kUnit) if (std::fabs(unit / u - 1) < 0.01) {
++        gyro_div_ = u;
++        gyro_kept_g_ = g > 100 ? g : 0;
++        gyro_known_ = gyro_learnt_ = gyro_kept_ = true;
++        printf("fc imu: this aircraft's gyro is %.1f a deg/s, learned in an earlier flight\n", u);
++        return;
++    }
++}
++
++bool MspOsd::take_gyro_to_save(std::string* id, std::string* value) {
++    std::lock_guard<std::mutex> lock(mtx);
++    if (gyro_save_.empty() || aircraft_.empty()) return false;
++    *id = aircraft_;
++    *value = gyro_saved_ = gyro_save_;
++    gyro_save_.clear();
++    return true;
++}
++
+ bool MspOsd::take_cam_tilt_to_save(int* deg) {
+     std::lock_guard<std::mutex> lock(mtx);
+     if (!tilt_save_) return false;
+@@ -1170,6 +1206,13 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+             const int32_t cm = (int32_t)(payload[0] | (payload[1] << 8) | (payload[2] << 16) | ((uint32_t)payload[3] << 24));
+             race::RaceMode::get().fc_alt(fc_t, cm / 100.0);
+         }
++    } else if (function == 2) {   // MSP_FC_VARIANT: "BTFL", "INAV"
++        if (size >= 4) {
++            std::lock_guard<std::mutex> lock(mtx);
++            const int inav = memcmp(payload, "INAV", 4) == 0;
++            if (fc_inav_ != inav) printf("fc: %.4s\n", (const char*)payload);
++            fc_inav_ = inav;
++        }
+     } else if (function == 108) { // MSP_ATTITUDE (PandoraOS 1.8.1-t3)
+         if (size >= 6) {
+             std::lock_guard<std::mutex> lock(mtx);
+@@ -1182,6 +1225,14 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     printf("fc imu: the gyro is %.1f a deg/s by the attitude (taken for %.1f until now)\n", gyro_scale_.unit(), gyro_div_);
+                 gyro_div_ = gyro_scale_.unit();
+                 gyro_known_ = gyro_learnt_ = true;
++                gyro_kept_ = false;
++                if (!aircraft_.empty()) {   // for its next flight; the 1 g only when it was seen at rest
++                    char v[32];
++                    const int g = acc_1g_n_ >= 8 ? (acc_1g_ > 1400 ? 2048 : acc_1g_ > 800 ? 1024 : 512) : 0;
++                    snprintf(v, sizeof(v), "%.3f %d", gyro_div_, g);
++                    double su = 0, sg = 0;
++                    if (sscanf(gyro_saved_.c_str(), "%lf %lf", &su, &sg) != 2 || std::fabs(su / gyro_div_ - 1) > 0.01 || (g && (int)sg != g)) gyro_save_ = v;
++                }
+             }
+             if (fc_t >= 0) race::RaceMode::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_);
+             if (fc_t >= 0) race::FlightEst::get().fc_att(fc_t, att_roll_, att_pitch_, att_head_, att_us_);   // 1.12-t10
+@@ -1207,8 +1258,10 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     const double a = std::sqrt((double)ax * ax + (double)ay * ay + (double)az * az);
+                     const int gm = std::max(std::abs((int)fc_gyro_[0]), std::max(std::abs((int)fc_gyro_[1]), std::abs((int)fc_gyro_[2])));
+                     if (msp_arm_ != 1 && gm < 40 && a > 150) {   // still on the ground: that is 1 g
+-                        acc_1g_ = acc_1g_n_ ? acc_1g_ + (a - acc_1g_) * 0.05 : a;
+-                        acc_1g_n_++;
++                        // 1.12.2-t15: far from it 8 times running is another aircraft's: started over, not
++                        // drawn across (2048 to 512 came past 1024, a 32 g sensor's).
++                        if (!acc_1g_n_ || std::fabs(a / acc_1g_ - 1) < 0.3) { acc_1g_ = acc_1g_n_ ? acc_1g_ + (a - acc_1g_) * 0.05 : a; acc_1g_n_++; acc_1g_off_ = 0; }
++                        else if (++acc_1g_off_ >= 8) { acc_1g_ = a; acc_1g_n_ = 1; acc_1g_off_ = 0; }
+                     }
+                     if (fc_t >= 0) { const double raw[3] = {(double)fc_gyro_[0], (double)fc_gyro_[1], (double)fc_gyro_[2]}; gyro_scale_.gyro(fc_t, raw); }
+                     // 1.8.1-t4: the gyro's unit (see gyro_div_).
+@@ -1216,26 +1269,23 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                     // Still for 8 readings, or 40 readings of any kind (in flight the
+                     // accelerometer still comes to about 1 g on average: 2048 against 512
+                     // is plain either way), or one reading no gyro in deg/s can give.
+-                    if (gm > 2300) gyro_fast_ = true;
+-                    if (!gyro_known_ && (gm > 2300 || acc_1g_n_ >= 8 || acc_all_n_ >= 40)) {
+-                        gyro_known_ = true;
+-                        gyro_div_ = (gm > 2300 || (acc_1g_n_ >= 8 ? acc_1g_ : acc_all_) > 1000) ? 16.4 : 1.0;
+-                        // 1.12.2-t13: 1024 for 1 g is a 32 g sensor (IIM-42653), its gyro goes to 4000 deg/s
+-                        if (acc_1g_n_ >= 8 && acc_1g_ > 800 && acc_1g_ < 1400) gyro_div_ = 8.192;
+-                        printf("fc imu: the gyro comes %s (1 g = %.0f%s)\n", gyro_div_ > 10 ? "as the sensor's readings, 16.4 a deg/s" : gyro_div_ > 1 ? "as the sensor's readings, 8.2 a deg/s" : "in deg/s",
+-                               acc_1g_, gm > 2300 ? ", a reading over 2000 deg/s" : "");
+-                    } else if (gyro_known_ && !gyro_learnt_ && gyro_div_ > 1 && !gyro_fast_ && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ < 800) {
+-                        gyro_div_ = 1.0;   // another aircraft since: its 1 g at rest is deg/s firmware's
+-                        printf("fc imu: the gyro comes in deg/s now (1 g = %.0f)\n", acc_1g_);
+-                    } else if (gyro_known_ && !gyro_learnt_ && (gyro_div_ > 10 || gyro_div_ == 1.0) && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ > 800 && acc_1g_ < 1400) {
+-                        gyro_div_ = 8.192;   // 1.12.2-t13: a 32 g sensor after all, now that it lies still
+-                        printf("fc imu: 1 g = %.0f - the gyro comes as the sensor's readings, 8.2 a deg/s\n", acc_1g_);
+-                    } else if (gyro_known_ && !gyro_learnt_ && gyro_div_ < 10 && msp_arm_ == 0 && acc_1g_n_ >= 8 && acc_1g_ > 1400) {
+-                        gyro_div_ = 16.4;   // 1.12.2-t14: and back, another aircraft since the 32 g one
+-                        printf("fc imu: 1 g = %.0f - the gyro comes as the sensor's readings, 16.4 a deg/s\n", acc_1g_);
+-                    } else if (gyro_known_ && gyro_div_ == 1.0 && gm > 2300) {
+-                        gyro_div_ = 16.4;
+-                        printf("fc imu: a gyro reading of %d - it comes as the sensor's readings, 16.4 a deg/s\n", gm);
++                    if (gyro_kept_ && gyro_kept_g_ > 0 && acc_1g_n_ >= 40 && std::fabs(acc_1g_ / gyro_kept_g_ - 1) > 0.35) {
++                        gyro_known_ = gyro_learnt_ = gyro_kept_ = false;   // another flight controller behind this air unit, or another firmware
++                        printf("fc imu: 1 g = %.0f, not %.0f as before - the gyro is found out again\n", acc_1g_, gyro_kept_g_);
++                    }
++                    // 1.12.2-t15: by the 1 g at rest: 1024 is a 32 g sensor (IIM-42653), whose gyro goes to 4000
++                    // deg/s (8.2 a deg/s). Betaflight sends the sensor's readings whatever its 1 g is - 4.4 and
++                    // older make that 512, which was taken for deg/s until now: every turn 16 times too large. In
++                    // deg/s comes INAV's, which says so (MSP_FC_VARIANT).
++                    if (!gyro_learnt_ && (gm > 2300 || acc_1g_n_ >= 8 || acc_all_n_ >= 40)) {
++                        const bool rest = acc_1g_n_ >= 8;
++                        const double unit = fc_inav_ == 1 ? 1.0 : rest && acc_1g_ > 800 && acc_1g_ < 1400 ? 8.192 : 16.4;
++                        // known already: only at rest or by INAV's word, and not for the little between 16.4 and 14.3
++                        if (!gyro_known_ || (std::fabs(gyro_div_ / unit - 1) > 0.3 && (fc_inav_ == 1 || (rest && msp_arm_ == 0)))) {
++                            gyro_known_ = true;
++                            gyro_div_ = unit;
++                            printf("fc imu: the gyro comes %s%.1f a deg/s (1 g = %.0f)\n", unit > 1 ? "as the sensor's readings, " : "in deg/s, ", unit, rest ? acc_1g_ : acc_all_);
++                        }
+                     }
+                     double w[3] = {-fc_gyro_[1] / gyro_div_, -fc_gyro_[2] / gyro_div_, fc_gyro_[0] / gyro_div_};
+                     motion::TrickCounter::get().sample(tnow, w, acc_1g_ > 1 ? a / acc_1g_ : -1.0, 0);
+@@ -1588,7 +1638,7 @@ void MspOsd::reset_screen() {
+     msp_arm_ = -1;
+     kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
+-    gyro_fast_ = gyro_learnt_ = false;
++    if (aircraft_.empty()) { gyro_learnt_ = false; fc_inav_ = -1; }   // 1.12.2-t15: else it is this aircraft's until set_aircraft() names another
+     gyro_scale_.reset();
+     msp_status_us_   = 0;
+     msp_have_arm_dis_ = false;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index 0faf833..5786b96 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -1,6 +1,7 @@
+ #ifndef MSP_OSD_HPP
+ #define MSP_OSD_HPP
+ 
++#include <string>
+ #include <atomic>
+ #include <cstdint>
+ #include "system/flight_telemetry.hpp"
+@@ -120,7 +121,14 @@ class MspOsd {
+         bool     gyro_known_ = false;
+         msp::GyroScale gyro_scale_;                  // 1.12.2-t13: learned against MSP_ATTITUDE, over the guess above
+         bool     gyro_learnt_ = false;
+-        bool     gyro_fast_ = false;                 // a reading over 2300 since the link came up
++        int      fc_inav_ = -1;                      // 1.12.2-t15: MSP_FC_VARIANT: 1 INAV, 0 another, -1 not said yet
++        int      acc_1g_off_ = 0;                    // readings at rest running, far from acc_1g_
++        // 1.12.2-t15: which aircraft this is (its air unit's address), what was learned on it in an earlier
++        // flight (its 1 g with it, 0: not known), and what is to be saved for it.
++        std::string aircraft_;
++        double   gyro_kept_g_ = 0;
++        bool     gyro_kept_ = false;                 // gyro_div_ is from the settings, not learned since
++        std::string gyro_saved_, gyro_save_;
+         uint64_t kept_since_ = 0, kept_us_ = 0;     // the flight's start, over a loss of the link
+         uint64_t rx_us_ = 0;         // when the bytes being parsed came off the radio (0: now)
+         // Without MSP_ATTITUDE (an older air unit): the heading from the gyro's yaw, added up.
+@@ -217,6 +225,11 @@ class MspOsd {
+         // The camera's saved tilt, degrees up (settings), and the tilt to save when arming has changed it.
+         void set_cam_tilt(int deg) { std::lock_guard<std::mutex> l(mtx); tilt_.set(deg); }
+         bool take_cam_tilt_to_save(int* deg);
++        // 1.12.2-t15: the aircraft on the link, by its air unit. saved: what take_gyro_to_save() gave for it
++        // ("": nothing yet). Another one than before starts over; the same one again changes nothing.
++        void set_aircraft(const std::string& id, const std::string& saved);
++        std::string aircraft() { std::lock_guard<std::mutex> l(mtx); return aircraft_; }
++        bool take_gyro_to_save(std::string* id, std::string* value);
+         MspOsd();
+         void parse_byte(uint8_t b);
+         void parse_bytes(const uint8_t* p, size_t size);
+diff --git a/tools/test/gyro_scale_test.cpp b/tools/test/gyro_scale_test.cpp
+index aa0ea97..9b3162b 100644
+--- a/tools/test/gyro_scale_test.cpp
++++ b/tools/test/gyro_scale_test.cpp
+@@ -10,9 +10,11 @@ static unsigned seed = 7;
+ static double rnd() { seed = seed * 1103515245u + 12345u; return ((seed >> 8) & 0xffff) / 65535.0 * 2 - 1; }
+ struct Quad {
+     MspOsd o; uint64_t t; double unit, g1, w[3] = {0, 0, 0}, R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
++    bool says = true;   // answers MSP_FC_VARIANT
+     Quad(double u, double g) : t(get_time_us() - 100000000), unit(u), g1(g) {}
+     void send(uint16_t fn, std::vector<int> v) { std::vector<uint8_t> p; for (int x : v) { p.push_back(x & 255); p.push_back((x >> 8) & 255); } o.set_rx_time(t); o.handle_msp_frame(fn, p.data(), p.size()); }
+-    void arm(bool on) { std::vector<uint8_t> p(16, 0); p[6] = on; o.set_rx_time(t); o.handle_msp_frame(101, p.data(), p.size()); }
++    bool armed = false;
++    void arm(bool on) { armed = on; std::vector<uint8_t> p(16, 0); p[6] = on; o.set_rx_time(t); o.handle_msp_frame(101, p.data(), p.size()); }
+     void turn(const double r[3]) {   // R = R * rot(r)
+         const double n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); if (n < 1e-12) return;
+         const double x = r[0] / n, y = r[1] / n, z = r[2] / n, c = std::cos(n), s = std::sin(n), d = 1 - c;
+@@ -25,6 +27,7 @@ struct Quad {
+         for (int i = 0, n = (int)(s * 43); i < n; ++i) {
+             if (i % 20 == 0) for (double& a : aim) a = rate * rnd();
+             for (int k = 0; k < 23; ++k) { double r[3]; for (int j = 0; j < 3; ++j) { w[j] += (aim[j] - w[j]) * 0.01; r[j] = w[j] * M_PI / 180 / 1000 * (1000.0 / 43 / 23); } turn(r); }
++            if (says && i % 43 == 20 && !armed) { const char* v = unit == 1.0 ? "INAV" : "BTFL"; o.set_rx_time(t); o.handle_msp_frame(2, (const uint8_t*)v, 4); }
+             t += 23256; if (rnd() > 0.94) continue;   // now and then one lost
+             send(102, {0, 0, (int)g1, (int)std::lround(w[0] * unit), (int)std::lround(w[1] * unit), (int)std::lround(w[2] * unit), 0, 0, 0});
+             const double d = 180 / M_PI; int head = (int)std::lround(-std::atan2(R[1][0], R[0][0]) * d); if (head < 0) head += 360;
+@@ -42,13 +45,41 @@ int main() {
+     { Quad f(16.384, 2048); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300, false); CHECK(std::fabs(f.seen() - 100) < 1); }   // no attitude: as before
+     { Quad f(8.192, 1024); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }                                         // the 32 g sensor known at rest
+     // One aircraft after the other on the same VRX: at rest the unit has to follow the 1 g.
+-    struct { double unit, g; } two[] = {{16.384, 2048}, {8.192, 1024}, {1 / 0.14, 1024}, {1.0, 512}};
++    struct { double unit, g; } two[] = {{16.384, 2048}, {8.192, 1024}, {1 / 0.14, 1024}, {16.384, 512}, {1.0, 512}};
+     for (auto& p : two) for (auto& q : two) for (bool learnt : {false, true}) {
+-        if (p.g == q.g || (q.unit > 7 && q.unit < 8)) continue;   // (7.1 and 8.2 have the same 1 g: only a flight tells them apart)
++        if ((p.unit == q.unit && p.g == q.g) || (q.unit > 7 && q.unit < 8) || (p.unit > 7 && p.unit < 8 && q.g == p.g)) continue;   // (7.1 and 8.2 have the same 1 g: only a flight tells them apart)
+         Quad f(p.unit, p.g); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300, learnt); f.arm(false); f.fly(1, 0);
+         f.o.reset_screen(); f.unit = q.unit; f.g1 = q.g; f.arm(false); f.fly(5, 0);
+         if (std::fabs(f.seen() - 100) > 1) { std::printf("%.1f after %.1f a deg/s (learnt %d): 100 deg/s read as %.0f\n", q.unit, p.unit, learnt, f.seen()); bad++; }
+     }
++    // Two aircraft told apart by their air units, there and back: every unit but the 7.1 right from the ground on
++    // the first time, and all of them the second time, from the first reading on - after a restart of the VRX too.
++    struct { double unit, g; } all[] = {{16.384, 2048}, {1 / 0.07, 2048}, {8.192, 1024}, {1 / 0.14, 1024}, {16.384, 512}, {1.0, 512}};
++    for (auto& p : all) for (auto& q : all) {
++        if (p.unit == q.unit) continue;
++        std::string sp, sq, id; Quad f(p.unit, p.g);
++        auto fly = [&](std::string& kept) { f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300); f.arm(false); f.fly(1, 0); std::string v; if (f.o.take_gyro_to_save(&id, &v)) kept = v; };
++        f.o.set_aircraft("AAAAAAAA", ""); fly(sp); CHECK(id == "AAAAAAAA" && !sp.empty());
++        f.o.reset_screen(); f.unit = q.unit; f.g1 = q.g; f.fly(0.3, 0); f.o.set_aircraft("BBBBBBBB", ""); f.arm(false); f.fly(3, 0);
++        const bool twin = q.unit != 16.384 && q.unit != 8.192 && q.unit != 1.0;   // on its first flight only the flight tells
++        if (!twin && std::fabs(f.seen() - 100) > 1) { std::printf("%.1f after %.1f a deg/s, another air unit: read as %.0f\n", q.unit, p.unit, f.seen()); bad++; }
++        fly(sq); CHECK(id == "BBBBBBBB" && !sq.empty()); CHECK(std::fabs(f.seen() - 100) < 1);
++        f.o.reset_screen(); f.unit = p.unit; f.g1 = p.g; f.o.set_aircraft("AAAAAAAA", sp); f.fly(0.1, 0);
++        CHECK(std::fabs(f.seen() - 100) < 1);
++        { std::string v; f.fly(3, 0); f.arm(true); f.fly(40, 300); CHECK(!f.o.take_gyro_to_save(&id, &v)); CHECK(std::fabs(f.seen() - 100) < 1); }   // nothing new: nothing written
++        f.o.reset_screen(); f.o.set_aircraft("AAAAAAAA", sp); CHECK(std::fabs(f.seen() - 100) < 1);   // the link lost and back
++        { Quad n(p.unit, p.g); n.o.set_aircraft("AAAAAAAA", sp); n.arm(true); n.fly(0.1, 0); CHECK(std::fabs(n.seen() - 100) < 1); }   // the VRX new, in flight
++        if (p.g != q.g) { Quad n(q.unit, q.g); n.o.set_aircraft("AAAAAAAA", sp); n.arm(false); n.fly(5, 0);   // another flight controller behind the same air unit
++            if (!twin && std::fabs(n.seen() - 100) > 1) { std::printf("%.1f behind %.1f's air unit: read as %.0f\n", q.unit, p.unit, n.seen()); bad++; } }
++    }
++    // Betaflight 4.4 (512 for 1 g, the sensor's readings) right from the ground on, asked or not, and after a 4.5
++    // one that was waved about before it lay still (reviewer B's, t14).
++    for (bool says : {true, false}) { Quad f(16.384, 512); f.says = says; f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
++    for (double g : {2048.0, 1024.0}) for (int k = 0; k < 40; ++k) {
++        Quad f(g > 1500 ? 16.384 : 8.192, g); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(20, 300); f.arm(false); f.fly(1, 0);
++        f.o.reset_screen(); f.unit = 16.384; f.g1 = 512; f.arm(false); f.fly(0.8, 200); f.fly(10, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
++    { Quad f(16.384, 2048); f.o.set_aircraft("AAAAAAAA", "rubbish"); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
++    { Quad f(16.384, 2048); f.o.set_aircraft("AAAAAAAA", "3.0 2048"); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
+     std::printf(bad ? "gyro_scale_test: %d FAILED\n" : "gyro_scale_test: all passed\n", bad);
+     return bad != 0;
+ }
+-- 
+2.43.0
+

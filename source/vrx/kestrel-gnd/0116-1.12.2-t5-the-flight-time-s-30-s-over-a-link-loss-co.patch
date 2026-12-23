@@ -1,0 +1,90 @@
+From 6c7d18bf19a3c15313ebae21c35c49277d74ba73 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 00:31:57 +0100
+Subject: [PATCH 116/138] 1.12.2-t5: the flight time's 30 s over a link loss
+ count from the loss; a card that cannot be read keeps its highscores
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd.cpp       |  6 +++++-
+ motion/tricks.cpp | 10 ++++++++--
+ msp/msp_osd.cpp   |  2 +-
+ 3 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index b6ab8fc..b3dae8f 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -478,7 +478,11 @@ void OSD::gps_save() {
+         if (FILE* f = fopen(tmp.c_str(), "w")) {
+             const bool ok = fprintf(f, "%.7f %.7f %d %d\n", lat, lon, sats, fix) > 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
+             const bool closed = fclose(f) == 0;
+-            if (ok && closed) { rename(tmp.c_str(), path.c_str()); base::sync_card(dir); }
++            if (ok && closed) {
++                rename(tmp.c_str(), path.c_str());
++                // Not while recording: syncfs would write out all of the recording's data in one go.
++                if (!DvrRecorder::instance().is_recording()) base::sync_card(dir);
++            }
+             else remove(tmp.c_str());
+         }
+         busy = false;
+diff --git a/motion/tricks.cpp b/motion/tricks.cpp
+index 29c383b..01064f7 100644
+--- a/motion/tricks.cpp
++++ b/motion/tricks.cpp
+@@ -115,7 +115,7 @@ void TrickCounter::commit_event_locked(const tcore::Trick& t) {
+     e.combo = t.combo;
+     e.rep = t.rep;
+     load_locked();
+-    if (std::find(done_.begin(), done_.end(), e.name) == done_.end()) {
++    if (loaded_ && std::find(done_.begin(), done_.end(), e.name) == done_.end()) {
+         e.first = true;
+         done_.push_back(e.name);
+         flight_.firsts.push_back(e.name);
+@@ -228,7 +228,7 @@ void TrickCounter::set_armed(bool armed, uint64_t t_us) {
+     if (tmv.tm_year + 1900 >= 2024) { char b[32]; strftime(b, sizeof(b), "%Y-%m-%d %H:%M", &tmv); h.when = b; }
+     size_t pos = 0;
+     while (pos < scores_.size() && scores_[pos].points >= h.points) pos++;
+-    if (pos < kMaxScores) {
++    if (loaded_ && pos < kMaxScores) {   // (the card not read: its list stays as it is)
+         scores_.insert(scores_.begin() + (long)pos, h);
+         if (scores_.size() > kMaxScores) scores_.resize(kMaxScores);
+         flight_.rank = (int)pos + 1;
+@@ -259,7 +259,11 @@ void TrickCounter::load_locked() {
+             ln[strcspn(ln, "\r\n")] = 0;
+             if (ln[0] && ln[0] != '#' && trick_points(ln) > 0) done_.push_back(ln);
+         }
++        const bool bad = ferror(fd) != 0;
+         fclose(fd);
++        if (bad) { printf("tricks: cannot read tricks-done.txt\n"); loaded_ = false; return; }
++    } else if (errno != ENOENT) {
++        printf("tricks: cannot read tricks-done.txt (%d)\n", errno); loaded_ = false; return;
+     }
+     const std::string p = dir_ + "/highscores.txt";
+     FILE* f = fopen(p.c_str(), "r");
+@@ -288,7 +292,9 @@ void TrickCounter::load_locked() {
+         if ((t = strtok_r(nullptr, ";", &save))) h.pilot = t;
+         if (h.points > 0) scores_.push_back(h);
+     }
++    const bool bad = ferror(f) != 0;
+     fclose(f);
++    if (bad) { printf("tricks: reading %s broke off\n", p.c_str()); scores_.clear(); loaded_ = false; return; }
+     if (!v2 && any) {
+         // 1.11: points are the best minute now - the old list (whole flights,
+         // no less for a repeat) is kept beside it and the new one starts empty.
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index b1d5271..6566f86 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1547,7 +1547,7 @@ void MspOsd::reset_screen() {
+     mt_.reset();
+     for (auto& u : mt_us_) u = 0;
+ 
+-    if (msp_arm_ == 1 && msp_armed_since_) { kept_since_ = msp_armed_since_; kept_us_ = get_time_us(); }
++    if (msp_arm_ == 1 && msp_armed_since_) { kept_since_ = msp_armed_since_; kept_us_ = msp_status_us_; }   // (here only when the link is back: the time counts from the last word of the arming)
+     msp_arm_ = -1;
+     kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
+-- 
+2.43.0
+

@@ -1,0 +1,102 @@
+From 48e04f69e798ba3dc574087da96d7eedc546e4ad Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:27:41 +0100
+Subject: [PATCH 131/138] Another flight controller behind the same air unit:
+ its gyro found out at rest
+
+The 1 g at rest or the firmware's name says so, whether the unit was saved or learned since. With the stock radio
+firmware, whose peer address may not be the aircraft's, nothing is kept.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd_radio.cpp              |  4 +++-
+ msp/msp_osd.cpp                | 16 ++++++++++++++--
+ tools/test/gyro_scale_test.cpp | 16 ++++++++++++++++
+ 3 files changed, 33 insertions(+), 3 deletions(-)
+
+diff --git a/hud/osd_radio.cpp b/hud/osd_radio.cpp
+index 067395f..5f9a4a1 100644
+--- a/hud/osd_radio.cpp
++++ b/hud/osd_radio.cpp
+@@ -56,7 +56,9 @@ void OSD::sync_radio() {
+     air_synced_ = parts_.air_unit.version() + parts_.camera.version();
+     const gnd::RadioState rs = parts_.radio.state();
+     osd_vars.radio_link = rs.link;
+-    if (rs.link.state == gnd::kLinkUp) {   // which aircraft this is: its gyro's unit is kept from flight to flight
++    if (rs.radio_fw != 1) {   // the stock radio firmware may name the peer it was set to, not the one that is there
++        if (!msp_osd.aircraft().empty()) msp_osd.set_aircraft("", "");
++    } else if (rs.link.state == gnd::kLinkUp) {   // which aircraft this is: its gyro's unit is kept from flight to flight
+         std::string air;
+         for (const char* p = rs.link.peer_mac; *p; p++) if (*p != ':') air += *p;
+         if (air.size() == 8 && air != "00000000" && air != "FFFFFFFF" && air != msp_osd.aircraft())
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 9154e9d..a578079 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -1037,7 +1037,8 @@ uint32_t MspOsd::content_version() {
+ 
+ void MspOsd::set_aircraft(const std::string& id, const std::string& saved) {
+     std::lock_guard<std::mutex> lock(mtx);
+-    if (id.empty() || id == aircraft_) return;
++    if (id == aircraft_) return;
++    if (id.empty()) { aircraft_.clear(); gyro_save_.clear(); return; }   // not known which: each connecting finds out anew
+     const bool other = !aircraft_.empty();
+     aircraft_ = id;
+     gyro_saved_ = saved;
+@@ -1211,6 +1212,11 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+             std::lock_guard<std::mutex> lock(mtx);
+             const int inav = memcmp(payload, "INAV", 4) == 0;
+             if (fc_inav_ != inav) printf("fc: %.4s\n", (const char*)payload);
++            // 1.12.2-t16: the other firmware than before, or than the saved unit is of (the 1 g can be the same 512)
++            if (gyro_learnt_ && ((fc_inav_ >= 0 && fc_inav_ != inav) || (gyro_kept_ && (gyro_div_ == 1.0) != (inav == 1)))) {
++                gyro_known_ = gyro_learnt_ = gyro_kept_ = false;
++                gyro_scale_.reset();
++            }
+             fc_inav_ = inav;
+         }
+     } else if (function == 108) { // MSP_ATTITUDE (PandoraOS 1.8.1-t3)
+@@ -1261,7 +1267,13 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                         // 1.12.2-t15: far from it 8 times running is another aircraft's: started over, not
+                         // drawn across (2048 to 512 came past 1024, a 32 g sensor's).
+                         if (!acc_1g_n_ || std::fabs(a / acc_1g_ - 1) < 0.3) { acc_1g_ = acc_1g_n_ ? acc_1g_ + (a - acc_1g_) * 0.05 : a; acc_1g_n_++; acc_1g_off_ = 0; }
+-                        else if (++acc_1g_off_ >= 8) { acc_1g_ = a; acc_1g_n_ = 1; acc_1g_off_ = 0; }
++                        else if (++acc_1g_off_ >= 8 && [&] { for (double g = 256; g < 5000; g *= 2) if (std::fabs(a / g - 1) < 0.2) return true; return false; }()) {   // (a 1 g there is, not a fall's)
++                            acc_1g_ = a; acc_1g_n_ = 1; acc_1g_off_ = 0;
++                            // 1.12.2-t16: so is the gyro's unit, learned on this air unit or not: another flight controller is behind it
++                            if (gyro_learnt_) printf("fc imu: 1 g = %.0f now - another flight controller, the gyro is found out again\n", a);
++                            gyro_known_ = gyro_learnt_ = gyro_kept_ = false;
++                            gyro_scale_.reset();
++                        }
+                     }
+                     if (fc_t >= 0) { const double raw[3] = {(double)fc_gyro_[0], (double)fc_gyro_[1], (double)fc_gyro_[2]}; gyro_scale_.gyro(fc_t, raw); }
+                     // 1.8.1-t4: the gyro's unit (see gyro_div_).
+diff --git a/tools/test/gyro_scale_test.cpp b/tools/test/gyro_scale_test.cpp
+index 9b3162b..92abb1d 100644
+--- a/tools/test/gyro_scale_test.cpp
++++ b/tools/test/gyro_scale_test.cpp
+@@ -78,6 +78,22 @@ int main() {
+     for (double g : {2048.0, 1024.0}) for (int k = 0; k < 40; ++k) {
+         Quad f(g > 1500 ? 16.384 : 8.192, g); f.arm(false); f.fly(3, 0); f.arm(true); f.fly(20, 300); f.arm(false); f.fly(1, 0);
+         f.o.reset_screen(); f.unit = 16.384; f.g1 = 512; f.arm(false); f.fly(0.8, 200); f.fly(10, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
++    // Another flight controller behind the same air unit, or two aircraft under one address (reviewers', t15): the
++    // VRX on all the time, or new with what it saved. At rest it has to follow the 1 g and the firmware's name.
++    // (The same 1 g and firmware - 16.4 and 14.3, 8.2 and 7.1 - only a flight tells apart.)
++    for (auto& p : all) for (auto& q : all) for (bool restart : {false, true}) for (bool relearn : {false, true}) {
++        if ((p.unit == q.unit && p.g == q.g) || (p.g == q.g && p.unit != 1.0 && q.unit != 1.0) || (q.unit > 7 && q.unit < 8) || (q.unit > 14 && q.unit < 15)) continue;
++        Quad f(p.unit, p.g); std::string id, v; f.o.set_aircraft("AAAAAAAA", "");
++        f.arm(false); f.fly(3, 0); f.arm(true); f.fly(40, 300); f.arm(false); f.fly(1, 0); f.o.take_gyro_to_save(&id, &v);
++        Quad n(q.unit, q.g); n.t = f.t + 5000000; if (restart) n.o.set_aircraft("AAAAAAAA", v);
++        Quad& u = restart ? n : f; if (!restart) { f.o.reset_screen(); f.unit = q.unit; f.g1 = q.g; }
++        if (relearn) { u.arm(false); u.fly(0.8, 200); } u.arm(false); u.fly(10, 0);
++        if (std::fabs(u.seen() - 100) > 1) { std::printf("%.1f/%.0f behind %.1f/%.0f's air unit (restart %d, moved %d): read as %.0f\n", q.unit, q.g, p.unit, p.g, restart, relearn, u.seen()); bad++; }
++        std::string v2; u.arm(true); u.fly(40, 300); CHECK(std::fabs(u.seen() - 100) < 1); if (p.unit != q.unit) CHECK(u.o.take_gyro_to_save(&id, &v2));
++    }
++    // Without an address (the stock radio firmware): as before, each connecting finds out anew.
++    { Quad f(8.192, 1024); f.o.set_aircraft("AAAAAAAA", "8.192 1024"); f.o.set_aircraft("", ""); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1);
++      f.o.reset_screen(); f.unit = 16.384; f.g1 = 2048; f.arm(false); f.fly(5, 0); CHECK(std::fabs(f.seen() - 100) < 1); std::string i, w; CHECK(!f.o.take_gyro_to_save(&i, &w)); }
+     { Quad f(16.384, 2048); f.o.set_aircraft("AAAAAAAA", "rubbish"); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
+     { Quad f(16.384, 2048); f.o.set_aircraft("AAAAAAAA", "3.0 2048"); f.arm(false); f.fly(3, 0); CHECK(std::fabs(f.seen() - 100) < 1); }
+     std::printf(bad ? "gyro_scale_test: %d FAILED\n" : "gyro_scale_test: all passed\n", bad);
+-- 
+2.43.0
+

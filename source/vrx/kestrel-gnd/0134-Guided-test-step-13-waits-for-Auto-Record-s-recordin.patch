@@ -1,0 +1,80 @@
+From b5efaf63e50662cd03214f60570ccfe4710e7644 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:51:53 +0100
+Subject: [PATCH 134/138] Guided test: step 13 waits for Auto Record's
+ recording to end; step 10 says ALL
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 9 +++++++--
+ tools/test/guided_test_test.cpp | 8 +++++---
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 1094cd8..5569a2b 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -195,8 +195,8 @@ private:
+         case kRecOn: rec_on(in, armed, s); break;
+         case kPhone:
+             asks_ = true;
+-            say("Handy ins WLAN des VRX, Ton an, armen. Kommt \"Armed\"? OK = ja, ZURÜCK = auslassen",
+-                "Phone on the VRX's WiFi, sound on, arm. \"Armed\" heard? OK = yes, BACK = leave out");
++            say("Handy ins WLAN des VRX, Ton auf ALLE, armen. Kommt die Ansage? OK = ja, ZURÜCK = auslassen",
++                "Phone on the VRX's WiFi, sound to ALL, arm. Do you hear it? OK = yes, BACK = leave out");
+             if (ok_) good(in);
+             break;
+         case kFly: fly(in, armed); break;
+@@ -211,6 +211,11 @@ private:
+         case kPower:
+             if (sub_ == 0) {
+                 if (armed || !in.picture) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); break; }
++                if (in.recording) {             // Auto Record's from the step before stops 5 s after disarming: not this step's
++                    s < 10 ? say("Kurz warten", "One moment") : say("Aufnahme stoppen", "Stop recording");
++                    break;
++                }
++                auto_rec = 0;                   // arming by mistake must not take the recording over
+                 rec_req = 1; say("Aufnahme startet", "Recording starts"); go(1, in);
+             } else if (sub_ == 1) {
+                 if (in.recording) { go(2, in); save = true; say("Aufnahme läuft", "Recording"); }
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index c6dcd33..67d2b57 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -14,10 +14,11 @@ struct Bench {
+     std::string prev, log; int shown_fly = 0; uint64_t fly_dark = 0;
+     explicit Bench(Fault x) : f(x) {}
+     void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim) anim_from = 0; used = true;
+-            if (g.auto_rec == 1 && f != kNoRec) { rec = rec_auto = true; }
++            if ((g.auto_rec == 1 || (g.auto_rec < 0 && own_auto)) && f != kNoRec && !rec) { rec = rec_auto = true; }
+             if (g.auto_rec == 0 && f == kRecAnyway) { rec = true; }
+         } else turtle = false; }
+     uint64_t anim_from = 0;
++    bool own_auto = false;                                       // the pilot's own Auto Record
+     void plug(bool on) { if (on == power) return; power = on; if (on) { armed = false; if (want_new) { used = false; want_new = false; } } }
+     bool has(const char* s) const { return g.line.find(s) != std::string::npos; }
+     void pilot() {
+@@ -48,7 +49,7 @@ struct Bench {
+             in.clip = f == kNoClip ? false : (c.showing() || (f == kClipStays && was_clip)); was_clip |= c.showing();
+             if (rec && rec_auto && f != kRecOn && !armed && t > dis_t + 5000000) rec = rec_auto = false;
+             if (!power && rec_auto && f != kRecOn && t > off + 5000000) rec = rec_auto = false;
+-            if (g.rec_req) { rec = g.rec_req == 1; rec_auto = false; g.rec_req = 0; }
++            if (g.rec_req) { if (g.rec_req == 2) rec = rec_auto = false; else if (!rec) { rec = true; rec_auto = false; } g.rec_req = 0; }   // start_if_idle
+             in.recording = rec;
+             g.run(in); g.save = false;
+             if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
+@@ -66,9 +67,10 @@ struct Bench {
+ int main() {
+     { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+     { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+         {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}};
+-    for (auto& x : T) { Bench b(x.f); const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
++    for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+       CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssss"); }
+-- 
+2.43.0
+

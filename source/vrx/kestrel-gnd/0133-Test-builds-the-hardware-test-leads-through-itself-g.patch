@@ -1,0 +1,738 @@
+From 681f90b510a66fd7509dd9df34c334ff736dcf2f Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:35:00 +0100
+Subject: [PATCH 133/138] Test builds: the hardware test leads through itself
+ (guided_test.hpp), says what to do and checks it
+
+Only with -DPANDORA_GUIDED_TEST=ON, never in a release.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |   9 +-
+ cmake/pandora_soft.cmake        |   2 +-
+ hud/guided_test.hpp             | 318 ++++++++++++++++++++++++++++++++
+ hud/hud_lang_ui.cpp             |   3 +
+ hud/hud_replay.inc              |   3 +
+ hud/osd.hpp                     |  18 ++
+ hud/osd_assist.cpp              |   3 +
+ hud/osd_guided.cpp              | 123 ++++++++++++
+ hud/osd_keys.cpp                |   3 +
+ hud/settings.hpp                |   2 +
+ tools/test/guided_test_test.cpp |  80 ++++++++
+ tools/test/hud_shot.cpp         |   6 +
+ 12 files changed, 568 insertions(+), 2 deletions(-)
+ create mode 100644 hud/guided_test.hpp
+ create mode 100644 hud/osd_guided.cpp
+ create mode 100644 tools/test/guided_test_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3295788..5099dbd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,6 +23,10 @@ endif()
+ 
+ add_compile_options("-Wno-address-of-packed-member")
+ include(cmake/features.cmake)
++option(PANDORA_GUIDED_TEST "Test builds only, never a release: the hardware test leads through itself (hud/guided_test.hpp)" OFF)
++if(PANDORA_GUIDED_TEST)
++    add_compile_definitions(PANDORA_GUIDED_TEST)
++endif()
+ set(TARGET kestrel-gnd)
+ 
+ configure_file(kestrel_gnd_config.h.in kestrel_gnd_config.h)
+@@ -208,7 +212,7 @@ kestrel_module(dvr FOLDERS dvr DEPS platform system
+             dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+-            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
++            hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+             hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+@@ -375,6 +379,9 @@ if(KESTREL_TESTS)
+     add_executable(crash_clip_test tools/test/crash_clip_test.cpp)   # 1.12.2-t7: the crash replay
+     target_include_directories(crash_clip_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME crash_clip_test COMMAND crash_clip_test)
++    add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
++    target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME guided_test_test COMMAND guided_test_test)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index d864c8e..4ffe4d3 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -82,7 +82,7 @@ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/a
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+-    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
++    hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+     hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+new file mode 100644
+index 0000000..1094cd8
+--- /dev/null
++++ b/hud/guided_test.hpp
+@@ -0,0 +1,318 @@
++#pragma once
++// Test builds only (-DPANDORA_GUIDED_TEST=ON): the hardware test runs by itself. The VRX says at the
++// top what to do next, sees for itself whether it was done and whether it behaved as it should, and
++// goes on. hud/osd_guided.cpp feeds and draws it; this decides. No GL and no clock of its own
++// (tools/test/guided_test_test.cpp).
++//
++// OK answers a question, BACK leaves a step out. Nothing is shown while it is flown: not in the flight
++// step, nor in any other after kHideUs armed in one go.
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++
++namespace hud {
++
++class GuidedTest {
++public:
++    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kFly, kPack, kPower, kCheck, kSteps };
++    static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
++
++    struct In {
++        uint64_t now = 0;
++        bool picture = false;                   // pictures are coming in
++        int  arm = -1;                          // the last known while the link is away
++        bool turtle = false, turtle_switch = false;
++        bool anim = false;                      // the arming animation is running
++        bool clip = false;                      // the crash replay is on the screen
++        bool still = false;
++        uint64_t hit_us = 0;
++        bool recording = false;
++        double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
++    };
++    // What the VRX has to do for a step.
++    int  auto_rec = -1;                         // Auto Record for now: 0 off, 1 on, -1 the pilot's own
++    bool clip_off = false;                      // the flight's half without the replay's pictures
++    int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
++    bool save = false;                          // step, results: keep them (taken by the caller)
++
++    std::string head, line;                     // "" line: show nothing
++    int  mood = 0;                              // 0 an instruction, 1 went well, 2 did not
++    float bar = -1;                             // 0..1, -1 none
++
++    explicit GuidedTest(bool german = true) : de_(german) { for (char& c : res_) c = '-'; res_[kSteps] = 0; }
++    void german(bool d) { de_ = d; }
++    int  step() const { return step_; }
++    // What to keep: from the power cut's recording on, the next start goes on with kCheck.
++    int  keep_step() const { return step_ == kPower && sub_ == 2 ? (int)kCheck : step_; }
++    std::string keep_results() const { std::string r = res_; if (step_ == kPower && sub_ == 2) r[kPower] = 'o'; return r; }
++    const char* results() const { return res_; }
++    bool done() const { return step_ >= kSteps && !end_us_; }
++    bool wants_keys() const { return step_ < kSteps && shown_; }
++    bool flying() const { return step_ == kFly && sub_ > 0; }
++    static const char* name(int s) {
++        static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
++                                  "auto record off", "auto record on", "phone sound", "flight", "new pack", "power cut", "file after power cut"};
++        return s >= 0 && s < kSteps ? n[s] : "";
++    }
++    // Kept from before a restart. The step under way begins again.
++    void restore(int step, const std::string& res) {
++        if (step < 0 || step > kSteps || (int)res.size() != kSteps) return;
++        for (int i = 0; i < kSteps; ++i) res_[i] = res[i];
++        step_ = step; sub_ = 0;
++        if (step_ == kSteps) end_us_ = 0;
++    }
++    bool key(bool ok) {                         // OK or BACK; true: taken
++        if (!wants_keys() || said_us_) return false;
++        if (ok) { if (!asks_) return false; ok_ = true; } else no_ = true;
++        return true;
++    }
++
++    void run(const In& in) {
++        if (!t0_) { t0_ = at_ = in.now; }
++        const bool armed = in.arm == 1;
++        if (!armed) armed_us_ = 0; else if (!armed_us_) armed_us_ = in.now;
++        if (in.picture) { if (!pic_us_) pic_us_ = in.now; dark_us_ = 0; } else { pic_us_ = 0; if (!dark_us_) dark_us_ = in.now; }
++        line.clear(); mood = 0; bar = -1; asks_ = false; shown_ = false;
++        if (step_ >= kSteps) { ending(in); return; }
++        if (said_us_) {                         // how the last step went, for a moment
++            if (in.now < said_us_ + (said_bad_ ? 6 * kS : 2 * kS)) { line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear(); return; }
++            said_us_ = 0;
++            next(in);
++            if (step_ >= kSteps) { ending(in); return; }
++        }
++        if (no_) { no_ = ok_ = false; end('s', tx("Übersprungen", "Skipped"), in); return; }
++        const int was = step_;
++        // The battery still off from the step before (or fallen off): that first.
++        const bool needs = step_ == kArm || step_ == kRearm || step_ == kTurtle || step_ == kRecOff || step_ == kPhone || (step_ == kKnock && sub_ < 2) ||
++                           (step_ == kCrash && sub_ == 0) || (step_ == kRecOn && (sub_ < 2 || sub_ == 3)) || (step_ == kFly && sub_ == 0) || (step_ == kPack && sub_ == 3);
++        ever_ |= in.picture;
++        if (needs && dark_us_ && (!ever_ || in.now > dark_us_ + 2 * kS)) { at_ = in.now; say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
++        else one(in, armed);
++        ok_ = false;
++        if (step_ == was && !said_us_) { title(); shown_ = visible(in); if (!shown_) line.clear(); }
++    }
++
++private:
++    const char* tx(const char* d, const char* e) const { return de_ ? d : e; }
++    bool visible(const In& in) const { return (!flying() || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs); }
++    void title() { char b[48]; snprintf(b, sizeof b, "TEST %d/%d", std::min(step_ + 1, (int)kSteps), (int)kSteps); head = b; }
++    void go(int s, const In& in) { sub_ = s; at_ = in.now; }
++    double in_sub(const In& in) const { return (double)(in.now - at_) / 1e6; }
++    void say(const char* d, const char* e) { line = tx(d, e); }
++    void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)(left + 0.99)); line = b; }
++    void end(char r, const std::string& why, const In& in) {
++        res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
++        auto_rec = -1; clip_off = false;
++        printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
++        line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
++    }
++    void good(const In& in) { end('o', tx("Passt", "Good"), in); }
++    void bad(const char* d, const char* e, const In& in) { end('f', tx(d, e), in); }
++    void next(const In& in) { step_++; if (step_ == kCheck && res_[kPower] != 'o') { res_[kCheck] = 's'; step_++; }
++        sub_ = 0; at_ = in.now; seen_ = false; save = true; if (step_ >= kSteps) end_us_ = in.now; }
++    void ending(const In& in) {
++        if (!end_us_) return;
++        const double t = (double)(in.now - end_us_) / 1e6;
++        int f = 0; std::string which;
++        for (int i = 0; i < kSteps; ++i) if (res_[i] == 'f') { f++; which += (which.empty() ? "" : ", ") + std::to_string(i + 1); }
++        head = f ? std::string(tx("FERTIG, NICHT OK: ", "DONE, NOT OK: ")) + which : tx("FERTIG, ALLES OK", "DONE, ALL GOOD");
++        mood = f ? 2 : 1;
++        if (t < 60) { count("Bitte noch %d Sekunden anlassen", "Leave it on for %d more seconds", 60 - t); bar = (float)(t / 60); }
++        else if (t < 180) say("Jetzt VRX ausschalten und Karte in den PC", "Switch the VRX off, card into the PC");
++        else end_us_ = 0;
++        if (in.arm == 1) line.clear();
++    }
++
++    void one(const In& in, bool armed) {
++        const double s = in_sub(in);
++        switch (step_) {
++        case kProps:
++            asks_ = true; say("Props ab? Dann OK drücken", "Props off? Then press OK");
++            if (ok_) good(in);
++            break;
++        case kConnect:
++            say("Akku der Drohne anstecken", "Plug in the drone's battery");
++            if (in.picture) say("Bild ist da, kurz warten", "Picture is there, one moment");
++            if (pic_us_ && in.now > pic_us_ + 4 * kS && in.arm >= 0) good(in);
++            break;
++        case kArm: case kRearm:
++            if (sub_ == 0) {
++                if (armed && !seen_) { say("Disarmen", "Disarm"); break; }       // begun armed: from disarmed only
++                seen_ = true;
++                step_ == kArm ? say("Einmal armen", "Arm once") : say("Noch einmal armen", "Arm once more");
++                if (armed) { anim_ = false; go(1, in); }
++            } else if (sub_ == 1) {
++                anim_ |= in.anim;
++                say("Gearmt lassen", "Stay armed");
++                if (s > 3 || !armed) go(2, in);
++            } else {
++                say("Disarmen", "Disarm");
++                if (armed) break;
++                if (step_ == kArm) anim_ ? good(in) : bad("Animation beim ersten Armen fehlt", "No animation on the first arming", in);
++                else anim_ ? bad("Animation kam beim zweiten Armen noch einmal", "The animation came again", in) : good(in);
++            }
++            break;
++        case kTurtle:
++            if (sub_ == 0) { say("Turtle-Schalter an (ZURÜCK, wenn du keinen hast)", "Turtle switch on (BACK if you have none)"); if (in.turtle_switch && !armed) go(1, in); }
++            else if (sub_ == 1) {
++                say("Jetzt armen", "Now arm");
++                if (in.turtle) go(2, in);
++                else if (armed && armed_us_ + 3 * kS < in.now) go(3, in);
++            } else {
++                say("Disarmen und Turtle-Schalter aus", "Disarm, turtle switch off");
++                if (armed || in.turtle_switch || in.turtle) break;
++                sub_ == 2 ? good(in) : bad("Turtle-Modus nicht erkannt", "Turtle mode not seen", in);
++            }
++            break;
++        case kCrash: crash(in, armed, s); break;
++        case kKnock:
++            if (sub_ == 0) { say("Armen", "Arm"); if (armed) { hit_ = in.now; go(1, in); } }
++            else if (sub_ == 1) {
++                s < 20 ? say("Einmal kräftig auf den Rahmen klopfen", "Give the frame one hard knock") : say("Kräftiger klopfen (oder ZURÜCK)", "Knock harder (or BACK)");
++                if (!armed) go(0, in); else if (in.hit_us > hit_) go(2, in);
++            } else if (sub_ == 2) { say("Disarmen und SOFORT wieder armen", "Disarm and arm again AT ONCE"); if (!armed) go(3, in); }
++            else if (sub_ == 3) {
++                say("SOFORT wieder armen", "Arm again AT ONCE");
++                if (armed) { seen_ = in.clip; go(4, in); }
++                else if (s > 3.5) { slow_ = true; go(5, in); }                   // the replay may come now: once more
++            } else if (sub_ == 4) {
++                seen_ |= in.clip;
++                count("Noch %d Sekunden gearmt lassen", "Stay armed for %d more seconds", 12 - s); bar = (float)(s / 12);
++                if (!armed) { slow_ = true; go(5, in); } else if (s > 12) { slow_ = false; go(6, in); }
++            } else if (sub_ == 5) { say("Zu kurz gearmt, gleich noch einmal", "Not armed long enough, once more"); if (s > 3) go(0, in); }
++            else { say("Disarmen", "Disarm"); if (!armed) seen_ ? bad("Crash-Video kam nach dem Wiederarmen", "The replay came after arming again", in) : good(in); }
++            break;
++        case kRecOff:
++            auto_rec = 0;
++            if (sub_ == 0) { if (armed || in.recording) { say("Disarmen, Aufnahme stoppen", "Disarm, stop recording"); break; }
++                if (in.arm != 0 || !pic_us_ || in.now < pic_us_ + 2 * kS) { say("Kurz warten", "One moment"); break; }   // seen disarmed first: Auto Record goes by the change
++                say("Armen", "Arm"); go(1, in); }
++            else if (sub_ == 1) { say("Armen", "Arm"); if (armed) { seen_ = false; go(2, in); } }
++            else if (sub_ == 2) { seen_ |= in.recording; say("Gearmt lassen", "Stay armed"); if (s > 5) go(3, in); else if (!armed) go(1, in); }
++            else { say("Disarmen", "Disarm"); if (!armed) seen_ ? bad("Aufnahme lief trotz AUS", "It recorded although OFF", in) : good(in); }
++            break;
++        case kRecOn: rec_on(in, armed, s); break;
++        case kPhone:
++            asks_ = true;
++            say("Handy ins WLAN des VRX, Ton an, armen. Kommt \"Armed\"? OK = ja, ZURÜCK = auslassen",
++                "Phone on the VRX's WiFi, sound on, arm. \"Armed\" heard? OK = yes, BACK = leave out");
++            if (ok_) good(in);
++            break;
++        case kFly: fly(in, armed); break;
++        case kPack:
++            if (sub_ == 0) { asks_ = true; say("Props ab? Dann OK drücken", "Props off? Then press OK"); if (ok_) go(1, in); }
++            else if (sub_ == 1) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne abziehen", "Unplug the drone's battery"); if (!in.picture && !armed) go(2, in); }
++            else if (sub_ == 2) { in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Vollen Akku anstecken", "Plug in a full battery"); if (pic_us_ && in.now > pic_us_ + 5 * kS) go(3, in); }
++            else if (sub_ == 3) { say("Armen", "Arm"); if (armed) { anim_ = false; go(4, in); } }
++            else if (sub_ == 4) { anim_ |= in.anim; say("Gearmt lassen", "Stay armed"); if (s > 3 || !armed) go(5, in); }
++            else { say("Disarmen", "Disarm"); if (!armed) anim_ ? good(in) : bad("Animation fehlt beim neuen Akku", "No animation with the new battery", in); }
++            break;
++        case kPower:
++            if (sub_ == 0) {
++                if (armed || !in.picture) { armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); break; }
++                rec_req = 1; say("Aufnahme startet", "Recording starts"); go(1, in);
++            } else if (sub_ == 1) {
++                if (in.recording) { go(2, in); save = true; say("Aufnahme läuft", "Recording"); }
++                else { say("Aufnahme startet", "Recording starts"); if (s > 10) bad("Aufnahme startet nicht", "Recording does not start", in); }
++            } else if (sub_ == 2) {
++                count("Aufnahme läuft, VRX noch anlassen: %d", "Recording, leave the VRX on: %d", 15 - s); bar = (float)(s / 15);
++                if (!in.recording) bad("Aufnahme ist abgebrochen", "Recording broke off", in);
++                else if (s > 15) {              // from here on the next start goes on with kCheck
++                    res_[kPower] = 'o'; step_ = kCheck; sub_ = 0; at_ = in.now; save = true; cut_ = true;
++                    printf("guided test: %d %s: recorded, stopping - the power goes now\n", kPower + 1, name(kPower));
++                    rec_req = 2;
++                    say("JETZT dem VRX den Strom nehmen", "CUT THE VRX's POWER NOW"); title(); shown_ = true; mood = 2;
++                }
++            }
++            break;
++        case kCheck:
++            if (cut_) { mood = 2; say("JETZT dem VRX den Strom nehmen, dann wieder einschalten", "CUT THE VRX's POWER NOW, then switch it on again"); break; }
++            say("Prüfe die Aufnahme", "Checking the recording");
++            if (in.file_s > 10) good(in);
++            else if (s > 45) bad("Aufnahme nach Stromausfall nicht lesbar", "Recording not readable after the power cut", in);
++            break;
++        }
++    }
++
++    void crash(const In& in, bool armed, double s) {
++        switch (sub_) {
++        case 0: say("Armen", "Arm"); if (armed && in.picture) { moved_ = 0; last_ = in.now; go(1, in); } break;
++        case 1:
++            if (!in.still) moved_ += (double)(in.now - last_) / 1e6;
++            last_ = in.now;
++            count("Drohne in der Hand drehen und kippen: %d", "Turn and tilt the drone in your hand: %d", 15 - moved_); bar = (float)(moved_ / 15);
++            if (!armed) go(0, in); else if (moved_ >= 15) go(2, in);
++            break;
++        case 2: say("Gearmt den Akku der Drohne abziehen", "Still armed: unplug the drone's battery"); if (dark_us_) { gone_ = dark_us_; go(3, in); } else if (!armed) go(0, in); break;
++        case 3: {
++            say("Warten, das Crash-Video kommt gleich", "Wait, the replay is about to come");
++            const double d = (double)(in.now - gone_) / 1e6;
++            if (in.picture) { go(0, in); break; }                               // only a drop
++            if (in.clip) { if (d < 2.5) { bad("Crash-Video kam zu früh", "The replay came too early", in); break; } go(4, in); }
++            else if (d > 7) bad("Crash-Video kam nicht", "The replay did not come", in);
++            break; }
++        case 4: say("Video ansehen", "Watch the replay"); if (!in.clip) bad("Crash-Video verschwand von selbst", "The replay went by itself", in); else if (s > 12) go(5, in); break;
++        case 5: say("Akku wieder anstecken, Drohne ruhig hinlegen", "Plug the battery in again, lay the drone down"); if (in.picture) go(6, in); break;
++        case 6:
++            say("Drohne ruhig liegen lassen", "Leave the drone lying still");
++            if (!in.picture) { go(5, in); break; }
++            if (s > 0.6 && s < 1.5 && in.clip) { bad("Crash-Video blieb über dem Livebild", "The replay stayed over the live picture", in); break; }
++            if (s > 2 && in.clip) go(7, in); else if (s > 20) bad("Crash-Video kam nach dem Landen nicht wieder", "The replay did not come back", in);
++            break;
++        case 7: say("Armen", "Arm"); if (armed) go(8, in); break;
++        case 8: say("Gearmt lassen", "Stay armed"); if (s > 0.6 && in.clip) { bad("Crash-Video blieb beim Armen stehen", "The replay stayed when armed", in); break; } if (s > 3 || !armed) go(9, in); break;
++        case 9: say("Disarmen", "Disarm"); if (!armed) good(in); break;
++        }
++    }
++
++    void rec_on(const In& in, bool armed, double s) {
++        auto_rec = 1;
++        switch (sub_) {
++        case 0: if (armed || in.recording) { say("Disarmen, Aufnahme stoppen", "Disarm, stop recording"); break; }
++                if (in.arm != 0 || !pic_us_ || in.now < pic_us_ + 2 * kS) { say("Kurz warten", "One moment"); break; }   // seen disarmed first: Auto Record goes by the change
++                say("Armen", "Arm"); go(1, in); break;
++        case 1: say("Armen", "Arm"); if (armed) { seen_ = false; go(2, in); } break;
++        case 2:
++            seen_ |= in.recording;
++            count("Gearmt lassen: %d", "Stay armed: %d", 10 - s); bar = (float)(s / 10);
++            if (!armed) go(1, in); else if (s > 10) { if (!seen_) bad("Aufnahme startet beim Armen nicht", "No recording on arming", in); else go(3, in); }
++            break;
++        case 3: say("Disarmen und SOFORT den Akku abziehen", "Disarm and unplug the battery AT ONCE"); if (!armed) { slow_ = true; go(4, in); } break;
++        case 4:
++            say("SOFORT den Akku der Drohne abziehen", "Unplug the drone's battery AT ONCE");
++            if (!in.picture) slow_ = false;
++            if (!in.recording && s > 1) { if (slow_) { go(0, in); break; } good(in); break; }   // stopped before it was unplugged: once more
++            if (s > 15) bad("Aufnahme lief ohne Drohne weiter", "It recorded on without the drone", in);
++            break;
++        }
++    }
++
++    // Two halves by turns, with and without the replay's pictures: the caller counts the frames.
++    void fly(const In& in, bool armed) {
++        if (sub_ == 0) {
++            if (armed) { say("Disarmen", "Disarm"); return; }
++            asks_ = true;
++            say("Props dran, OK drücken, dann 2 Minuten normal fliegen", "Props on, press OK, then fly normally for 2 minutes");
++            if (ok_) { flown_ = 0; last_ = in.now; go(1, in); }
++            return;
++        }
++        if (armed) flown_ += in.now - last_;
++        last_ = in.now;
++        clip_off = (flown_ / kPhaseUs) % 2 == 1;
++        if (!armed && flown_ < kFlyUs) count(flown_ ? "Es fehlen noch %d Sekunden Flug" : "Fliegen, noch %d Sekunden", flown_ ? "%d more seconds of flight to go" : "Fly, %d seconds to go", (double)(kFlyUs - flown_) / 1e6);
++        if (!armed && flown_ >= kFlyUs) cost_bad ? bad("Mitschneiden kostet Bilder", "Keeping the replay costs frames", in) : good(in);
++    }
++public:
++    bool cost_bad = false;                      // the caller's verdict, kept up to date in flight
++private:
++    bool de_;
++    char res_[kSteps + 1];
++    int step_ = 0, sub_ = 0;
++    uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
++    double moved_ = 0;
++    std::string said_;
++    bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false;
++};
++
++}  // namespace hud
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index 07495ac..109dab4 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -104,6 +104,9 @@ void OSD::draw_lat_test(Frame& f) {
+ 
+ void OSD::draw_overlays12(Frame& f) {
+     draw_lat_test(f);   // PandoraOS 1.8-lat test builds: the test's window
++#ifdef PANDORA_GUIDED_TEST
++    draw_guided(f);
++#endif
+     if (!name_open_ && !lang_pick_open_) return;
+     const float fw = f.frustum_w, fh = f.frustum_h;
+     canvas_->set_transform(f.mvp_c);
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index 2f21dce..685f438 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -263,6 +263,9 @@ void OSD::crash_clip_step(const BfTelem& telem, uint64_t now) {
+ void OSD::crash_clip_keep() {
+     if (!hud_layout_.shown(hudlayout::kReplay)) { if (clip_made_) crash_clip_release(); return; }
+     const uint64_t now = get_time_us();
++#ifdef PANDORA_GUIDED_TEST
++    if (guided_.clip_off) return;   // half of the test flight without: what it costs
++#endif
+     if (!clip_.due(now) || gallery_.active() || !canvas_->video_supported()) return;
+     const int s = clip_.slot();
+     if (!clip_tex_[s]) {   // a new one, a picture at a time over a flight's first ten seconds
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 3fc6fcf..35644af 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <deque>
+ #include "hud/hud_layout.hpp"
++#include "hud/guided_test.hpp"
+ #include "hud/crash_clip.hpp"
+ #include <vector>
+ #include <mutex>
+@@ -1375,6 +1376,23 @@ class OSD : public display::VideoListener {
+         void draw_idle_title(Frame& f);
+         void draw_overlays12(Frame& f);   // PandoraOS 1.2 (hud_lang_ui.cpp)
+         void draw_lat_test(Frame& f);     // PandoraOS 1.8-lat test builds (hud_lang_ui.cpp)
++#ifdef PANDORA_GUIDED_TEST
++        // Test builds: the hardware test runs by itself (hud/guided_test.hpp, hud/osd_guided.cpp)
++        void guided_step(const BfTelem& telem);
++        bool guided_key(int key);
++        void draw_guided(Frame& f);
++        hud::GuidedTest guided_;
++        bool guided_loaded_ = false;
++        int  guided_auto_was_ = -1, guided_rec_was_ = -1;      // the pilot's own Auto Record and Crash Recording meanwhile
++        std::string guided_file_;
++        double guided_file_s_ = -2;
++        uint64_t guided_looked_us_ = 0, guided_frame_us_ = 0;
++        struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2];   // with the replay's pictures, without
++        bool guided_flying_ = false;
++    public:
++        void test_guided(int step, bool german) { guided_loaded_ = true; guided_ = hud::GuidedTest(german); guided_.restore(step, std::string(hud::GuidedTest::kSteps, 'o')); }
++    private:
++#endif
+         void pilot_link_sync();           // PandoraOS 1.2: the web page's pilot name (hud_boot.cpp)
+         // PandoraOS 1.2: the start screen (hud_boot.cpp), and how much moves.
+         void draw_pandora_boot(float fw, float fh, const float* mvp, float alpha);
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 2d1ef25..4d87ea8 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -309,6 +309,9 @@ void OSD::assist_flight(const BfTelem& telem, int link_state) {
+     }
+     crash_clip_step(telem, now);   // 1.12.2-t7
+     flight_report_wait(now);
++#ifdef PANDORA_GUIDED_TEST
++    guided_step(telem);
++#endif
+     if (DvrRecorder::instance().is_for_replay() &&
+         dvr::ReplayRules::stop(armed_now, assist_disarm_us_, crash_active_, crash_loss_us_, lost, now))
+         assist_rec_req_.store(2);
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+new file mode 100644
+index 0000000..5f7b2f5
+--- /dev/null
++++ b/hud/osd_guided.cpp
+@@ -0,0 +1,123 @@
++// Test builds only (-DPANDORA_GUIDED_TEST=ON): the guided hardware test on the VRX. What it asks and
++// decides: hud/guided_test.hpp. Here: what it sees, what it switches, how it is drawn and kept.
++#ifdef PANDORA_GUIDED_TEST
++#include <thread>
++#include "hud/osd_detail.hpp"
++#include "base/card_thread.hpp"
++#include "dvr/dvr_library.hpp"
++#include "kestrel_gnd_config.h"
++
++// Every frame, osd_mutex held (frame_timers > assist_flight).
++void OSD::guided_step(const BfTelem& telem) {
++    using G = hud::GuidedTest;
++    const uint64_t now = get_time_us();
++    if (!guided_loaded_) {
++        guided_loaded_ = true;
++        const std::string v = settings_.get(hud::setting::guided_test());
++        const size_t a = v.find('|'), b = a == std::string::npos ? a : v.find('|', a + 1), c = b == std::string::npos ? b : v.find('|', b + 1);
++        if (c != std::string::npos && v.substr(0, a) == KESTREL_GND_VERSION) {
++            guided_.restore(atoi(v.c_str() + a + 1), v.substr(b + 1, c - b - 1));
++            guided_file_ = v.substr(c + 1);
++        }
++        printf("guided test: from step %d, so far %s\n", guided_.step() + 1, guided_.results());
++    }
++    if (guided_.done()) return;
++    guided_.german(ui_lang() == 0);
++    G::In in;
++    in.now = now;
++    const uint64_t last = last_fpv_frame_us_;
++    in.picture = last && (now <= last || now - last < 300000ULL);
++    in.arm = crash_last_arm_;
++    in.turtle = telem.turtle; in.turtle_switch = telem.turtle_switch;
++    in.anim = arm_anim_age(1.3f) >= 0;
++    in.clip = clip_.showing();
++    in.still = msp_osd.fc_still(now);
++    in.hit_us = msp_osd.impact_us();
++    in.recording = DvrRecorder::instance().is_recording();
++    if (guided_.step() == G::kCheck && now - guided_looked_us_ > 2000000ULL && now > 15000000ULL) {   // the recovery at the start first
++        guided_looked_us_ = now;
++        guided_file_s_ = guided_file_.empty() ? -1 : dvr_lib::mp4_duration(dvr_lib::dir() + "/" + guided_file_);
++    }
++    in.file_s = guided_file_s_;
++
++    // The flight: the time from one frame to the next, with the replay's pictures and without.
++    const bool fly = guided_.flying() && in.arm == 1 && in.picture;
++    if (fly && guided_flying_ && guided_frame_us_) {
++        GuidedHalf& h = guided_half_[guided_.clip_off];
++        const uint64_t d = now - guided_frame_us_;
++        h.n++; h.us += d; h.late += d > 30000; h.max = std::max(h.max, d);
++        const GuidedHalf& w = guided_half_[0]; const GuidedHalf& o = guided_half_[1];
++        if (w.us > 5000000 && o.us > 5000000) {
++            const double fw = w.n * 1e6 / w.us, fo = o.n * 1e6 / o.us, lw = w.late * 6e7 / w.us, lo = o.late * 6e7 / o.us;   // a second; late ones a minute
++            guided_.cost_bad = fw < fo * 0.97 || lw > lo * 2 + 6;
++        }
++    }
++    guided_flying_ = fly; guided_frame_us_ = now;
++
++    const int was = guided_.step();
++    guided_.run(in);
++    if (was == G::kFly && guided_.step() != was)
++        for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_half_[i];
++            printf("guided test: flight %s the replay's pictures: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "without" : "with",
++                   h.us / 1e6, h.us ? h.n * 1e6 / h.us : 0.0, (unsigned long long)h.late, h.max / 1000.0); }
++
++    // Auto Record for the step's sake: in memory only, a restart brings back the pilot's own.
++    if (guided_.auto_rec >= 0) {
++        if (guided_auto_was_ < 0) { guided_auto_was_ = menu_dvr_auto; guided_rec_was_ = menu_crash_rec_; }
++        menu_dvr_auto = guided_.auto_rec; menu_crash_rec_ = 0;
++    } else if (guided_auto_was_ >= 0) {
++        menu_dvr_auto = guided_auto_was_; menu_crash_rec_ = guided_rec_was_;
++        guided_auto_was_ = guided_rec_was_ = -1;
++    }
++    if (const int r = guided_.rec_req) {
++        guided_.rec_req = 0;
++        std::thread([r] { base::ordinary_thread(); if (r == 1) DvrRecorder::instance().start_if_idle(); else DvrRecorder::instance().stop_if_recording(); }).detach();
++    }
++    if (guided_.save) {
++        guided_.save = false;
++        if (guided_.step() == G::kPower && in.recording) guided_file_ = DvrRecorder::instance().current_file();
++        settings_.set(hud::setting::guided_test(), std::string(KESTREL_GND_VERSION) + "|" + std::to_string(guided_.keep_step()) + "|" + guided_.keep_results() + "|" + guided_file_);
++    }
++    if (!guided_.line.empty()) render_requested = true;
++}
++
++bool OSD::guided_key(int key) {
++    const bool ok = key == 13 || key == '\n';
++    if (!ok && key != kKeyBack) return false;
++    pthread_mutex_lock(&osd_mutex);
++    const bool free = !menu_open && !assist_page_ && !gallery_.active() && !name_open_ && !lang_pick_open_ && !bf_cms_;
++    const bool took = free && guided_.key(ok);
++    if (took) { render_requested = true; hud_wake_.poke(); }
++    pthread_mutex_unlock(&osd_mutex);
++    return took;
++}
++
++void OSD::draw_guided(Frame& f) {
++    if (guided_.line.empty() || f.is_menu_open || assist_page_ || name_open_ || lang_pick_open_ || bf_cms_) return;
++    canvas_->set_transform(f.mvp_c);
++    canvas_->set_feather(0.0f);
++    const HudTheme& T = hud_theme_current();
++    const float k = f.frustum_h * 2.0f / 720.0f;
++    auto X = [&](float dx) { return (dx - 640.0f) * k; };
++    auto Y = [&](float dy) { return (360.0f - dy) * k; };
++    constexpr float kCap = 0.73f * 40.0f / 64.0f, kBase = 16.0f / 64.0f;
++    auto rect = [&](float x, float y, float w, float h, float a, const float* c) {
++        canvas_->poly({{X(x), Y(y + h)}, {X(x + w), Y(y + h)}, {X(x + w), Y(y)}, {X(x), Y(y)}}, a, c[0], c[1], c[2]);
++    };
++    float cap = 17;
++    float tw = canvas_->text_width(guided_.line.c_str(), cap * k / kCap) / k;
++    if (tw > 1100) { cap *= 1100 / tw; tw = 1100; }        // on one line, whatever it is
++    auto text = [&](const char* s, float y, float c, float r, float g, float b) {
++        const float sc = c * k / kCap, w = canvas_->text_width(s, sc);
++        canvas_->text(s, X(640) - w * 0.5f, Y(y) - sc * kBase, sc, false, r, g, b);
++    };
++    static const float ground[3] = {0.02f, 0.02f, 0.05f}, good[3] = {0.25f, 0.95f, 0.45f}, bad[3] = {1.0f, 0.30f, 0.28f};
++    const float* edge = guided_.mood == 1 ? good : guided_.mood == 2 ? bad : T.accent2;
++    const float w = std::max(420.0f, tw + 56.0f), x0 = 640 - w * 0.5f, y0 = 84, h = 72;
++    rect(x0, y0, w, h, 0.80f, ground);
++    rect(x0, y0, w, 4, 1.0f, edge);
++    if (guided_.bar >= 0) rect(x0, y0 + h - 4, w * std::min(1.0f, guided_.bar), 4, 1.0f, T.accent);
++    text(guided_.head.c_str(), y0 + 24, 10, T.accent[0], T.accent[1], T.accent[2]);
++    guided_.mood ? text(guided_.line.c_str(), y0 + 54, cap, edge[0], edge[1], edge[2]) : text(guided_.line.c_str(), y0 + 54, cap, 0.95f, 1.0f, 1.0f);
++}
++#endif
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 2db6875..1457112 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -32,6 +32,9 @@ void OSD::handle_key(int key) {
+     }
+     // PandoraOS 1.8: the game list, while it is open.
+     if (picker_key(key)) return;
++#ifdef PANDORA_GUIDED_TEST
++    if (guided_key(key)) return;
++#endif
+     if (assist_key(key)) return;   // PandoraOS 1.8.1-t3: the crash assistant, the highscores
+     // Flags set under the mutex; acted on AFTER unlock to avoid deadlock.
+     // (bg_player_->stop() calls pthread_join which would block while holding
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 048bb84..bad579e 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -47,6 +47,8 @@ inline constexpr Setting<int> signal_border{"signal_border", 3};
+ // at each arming, saved for the next flight.
+ // 1.12.2-t15: an aircraft's gyro unit and 1 g (msp_osd.hpp), by its air unit's address without colons.
+ inline MadeSetting<std::string> gyro_unit(const std::string& air) { return {"gyro_unit_" + air, ""}; }
++// Test builds (hud/osd_guided.cpp): how far the guided test is: "version|step|results|file".
++inline MadeSetting<std::string> guided_test() { return {"guided_test", ""}; }
+ inline constexpr Setting<int> imu_cam_tilt_deg{"imu_cam_tilt_deg", 0};
+ inline constexpr Setting<bool> cam_tilt_asked{"cam_tilt_asked", false};
+ inline constexpr Setting<int> cam_tilt_measured{"cam_tilt_measured", -1};
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+new file mode 100644
+index 0000000..c6dcd33
+--- /dev/null
++++ b/tools/test/guided_test_test.cpp
+@@ -0,0 +1,80 @@
++// hud/guided_test.hpp with a pilot who does what it says, the replay being the real one (hud/crash_clip.hpp);
++// then faults of the VRX, which it has to name.
++#include <cstdio>
++#include <cstring>
++#include "hud/guided_test.hpp"
++#include "hud/crash_clip.hpp"
++using hud::GuidedTest; using hud::CrashClip;
++static int bad = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle };
++struct Bench {
++    GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
++    Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
++    std::string prev, log; int shown_fly = 0; uint64_t fly_dark = 0;
++    explicit Bench(Fault x) : f(x) {}
++    void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim) anim_from = 0; used = true;
++            if (g.auto_rec == 1 && f != kNoRec) { rec = rec_auto = true; }
++            if (g.auto_rec == 0 && f == kRecAnyway) { rec = true; }
++        } else turtle = false; }
++    uint64_t anim_from = 0;
++    void plug(bool on) { if (on == power) return; power = on; if (on) { armed = false; if (want_new) { used = false; want_new = false; } } }
++    bool has(const char* s) const { return g.line.find(s) != std::string::npos; }
++    void pilot() {
++        if (g.line != prev) { prev = g.line; act = t + (f == kSlowPilot && has("AT ONCE") ? (slow++ < 2 ? 6000000 : 700000) : 700000); moving = false; }
++        if (g.flying() && !has("Press OK")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
++        if (t < act) return;
++        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(true);
++        else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
++        else if (has("unplug") || has("Unplug")) plug(false);
++        else if (has("full battery")) { want_new = true; plug(true); }
++        else if (has("Plug")) plug(true);
++        else if (has("Turtle switch on")) tsw = true;
++        else if (has("Turn and tilt")) moving = true;
++        else if (has("knock") || has("Knock")) { if (in.hit_us < arm_t) in.hit_us = t; }
++        else if (has("Arm") || has("Now arm")) arm(true);
++    }
++    int slow = 0; uint64_t flown = 0; bool dis_only = false;
++    bool run(double max_s) {
++        for (const uint64_t e = t + (uint64_t)(max_s * 1e6); t < e; t += 16667) {
++            pilot();
++            in.now = t; in.picture = power; if (power) in.arm = armed ? 1 : 0;
++            in.turtle = turtle; in.turtle_switch = tsw; in.anim = anim_from && t < anim_from + 1800000 && armed;
++            in.still = !(moving || (armed && g.flying()));
++            ci.now = t; ci.armed = in.arm == 1; ci.turtle = turtle; ci.turtle_switch = tsw; ci.still = in.still && power; ci.picture = power; ci.hit_us = in.hit_us;
++            if (!power) { if (!off) off = t; } else off = 0;
++            ci.lost = !power && off && ci.armed && t > off + 1000000; ci.lost_us = off;
++            c.step(ci); if (c.due(t) && !g.clip_off) c.kept(t);
++            in.clip = f == kNoClip ? false : (c.showing() || (f == kClipStays && was_clip)); was_clip |= c.showing();
++            if (rec && rec_auto && f != kRecOn && !armed && t > dis_t + 5000000) rec = rec_auto = false;
++            if (!power && rec_auto && f != kRecOn && t > off + 5000000) rec = rec_auto = false;
++            if (g.rec_req) { rec = g.rec_req == 1; rec_auto = false; g.rec_req = 0; }
++            in.recording = rec;
++            g.run(in); g.save = false;
++            if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
++            if (g.done()) return true;
++        }
++        return false;
++    }
++    bool was_clip = false, cut = false; uint64_t off = 0;
++    std::string all() {                                          // with the power cut in it: a new one from what was kept
++        if (run(1500) || g.step() != GuidedTest::kCheck) { if (g.step() < GuidedTest::kSteps) printf("stuck at %d: %s\n", g.step() + 1, g.line.c_str()); return g.results(); }
++        GuidedTest n(false); n.restore(g.step(), g.results()); g = n; cut = true; in.file_s = f == kFileBad ? -1 : 15; run(400);
++        return g.results();
++    }
++};
++int main() {
++    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
++        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}};
++    for (auto& x : T) { Bench b(x.f); const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
++    { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
++      for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
++      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssss"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
++      for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
++    { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); g.restore(GuidedTest::kSteps, "oooooooooooooo"); CHECK(g.done()); }
++    printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
++    return bad != 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 09df7aa..6859f1d 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -778,6 +778,12 @@ int main(int argc, char** argv) {
+                     race::FlightEst::get().test_set(nullptr);
+                 }
+                 osd.test_hud_style(1);
++#ifdef PANDORA_GUIDED_TEST
++            } else if (k == "guided") {      // the test builds' guided test: a few of its steps
++                skip_png = true;
++                const bool de = !getenv("HUD_LANG") || atoi(getenv("HUD_LANG")) == 0;
++                for (int s : {0, 1, 2, 9, 10}) { osd.test_guided(s, de); step(4); named(("guided_" + std::to_string(s)).c_str()); }
++#endif
+             } else if (k == "tilt") {
+                 // 1.12-t10: the camera's tilt page (hud/osd_tilt_prompt.cpp) over the picture, the quad level
+                 // on the ground (MSP_ATTITUDE), at 6 and at 25 degrees
+-- 
+2.43.0
+
