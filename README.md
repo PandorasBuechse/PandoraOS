@@ -4,13 +4,20 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **PandoraOS 1.12.1** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) und **Patcher 1.12**.
+Aktuell: **PandoraOS 1.12.2** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) und **Patcher 1.12.2**.
 
-**Neu in 1.12.1:** ein ruhigeres Bild und eine Kamera-Neigung, die stimmt. Dafür reicht es, die SD-Karte neu zu patchen.
-- **Kein Ruckeln mehr durch die Bildauswertung**: Seit 1.12 lief die Auswertung für Höhe und Geschwindigkeit in jedem Flug mit, auch wenn das HUD diese Werte gar nicht zeigt. Der VRX hat dadurch doppelt so viele Bilder ausgelassen wie mit 1.11, und das Bild kam etwa 7 ms später. Jetzt läuft sie nur noch beim JET-, ANALOG- und TAKTIK-HUD und bei Rennen, und nur noch 20-mal pro Sekunde. Im Test ist das Bild wieder so ruhig wie mit 1.11 (etwa 27 ms), auch mit dem JET-HUD.
-- **Kamera-Neigung AUTO misst richtig**: Bei schnellen, tiefen Flügen über freier Fläche kam der Winkel bisher viel zu groß heraus (am PC nachgestellt: 13 bis 32° statt 8°). Jetzt rechnet der VRX die Bewegung der Drohne heraus. Im Flug: 8,2 bis 8,7° bei einer Kamera mit 8°.
-- **Mehr Bilder mit Boden**: Ein Baum oder eine Kante vor dem Himmel kostet keine Bodenpunkte mehr. Das hilft Höhe und Geschwindigkeit im Garten und im Park.
-- Bekannt: Nach dem Patchen kann Windows noch ein Explorer-Fenster für die Karte öffnen. Das kannst du einfach schließen, daran arbeite ich.
+**Neu in 1.12.2:** nach einem Crash siehst du die letzten 10 Sekunden noch einmal klein im Bild. Dazu eine Animation beim Armen, Ansagen auf dem Handy und viele behobene Fehler. Dafür die SD-Karte mit dem Patcher 1.12.2 neu patchen, die Air Unit bleibt auf Air 1.12.
+- **Crash-Replay**: Nach einem Crash laufen die letzten 10 Sekunden davor klein im Bild in Schleife, bis du wieder armst. Jedes HUD hat dafür einen eigenen Rahmen. Verschieben oder ausblenden kannst du es im HUD-Editor.
+- **Animation beim Armen**: Jedes HUD hat jetzt seine eigene. Sie kommt einmal pro Akku, beim ersten Armen.
+- **Ansagen auf dem Handy**: Die Ansagen und Warntöne des VRX laufen jetzt auch über die Handyseite. Das ist für Brillen gedacht, die über HDMI keinen Ton ausgeben. Auf der Seite einmal auf den Ton-Knopf tippen.
+- **Turtle und neue Flugmodi**: Das HUD zeigt, wenn der Turtle-Modus an ist, und kennt die Flugmodi ab Betaflight 2025.12.
+- **Auto-Aufnahme AUS nimmt nichts mehr auf**: Bisher hat der VRX für den Crash-Assistenten trotzdem jeden Flug aufgenommen. Dafür gibt es jetzt einen eigenen Schalter unter SYSTEM › EXTRAS › Crash-Aufnahme, ab Werk aus.
+- **Trick-Zähler**: Zählt jetzt auch mit Flugcontrollern, deren Sensor bis 32 g misst (z. B. IIM-42653). Bisher blieb er dort auf 0. Das ist am PC getestet. Ist der Zähler aus, steht im HUD auch nichts mehr davon.
+- **Aufnahmen**: Halten einen Stromausfall besser aus. Zieht man mitten in der Aufnahme den Strom ab, ist die Datei danach lesbar.
+- **Rennen**: Laufen bei einem Verbindungsabriss bis zu 10 Sekunden weiter.
+- **Texte**: Rund 130 fehlende Texte auf Spanisch, Italienisch, Chinesisch und Japanisch ergänzt, lange Hilfetexte und Gründe fürs Nicht-Armen werden nicht mehr abgeschnitten.
+- **Patcher 1.12.2**: Bricht die Windows-Frage ab, ob die Karte formatiert werden soll, und das Explorer-Fenster für die Karte bleibt zu.
+- Bekannt: Bei HV-LiPos (4,35 V je Zelle) kann Betaflight frisch geladen eine Zelle zu viel zählen. Dann stimmt die Spannung je Zelle nicht und der VRX warnt zu früh. Abhilfe in der Betaflight-CLI: `set vbat_max_cell_voltage = 440`, danach `save`. Der VRX soll das mit dem nächsten Update selbst erkennen.
 
 <a id="neu112"></a>
 ## 🏁 Neu in 1.12: Rennstrecken im Bild *(frühes Stadium)*

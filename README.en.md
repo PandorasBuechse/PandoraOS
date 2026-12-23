@@ -4,13 +4,20 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **PandoraOS 1.12.1** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) and **Patcher 1.12**.
+Current: **PandoraOS 1.12.2** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) and **Patcher 1.12.2**.
 
-**New in 1.12.1:** a smoother picture and a camera tilt that's right. Re-patching the SD card is all it takes.
-- **No more stutter from the picture analysis**: Since 1.12 the height and speed from the picture were worked out in every flight, even when the HUD doesn't show them. The VRX skipped twice as many pictures as with 1.11, and the picture came about 7 ms later. Now this only runs with the JET, ANALOG and TACTICAL HUD and in races, and only 20 times a second. In testing the picture is as smooth as with 1.11 again (about 27 ms), with the JET HUD too.
-- **Camera tilt AUTO measures right**: On fast, low flights over open ground the angle came out far too big (on the PC: 13 to 32° instead of 8°). Now the VRX takes the quad's own movement out. In flight: 8.2 to 8.7° with a camera at 8°.
-- **More pictures with ground**: A tree or an edge against the sky no longer costs ground points. That helps height and speed in a garden or a park.
-- Known: after patching, Windows may still open an Explorer window for the card. Just close it, I'm working on it.
+**New in 1.12.2:** after a crash you see the last 10 seconds again, small in the picture. Plus an arming animation, voice prompts on your phone and many bugs fixed. Re-patch the SD card with Patcher 1.12.2, the air unit stays on Air 1.12.
+- **Crash replay**: After a crash the last 10 seconds before it loop in a small picture until you arm again. Every HUD has its own frame for it. You can move or hide it in the HUD editor.
+- **Arming animation**: Every HUD now has its own. It comes once per pack, on the first arm.
+- **Voice prompts on your phone**: The VRX's prompts and warning tones now play on the phone page too. That's for goggles without HDMI sound. Tap the sound button on the page once.
+- **Turtle and new flight modes**: The HUD shows when turtle mode is on and knows the flight modes from Betaflight 2025.12 on.
+- **Auto Record OFF no longer records**: Until now the VRX still recorded every flight for the crash assistant. That now has its own switch under SYSTEM › EXTRAS › Crash Recording, off by default.
+- **Trick counter**: Now also counts with flight controllers whose sensor goes up to 32 g (e.g. IIM-42653). It used to stay at 0 there. Tested on the PC. With the counter off, the HUD no longer shows anything of it.
+- **Recordings**: Cope better with a power cut. Pull the power in the middle of a recording and the file still plays.
+- **Races**: Go on for up to 10 seconds when the link drops.
+- **Texts**: About 130 missing texts added in Spanish, Italian, Chinese and Japanese. Long help texts and reasons for not arming are no longer cut off.
+- **Patcher 1.12.2**: Cancels Windows' question whether to format the card, and the Explorer window for the card stays closed.
+- Known: with HV LiPos (4.35 V a cell) Betaflight can count one cell too many when freshly charged. The voltage per cell is then wrong and the VRX warns too early. Fix in the Betaflight CLI: `set vbat_max_cell_voltage = 440`, then `save`. The next update is meant to make the VRX spot this by itself.
 
 <a id="new-112"></a>
 ## 🏁 New in 1.12: race tracks in your view *(early stage)*
