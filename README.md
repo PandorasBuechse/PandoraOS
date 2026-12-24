@@ -6,6 +6,8 @@
 
 Aktuell: **PandoraOS 1.12.3** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) und **Patcher 1.12.3**.
 
+**Zum Testen: [PandoraOS 1.12.4 Beta](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.4-beta)**. Eine Ursache der Ruckler ist behoben (bisher nur am PC geprüft), dazu Französisch und ein Patcher in sieben Sprachen. Du brauchst den Patcher aus diesem Release, der normale Download oben bleibt bei 1.12.3. Was neu ist, steht im [Changelog](CHANGELOG.md), die Installation in [docs/INSTALL.md](docs/INSTALL.md#beta).
+
 **Neu in 1.12.3:** Dein Handy oder PC kann den VRX jetzt als Webcam sehen, die Renntore sind besser zu erkennen und bei vollen HV-LiPos stimmt die Spannung. Dafür die SD-Karte mit dem Patcher 1.12.3 neu patchen, die Air Unit bleibt auf Air 1.12.
 - **USB-Kamera**: Der VRX meldet sich am USB-C-Anschluss als Webcam und zeigt dort das Bild mit HUD, zum Beispiel für die App USB Camera auf Android oder OBS am PC. 720p mit bis zu 60 oder 1080p mit bis zu 30 Bildern pro Sekunde, ohne Ton. Du brauchst ein USB-C-Datenkabel, ein reines Ladekabel reicht nicht. Einschalten unter AUFNAHME › USB-Kamera, ab Werk ist sie aus. Läuft gleichzeitig eine Aufnahme in einer anderen Größe, kommen über USB nur etwa 5 Bilder pro Sekunde.
 - **Renntore**: Das nächste Tor hebt sich jetzt klar ab: dunkler Rand, Lichtstreifen, Pfeile in die Öffnung und richtige Beine. Den Weg dorthin zeigen Pfeile statt eines Balkens.
@@ -329,7 +331,7 @@ Startet auf Wunsch beim Armen. Aufgenommen wird, was du siehst, mit HUD, bis 108
 <a id="bedienung"></a>
 ### Menü und HUD
 
-Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum Ein-/Ausblenden und Verschieben, dein Pilotenname im Startbildschirm, 6 Sprachen (Deutsch, English, Español, Italiano, 中文, 日本語).
+Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum Ein-/Ausblenden und Verschieben, dein Pilotenname im Startbildschirm, 6 Sprachen (Deutsch, English, Español, Italiano, 中文, 日本語). In der Beta 1.12.4 kommt Français dazu, und der VRX fragt beim ersten Start mit Englisch als Vorauswahl.
 
 **Startbild in 3D** *(neu in 1.9)*: Die Kamera schwenkt um die Box, Drohnen fliegen heraus und durch ein Bando dahinter, mit Flips, Rolls, Rubik's Cube, Power Loop und Chimney Dive. Das Starten dauert nicht länger als vorher.
 
@@ -344,11 +346,33 @@ Neues Menü mit Animationen (im Flug bewegt sich nur, was warnt), HUD-Editor zum
 <a id="patcher"></a>
 ### Patcher
 
-Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher wählst du Profil und Einstellungen. Im Download sind keine Caddx-Dateien: Der Patcher lädt die Original-Firmware von Caddx und die KI-Laufzeit von Rockchip und baut das Image auf deinem PC, Bit für Bit geprüft. Er sichert auf Wunsch die alte Karte, prüft die neue und hat einen Brick-Schutz für die Air Unit. Seit 1.6 kann er eine Karte für die Original-Firmware formatieren und holt sich für „Zurück auf Caddx-Firmware“ die Original-Firmware der Air Unit selbst von Caddx. Seit 1.7 schaut er beim Start, ob es eine neue Version gibt, und aktualisiert sich auf Klick selbst.
+Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher wählst du Profil und Einstellungen. Die Caddx-Firmware steckt nicht im Download: Der Patcher lädt die Original-Firmware von Caddx und die KI-Laufzeit von Rockchip und baut das Image auf deinem PC, Bit für Bit geprüft. Er sichert auf Wunsch die alte Karte, prüft die neue und hat einen Brick-Schutz für die Air Unit. Seit 1.6 kann er eine Karte für die Original-Firmware formatieren und holt sich für „Zurück auf Caddx-Firmware“ die Original-Firmware der Air Unit selbst von Caddx. Seit 1.7 schaut er beim Start, ob es eine neue Version gibt, und aktualisiert sich auf Klick selbst.
 
 **Rennstrecken aus Uncrashed** *(neu in 1.12)*: Der Patcher sucht Uncrashed-Maps auf dem PC (Steam Workshop und eigene), zeigt sie mit Vorschaubild und kopiert die gewählten als Strecke auf die Karte. Seit 1.12 legt er auch den Bereich für die Aufnahmen gleich an, damit die Karte sofort am PC nutzbar ist.
 
 **Air-Update über Funk** (**INFO › Air-Update**, Drohne nicht scharf): Air 1.12 muss einmal mit dem Patcher per USB drauf. Danach bringt der VRX neue Air-Versionen selbst über Funk auf die Air Unit, ohne Kabel. Das neue Programm wird geprüft und bleibt nur, wenn der VRX danach ein Bild bekommt, sonst startet die Air Unit wieder mit dem alten. Bis Air 1.10.1 hat das Update über Funk jedes echte Programm abgelehnt, darum dieses eine Mal das Kabel.
+
+**Der neue Patcher (Beta 1.12.4):** ein Programm für alle Geräte.
+1. Von der [Seite der Beta](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.4-beta) laden und starten. Der normale Download bleibt Patcher 1.12.3, der zeigt keine Betas.
+2. Oben rechts die Sprache wählen, es gibt sieben.
+3. Links den VRX, rechts die Air Unit wählen. Der VRX Pro bekommt seine Firmware über die SD-Karte, alles andere über USB.
+4. Unter **Weitere Optionen** liegt der große Beta-Schalter. Aus (ab Werk): nur die getestete Version. An: auch die Beta und die Geräte, die noch getestet werden.
+5. **SD-Karte patchen** oder **Air Unit patchen** klicken und warten, bis der Patcher fertig meldet.
+
+![Beta-Schalter im Patcher](docs/media/beta-schalter-de.jpg)
+
+#### Was ist schon getestet?
+
+Hier steht nur, was auf echten Geräten gelaufen ist. Die Beta 1.12.4 selbst ist bisher nur am PC geprüft.
+
+| Gerät | Läuft | Noch offen |
+|---|---|---|
+| **Caddx Ascent VRX Pro** mit **Ascent Lite+** (1.12.3, von mir getestet) | Livebild und HUD, Menü, USB-Kamera, Renntore, Zellspannung bei 2S-HV-LiPos | Beta 1.12.4 im Flug, vor allem ob die Ruckler weg sind |
+| **BETAFPV P1 HD VRX** (Testversion, von einem Tester gemeldet) | Installation per USB, Startbild, Menü, Pilotenname, SD-Karte wird erkannt | Livebild mit einer Air Unit, Aufnahme, Flug |
+| **BETAFPV P1 VRX Nano**, **P1 Air Unit**, **Ascent VRX** ohne Pro | Noch keine Rückmeldung | Alles |
+| **BETAFPV P1 AIO**, **Nexus 5XS AIO** | Noch nicht dabei | Im Patcher als „Coming soon“ |
+
+⚠️ Bei den Beta-Geräten kann etwas schiefgehen, im schlimmsten Fall startet das Gerät nicht mehr.
 
 ![PandoraOS Patcher](docs/media/patcher.jpg)
 
@@ -368,7 +392,7 @@ Was genau auf welchem Chip geändert wurde (Funk, Encoder, Decoder, Heilung, NPU
 
 GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die Build-Skripte liegen in [`source/`](source/), Nachbau in [source/README.md](source/README.md). Erkennungsmodell: YOLOv8n von Ultralytics (AGPL-3.0). Die NPU-Laufzeit `librknnrt.so` ist von Rockchip und wird nur vom Patcher geladen. Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
-**Code von anderen, den PandoraOS nutzt:** [fpvOS](https://github.com/gehee/fpvOS) von gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). Im VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) für Streckendateien, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) für die Unterschriften der Flugdateien, [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir (GPL v3) als Vorlage für die USB-Kamera, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) für Warntöne und Sprachansagen über HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) und [stb_image](https://github.com/nothings/stb) (gemeinfrei / MIT) für Aufnahmen und Bilder, der [QR-Code-Generator](https://www.nayuki.io/page/qr-code-generator-library) von Project Nayuki (MIT), die EGL- und OpenGL-ES-Header der Khronos Group (Apache-2.0 / MIT) und die Hershey-Schriften (A. V. Hershey, gemeinfrei) über [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) für den Feiertagsgruß. Spiele: [doomgeneric](https://github.com/ozkl/doomgeneric), die OPL-Musik von [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) mit Nuked OPL3, [Freedoom](https://freedoom.github.io/), die libretro-Kerne [QuickNES](https://github.com/libretro/QuickNES_Core) und [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Sprachansagen erzeugt mit [Piper](https://github.com/rhasspy/piper), Stimmen: Thorsten (CC0), LJ Speech und John (gemeinfrei). Im Patcher: [Go](https://go.dev/) mit [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 oder später), [modernc.org/libc und libz](https://gitlab.com/cznic), golang.org/x/sys und deren kleinen Hilfspaketen (BSD / MIT). Bestenliste: [OpenCV](https://opencv.org/) und [NumPy](https://numpy.org/) für die Videoprüfung, der Server läuft auf Cloudflare Workers.
+**Code von anderen, den PandoraOS nutzt:** [fpvOS](https://github.com/gehee/fpvOS) von gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). Im VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) für Streckendateien, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) für die Unterschriften der Flugdateien, [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir (GPL v3) als Vorlage für die USB-Kamera, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) für Warntöne und Sprachansagen über HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) und [stb_image](https://github.com/nothings/stb) (gemeinfrei / MIT) für Aufnahmen und Bilder, der [QR-Code-Generator](https://www.nayuki.io/page/qr-code-generator-library) von Project Nayuki (MIT), die EGL- und OpenGL-ES-Header der Khronos Group (Apache-2.0 / MIT) und die Hershey-Schriften (A. V. Hershey, gemeinfrei) über [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) für den Feiertagsgruß. Spiele: [doomgeneric](https://github.com/ozkl/doomgeneric), die OPL-Musik von [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) mit Nuked OPL3, [Freedoom](https://freedoom.github.io/), die libretro-Kerne [QuickNES](https://github.com/libretro/QuickNES_Core) und [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Sprachansagen erzeugt mit [Piper](https://github.com/rhasspy/piper), Stimmen: Thorsten (CC0), LJ Speech und John (gemeinfrei). Im Patcher: [Go](https://go.dev/) mit [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 oder später), [modernc.org/libc und libz](https://gitlab.com/cznic), golang.org/x/sys und deren kleinen Hilfspaketen (BSD / MIT). Bestenliste: [OpenCV](https://opencv.org/) und [NumPy](https://numpy.org/) für die Videoprüfung, der Server läuft auf Cloudflare Workers. In den Paketen für P1 und Ascent VRX zusätzlich: ar_libre (GPL v2 oder später) und Bibliotheken aus Ubuntu 24.04 (glibc, cairo, FreeType und andere), Liste und Lizenzen in den Paketen.
 
 **Danke** an Phosporite (Tester), vor allem für die guten Ideen.
 

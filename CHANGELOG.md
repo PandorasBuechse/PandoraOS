@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.4 Beta (VRX Pro) + Air 1.13 (Ascent Lite+) + Patcher 1.12.4
+Vorabversion zum Testen, die normale Version bleibt 1.12.3. Gegen die Ruckler gehören VRX und Air Unit zusammen aktualisiert. Installieren und zurück: siehe [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.4-beta).
+- **Ruckler**: Eine Ursache ist gefunden und behoben: Die Air Unit hat das Bild nach kurzen Funkstörungen zu früh angehalten, es stand dann 70 bis 250 ms. Bisher ist das nur am PC geprüft. Damit es wirkt, brauchst du die Beta auf dem VRX und Air 1.13 auf der Air Unit.
+- **Neue Air-Version über Funk**: Air 1.13 steckt in der Beta des VRX. Läuft auf deiner Ascent Lite+ schon Air 1.12, bietet der VRX das Update nach dem Verbinden selbst an. Von Air 1.10.1 oder älter und von der Caddx-Firmware aus geht es einmal per USB mit dem Patcher.
+- **Sieben Sprachen**: Französisch ist dazugekommen. Beim ersten Start fragt der VRX nach der Sprache, Englisch ist vorausgewählt. Hast du schon eine Sprache gewählt, bleibt sie. Auch die Untertitel der Aufnahmen (.srt) kommen jetzt in deiner Sprache.
+- **Farbschema EXPLODING HEART**: Pink, Weiß, Grau und Schwarz, unter DISPLAY › Akzentfarbe. Gewünscht von TorontoFPV.
+- **Patcher in sieben Sprachen**: Umschalten oben rechts, Standard ist Englisch.
+- **Beta-Schalter im Patcher**: Unter „Weitere Optionen“. Er zeigt Vorabversionen und Geräte, die noch getestet werden, ab Werk ist er aus.
+- **Neue Geräte, nur als Beta**: BETAFPV P1 HD VRX (Standard und Nano), BETAFPV P1 Air Unit und Caddx Ascent VRX ohne Pro. Diese Geräte können dabei kaputtgehen.
+- **Glättung RUHIG**: Eine dritte Einstellung unter LINK › Glättung (Profil EIGENE), noch experimentell: weniger Sprünge im Bild, dafür etwa 7 ms mehr Latenz. Standard bleibt AN.
+- **Menü**: Über eine Zeile zu gehen verstellt nichts mehr. Bisher konnte dabei die Sendeleistung in der Anzeige von 25 auf 500 mW springen und wurde mit dem nächsten OK auch so eingestellt (bei Air Units mit Caddx-Firmware oder alter Air-Version). Die Kamera-Neigung verlor ihr AUTO.
+- **Aufnahmen**: Eine beschädigte Aufnahme bringt das Programm nicht mehr zum Absturz.
+- **Profil vom Handy**: Stellt jetzt auch die Funk-Wiederholungen mit um.
+- **JET-HUD**: Der Trick-Zähler liegt nicht mehr auf der Aufnahme-Anzeige.
+- **Air 1.13**: Nach einem Abriss kommt das Bild ohne die halbe Sekunde Wartezeit zurück. Bleibt die Kamera stehen, startet die Air Unit sie selbst neu. Ein einzelner falscher Temperaturwert löst keinen Neustart mehr aus. Im Dunkeln belichtet die Kamera kürzer, damit schnelle Bewegungen schärfer bleiben. Alles bisher nur am PC geprüft.
+
 ## 1.12.3 (VRX Pro) + Patcher 1.12.3, Air 1.12 unverändert
 Dein Handy oder PC kann den VRX jetzt als Webcam sehen, die Renntore sind besser zu erkennen und bei vollen HV-LiPos stimmt die Spannung. Dafür die SD-Karte mit dem Patcher 1.12.3 neu patchen, die Air Unit bleibt auf Air 1.12.
 - **USB-Kamera**: Der VRX meldet sich am USB-C-Anschluss als Webcam und zeigt dort das Bild mit HUD, zum Beispiel für die App USB Camera auf Android oder OBS am PC. 720p mit bis zu 60 oder 1080p mit bis zu 30 Bildern pro Sekunde, ohne Ton. Du brauchst ein USB-C-Datenkabel, ein reines Ladekabel reicht nicht. Einschalten unter AUFNAHME › USB-Kamera, ab Werk ist sie aus. Läuft gleichzeitig eine Aufnahme in einer anderen Größe, kommen über USB nur etwa 5 Bilder pro Sekunde.
@@ -259,7 +275,7 @@ Fehlende Bildstreifen werden repariert statt übermalt, mehr Bild am Rand der Re
 - Die Air Unit bleibt auf PandoraOS Air 1.1.6.
 
 ## PandoraOS Patcher 1.1 (Windows)
-- **Keine Caddx-Dateien mehr im Release.** Im Release liegen nur noch die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, direkt von Caddx) und baut daraus die Images auf dem PC zusammen. Das Ergebnis wird Bit für Bit gegen das geprüfte Image verglichen, sonst wird nichts geschrieben. Klappt der Download nicht, kann man die ZIP selbst wählen.
+- **Keine Caddx-Firmware mehr im Release.** Im Release liegen nur noch die Teile von PandoraOS (`.pandora`-Dateien). Der Patcher lädt die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, direkt von Caddx) und baut daraus die Images auf dem PC zusammen. Das Ergebnis wird Bit für Bit gegen das geprüfte Image verglichen, sonst wird nichts geschrieben. Klappt der Download nicht, kann man die ZIP selbst wählen.
 - **Notfall-Rettungsdateien** für eine Air Unit, die nicht mehr startet, erstellt der Patcher jetzt selbst (ersetzt `AirUnit-Rettung.zip`).
 - Oberfläche auch auf Englisch.
 - Behoben: Nach der Wahl einer eigenen Datei für die SD-Karte blieb „Neuestes Release“ ausgewählt.
