@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.5 Beta 1 (VRX Pro) + Patcher 1.12.5 Beta 1, Air 1.13 unverändert
+Kleine Vorabversion auf Grundlage der 1.12.4 Beta, die normale Version bleibt 1.12.3. Installieren: siehe [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta1).
+- **HUD-Stil TORONTOFPV**: Comic-Look in Weiß, Grau, Schwarz und Pink, der Akku wird mit Herzen angezeigt. Beim Armen platzt ein Herz und ARMED! springt heraus. Der Stil stellt die Akzentfarbe auf EXPLODING HEART, beim Wechsel zu einem anderen Stil kommt die alte Farbe zurück. Auch für P1 HD VRX und Ascent VRX ohne Pro. Bisher nur am PC geprüft.
+- **HUD auf P1 und Ascent VRX**: Das Zeichnen braucht weniger Rechenzeit, auch bei den anderen Stilen.
+- **Patcher**: Die Funkwerte von Caddx stecken nicht mehr im Download für den VRX Pro. Der Patcher holt sie auf deinem PC aus der Original-Firmware von Caddx, das fertige Image bleibt gleich.
+
 ## 1.12.4 Beta (VRX Pro) + Air 1.13 (Ascent Lite+) + Patcher 1.12.4
 Vorabversion zum Testen, die normale Version bleibt 1.12.3. Gegen die Ruckler gehören VRX und Air Unit zusammen aktualisiert. Installieren und zurück: siehe [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.4-beta).
 - **Ruckler**: Eine Ursache ist gefunden und behoben: Die Air Unit hat das Bild nach kurzen Funkstörungen zu früh angehalten, es stand dann 70 bis 250 ms. Bisher ist das nur am PC geprüft. Damit es wirkt, brauchst du die Beta auf dem VRX und Air 1.13 auf der Air Unit.
