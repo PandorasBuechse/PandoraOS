@@ -396,4 +396,4 @@ GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the bui
 
 **Thanks** to Phosporite (tester), above all for the good ideas. Thanks also to Henk Wiedig and MarioFPV for their OpenIPC test reports on the BETAFPV P1 AIO. They help with a later version for that board.
 
-PandoraOS is a private hobby project and is not affiliated with Uncrashed, Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
+PandoraOS is a private hobby project and not an official product of Uncrashed, Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. The YouTube videos carry an affiliate link to the Caddx shop that earns me a small commission. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
