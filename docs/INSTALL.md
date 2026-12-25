@@ -2,7 +2,7 @@
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
 
-PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS verteilt keine Dateien von Caddx: Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB) und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
+PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB) und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
 
 ## Was du brauchst
 
@@ -26,23 +26,9 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. PandoraOS ve
 Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die Originalfirmware.
 
 <a id="beta"></a>
-## Beta 1.12.4 testen
+## Beta testen
 
-Die Beta ist eine Vorabversion. Ohne den Schalter im Patcher bekommst du weiter 1.12.3.
-
-1. **PandoraOS-Patcher.exe** aus dem [Release 1.12.4 Beta](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.4-beta) laden, nicht über den Link oben. Der Patcher 1.12.3 zeigt keine Beta-Versionen.
-2. Die Sprache stellst du oben rechts um. Unter **Weitere Optionen** den Schalter **Beta-Versionen anzeigen** einschalten.
-3. Links bei der Version die 1.12.4 Beta wählen und die SD-Karte patchen.
-4. Air Unit: Läuft auf der Ascent Lite+ schon Air 1.12, VRX und Air Unit einschalten und warten. Der VRX bietet Air 1.13 an, mit OK bestätigen (Drohne nicht scharf, dauert etwa eine Minute). Von Air 1.10.1 oder älter und von der Caddx-Firmware aus rechts im Patcher **Version von GitHub** anklicken und per USB flashen.
-5. Unter **SYSTEM › Version** muss `1.12.4` stehen, unter **INFO › Air-App** `pandora-1.13`. Gegen die Ruckler braucht es beides.
-
-Erst ohne Propeller prüfen: Verbindung, Bild, Menü und Aufnahme. Dann nah und niedrig fliegen.
-
-**Zurück zu 1.12.3:** im selben Patcher links die Version 1.12.3 wählen und die Karte neu patchen. Die Air Unit rechts mit Version 1.12.3 per USB wieder auf Air 1.12 flashen. War Französisch eingestellt, erscheint 1.12.3 auf Deutsch. Die Sprache stellst du unter SYSTEM › Sprache um.
-
-**BETAFPV P1 und Ascent VRX ohne Pro** sind ebenfalls Beta und erscheinen erst mit dem Schalter. PandoraOS kommt dort per USB in den internen Speicher, das Gerät kann dabei kaputtgehen. PandoraOS lief bisher auf einem einzigen echten P1 HD VRX und noch auf keiner P1 Air Unit und keinem Ascent VRX ohne Pro. Bei der P1 Air Unit geht nur die Kamera SC231AI (Platine SMX-231), nicht die mit der Platine M25007. Nicht für P1-AIO-Boards und VR04-Brillen.
-
-Rückmeldungen und Logs bitte im [Discord](https://discord.gg/VGj9Cy5uRA). Die Logs holt der Patcher mit **Logs & Flugberichte holen** nach `Dokumente\PandoraOS-Logs`. Es reicht die neueste Datei `PandoraOS_<Datum>.log`. In Logs der 1.12.4 steht keine GPS-Position. In Logs älterer Versionen kann sie stehen (Zeile `finder: last GPS position`), die Zeile dann vorher löschen.
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Ohne den Beta-Schalter im Patcher bekommst du weiter 1.12.3.
 
 ## Erste Schritte
 
