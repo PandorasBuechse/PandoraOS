@@ -8,7 +8,7 @@ Current: **PandoraOS 1.12.3** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) a
 
 <a id="beta"></a>
 <details>
-<summary><picture><img src="docs/media/beta-buechse-en.png" alt="A closed neon box with two eyes looking out from under the lid. Next to it: Beta, box closed, sensible" width="640"></picture><br><b>Beta: PandoraOS 1.12.5 Beta 2</b> (click to open)</summary>
+<summary><picture><img src="docs/media/beta-buechse-en.png" alt="A closed neon box with two eyes looking out from under the lid. Next to it: Beta, box closed, sensible" width="640"></picture><br><b>Beta: PandoraOS 1.12.5 Beta 3</b> (click to open)</summary>
 
 Everything still being tested is in here. If you just want to fly, leave the box closed and stay on 1.12.3.
 
@@ -22,9 +22,19 @@ A beta is a pre-release. It has been checked on a PC, but testing on real device
 
 How big the risk is depends on the device. On the **VRX Pro** everything runs from the SD card: take the card out and the original firmware starts. On the **P1, the Ascent VRX (not the Pro) and the air units** the internal memory gets written. If that goes wrong, the device can be dead. Only try it there if you can live with that.
 
-**[⬇ Beta patcher](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher.exe)** · [Release page](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Beta patcher](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher.exe)** · [Release page](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta3) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
-#### New in 1.12.5 Beta 2
+#### New in 1.12.5 Beta 3
+
+**If you have Beta 2 on the P1 HD VRX or the Ascent VRX (not the Pro), move to Beta 3 before you fly again.**
+
+- **VRX crash through the gallery**: pressing Back on the live picture opens the gallery. It needs about 40 MB of memory, but the P1 HD VRX only has about 15 MB free while it shows live video. In a tester’s logs the VRX software ended three times after that, and once the picture stayed frozen. That was very likely the cause. The VRX now checks the memory first. If there isn’t enough, the live picture stays and “GALLERY: NOT ENOUGH MEMORY” shows up at the bottom for a moment. The same goes for the crash replay. On the P1 HD VRX this means the gallery practically no longer opens, even without live video. You can watch your recordings on a PC from the card. The Ascent VRX (not the Pro) gets the same protection. The VRX Pro has enough free memory, so the gallery opens there as before.
+- **Temperature in every HUD style**: ARENA, ARENA FULL, JET, ANALOG and SQUAD now show it too. Some styles only show the hottest part: air unit, VRX or flight controller.
+- **ARENA on the P1**: latency and its bar are right now. Before, there was no number and the bar was always full.
+
+Only the VRX packages are new. The patcher, the phone app and the air unit packages stay the ones from [Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). The fix has been checked on a PC, not on a real P1 yet.
+
+#### In since 1.12.5 Beta 2
 
 - **Air 1.14 for the Ascent Lite+**: it’s based on Caddx firmware 18.21.17, so it also goes onto a Lite+ that has Caddx 18.21.17 or 18.21.18. Those units refuse Air 1.12 and 1.13. The patcher now downloads only about 16 MB from Caddx for it instead of about 350 MB, for the VRX Pro it’s still about 350 MB. If the Caddx firmware on the air unit is older than 16.4.4, the patcher refuses: update it with Caddx’s PC Tool first.
 - **Power failure while writing the air unit**: Air 1.12 and 1.13 also write the bootloader when you flash them. If the power fails at that very moment, the air unit won’t start again. Air 1.14 leaves the bootloader alone, and in the model on the PC the air unit starts again after a power failure. Nobody has tried that on a real device yet, so still don’t unplug anything.
@@ -67,14 +77,14 @@ The rest is in the [changelog](CHANGELOG.md) (German).
 
 #### Which devices, and what has already run?
 
-“Has run” only lists what worked on real devices. Beta 2 itself and Air 1.14 have only been checked on a PC so far, in simulated devices.
+“Has run” only lists what worked on real devices. Beta 3 itself has only been checked on a PC so far, in simulated devices. Air 1.14 has run for one tester so far.
 
 | Device | Has run | Still open |
 |---|---|---|
 | **Caddx Ascent VRX Pro with Ascent Lite+** | The normal version 1.12.3 with Air 1.12 | The beta in flight, above all whether the stutter is gone. Air 1.14, by USB and over the radio. Whether the picture stays smooth when you arm with TORONTOFPV, and whether the Game Boy emulator runs. |
 | **Caddx Ascent Lite without the plus** (beta only) | Nothing, never on a real device | Everything. Leave “Caddx Ascent Lite+” selected on the right in the patcher, the package is the same. |
-| **BETAFPV P1 HD VRX** (beta only) | Earlier test versions, the last one with an Ascent Lite+ (Air 1.12): installing over USB (VRX in 69 s, Lite+ in 26 s), start screen, menu, SD card, pairing, live picture in 1080p60 at 25 mW with 3 lost frames out of about 8,400 | Beta 2 itself, Air 1.14, recording and flying. And the bug above: after the air unit was disconnected, the VRX didn’t respond for several minutes. |
-| **BETAFPV P1 VRX Nano** (beta only) | A second tester reports that PandoraOS runs well on it (Beta 1 or a test version, the exact version isn’t known) | Beta 2 itself. What exactly was tried isn’t known. |
+| **BETAFPV P1 HD VRX** (beta only) | With Beta 2: installing over USB in 70 s, start screen and menu, live picture with an Ascent Lite+ (Air 1.14, flashed over USB in 27 s) at 25 mW. Before that, earlier test versions: SD card, pairing, live picture in 1080p60 with 3 lost frames out of about 8,400 | Beta 3 itself, recording and flying. And the bug above: after the air unit was disconnected, the VRX didn’t respond for several minutes. |
+| **BETAFPV P1 VRX Nano** (beta only) | A second tester reports that PandoraOS runs well on it (Beta 1) | Beta 3 itself. What exactly was tried isn’t known. |
 | **BETAFPV P1 Air Unit** (beta only) | Nothing, no feedback yet | Everything. Only with the camera SC231AI (board marked SMX-231). If yours says M25007, don’t install it. |
 | **Caddx Ascent VRX (not the Pro)** (beta only) | Nothing, no feedback yet | Everything. If the power fails during the first installation, the update from Beta 1 or the way back, it may not start again. |
 | **BETAFPV P1 AIO** (beta only) | Nothing, never on a real device | Everything. Made for the camera SC231AI, nobody has tried it with the NT99235. |
@@ -100,9 +110,9 @@ All of this has only been checked in the model, never with a real phone.
 1. **Download the beta patcher:** Get [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher.exe) from the [beta’s release page](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2) and start it. Patcher 1.12.3 from the normal download doesn’t show betas.
 2. **Pick your language:** Top right: English, German, French, Spanish, Italian, Chinese or Japanese.
 3. **Flip the beta switch:** The big switch is under **More options** and is off by default. Once the box opens, you see the beta versions and the devices that are still being tested.
-4. **VRX:** Pick your VRX and version 1.12.5 Beta 2 on the left. **VRX Pro:** patch the SD card. Everything on the card is erased, the patcher offers a backup first. **P1 HD VRX and Ascent VRX (not the Pro):** install over USB and keep the unit on external power the whole time.
+4. **VRX:** Pick your VRX and version 1.12.5 Beta 3 on the left. You can keep the Beta 2 patcher, it shows Beta 3 by itself. **VRX Pro:** patch the SD card. Everything on the card is erased, the patcher offers a backup first. **P1 HD VRX and Ascent VRX (not the Pro):** install over USB and keep the unit on external power the whole time.
 5. **Air unit:** **Ascent Lite+ and Lite:** pick version 1.12.5 Beta 2 on the right in the patcher, click **Version from GitHub** and flash it by USB. That puts all of Air 1.14 on. With a VRX Pro and Air 1.12 or 1.13 on the air unit it also works over the radio: power up the VRX and the air unit, quad disarmed. After a few seconds the VRX offers Air 1.14, press OK and wait about a minute (later: INFO › Air Update). **P1 Air Unit:** pick it on the right and install over USB. Its package is the same as in Beta 1, so it’s still called PandoraOS-1.12.4-P1-Air. **P1 AIO and Nexus X5/X5S:** props off, antenna on, and point a fan at the board. Then pick it on the right, install over USB and do exactly what the patcher says. Don’t unplug the cable or power until the patcher says so.
-6. **Check and test:** SYSTEM › Version should say `1.12.5-beta2`, and with the Ascent Lite+, Lite and Nexus INFO › Air App says `pandora-1.14`. Then props off first, with a fan on the air unit: does it connect, is the picture there, does it come back after you power-cycle the air unit, do the menu and recording work? Don’t skip the fan, an Ascent Lite+ got to 86 °C without good airflow. After that fly close and low, over open ground.
+6. **Check and test:** SYSTEM › Version should say `1.12.5-beta3`, and with the Ascent Lite+, Lite and Nexus INFO › Air App says `pandora-1.14`. Then props off first, with a fan on the air unit: does it connect, is the picture there, does it come back after you power-cycle the air unit, do the menu and recording work? Don’t skip the fan, an Ascent Lite+ got to 86 °C without good airflow. After that fly close and low, over open ground.
 
 ![The beta switch in the patcher: an open box with neon drones](docs/media/beta-schalter-en.jpg)
 
