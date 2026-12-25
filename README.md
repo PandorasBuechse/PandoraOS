@@ -8,11 +8,13 @@ Aktuell: **PandoraOS 1.12.3** (VRX Pro), **PandoraOS Air 1.12** (Ascent Lite+) u
 
 <a id="beta"></a>
 <details>
-<summary><picture><img src="docs/media/beta-buechse-de.png" alt="Geschlossene Neonbüchse, zwei Augen schauen unter dem Deckel heraus. Daneben steht: Beta, Büchse zu, vernünftig" width="640"></picture><br><b>Beta: PandoraOS 1.12.5 Beta 1</b> (zum Aufklappen anklicken)</summary>
+<summary><picture><img src="docs/media/beta-buechse-de.png" alt="Geschlossene Neonbüchse, zwei Augen schauen unter dem Deckel heraus. Daneben steht: Beta, Büchse zu, vernünftig" width="640"></picture><br><b>Beta: PandoraOS 1.12.5 Beta 2</b> (zum Aufklappen anklicken)</summary>
 
 Hier liegt alles, was noch getestet wird. Wer einfach fliegen will, lässt die Büchse zu und bleibt bei 1.12.3.
 
 > **⚠ Beta ist noch nicht fertig.** Im schlimmsten Fall startet das Gerät danach nicht mehr und ist unbrauchbar. Du machst das auf eigenes Risiko.
+
+> **⚠ P1 AIO und Nexus X5/X5S: noch nie auf einem echten Gerät gelaufen.** Beides ist nur am PC geprüft. Dein Board kann dabei kaputtgehen, und dann hilft vielleicht auch kein Rückweg mehr. Installier es nur, wenn du das Board abschreiben kannst.
 
 #### Was heißt Beta?
 
@@ -20,9 +22,32 @@ Eine Beta ist eine Vorabversion. Am PC ist sie geprüft, auf echten Geräten feh
 
 Wie groß das Risiko ist, hängt vom Gerät ab. Beim **VRX Pro** läuft alles von der SD-Karte: Karte raus, und die Original-Firmware startet. Bei **P1, Ascent VRX ohne Pro und den Air Units** wird der interne Speicher beschrieben. Geht dabei etwas schief, kann das Gerät kaputt sein. Probier es dort nur aus, wenn du ein totes Gerät verschmerzen kannst.
 
-**[⬇ Patcher der Beta](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta1/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta1) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Patcher der Beta](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
-#### Neu in 1.12.5 Beta 1
+#### Neu in 1.12.5 Beta 2
+
+- **Air 1.14 für die Ascent Lite+**: Sie baut auf der Caddx-Firmware 18.21.17 auf und geht deshalb auch auf eine Lite+ mit Caddx 18.21.17 oder 18.21.18. Solche Geräte lehnen Air 1.12 und 1.13 ab. Von Caddx lädt der Patcher dafür nur noch rund 16 MB statt rund 350 MB, beim VRX Pro bleibt es bei rund 350 MB. Ist die Caddx-Firmware auf der Air Unit älter als 16.4.4, lehnt der Patcher ab: Dann zuerst mit dem PC Tool von Caddx aktualisieren.
+- **Stromausfall beim Schreiben der Air Unit**: Air 1.12 und 1.13 schreiben beim Flashen auch den Bootloader. Fällt genau dann der Strom aus, startet die Air Unit nicht mehr. Air 1.14 lässt den Bootloader in Ruhe, und im Modell am PC startet die Air Unit nach einem Stromausfall wieder. Auf einem echten Gerät hat das noch niemand ausprobiert, also trotzdem nichts abziehen.
+- **Ascent Lite ohne Plus**: Das Paket für die Lite+ ist auch für sie gedacht. Auf einer echten Lite lief PandoraOS noch nie.
+- **Air-Update über Funk**: Läuft auf der Ascent Lite+ oder Lite schon Air 1.12 oder 1.13, bietet der VRX Pro Air 1.14 selbst an. Über Funk kommt aber nur das Air-Programm. Die neue Funkfirmware und den neuen Updater bekommst du nur per USB. Der Patcher zeigt nach einem Funk-Update weiter die alte Version an, zum Beispiel „Air 1.13“. P1 HD VRX und Ascent VRX ohne Pro bieten das Update nicht an, und beim Nexus geht es nur per USB.
+- **Verbinden nach dem Einschalten**: Im Modell blieb der VRX Pro manchmal bei der Suche nach der Air Unit hängen und verband sich nicht mehr. Das ist behoben. Für Ascent Lite+ und Lite mit Air 1.14 per USB ist ein zweiter Fehler behoben: Die Air Unit konnte gleich nach dem Verbinden den Kanal wechseln, und die Verbindung riss wieder ab. Beides ist bisher nur im Modell geprüft. P1 HD VRX und Ascent VRX ohne Pro behalten die bisherige Funkfirmware und der Nexus die von Caddx, für sie gilt das nicht.
+- **BETAFPV P1 AIO**: Die erste Version für dieses Board. Sie braucht die BETAFPV-Firmware 2.1.2, mit einer anderen bricht der Patcher ab. Er meldet sich selbst auf dem Board an und fragt nur nach einem Kennwort, wenn das Board die Anmeldung ablehnt. Die Original-Firmware bleibt auf dem Board, und der Patcher startet PandoraOS erst einmal zur Probe, bevor er es fest einstellt.
+- **Caddx Nexus X5/X5S**: Die erste Version für dieses AIO, mit einem eigenen Paket von Air 1.14. Sie braucht die Caddx-Firmware 18.21.17 oder 18.21.18. Beschrieben wird nur der Videosender, die Flugsteuerung liest der Patcher nur aus. Betaflight und deine Einstellungen dort bleiben, wie sie sind.
+- **VRX Pro, kleineres Paket**: Unser Paket ist nur noch 30 MB groß. Den Kernel und die freien Programme lädt der Patcher beim ersten Mal direkt vom öffentlichen Release von fpvOS (rund 66 MB, einmalig) und vergleicht die Prüfsumme. Dafür brauchst du den Patcher der Beta 2, ältere lehnen das Paket ab.
+- **P1 HD VRX und Ascent VRX ohne Pro**: Bricht die Verbindung nach einem Livebild ab, steht jetzt „Suche Air Unit …“ im Bild. Bisher blieb der Schirm schwarz. Im Log steht mehr für die Fehlersuche.
+- **Sichereres Update für den Ascent VRX ohne Pro**: Kernel und Gerätebaum gibt es auf ihm nur einmal. Bisher hat jedes Update beide neu geschrieben, und ein Stromausfall dabei konnte ihn unbrauchbar machen. Jetzt bleiben sie stehen, wenn sich nichts geändert hat. Bei der ersten Installation, beim Rückweg und beim Update von Beta 1 werden sie weiter geschrieben, da darf der Strom nicht ausfallen.
+- **Schutz bei OpenIPC**: Läuft OpenIPC auf einer Air Unit von Caddx oder dem P1 AIO, schreiben Patcher und Handy-App nichts. Geh dann zuerst mit dem Werkzeug von OpenIPC zurück auf die Original-Firmware. Sonst könnte die Original-Firmware überschrieben werden, die noch auf dem Gerät liegt.
+- **Nur ein Spiel gleichzeitig**: Trick-Zähler und Rennen laufen nicht mehr zusammen. Schaltest du eins ein, geht das andere aus, und der VRX sagt es dir im Bild.
+- **Behoben aus Beta 1**: Die Animation beim Armen liegt nicht mehr über Uhr, Aufnahme-Anzeige und Warnungen. Steht schon eine Warnung im Bild, kommt sie gar nicht. Wechselst du bei TORONTOFPV die Akzentfarbe, bereitet der VRX die Bilder des Stils nach und nach vor statt auf einmal. Im Modell blieb die Ascent Lite+ nach der Installation selten ohne Neustart stehen, das ist behoben.
+- **Game-Boy-Emulator**: Er ist wegen einer Lizenz neu gebaut und lief noch auf keinem VRX.
+- **Quelltexte**: Die Quelltexte der freien Programme liegen dem Release bei.
+- **Kleiner Bonus: Patcher fürs Android-Handy**: Er ist nur im Modell am PC getestet und lief noch auf keinem echten Handy. Die Datei heißt [PandoraOS-Patcher-Android-1.12.5-beta2.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher-Android-1.12.5-beta2.apk) (rund 5,1 MB). Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG-Adapter und mindestens 25 % Akku oder das Ladegerät. Für die Karte des VRX Pro brauchst du außerdem einen USB-Kartenleser, der Kartenschacht im Handy geht dafür nicht, dazu rund 2 GB freien Speicher und beim ersten Mal etwa 450 MB Download. Neue Versionen meldet die App, installieren musst du sie selbst. Was damit geht, steht unten in der Tabelle.
+
+#### Bekannter Fehler
+
+**P1 HD VRX reagiert nach dem Trennen der Air Unit nicht mehr**: Bei einem Tester ging nach dem Trennen der Air Unit einige Minuten lang nichts mehr, auch das Menü nicht. Danach startete der VRX neu. Das war mit einer früheren Testversion. Die Ursache ist unbekannt, es kann also auch mit der Beta 2 passieren. Hast du das auch, schick mir bitte das Log.
+
+#### Seit 1.12.5 Beta 1 dabei
 
 - **HUD-Stil TORONTOFPV**: Comic-Look in Weiß, Grau, Schwarz und Pink, der Akku wird mit Herzen angezeigt. Beim ersten Armen je Akku platzt ein Herz und ARMED! springt heraus. Du findest ihn unter HUD › HUD-Stil und im Patcher. Er stellt die Akzentfarbe auf EXPLODING HEART, beim Wechsel zu einem anderen Stil kommt deine alte Farbe zurück.
 - **HUD auf P1 und Ascent VRX**: Das Zeichnen braucht weniger Rechenzeit, auch bei den anderen Stilen.
@@ -30,8 +55,8 @@ Wie groß das Risiko ist, hängt vom Gerät ab. Beim **VRX Pro** läuft alles vo
 
 #### Seit der 1.12.4 Beta dabei
 
-- **Ruckler**: Eine Ursache ist gefunden und behoben. Die Air Unit hat das Bild nach kurzen Funkstörungen zu früh angehalten, es stand dann 70 bis 250 ms. Dafür brauchst du die Beta auf dem VRX und Air 1.13 auf der Air Unit. Es kann weitere Ursachen geben.
-- **Air 1.13 über Funk**: Die neue Air-Version steckt in der Beta des VRX, der sie der Ascent Lite+ selbst anbietet. Nach einem Abriss kommt das Bild ohne die halbe Sekunde Wartezeit zurück, und im Dunkeln belichtet die Kamera kürzer.
+- **Ruckler**: Eine Ursache ist gefunden und behoben. Die Air Unit hat das Bild nach kurzen Funkstörungen zu früh angehalten, es stand dann 70 bis 250 ms. Dafür brauchst du die Beta auf dem VRX und Air 1.13 oder neuer auf der Air Unit. Es kann weitere Ursachen geben.
+- **Air 1.13**: Nach einem Abriss kommt das Bild ohne die halbe Sekunde Wartezeit zurück, und im Dunkeln belichtet die Kamera kürzer. Das ist auch in Air 1.14 so.
 - **Französisch**: VRX und Patcher können jetzt sieben Sprachen. Beim ersten Start fragt der VRX danach, Englisch ist vorausgewählt. Eine schon gewählte Sprache bleibt. Auch die Untertitel der Aufnahmen (.srt) kommen in deiner Sprache.
 - **Farbschema EXPLODING HEART**: Pink, Weiß, Grau und Schwarz, unter DISPLAY › Akzentfarbe.
 - **Glättung RUHIG**: Eine dritte Einstellung unter LINK › Glättung (Profil EIGENE), noch experimentell: weniger Sprünge im Bild, dafür etwa 7 ms mehr Latenz. Standard bleibt AN.
@@ -42,26 +67,42 @@ Der Rest steht im [Changelog](CHANGELOG.md).
 
 #### Welche Geräte, und was lief schon?
 
-Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist. Die Beta selbst ist bisher nur am PC geprüft, auch der neue HUD-Stil.
+Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist. Die Beta 2 selbst und Air 1.14 sind bisher nur am PC geprüft, in nachgebauten Geräten.
 
 | Gerät | Lief schon | Noch offen |
 |---|---|---|
-| **Caddx Ascent VRX Pro mit Ascent Lite+** | Die normale Version 1.12.3 | Die Beta im Flug, vor allem ob die Ruckler weg sind. Und ob das Bild mit TORONTOFPV beim Armen flüssig bleibt. |
-| **BETAFPV P1 HD VRX** (nur Beta) | Eine frühere Testversion auf einem einzigen Gerät: Installation per USB (etwa eine Minute), Startbild, Menü, Pilotenname, SD-Karte wird erkannt | Livebild mit einer Air Unit, Aufnahme, Flug. Das Menü hat beim Öffnen geruckelt, ob es jetzt besser ist, hat noch niemand auf dem Gerät nachgesehen. |
-| **BETAFPV P1 VRX Nano** (nur Beta) | Nichts, noch keine Rückmeldung | Alles |
+| **Caddx Ascent VRX Pro mit Ascent Lite+** | Die normale Version 1.12.3 mit Air 1.12 | Die Beta im Flug, vor allem ob die Ruckler weg sind. Air 1.14, per USB und über Funk. Ob das Bild mit TORONTOFPV beim Armen flüssig bleibt, und ob der Game-Boy-Emulator läuft. |
+| **Caddx Ascent Lite ohne Plus** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Im Patcher rechts „Caddx Ascent Lite+“ ausgewählt lassen, das Paket ist dasselbe. |
+| **BETAFPV P1 HD VRX** (nur Beta) | Frühere Testversionen, die letzte mit einer Ascent Lite+ (Air 1.12): Installation per USB (VRX in 69 s, Lite+ in 26 s), Startbild, Menü, SD-Karte, Koppeln, Livebild in 1080p60 bei 25 mW mit 3 verlorenen von rund 8.400 Bildern | Die Beta 2 selbst, Air 1.14, Aufnahme und Flug. Dazu der Fehler oben: Nach dem Trennen der Air Unit reagierte der VRX einige Minuten lang nicht. |
+| **BETAFPV P1 VRX Nano** (nur Beta) | Ein zweiter Tester meldet, dass PandoraOS darauf gut läuft (Beta 1 oder eine Testversion, die genaue Version ist nicht bekannt) | Die Beta 2 selbst. Was genau ausprobiert wurde, ist nicht bekannt. |
 | **BETAFPV P1 Air Unit** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Nur mit der Kamera SC231AI (Platine SMX-231). Steht M25007 auf der Platine, nicht installieren. |
-| **Caddx Ascent VRX ohne Pro** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Fällt gegen Ende der Installation der Strom aus, startet er nicht mehr. |
+| **Caddx Ascent VRX ohne Pro** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Fällt bei der ersten Installation, beim Update von Beta 1 oder auf dem Rückweg der Strom aus, startet er vielleicht nicht mehr. |
+| **BETAFPV P1 AIO** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Gedacht für die Kamera SC231AI, mit der NT99235 hat es noch niemand ausprobiert. |
+| **Caddx Nexus X5/X5S** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Im Patcher heißt er „Caddx Nexus X5 / X5S AIO“. |
 
-Nicht für P1-AIO-Boards, das Nexus 5XS AIO und VR04-Brillen. Die beiden AIOs stehen im Patcher als „Coming soon“.
+Nicht für VR04-Brillen.
+
+#### Was kann die Handy-App?
+
+Alles hier ist nur am Modell geprüft, nie mit einem echten Handy.
+
+| Gerät | Das geht |
+|---|---|
+| **Caddx Ascent VRX Pro** | Karte bauen, schreiben und prüfen, Einstellungen vorab wählen. Dateien, Logs oder die ganze Karte sichern. Einstellungen sichern und zurückspielen. Rennstrecken. |
+| **Caddx Ascent Lite+ und Lite** | Einbau, Update, zurück auf Caddx. **Nur am PC:** Rettungsdateien für eine Air Unit, die nicht mehr startet. |
+| **Caddx Ascent VRX ohne Pro** | Einbau, Update, zurück auf Caddx. |
+| **Caddx Nexus X5/X5S** | Einbau, Update, zurück auf Caddx. Am Modell ist nur der X5S geprüft. |
+| **BETAFPV P1 HD VRX und P1 Air Unit** | Update, wenn PandoraOS oder fpvOS schon läuft, und zurück auf BETAFPV. Der USB-Weg ist nur am Modell des P1 AIO geprüft. **Nur am PC:** erste Installation und Wechsel von OpenIPC. |
+| **BETAFPV P1 AIO** | Update, zurück auf BETAFPV, Rettung aus dem Lademodus. **Nur am PC:** erste Installation. |
 
 #### So bekommst du die Beta
 
-1. **Patcher der Beta laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta1/PandoraOS-Patcher.exe) von der [Release-Seite der Beta](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta1) laden und starten. Der Patcher 1.12.3 aus dem normalen Download zeigt keine Betas.
+1. **Patcher der Beta laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher.exe) von der [Release-Seite der Beta](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2) laden und starten. Der Patcher 1.12.3 aus dem normalen Download zeigt keine Betas.
 2. **Sprache wählen:** Oben rechts: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Chinesisch oder Japanisch.
 3. **Beta-Schalter umlegen:** Der große Schalter liegt unter **Weitere Optionen** und ist ab Werk aus. Geht die Büchse auf, erscheinen die Beta-Versionen und die Geräte, die noch getestet werden.
-4. **VRX:** Links den VRX und die Version 1.12.5 Beta 1 wählen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an. **P1 HD VRX und Ascent VRX ohne Pro:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen.
-5. **Air Unit:** **Ascent Lite+ mit Air 1.12:** VRX und Air Unit einschalten, Drohne nicht scharf. Nach ein paar Sekunden bietet der VRX Air 1.13 an, OK drücken und etwa eine Minute warten (später: INFO › Air-Update). **Mit Air 1.10.1 oder älter oder mit Caddx-Firmware:** rechts im Patcher **Version von GitHub** anklicken und per USB flashen. Hat die Lite+ schon Caddx 18.21.17 oder neuer, nimmt sie PandoraOS im Moment nicht an, ein passendes Image ist in Arbeit. **P1 Air Unit:** rechts auswählen und per USB installieren. Kabel und Strom erst abziehen, wenn der Patcher es sagt.
-6. **Nachsehen und testen:** Unter SYSTEM › Version steht `1.12.5-beta1`, bei der Ascent Lite+ unter INFO › Air-App `pandora-1.13`. Dann erst ohne Propeller und mit einem Lüfter auf der Air Unit: Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Danach nah und niedrig über freier Fläche fliegen.
+4. **VRX:** Links den VRX und die Version 1.12.5 Beta 2 wählen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an. **P1 HD VRX und Ascent VRX ohne Pro:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen.
+5. **Air Unit:** **Ascent Lite+ und Lite:** rechts im Patcher die Version 1.12.5 Beta 2 wählen, **Version von GitHub** anklicken und per USB flashen. Damit kommt Air 1.14 vollständig drauf. Mit einem VRX Pro und Air 1.12 oder 1.13 auf der Air Unit geht es auch über Funk: VRX und Air Unit einschalten, Drohne nicht scharf. Nach ein paar Sekunden bietet der VRX Air 1.14 an, OK drücken und etwa eine Minute warten (später: INFO › Air-Update). **P1 Air Unit:** rechts auswählen und per USB installieren. Ihr Paket ist dasselbe wie in Beta 1 und heißt deshalb noch PandoraOS-1.12.4-P1-Air. **P1 AIO und Nexus X5/X5S:** Propeller ab, Antenne dran und einen Lüfter auf das Board richten. Dann rechts auswählen, per USB installieren und genau das tun, was der Patcher sagt. Kabel und Strom erst abziehen, wenn der Patcher es sagt.
+6. **Nachsehen und testen:** Unter SYSTEM › Version steht `1.12.5-beta2`, bei Ascent Lite+, Lite und Nexus unter INFO › Air-App `pandora-1.14`. Dann erst ohne Propeller und mit einem Lüfter auf der Air Unit: Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Lass den Lüfter nicht weg, eine Ascent Lite+ wurde ohne guten Luftstrom 86 °C heiß. Danach nah und niedrig über freier Fläche fliegen.
 
 ![Der Beta-Schalter im Patcher: offene Büchse mit Neon-Drohnen](docs/media/beta-schalter-de.jpg)
 
@@ -70,9 +111,11 @@ Nicht für P1-AIO-Boards, das Nexus 5XS AIO und VR04-Brillen. Die beiden AIOs st
 #### So kommst du zurück
 
 - **VRX Pro**: Im selben Patcher links 1.12.3 wählen und die Karte neu patchen. War Französisch eingestellt, startet 1.12.3 auf Deutsch, umstellen unter SYSTEM › Sprache. Ohne Karte startet die Original-Firmware.
-- **Ascent Lite+**: Rechts 1.12.3 wählen und per USB flashen, damit kommt Air 1.12 zurück. Zur Original-Firmware geht es mit **Zurück auf Caddx-Firmware**.
+- **Ascent Lite+ und Lite**: Rechts 1.12.3 wählen und per USB flashen, damit kommt Air 1.12 zurück. Air 1.12 schreibt den Bootloader mit, der Strom darf dabei also nicht ausfallen. Zur Original-Firmware geht es mit **Zurück auf Caddx-Firmware**. Ist das Caddx 18.21.17 oder neuer, nimmt die Air Unit danach nur noch Air 1.14 an, nicht mehr 1.12 oder 1.13.
 - **BETAFPV P1**: Unter „Weitere Möglichkeiten“ auf **Zurück auf BETAFPV-Firmware** klicken. Die Original-Firmware bleibt bei der Installation auf dem Gerät.
+- **BETAFPV P1 AIO**: Wie beim P1 unter „Weitere Möglichkeiten“ auf **Zurück auf BETAFPV-Firmware** klicken. Solange sich das Board über USB meldet, sollte das gehen. Ausprobiert hat es noch niemand.
 - **Ascent VRX ohne Pro**: Unter „Weitere Möglichkeiten“ auf **Zurück auf Caddx-Firmware** klicken. Auch dabei darf der Strom nicht ausfallen, und auf einem echten Gerät lief dieser Rückweg noch nie.
+- **Caddx Nexus X5/X5S**: Unter „Weitere Möglichkeiten“ auf **Zurück auf Caddx-Firmware** klicken. Klappt das nicht, gibt es dort noch **Retten: Caddx-Firmware neu aufspielen**. Beides braucht die USB-Verbindung und lief noch auf keinem echten Gerät.
 
 Beta-Schalter wieder aus, und der Patcher zeigt nur noch die normale Version.
 
@@ -454,6 +497,6 @@ GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die
 
 **Code von anderen, den PandoraOS nutzt:** [fpvOS](https://github.com/gehee/fpvOS) von gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). Im VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) für Streckendateien, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) für die Unterschriften der Flugdateien, [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir (GPL v3) als Vorlage für die USB-Kamera, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) für Warntöne und Sprachansagen über HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) und [stb_image](https://github.com/nothings/stb) (gemeinfrei / MIT) für Aufnahmen und Bilder, der [QR-Code-Generator](https://www.nayuki.io/page/qr-code-generator-library) von Project Nayuki (MIT), die EGL- und OpenGL-ES-Header der Khronos Group (Apache-2.0 / MIT) und die Hershey-Schriften (A. V. Hershey, gemeinfrei) über [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) für den Feiertagsgruß. Spiele: [doomgeneric](https://github.com/ozkl/doomgeneric), die OPL-Musik von [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) mit Nuked OPL3, [Freedoom](https://freedoom.github.io/), die libretro-Kerne [QuickNES](https://github.com/libretro/QuickNES_Core) und [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Sprachansagen erzeugt mit [Piper](https://github.com/rhasspy/piper), Stimmen: Thorsten (CC0), LJ Speech und John (gemeinfrei). Im Patcher: [Go](https://go.dev/) mit [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 oder später), [modernc.org/libc und libz](https://gitlab.com/cznic), golang.org/x/sys und deren kleinen Hilfspaketen (BSD / MIT). Bestenliste: [OpenCV](https://opencv.org/) und [NumPy](https://numpy.org/) für die Videoprüfung, der Server läuft auf Cloudflare Workers. In den Paketen für P1 und Ascent VRX zusätzlich: ar_libre (GPL v2 oder später) und Bibliotheken aus Ubuntu 24.04 (glibc, cairo, FreeType und andere), Liste und Lizenzen in den Paketen.
 
-**Danke** an Phosporite (Tester), vor allem für die guten Ideen. Danke auch an Henk Wiedig und MarioFPV für ihre OpenIPC-Testberichte zum BETAFPV P1 AIO. Sie helfen bei einer späteren Version für dieses Board.
+**Danke** an Phosporite (Tester), vor allem für die guten Ideen. Danke auch an Henk Wiedig und MarioFPV für ihre OpenIPC-Testberichte zum BETAFPV P1 AIO. Mario hat außerdem geholfen, dass der Patcher das Board ohne Kennworteingabe einrichten kann. In [seinem Live-Video](https://www.youtube.com/watch?v=HZk5GKLxZ5A) zeigt er, wie er es zum ersten Mal mit OpenIPC flasht.
 
 PandoraOS ist ein privates Hobbyprojekt und kein offizielles Produkt von Uncrashed, Caddx, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics oder dem fpvOS-Projekt. Unter den YouTube-Videos steht ein Partnerlink zum Shop von Caddx, über den ich eine kleine Provision bekomme. [Datenschutz](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
