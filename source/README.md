@@ -4,7 +4,7 @@ PandoraOS is a set of changes on top of [fpvOS](https://github.com/gehee/fpvOS) 
 
 This is the complete source for **PandoraOS 1.12.3 (VRX Pro)**, **PandoraOS Air 1.12 (Ascent Lite+)** and **PandoraOS Patcher 1.12.3**. Each patch series starts from a public upstream commit and rebuilds the exact source tree of the release.
 
-The source of **PandoraOS 1.12.5**, **Air 1.14** and **Patcher 1.12.5** is attached to the [release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5) as `PandoraOS-1.12.5-Quellcode-Patches.tar.gz`.
+The source of **PandoraOS 1.12.5**, **Air 1.14** and **Patcher 1.12.5** is attached to the [release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5) as `PandoraOS-1.12.5-Quellcode-Patches.tar.gz`. The source of the beta **PandoraOS 1.12.6 Beta 1** and its patcher is attached to [its release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.6-beta1) as `PandoraOS-1.12.6-beta1-Quellcode-Patches.tar.gz`.
 
 | Folder | What | Applies to |
 |---|---|---|
@@ -47,4 +47,4 @@ Some of these changes could be useful in fpvOS itself (for example the low radio
 
 ---
 
-**Deutsch:** Der Quellcode der 1.12.5 liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5) bei. Hier liegt der vollständige Quellcode von PandoraOS 1.12.3, PandoraOS Air 1.12 und dem Patcher 1.12.3 (GPL v3), dazu die Spiele und die Änderungen an der Funk-Firmware Open8030. Die Patches setzen auf öffentliche Stände von fpvOS (kestrel-gnd `73df162`, kestrel-air `3a84d7e`) auf und ergeben genau den Quellstand der Releases. Der Server der Online-Bestenliste liegt im Repository im Ordner `server/`.
+**Deutsch:** Der Quellcode der 1.12.5 liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5) bei, der der 1.12.6 Beta 1 [ihrem Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.6-beta1). Hier liegt der vollständige Quellcode von PandoraOS 1.12.3, PandoraOS Air 1.12 und dem Patcher 1.12.3 (GPL v3), dazu die Spiele und die Änderungen an der Funk-Firmware Open8030. Die Patches setzen auf öffentliche Stände von fpvOS (kestrel-gnd `73df162`, kestrel-air `3a84d7e`) auf und ergeben genau den Quellstand der Releases. Der Server der Online-Bestenliste liegt im Repository im Ordner `server/`.
