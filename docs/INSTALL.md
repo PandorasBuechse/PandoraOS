@@ -2,7 +2,7 @@
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
 
-PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB) und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
+PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB), für den VRX Pro dazu das öffentliche Image von fpvOS (ca. 66 MB), und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
 
 ## Was du brauchst
 
@@ -18,8 +18,8 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher 
    - Klappt der automatische Download von Caddx nicht, zeigt er den Link zum [Caddx-Wiki](https://wiki.caddxfpv.com/en/Download/Ascent-HD-Firmware): dort bei **V18.21.10** (nicht der neuesten Version) auf „Click to Download“ klicken und die ZIP im Patcher auswählen, ohne sie zu entpacken.
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
-3. **Air Unit (PandoraOS Air 1.12):** Die Rennstrecken und Air-Updates über Funk brauchen Air 1.12. Ältere Air-Versionen laufen weiter, nur ohne die neueren Funktionen. Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.12.3` stehen, unter **INFO › Air-App** `pandora-1.12` (oder die alte Version, wenn du die Air Unit nicht neu gepatcht hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
+3. **Air Unit (PandoraOS Air 1.14):** Am besten per USB, nur so kommen auch die neue Funkfirmware und der neue Updater drauf. Läuft schon Air 1.12, bietet der VRX Air 1.14 nach dem Verbinden auch über Funk an, dann kommt nur das Air-Programm. Ist die Caddx-Firmware älter als 16.4.4, zuerst mit dem PC Tool von Caddx aktualisieren. Ältere Air-Versionen laufen weiter, nur ohne die neueren Funktionen. Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.12.5` stehen, unter **INFO › Air-App** `pandora-1.14` (oder die alte Version, wenn du die Air Unit nicht aktualisiert hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 
@@ -28,7 +28,7 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 <a id="beta"></a>
 ## Beta testen
 
-Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Ohne den Beta-Schalter im Patcher bekommst du weiter 1.12.3.
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Ohne den Beta-Schalter im Patcher bekommst du die normale Version 1.12.5.
 
 ## Erste Schritte
 
@@ -49,5 +49,7 @@ Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg 
 |---|---|
 | VRX Pro | microSD-Karte herausnehmen. Soll die Karte danach mit der Originalfirmware als Aufnahme-Karte dienen: im Patcher unter Werkzeuge **Karte für Original-VRX formatieren** (normales Formatieren in Windows reicht nicht) |
 | Ascent Lite+ | im Patcher **Zurück auf Caddx-Firmware** (startet die Originalfirmware von der zweiten Speicherbank; ist sie dort nicht mehr da, holt der Patcher sie aus der Caddx-ZIP und flasht sie) |
+
+**Zurück zu 1.12.3:** Im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, sonst steht nur die 1.12.5 in der Liste. Links 1.12.3 wählen und die Karte neu patchen. War Französisch eingestellt, startet 1.12.3 auf Deutsch, umstellen unter SYSTEM › Sprache. Für die Air Unit rechts 1.12.3 wählen und per USB flashen. Air 1.12 schreibt den Bootloader mit, der Strom darf dabei nicht ausfallen. Ein Gerät mit Caddx 18.21.17 oder neuer nimmt Air 1.12 nicht an.
 
 Air Unit startet gar nicht mehr? Dann hilft [RETTUNG-AIRUNIT.md](RETTUNG-AIRUNIT.md).
