@@ -8,33 +8,90 @@ Aktuell: **PandoraOS 1.12.5** (VRX Pro), **PandoraOS Air 1.14** (Ascent Lite+) u
 
 <a id="beta"></a>
 <details>
-<summary><picture><img src="docs/media/beta-buechse-de.png" alt="Geschlossene Neonbüchse, zwei Augen schauen unter dem Deckel heraus. Daneben steht: Beta, Büchse zu, vernünftig" width="640"></picture><br><b>Beta: PandoraOS 1.12.5 Beta 3</b> (zum Aufklappen anklicken)</summary>
+<summary><picture><img src="docs/media/beta-buechse-de.png" alt="Geschlossene Neonbüchse, zwei Augen schauen unter dem Deckel heraus. Daneben steht: Beta, Büchse zu, vernünftig" width="640"></picture><br><b>Beta: PandoraOS 1.12.6 Beta 1</b> (zum Aufklappen anklicken)</summary>
 
 Hier liegt alles, was noch getestet wird. Den VRX Pro und die Ascent Lite+ gibt es seit 1.12.5 als normale Version, für die beiden brauchst du die Büchse nicht.
 
 > **⚠ Beta ist noch nicht fertig.** Im schlimmsten Fall startet das Gerät danach nicht mehr und ist unbrauchbar. Du machst das auf eigenes Risiko.
 
-> **⚠ P1 AIO und Nexus X5/X5S: noch nie auf einem echten Gerät gelaufen.** Beides ist nur am PC geprüft. Dein Board kann dabei kaputtgehen, und dann hilft vielleicht auch kein Rückweg mehr. Installier es nur, wenn du das Board abschreiben kannst.
+> **⚠ P1 AIO, Nexus X5/X5S, SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro und Ascent Goggles: PandoraOS lief noch nie auf einem echten Gerät.** Alles ist nur am PC geprüft. Dein Gerät kann dabei für immer kaputtgehen, und dann hilft vielleicht auch kein Rückweg mehr. Installier es nur, wenn du das Gerät abschreiben kannst.
 
 #### Was heißt Beta?
 
 Eine Beta ist eine Vorabversion. Am PC ist sie geprüft, auf echten Geräten fehlt der Test noch ganz oder zum Teil. Deshalb zeigt der Patcher sie nur, wenn du den Beta-Schalter einschaltest. Die normale Version 1.12.5 ist nur für VRX Pro und Ascent Lite+.
 
-Bei **P1, Ascent VRX ohne Pro, Ascent Lite und Nexus** wird der interne Speicher beschrieben. Geht dabei etwas schief, kann das Gerät kaputt sein. Probier es dort nur aus, wenn du ein totes Gerät verschmerzen kannst.
+Bei **allen Geräten außer dem VRX Pro** wird der interne Speicher beschrieben. Geht dabei etwas schief, kann das Gerät kaputt sein. Probier es dort nur aus, wenn du ein totes Gerät verschmerzen kannst.
 
-**[⬇ Patcher](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta3) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Patcher 1.12.6 Beta 1](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.6-beta1/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.6-beta1) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
-#### Neu in 1.12.5 Beta 3
+#### Neu in 1.12.6 Beta 1
 
-**Wer die Beta 2 auf dem P1 HD VRX oder dem Ascent VRX ohne Pro hat, sollte vor dem nächsten Flug auf die Beta 3 gehen.**
+Diese Beta ist für den P1 und den Ascent VRX ohne Pro, vor allem mit INAV. Auf dem VRX Pro sind gegenüber der 1.12.5 nur die Funkprofile neu. Wer einfach fliegen will, bleibt bei der normalen Version [1.12.5](#neu1125).
+
+**Die 1.12.6 Beta 1 ist bisher nur am PC geprüft, in nachgebauten Geräten.**
+
+**INAV:** Alle Versionen von 1.8.1 bis 1.12.5 Beta 3 können das Armen sperren, wenn das OSD im VRX aus ist. Die 1.12.5 und die 1.12.6 Beta 1 machen das nicht mehr. Was du tun musst, steht im [Hinweis bei 1.12.5](#neu1125).
+
+#### Neu auf P1 HD VRX, P1 VRX Nano und Ascent VRX ohne Pro
+
+Die ersten vier hat der VRX Pro schon seit der 1.12.5.
+
+- **OSD von INAV**: Der VRX kennt jetzt INAVs eigene Symbole und alle vier Rastergrößen. In INAV `osd_video_system = AVATAR` setzen, im VRX HUD › Flight-Controller-OSD einschalten. HDZERO, DJIWTF, BF43COMPAT und BFHDCOMPAT gehen auch. Das Raster erkennt der VRX selbst. Stehen Zeichen an der falschen Stelle, wähl es unter HUD › INAV-Raster. INAVs Flugmodi und sein offenes Menü heißen jetzt richtig.
+- **Betaflight OSD heißt jetzt Flight-Controller-OSD**, weil es auch für INAV da ist. Deine Einstellung bleibt.
+- **Doppelte Werte** (HUD): AUSBLENDEN lässt im OSD des Flight Controllers die Werte weg, die dein HUD-Stil schon zeigt, zum Beispiel Spannung, Strom, Flugmodus und Flugzeit. Vorgabe ist ZEIGEN, von allein ändert sich also nichts.
+- **OSD-Datei neben der Aufnahme** (wenn das FPV-Bild ohne HUD aufgenommen wird): Das OSD des Flight Controllers wird als `.osd`-Datei neben dem Video gespeichert. Ein PC-Programm kann es über das Video legen. Abschalten geht unter Aufnahme › OSD-Datei, Vorgabe ist AN. So benutzt du sie:
+  1. Die `.mp4`, die `.osd` und die `.srt` mit demselben Namen in einen Ordner kopieren.
+  2. Im kostenlosen [Walksnail OSD Tool](https://github.com/avsaase/walksnail-osd-tool) öffnen (Windows, macOS).
+  3. Dazu eine Schriftdatei wählen, passend zum Flight Controller eine für Betaflight oder für INAV. Woher du sie bekommst, steht auf der Seite des Programms. Mit BFHDCOMPAT und BF43COMPAT in INAV ist es die für Betaflight.
+  - INAVs Raster `DJIWTF` (60x22) passt nicht in dieses Format. Die Datei ist dann für [hd_fpv_video_tool](https://github.com/shellixyz/hd_fpv_video_tool) geschrieben (Kommandozeile). Mit `AVATAR` ist es einfacher.
+  - Zeigt dein OSD Koordinaten, stehen sie in der Datei. Denk daran, bevor du sie weitergibst.
+  - Die Datei ist nach dem Quelltext dieser Programme gebaut und am PC mit einem eigenen Test zurückgelesen. In den Programmen selbst habe ich noch keine geöffnet.
+- **Aufnahmen über USB** (P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro): den VRX an den Computer stecken und im Browser `http://192.168.3.1` öffnen. Dort kannst du deine Aufnahmen herunterladen. Beim Armen und beim Aufnehmen pausiert das, neben dem Livebild ist es auf rund 1 MB/s begrenzt.
+- **Air-Update über Funk** (P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro): Diese VRX haben jetzt Air 1.14 dabei und bieten es einer Ascent Lite oder Lite+ ab Air 1.12 an. P1 Air, P1 AIO und Nexus X5 / X5S bekommen es nicht, dort geht es weiter nur mit dem Patcher.
+- **Tricks und Highscores am P1 und Ascent VRX ohne Pro**: Bis zur 1.12.5 Beta 3 haben diese VRX sie nicht gespeichert. Highscores waren nach einem Neustart weg, und Flugdateien für die Online-Bestenliste gab es keine. Jetzt liegen sie auf der Karte im Ordner `PandoraOS`, wie beim VRX Pro. Die alten lassen sich nicht zurückholen.
+- **Eigene Rennstrecken dort**: Der VRX hat in einem anderen Ordner gesucht als dem, in den der Patcher schreibt (`PandoraOS/Tracks`). Jetzt ist es derselbe. Strecken und Bestzeiten aus dem alten Ordner ziehen von selbst um.
+- **Tasten am P1**: Verliert der VRX seine Tasten, sucht er sie wieder. Eine hängende LINK-Taste sperrt die anderen nicht mehr.
+- **HDMI am P1 und Ascent VRX ohne Pro**: Nach einer kurzen Bildlücke ändert sich der Bildtakt langsamer. Der Bildschirm sollte dann nicht mehr kurz schwarz werden.
+- **Bild nach dem Verbinden** (alle außer dem VRX Pro) behoben: Das Bild konnte nach dem Verbinden bis zu 2 Sekunden später kommen, weil den ersten Bilddaten der Kopf fehlte. Im Modell trat das vorher in 12 von 14 Läufen auf, jetzt in keinem von 11. Auf echten Geräten ist es noch nicht geprüft.
+- **Ascent VRX ohne Pro zurück zu Caddx** behoben: Bei manchen Versionen von Caddx hätte der VRX das Paket abgelehnt, das der Patcher für den Rückweg baut. Der Patcher baut es jetzt richtig. Mit der Version 18.21.10 ging es auch vorher.
+
+#### Neu auf allen VRX
+
+- **Funkprofile** (BALANCED, QUALITY, RANGE, LATENCY) geprüft und korrigiert. Starte nach dem Update einmal die Air Unit neu, das Menü sagt es an.
+  - **QUALITY** verliert bei gutem Signal keine Bilder mehr. Vorher waren es rund 1,6 %.
+  - **BALANCED** und **QUALITY** fordern verlorene Funkpakete öfter nach: 6-mal statt 3-mal (BALANCED) oder 2-mal (QUALITY).
+  - **RANGE** läuft auf dem VRX Pro jetzt wirklich schmaler, mit 20 MHz. Sein Funk hat die eingestellten 10 MHz bisher abgelehnt und lief deshalb ohne Begrenzung. Das Menü zeigt die Breite, die wirklich läuft.
+  - **LATENCY** zeigt bei den Wiederholungen nicht mehr OFF, sondern 3. OFF war nie aus, die Air Unit hat es als 4 behandelt.
+  - Werte, die du selbst eingestellt hast (CUSTOM), bleiben.
+  - Alles davon ist nur in nachgebauten Geräten gemessen, nicht im Flug. Melde dich bitte, falls sich BALANCED am Rand der Reichweite verzögert anfühlt.
+
+#### Neue Geräte, noch nie auf einem echten ausprobiert
+
+> **⚠ PandoraOS lief noch nie auf einem echten Skyzone SteadyDigital, HGLRC Draco VRX, BETAFPV VR04 HD, VR04 HD Pro oder auf echten Caddx Ascent Goggles.** Ich habe keins davon. Alles ist nur am PC geprüft, in nachgebauten Geräten. Dein Gerät kann dabei für immer kaputtgehen. Du machst das auf eigenes Risiko. Kannst du dir das nicht leisten, warte, bis andere berichtet haben.
+>
+> Lass das Gerät die ganze Zeit an externem Strom, nicht an einem fast leeren Akku, und zieh nichts ab. Fällt der Strom genau dann aus, wenn das Gerät auf die andere Firmware umschaltet, startet es vielleicht nie wieder.
+
+- **Skyzone SteadyDigital**: Installiert wird über USB, die Original-Firmware bleibt an einer zweiten Stelle auf dem Gerät. Es hat nur einen Startdatensatz, und jedes Umschalten schreibt ihn neu: einmal beim Einbau, einmal beim Rückweg, zweimal bei jedem Update. Fällt genau dann der Strom aus, ist das Gerät tot, und auch der Patcher bekommt es nicht zurück.
+- **HGLRC Draco VRX**: wie der SteadyDigital, mit derselben Schwachstelle. Auch fpvOS lief nur auf einem, von dem wir wissen, mit der Original-Firmware `HGLRC_VRXPro_V2.0.0B07`. Von einem Versuch mit einer anderen Fassung wissen wir nichts.
+- **SteadyDigital und Draco sehen für den PC gleich aus**, solange die Original-Firmware drauf ist. Achte im Patcher darauf, dass du das richtige Gerät gewählt hast. HDMI geht mit 720p oder 1080p bei 50 oder 60 Hz. Steck die SD-Karte vor dem Einschalten ein, später wird sie nicht erkannt.
+- **Bekannter Fehler bei SteadyDigital und Draco**: Kommt das System im Paket beschädigt an, startet das Gerät in seine USB-Rettung, die lehnt aber jedes neue Paket ab. Geh von dort mit dem Patcher zurück auf die Original-Firmware und installiere neu.
+- **BETAFPV VR04 HD**: fpvOS lief auf echten, PandoraOS nicht. Die Helligkeit des Bildschirms steht im Menü. Vor leerem Akku warnt die Brille nicht.
+- **BETAFPV VR04 HD Pro**: riskanter als die VR04 HD. Von der Original-Firmware aus wird in zwei Schritten installiert, dazwischen bleibt der Bildschirm schwarz. Zieh sie dann nicht ab, der Patcher macht von selbst weiter. Bleibt er dort stehen, starte die Installation nochmal. Vor leerem Akku warnt auch sie nicht.
+- **Wähl die richtige VR04.** Mit dem Paket der anderen bleibt der Bildschirm schwarz.
+- **Caddx Ascent Goggles**: PandoraOS lief noch nie auf einer echten Brille. Fällt beim Einbau oder auf dem Rückweg im falschen Moment der Strom aus, startet die Brille vielleicht nie mehr. Es geht nur, wenn auf der Brille die Caddx-Version 18.21.10 läuft. Steck sie zuerst per USB an den PC. Meldet sie sich dort nicht, geht der Einbau nicht. Die Farben im Bild können falsch sein, das zeigt erst eine echte Brille. Für den Rückweg zu Caddx braucht der Patcher die Caddx-Firmware 18.21.10.
+- **Zurück zur Original-Firmware** (alle außer den Ascent Goggles): das Gerät per USB anstecken, im Patcher auswählen und den Rückweg zur Original-Firmware nehmen. Der Patcher startet die Fassung, die noch auf dem Gerät liegt. Ist die beschädigt, gibt es keinen Rückweg.
+
+Neu sind die Pakete für die VRX und der Patcher. Die Pakete für die Air Units bleiben gleich: Air 1.14 für Lite und Lite+ kommt aus der [1.12.5](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5), die für P1 Air Unit, P1 AIO und Nexus aus der [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2).
+
+**Bekannt:** OFF bei den Wiederholungen unter CUSTOM behandelt die Air Unit weiter als 4. Der P1 HD VRX übernimmt das Funkprofil von RANGE nicht, die übrigen Einstellungen von RANGE schon.
+
+#### Seit 1.12.5 Beta 3 dabei
 
 - **Absturz des VRX über die Galerie**: Wer im Livebild auf Zurück drückt, öffnet die Galerie. Sie braucht rund 40 MB Speicher, der P1 HD VRX hat beim Livebild aber nur etwa 15 MB frei. In den Logs eines Testers endete das VRX-Programm danach dreimal, einmal blieb das Bild stehen. Sehr wahrscheinlich war das die Ursache. Jetzt prüft der VRX vorher den Speicher. Reicht er nicht, bleibt das Livebild da, und unten steht kurz „GALERIE: ZU WENIG SPEICHER“. Für das Crash-Replay gilt das auch. Auf dem P1 HD VRX geht die Galerie damit praktisch nicht mehr auf, auch ohne Livebild. Deine Aufnahmen kannst du am PC von der Karte ansehen. Der Ascent VRX ohne Pro bekommt denselben Schutz. Auf dem VRX Pro ist genug Speicher frei, dort öffnet die Galerie wie bisher.
 - **Temperatur in jedem HUD-Stil**: ARENA, ARENA FULL, JET, ANALOG und SQUAD zeigen sie jetzt auch. Manche Stile zeigen nur das heißeste Teil, also Air Unit, VRX oder Flight Controller.
 - **ARENA auf dem P1**: Latenz und Balken stimmen jetzt. Bisher stand dort keine Zahl, und der Balken war immer voll.
 
-Neu waren in der Beta 3 nur die Pakete für die VRX. Die für P1 Air Unit, P1 AIO und Nexus bleiben die aus der [Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). Die Korrektur ist am PC geprüft, auf einem echten P1 noch nicht.
-
-Was in den Betas für VRX Pro und Ascent Lite+ neu war, steckt jetzt in der normalen Version [1.12.5](#neu1125). Die Korrektur fürs Verbinden nach dem Einschalten gilt für P1 HD VRX, Ascent VRX ohne Pro und Nexus nicht, sie behalten ihre bisherige Funkfirmware. **INAV:** Die Beta 3 kann das Armen noch sperren, wenn das OSD im VRX aus ist (siehe Hinweis bei 1.12.5). Lass HUD › Betaflight OSD dort auf AN.
+Was in den Betas für VRX Pro und Ascent Lite+ neu war, steckt jetzt in der normalen Version [1.12.5](#neu1125). Die Korrektur fürs Verbinden nach dem Einschalten gilt für P1 HD VRX, Ascent VRX ohne Pro und Nexus nicht, sie behalten ihre bisherige Funkfirmware.
 
 #### Seit 1.12.5 Beta 2 dabei
 
@@ -51,7 +108,7 @@ Was in den Betas für VRX Pro und Ascent Lite+ neu war, steckt jetzt in der norm
 
 #### Bekannter Fehler
 
-**P1 HD VRX reagiert nach dem Trennen der Air Unit nicht mehr**: Bei einem Tester ging nach dem Trennen der Air Unit einige Minuten lang nichts mehr, auch das Menü nicht. Danach startete der VRX neu. Das war mit einer früheren Testversion. Die Ursache ist unbekannt, es kann also auch mit der Beta 2 passieren. Hast du das auch, schick mir bitte das Log.
+**P1 HD VRX reagiert nach dem Trennen der Air Unit nicht mehr**: Bei einem Tester ging nach dem Trennen der Air Unit einige Minuten lang nichts mehr, auch das Menü nicht. Danach startete der VRX neu. Das war mit einer früheren Testversion. Die Ursache ist unbekannt, es kann also auch mit dieser Beta passieren. Hast du das auch, schick mir bitte das Log.
 
 #### Seit 1.12.5 Beta 1 dabei
 
@@ -72,28 +129,31 @@ Der Rest steht im [Changelog](CHANGELOG.md).
 
 #### Welche Geräte, und was lief schon?
 
-Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist. Die Beta 3 selbst ist bisher nur am PC geprüft, in nachgebauten Geräten. Air 1.14 lief bisher nur auf der Ascent Lite+.
+Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist. Die 1.12.6 Beta 1 selbst ist bisher nur am PC geprüft, in nachgebauten Geräten. Air 1.14 lief bisher nur auf der Ascent Lite+.
 
 | Gerät | Lief schon | Noch offen |
 |---|---|---|
 | **Caddx Ascent Lite ohne Plus** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Im Patcher rechts „Caddx Ascent Lite+“ ausgewählt lassen, das Paket ist dasselbe. |
-| **BETAFPV P1 HD VRX** (nur Beta) | Mit der Beta 2: Installation per USB in 70 s, Startbild und Menü, Livebild mit einer Ascent Lite+ (Air 1.14, per USB in 27 s geflasht) bei 25 mW. Davor frühere Testversionen: SD-Karte, Koppeln, Livebild in 1080p60 mit 3 verlorenen von rund 8.400 Bildern | Die Beta 3 selbst, Aufnahme und Flug. Dazu der Fehler oben: Nach dem Trennen der Air Unit reagierte der VRX einige Minuten lang nicht. |
-| **BETAFPV P1 VRX Nano** (nur Beta) | Ein zweiter Tester meldet, dass PandoraOS darauf gut läuft (Beta 1) | Die Beta 3 selbst. Was genau ausprobiert wurde, ist nicht bekannt. |
+| **BETAFPV P1 HD VRX** (nur Beta) | Mit der Beta 2: Installation per USB in 70 s, Startbild und Menü, Livebild mit einer Ascent Lite+ (Air 1.14, per USB in 27 s geflasht) bei 25 mW. Davor frühere Testversionen: SD-Karte, Koppeln, Livebild in 1080p60 mit 3 verlorenen von rund 8.400 Bildern | Die 1.12.6 Beta 1 selbst, Aufnahme und Flug. Dazu der Fehler oben: Nach dem Trennen der Air Unit reagierte der VRX einige Minuten lang nicht. |
+| **BETAFPV P1 VRX Nano** (nur Beta) | Ein zweiter Tester meldet, dass PandoraOS darauf gut läuft (1.12.5 Beta 1). Mit der 1.12.5 Beta 3 gab es dort laut Meldung einen Testflug mit INAV und einer Ascent Lite+ (Air 1.14), und INAVs OSD war zu sehen (BFHDCOMPAT) | Die 1.12.6 Beta 1 selbst. |
 | **BETAFPV P1 Air Unit** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Nur mit der Kamera SC231AI (Platine SMX-231). Steht M25007 auf der Platine, nicht installieren. |
 | **Caddx Ascent VRX ohne Pro** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Fällt bei der ersten Installation, beim Update von Beta 1 oder auf dem Rückweg der Strom aus, startet er vielleicht nicht mehr. |
 | **BETAFPV P1 AIO** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Gedacht für die Kamera SC231AI, mit der NT99235 hat es noch niemand ausprobiert. |
 | **Caddx Nexus X5/X5S** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Im Patcher heißt er „Caddx Nexus X5 / X5S AIO“. |
-
-Nicht für VR04-Brillen.
+| **Skyzone SteadyDigital** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Fällt der Strom beim Umschalten der Firmware aus, ist das Gerät tot. |
+| **HGLRC Draco VRX** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Dieselbe Schwachstelle wie beim SteadyDigital. |
+| **BETAFPV VR04 HD** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Mit dem Paket der VR04 HD Pro bleibt der Bildschirm schwarz. |
+| **BETAFPV VR04 HD Pro** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Riskanter als die VR04 HD, weil in zwei Schritten installiert wird. |
+| **Caddx Ascent Goggles** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Geht nur mit der Caddx-Version 18.21.10. Im Patcher heißen sie „Caddx Ascent Goggles (CX10)“. |
 
 #### So bekommst du die Beta
 
-1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Es ist derselbe wie für die normale Version, einen eigenen Beta-Patcher brauchst du nicht mehr. Hast du noch einen älteren, nimm den neuen.
+1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.6-beta1/PandoraOS-Patcher.exe) der 1.12.6 Beta 1 laden und starten. Für die neuen Geräte reicht der Patcher der normalen Version nicht, und mit der Handy-App gehen sie auch nicht.
 2. **Sprache wählen:** Oben rechts: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Chinesisch oder Japanisch.
 3. **Beta-Schalter umlegen:** Der große Schalter liegt unter **Weitere Optionen** und ist ab Werk aus. Geht die Büchse auf, erscheinen die Beta-Versionen und die Geräte, die noch getestet werden.
-4. **VRX:** Links deinen VRX und die Version 1.12.5 Beta 3 wählen. **P1 HD VRX und Ascent VRX ohne Pro:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen. Findet der Patcher für ein Gerät keine Version, gibt es dafür noch keine.
-5. **Air Unit:** **Ascent Lite+ und Lite:** rechts im Patcher die Version 1.12.5 wählen, **Version von GitHub** anklicken und per USB flashen. Damit kommt Air 1.14 vollständig drauf. Über Funk bieten P1 HD VRX und Ascent VRX ohne Pro das Update nicht an. **P1 Air Unit:** rechts auswählen und per USB installieren. Ihr Paket ist dasselbe wie in Beta 1 und heißt deshalb noch PandoraOS-1.12.4-P1-Air. **P1 AIO und Nexus X5/X5S:** Propeller ab, Antenne dran und einen Lüfter auf das Board richten. Dann rechts auswählen, per USB installieren und genau das tun, was der Patcher sagt. Kabel und Strom erst abziehen, wenn der Patcher es sagt.
-6. **Nachsehen und testen:** Unter SYSTEM › Version steht `1.12.5-beta3`, bei Ascent Lite+, Lite und Nexus unter INFO › Air-App `pandora-1.14`. Dann erst ohne Propeller und mit einem Lüfter auf der Air Unit: Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Lass den Lüfter nicht weg, eine Ascent Lite+ wurde ohne guten Luftstrom 86 °C heiß. Danach nah und niedrig über freier Fläche fliegen.
+4. **VRX:** Links dein Gerät und die Version 1.12.6 Beta 1 wählen. **P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 und Ascent Goggles:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an.
+5. **Air Unit:** **Ascent Lite+ und Lite:** Läuft Air 1.14 schon, musst du nichts tun. Ab Air 1.12 bietet der VRX das Update auf 1.14 über Funk an. Läuft etwas Älteres oder willst du auch die neue Funkfirmware, rechts im Patcher die Version 1.12.5 wählen, **Version von GitHub** anklicken und per USB flashen. **P1 Air Unit:** rechts auswählen, Version 1.12.5 Beta 2, und per USB installieren. Ihr Paket ist dasselbe wie in Beta 1 und heißt deshalb noch PandoraOS-1.12.4-P1-Air. **P1 AIO und Nexus X5/X5S:** Propeller ab, Antenne dran und einen Lüfter auf das Board richten. Dann rechts auswählen, Version 1.12.5 Beta 2, per USB installieren und genau das tun, was der Patcher sagt. Kabel und Strom erst abziehen, wenn der Patcher es sagt.
+6. **Nachsehen und testen:** Unter SYSTEM › Version steht `1.12.6-beta1`, bei Ascent Lite+, Lite und Nexus unter INFO › Air-App `pandora-1.14`. Dann erst ohne Propeller und mit einem Lüfter auf der Air Unit: Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Lass den Lüfter nicht weg, eine Ascent Lite+ wurde ohne guten Luftstrom 86 °C heiß. Danach nah und niedrig über freier Fläche fliegen.
 
 ![Der Beta-Schalter im Patcher: offene Büchse mit Neon-Drohnen](docs/media/beta-schalter-de.jpg)
 
@@ -102,10 +162,12 @@ Nicht für VR04-Brillen.
 #### So kommst du zurück
 
 - **Ascent Lite**: Rechts auf **Zurück auf Caddx-Firmware** klicken. Ist das Caddx 18.21.17 oder neuer, nimmt die Air Unit danach nur noch Air 1.14 an, nicht mehr 1.12 oder 1.13.
-- **BETAFPV P1**: Unter „Weitere Möglichkeiten“ auf **Zurück auf BETAFPV-Firmware** klicken. Die Original-Firmware bleibt bei der Installation auf dem Gerät.
+- **BETAFPV P1, VR04 HD und VR04 HD Pro**: Unter „Weitere Möglichkeiten“ auf **Zurück auf BETAFPV-Firmware** klicken. Die Original-Firmware bleibt bei der Installation auf dem Gerät.
 - **BETAFPV P1 AIO**: Wie beim P1 unter „Weitere Möglichkeiten“ auf **Zurück auf BETAFPV-Firmware** klicken. Solange sich das Board über USB meldet, sollte das gehen. Ausprobiert hat es noch niemand.
 - **Ascent VRX ohne Pro**: Unter „Weitere Möglichkeiten“ auf **Zurück auf Caddx-Firmware** klicken. Auch dabei darf der Strom nicht ausfallen, und auf einem echten Gerät lief dieser Rückweg noch nie.
 - **Caddx Nexus X5/X5S**: Unter „Weitere Möglichkeiten“ auf **Zurück auf Caddx-Firmware** klicken. Klappt das nicht, gibt es dort noch **Retten: Caddx-Firmware neu aufspielen**. Beides braucht die USB-Verbindung und lief noch auf keinem echten Gerät.
+- **SteadyDigital und Draco VRX**: Unter „Weitere Möglichkeiten“ auf **Zurück auf die Original-Firmware** klicken. Der Patcher startet die Fassung, die noch auf dem Gerät liegt. Ist sie beschädigt, gibt es keinen Rückweg. Fällt dabei der Strom aus, ist das Gerät tot.
+- **Ascent Goggles**: Unter „Weitere Möglichkeiten“ auf **Zurück auf Caddx-Firmware** klicken. Der Patcher braucht dafür die Caddx-Firmware 18.21.10, und der Strom darf nicht ausfallen. Auf einer echten Brille lief das noch nie.
 
 Beta-Schalter wieder aus, und der Patcher zeigt nur noch die normale Version.
 
@@ -506,7 +568,7 @@ Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG
 | **BETAFPV P1 HD VRX und P1 Air Unit** | Update, wenn PandoraOS oder fpvOS schon läuft, und zurück auf BETAFPV. Der USB-Weg ist nur am Modell des P1 AIO geprüft. **Nur am PC:** erste Installation und Wechsel von OpenIPC. |
 | **BETAFPV P1 AIO** | Update, zurück auf BETAFPV, Rettung aus dem Lademodus. **Nur am PC:** erste Installation. |
 
-Alle Geräte in der Tabelle außer VRX Pro und Ascent Lite+ sind [Beta](#beta).
+SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro und Ascent Goggles gehen nur mit dem Patcher am PC. Alle Geräte in der Tabelle außer VRX Pro und Ascent Lite+ sind [Beta](#beta).
 
 #### Was ist schon getestet?
 

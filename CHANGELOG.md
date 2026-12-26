@@ -1,5 +1,67 @@
 # Changelog
 
+## 1.12.6 Beta 1 (VRX) + Patcher 1.12.6 Beta 1
+Vorabversion, die normale Version bleibt 1.12.5. Installieren und zurück: siehe [Beta-Bereich der README](README.md#beta).
+
+Diese Beta ist für den P1 und den Ascent VRX ohne Pro, vor allem mit INAV. Auf dem VRX Pro sind gegenüber der 1.12.5 nur die Funkprofile neu. Wer einfach fliegen will, bleibt bei der normalen Version [1.12.5](README.md#neu1125).
+
+**Die 1.12.6 Beta 1 ist bisher nur am PC geprüft, in nachgebauten Geräten.**
+
+**INAV:** Alle Versionen von 1.8.1 bis 1.12.5 Beta 3 können das Armen sperren, wenn das OSD im VRX aus ist. Die 1.12.5 und die 1.12.6 Beta 1 machen das nicht mehr. Was du tun musst, steht im [Hinweis bei 1.12.5](README.md#neu1125).
+
+### Neu auf P1 HD VRX, P1 VRX Nano und Ascent VRX ohne Pro
+
+Die ersten vier hat der VRX Pro schon seit der 1.12.5.
+
+- **OSD von INAV**: Der VRX kennt jetzt INAVs eigene Symbole und alle vier Rastergrößen. In INAV `osd_video_system = AVATAR` setzen, im VRX HUD › Flight-Controller-OSD einschalten. HDZERO, DJIWTF, BF43COMPAT und BFHDCOMPAT gehen auch. Das Raster erkennt der VRX selbst. Stehen Zeichen an der falschen Stelle, wähl es unter HUD › INAV-Raster. INAVs Flugmodi und sein offenes Menü heißen jetzt richtig.
+- **Betaflight OSD heißt jetzt Flight-Controller-OSD**, weil es auch für INAV da ist. Deine Einstellung bleibt.
+- **Doppelte Werte** (HUD): AUSBLENDEN lässt im OSD des Flight Controllers die Werte weg, die dein HUD-Stil schon zeigt, zum Beispiel Spannung, Strom, Flugmodus und Flugzeit. Vorgabe ist ZEIGEN, von allein ändert sich also nichts.
+- **OSD-Datei neben der Aufnahme** (wenn das FPV-Bild ohne HUD aufgenommen wird): Das OSD des Flight Controllers wird als `.osd`-Datei neben dem Video gespeichert. Ein PC-Programm kann es über das Video legen. Abschalten geht unter Aufnahme › OSD-Datei, Vorgabe ist AN. So benutzt du sie:
+  1. Die `.mp4`, die `.osd` und die `.srt` mit demselben Namen in einen Ordner kopieren.
+  2. Im kostenlosen [Walksnail OSD Tool](https://github.com/avsaase/walksnail-osd-tool) öffnen (Windows, macOS).
+  3. Dazu eine Schriftdatei wählen, passend zum Flight Controller eine für Betaflight oder für INAV. Woher du sie bekommst, steht auf der Seite des Programms. Mit BFHDCOMPAT und BF43COMPAT in INAV ist es die für Betaflight.
+  - INAVs Raster `DJIWTF` (60x22) passt nicht in dieses Format. Die Datei ist dann für [hd_fpv_video_tool](https://github.com/shellixyz/hd_fpv_video_tool) geschrieben (Kommandozeile). Mit `AVATAR` ist es einfacher.
+  - Zeigt dein OSD Koordinaten, stehen sie in der Datei. Denk daran, bevor du sie weitergibst.
+  - Die Datei ist nach dem Quelltext dieser Programme gebaut und am PC mit einem eigenen Test zurückgelesen. In den Programmen selbst habe ich noch keine geöffnet.
+- **Aufnahmen über USB** (P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro): den VRX an den Computer stecken und im Browser `http://192.168.3.1` öffnen. Dort kannst du deine Aufnahmen herunterladen. Beim Armen und beim Aufnehmen pausiert das, neben dem Livebild ist es auf rund 1 MB/s begrenzt.
+- **Air-Update über Funk** (P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro): Diese VRX haben jetzt Air 1.14 dabei und bieten es einer Ascent Lite oder Lite+ ab Air 1.12 an. P1 Air, P1 AIO und Nexus X5 / X5S bekommen es nicht, dort geht es weiter nur mit dem Patcher.
+- **Tricks und Highscores am P1 und Ascent VRX ohne Pro**: Bis zur 1.12.5 Beta 3 haben diese VRX sie nicht gespeichert. Highscores waren nach einem Neustart weg, und Flugdateien für die Online-Bestenliste gab es keine. Jetzt liegen sie auf der Karte im Ordner `PandoraOS`, wie beim VRX Pro. Die alten lassen sich nicht zurückholen.
+- **Eigene Rennstrecken dort**: Der VRX hat in einem anderen Ordner gesucht als dem, in den der Patcher schreibt (`PandoraOS/Tracks`). Jetzt ist es derselbe. Strecken und Bestzeiten aus dem alten Ordner ziehen von selbst um.
+- **Tasten am P1**: Verliert der VRX seine Tasten, sucht er sie wieder. Eine hängende LINK-Taste sperrt die anderen nicht mehr.
+- **HDMI am P1 und Ascent VRX ohne Pro**: Nach einer kurzen Bildlücke ändert sich der Bildtakt langsamer. Der Bildschirm sollte dann nicht mehr kurz schwarz werden.
+- **Bild nach dem Verbinden** (alle außer dem VRX Pro) behoben: Das Bild konnte nach dem Verbinden bis zu 2 Sekunden später kommen, weil den ersten Bilddaten der Kopf fehlte. Im Modell trat das vorher in 12 von 14 Läufen auf, jetzt in keinem von 11. Auf echten Geräten ist es noch nicht geprüft.
+- **Ascent VRX ohne Pro zurück zu Caddx** behoben: Bei manchen Versionen von Caddx hätte der VRX das Paket abgelehnt, das der Patcher für den Rückweg baut. Der Patcher baut es jetzt richtig. Mit der Version 18.21.10 ging es auch vorher.
+
+### Neu auf allen VRX
+
+- **Funkprofile** (BALANCED, QUALITY, RANGE, LATENCY) geprüft und korrigiert. Starte nach dem Update einmal die Air Unit neu, das Menü sagt es an.
+  - **QUALITY** verliert bei gutem Signal keine Bilder mehr. Vorher waren es rund 1,6 %.
+  - **BALANCED** und **QUALITY** fordern verlorene Funkpakete öfter nach: 6-mal statt 3-mal (BALANCED) oder 2-mal (QUALITY).
+  - **RANGE** läuft auf dem VRX Pro jetzt wirklich schmaler, mit 20 MHz. Sein Funk hat die eingestellten 10 MHz bisher abgelehnt und lief deshalb ohne Begrenzung. Das Menü zeigt die Breite, die wirklich läuft.
+  - **LATENCY** zeigt bei den Wiederholungen nicht mehr OFF, sondern 3. OFF war nie aus, die Air Unit hat es als 4 behandelt.
+  - Werte, die du selbst eingestellt hast (CUSTOM), bleiben.
+  - Alles davon ist nur in nachgebauten Geräten gemessen, nicht im Flug. Melde dich bitte, falls sich BALANCED am Rand der Reichweite verzögert anfühlt.
+
+### Neue Geräte, noch nie auf einem echten ausprobiert
+
+> **⚠ PandoraOS lief noch nie auf einem echten Skyzone SteadyDigital, HGLRC Draco VRX, BETAFPV VR04 HD, VR04 HD Pro oder auf echten Caddx Ascent Goggles.** Ich habe keins davon. Alles ist nur am PC geprüft, in nachgebauten Geräten. Dein Gerät kann dabei für immer kaputtgehen. Du machst das auf eigenes Risiko. Kannst du dir das nicht leisten, warte, bis andere berichtet haben.
+>
+> Lass das Gerät die ganze Zeit an externem Strom, nicht an einem fast leeren Akku, und zieh nichts ab. Fällt der Strom genau dann aus, wenn das Gerät auf die andere Firmware umschaltet, startet es vielleicht nie wieder.
+
+- **Skyzone SteadyDigital**: Installiert wird über USB, die Original-Firmware bleibt an einer zweiten Stelle auf dem Gerät. Es hat nur einen Startdatensatz, und jedes Umschalten schreibt ihn neu: einmal beim Einbau, einmal beim Rückweg, zweimal bei jedem Update. Fällt genau dann der Strom aus, ist das Gerät tot, und auch der Patcher bekommt es nicht zurück.
+- **HGLRC Draco VRX**: wie der SteadyDigital, mit derselben Schwachstelle. Auch fpvOS lief nur auf einem, von dem wir wissen, mit der Original-Firmware `HGLRC_VRXPro_V2.0.0B07`. Von einem Versuch mit einer anderen Fassung wissen wir nichts.
+- **SteadyDigital und Draco sehen für den PC gleich aus**, solange die Original-Firmware drauf ist. Achte im Patcher darauf, dass du das richtige Gerät gewählt hast. HDMI geht mit 720p oder 1080p bei 50 oder 60 Hz. Steck die SD-Karte vor dem Einschalten ein, später wird sie nicht erkannt.
+- **Bekannter Fehler bei SteadyDigital und Draco**: Kommt das System im Paket beschädigt an, startet das Gerät in seine USB-Rettung, die lehnt aber jedes neue Paket ab. Geh von dort mit dem Patcher zurück auf die Original-Firmware und installiere neu.
+- **BETAFPV VR04 HD**: fpvOS lief auf echten, PandoraOS nicht. Die Helligkeit des Bildschirms steht im Menü. Vor leerem Akku warnt die Brille nicht.
+- **BETAFPV VR04 HD Pro**: riskanter als die VR04 HD. Von der Original-Firmware aus wird in zwei Schritten installiert, dazwischen bleibt der Bildschirm schwarz. Zieh sie dann nicht ab, der Patcher macht von selbst weiter. Bleibt er dort stehen, starte die Installation nochmal. Vor leerem Akku warnt auch sie nicht.
+- **Wähl die richtige VR04.** Mit dem Paket der anderen bleibt der Bildschirm schwarz.
+- **Caddx Ascent Goggles**: PandoraOS lief noch nie auf einer echten Brille. Fällt beim Einbau oder auf dem Rückweg im falschen Moment der Strom aus, startet die Brille vielleicht nie mehr. Es geht nur, wenn auf der Brille die Caddx-Version 18.21.10 läuft. Steck sie zuerst per USB an den PC. Meldet sie sich dort nicht, geht der Einbau nicht. Die Farben im Bild können falsch sein, das zeigt erst eine echte Brille. Für den Rückweg zu Caddx braucht der Patcher die Caddx-Firmware 18.21.10.
+- **Zurück zur Original-Firmware** (alle außer den Ascent Goggles): das Gerät per USB anstecken, im Patcher auswählen und den Rückweg zur Original-Firmware nehmen. Der Patcher startet die Fassung, die noch auf dem Gerät liegt. Ist die beschädigt, gibt es keinen Rückweg.
+
+Neu sind die Pakete für die VRX und der Patcher. Die Pakete für die Air Units bleiben gleich: Air 1.14 für Lite und Lite+ kommt aus der [1.12.5](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5), die für P1 Air Unit, P1 AIO und Nexus aus der [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2).
+
+**Bekannt:** OFF bei den Wiederholungen unter CUSTOM behandelt die Air Unit weiter als 4. Der P1 HD VRX übernimmt das Funkprofil von RANGE nicht, die übrigen Einstellungen von RANGE schon.
+
 ## 1.12.5 (VRX Pro) + Air 1.14 (Ascent Lite+) + Patcher 1.12.5
 Neue normale Version für den VRX Pro und die Ascent Lite+, löst die 1.12.3 ab. Den Beta-Schalter brauchst du dafür nicht. Die SD-Karte mit dem Patcher 1.12.5 neu patchen, danach die Air Unit auf Air 1.14 aktualisieren. Alle anderen Geräte bleiben Beta (siehe [Beta-Bereich der README](README.md#beta)).
 
