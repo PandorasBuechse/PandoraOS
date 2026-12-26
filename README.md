@@ -582,6 +582,8 @@ Version 1.12.5 habe ich auf der **Caddx Ascent VRX Pro** mit der **Ascent Lite+*
 
 ## Installation
 
+🎬 Als Video (5:33, Englisch mit deutschen Untertiteln): [PandoraOS installieren mit Windows und Android](https://youtu.be/uHxIB4u8Ilo)
+
 [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe) laden und starten. Links die SD-Karte patchen, rechts die Air Unit per USB (für Ton, Funke, den Rauschfilter im Nachtmodus und den Kamera-Sync braucht sie PandoraOS Air 1.7.2, für bis zu 25 statt 20 Mbit Air 1.7.3, für Black Box, Sperre des Betaflight-Menüs und den Trick-Zähler Air 1.9, für den feineren Kamera-Sync Air 1.10.1, für die Rennstrecken Air 1.12, gegen die Ruckler nach Funkstörungen Air 1.14. Ab Air 1.12 gehen neue Updates auch über Funk: **INFO › Air-Update**). Der Patcher ist nicht signiert: beim ersten Start „Weitere Informationen › Trotzdem ausführen“. Ausführlich: [docs/INSTALL.md](docs/INSTALL.md) · Notfall Air Unit: [docs/RETTUNG-AIRUNIT.md](docs/RETTUNG-AIRUNIT.md) · Versionen: [CHANGELOG.md](CHANGELOG.md)
 
 ## Technische Details
