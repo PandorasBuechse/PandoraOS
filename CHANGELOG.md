@@ -1,7 +1,49 @@
 # Changelog
 
+## 1.12.6 (VRX) + Air 1.14 (Ascent Lite und Lite+) + Patcher 1.12.6
+1.12.6 ist die neue normale Version für den **VRX Pro** und die Air Units **Ascent Lite+** und **Ascent Lite**. Den Beta-Schalter brauchst du dafür nicht. Die Air Unit bleibt auf Air 1.14.
+
+Pakete für P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 HD und VR04 HD Pro liegen auch im Release. Diese Geräte sind noch Beta. Sie erscheinen im Patcher erst, wenn du unter „Weitere Optionen“ den Beta-Schalter einschaltest. Für die Ascent Goggles gibt es kein Paket, dort geht nur „Nur prüfen“.
+
+**Was geprüft ist:** 1.12.6 habe ich auf dem VRX Pro mit der Ascent Lite+ am Tisch und auf einem kurzen Flug getestet (31 s, bis 15 m weit), beides lief gut. Alles andere ist bisher nur am PC geprüft, in nachgebauten Geräten.
+
+**INAV:** Alle Versionen von 1.8.1 bis 1.12.5 Beta 3 können das Armen sperren, wenn das OSD im VRX aus ist. Seit der normalen 1.12.5 und der 1.12.6 Beta 1 passiert das nicht mehr. Was du tun musst, steht im [Hinweis bei 1.12.5](README.md#neu1125).
+
+### Neu seit der 1.12.6 Beta 1
+
+- **Drei Cockpits als HUD-Stil** (HUD › HUD-Stil): Das Bild sieht aus, als säßest du im Cockpit. Die Farben sind fest. Ohne GPS stehen dort Strom und Temperatur statt Tempo und Höhe.
+  - **HUBSCHRAUBER SCHMAL**: Instrumente am unteren Rand. Geht auf jedem VRX.
+  - **HUBSCHRAUBER**: das ganze Instrumentenbrett mit Fensterstreben. Verdeckt etwa ein Drittel des Bildes. Nur auf dem VRX Pro.
+  - **JAGDFLUGZEUG**: Verdeckt etwas mehr als ein Viertel des Bildes. Nur auf dem VRX Pro.
+- **Aufnahme mit HUD bei 720p100 und 864p120**: Sie soll jetzt 60 Bilder pro Sekunde haben. Vorher fehlten dabei Bilder, am meisten bei 864p120. Hängt die Aufnahme, bricht nur sie ab, und im HUD steht AUFNAHMEFEHLER.
+- **Hinweise zur SD-Karte**: Ist die Karte voll oder defekt oder läuft kein Log, steht das jetzt in jedem HUD-Stil: KARTE VOLL, KARTENFEHLER oder KEIN LOG.
+- **Karte erst später einstecken** (alle außer dem VRX Pro): Steckst du die SD-Karte erst nach dem Einschalten ein, starten Log und Aufnahme trotzdem. Solange sie fehlt, steht KEINE KARTE im HUD. Der VRX Pro startet PandoraOS von der Karte, bei ihm muss sie vorher drin sein.
+- **HUD**: Es wird nur noch neu gezeichnet, wenn sich etwas ändert. Das spart Rechenzeit.
+- **Flimmern bei Lampenlicht**: Hängt der VRX an einem Bildschirm mit fest 120 Hz, weist das Menü auf 864p120 hin. In Ländern mit 60-Hz-Netz kann das Bild bei 720p100 flimmern.
+- **P1 HD VRX, P1 VRX Nano und Ascent VRX ohne Pro**
+  - Verbinden nach dem Einschalten: Im Modell blieb der VRX manchmal bei der Suche nach der Air Unit hängen. Das ist jetzt auch hier behoben.
+  - Das Profil RANGE nimmt die Funkeinstellung von BALANCED. Die eigene hat der Funk dieser Geräte abgelehnt.
+  - Es gibt nur noch die Farbeffekte, mit denen der Prozessor sicher mithält. Die anderen sind im Menü grau.
+- **Patcher**
+  - Er startet in der Sprache von Windows.
+  - Geht die Verbindung zum Gerät weg, sagt er es und lässt dich neu anfangen.
+  - Fehlt im neuesten fertigen Release das Paket für dein Gerät, sagt er das. Eine Vorabversion nimmt er dann nicht von allein.
+  - Die Ascent Lite steht jetzt ohne Beta-Schalter in der Liste, zusammen mit der Lite+. Sie nimmt dasselbe Paket, höchstens 100 mW.
+  - Ascent Goggles: Das Installieren ist noch gesperrt. PandoraOS startet auf der ersten echten Brille. Mit einer Testversion hat sie seit dem 27.12. auch ein Livebild: Koppeln ging, dazu ein kurzer Flug im Zimmer. Getestet ist das kaum. Das Menü ruckelt, und nach dem Ausschalten der Air Unit ging es nicht auf. „Nur prüfen“ schaut nach, ob es gehen würde, und ändert nichts. Wer die Beta 1 schon drauf hat, kann weiter zurück zur Caddx-Firmware. Auf einer echten Brille lief dieser Rückweg noch nie.
+  - Nexus X5 / X5S: Er installiert nur auf den Ausführungen V1.3-1.0 und V1.3-1.1, alle anderen lehnt er ab.
+  - Eine beschädigte PandoraOS-Datei führt zu einer Fehlermeldung, der Patcher stürzt dabei nicht mehr ab.
+- **Handy-App**: Sie startet in der Sprache des Handys und kann Highscores hochladen. Auf einem echten Handy lief sie noch nie.
+
+### Neu gegenüber der 1.12.5
+
+Alles von oben und alles, was unter [1.12.6 Beta 1](#1126-beta-1-vrx--patcher-1126-beta-1) steht, vor allem die korrigierten Funkprofile auf allen VRX und INAV, Aufnahmen über USB, Air-Update über Funk und gespeicherte Highscores auf P1 HD VRX, P1 VRX Nano und Ascent VRX ohne Pro.
+
+**Zurück zu 1.12.5:** Stell vorher einen HUD-Stil ein, den es in der 1.12.5 gibt, falls du eins der neuen Cockpits benutzt. Dann im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, links 1.12.5 wählen und die Karte neu patchen. Die Air Unit bleibt, wie sie ist. Die 1.12.5 gibt es nur für den VRX Pro.
+
+**Bekannt:** OFF bei den Wiederholungen unter CUSTOM behandelt die Air Unit weiter als 4. Bei einem Tester reagierte der P1 HD VRX nach dem Trennen der Air Unit einige Minuten lang nicht mehr. Das war mit einer früheren Testversion, die Ursache ist unbekannt. Hast du das auch, schick mir bitte das Log. Im Flugbericht ist „MCS min“ um 2 zu hoch, das wird später behoben. Die größte Höhe im Flugbericht kann zu hoch sein, auch das wird später behoben.
+
 ## 1.12.6 Beta 1 (VRX) + Patcher 1.12.6 Beta 1
-Vorabversion, die normale Version bleibt 1.12.5. Installieren und zurück: siehe [Beta-Bereich der README](README.md#beta).
+Vorabversion, die normale Version war damals 1.12.5. Installieren und zurück: siehe [Beta-Bereich der README](README.md#beta).
 
 Diese Beta ist für den P1 und den Ascent VRX ohne Pro, vor allem mit INAV. Auf dem VRX Pro sind gegenüber der 1.12.5 nur die Funkprofile neu. Wer einfach fliegen will, bleibt bei der normalen Version [1.12.5](README.md#neu1125).
 
@@ -44,7 +86,7 @@ Die ersten vier hat der VRX Pro schon seit der 1.12.5.
 
 ### Neue Geräte, noch nie auf einem echten ausprobiert
 
-> **⚠ PandoraOS lief noch nie auf einem echten Skyzone SteadyDigital, HGLRC Draco VRX, BETAFPV VR04 HD, VR04 HD Pro oder auf echten Caddx Ascent Goggles.** Ich habe keins davon. Alles ist nur am PC geprüft, in nachgebauten Geräten. Dein Gerät kann dabei für immer kaputtgehen. Du machst das auf eigenes Risiko. Kannst du dir das nicht leisten, warte, bis andere berichtet haben.
+> **⚠ Stand der Beta 1: PandoraOS lief noch nie auf einem echten Skyzone SteadyDigital, HGLRC Draco VRX, BETAFPV VR04 HD, VR04 HD Pro oder auf echten Caddx Ascent Goggles.** Ich habe keins davon. Alles ist nur am PC geprüft, in nachgebauten Geräten. Dein Gerät kann dabei für immer kaputtgehen. Du machst das auf eigenes Risiko. Kannst du dir das nicht leisten, warte, bis andere berichtet haben.
 >
 > Lass das Gerät die ganze Zeit an externem Strom, nicht an einem fast leeren Akku, und zieh nichts ab. Fällt der Strom genau dann aus, wenn das Gerät auf die andere Firmware umschaltet, startet es vielleicht nie wieder.
 
@@ -55,7 +97,7 @@ Die ersten vier hat der VRX Pro schon seit der 1.12.5.
 - **BETAFPV VR04 HD**: fpvOS lief auf echten, PandoraOS nicht. Die Helligkeit des Bildschirms steht im Menü. Vor leerem Akku warnt die Brille nicht.
 - **BETAFPV VR04 HD Pro**: riskanter als die VR04 HD. Von der Original-Firmware aus wird in zwei Schritten installiert, dazwischen bleibt der Bildschirm schwarz. Zieh sie dann nicht ab, der Patcher macht von selbst weiter. Bleibt er dort stehen, starte die Installation nochmal. Vor leerem Akku warnt auch sie nicht.
 - **Wähl die richtige VR04.** Mit dem Paket der anderen bleibt der Bildschirm schwarz.
-- **Caddx Ascent Goggles**: PandoraOS lief noch nie auf einer echten Brille. Fällt beim Einbau oder auf dem Rückweg im falschen Moment der Strom aus, startet die Brille vielleicht nie mehr. Es geht nur, wenn auf der Brille die Caddx-Version 18.21.10 läuft. Steck sie zuerst per USB an den PC. Meldet sie sich dort nicht, geht der Einbau nicht. Die Farben im Bild können falsch sein, das zeigt erst eine echte Brille. Für den Rückweg zu Caddx braucht der Patcher die Caddx-Firmware 18.21.10.
+- **Caddx Ascent Goggles**: Zur Zeit der Beta 1 lief PandoraOS noch nie auf einer echten Brille. Fällt beim Einbau oder auf dem Rückweg im falschen Moment der Strom aus, startet die Brille vielleicht nie mehr. Es geht nur, wenn auf der Brille die Caddx-Version 18.21.10 läuft. Steck sie zuerst per USB an den PC. Meldet sie sich dort nicht, geht der Einbau nicht. Die Farben im Bild können falsch sein, das zeigt erst eine echte Brille. Für den Rückweg zu Caddx braucht der Patcher die Caddx-Firmware 18.21.10.
 - **Zurück zur Original-Firmware** (alle außer den Ascent Goggles): das Gerät per USB anstecken, im Patcher auswählen und den Rückweg zur Original-Firmware nehmen. Der Patcher startet die Fassung, die noch auf dem Gerät liegt. Ist die beschädigt, gibt es keinen Rückweg.
 
 Neu sind die Pakete für die VRX und der Patcher. Die Pakete für die Air Units bleiben gleich: Air 1.14 für Lite und Lite+ kommt aus der [1.12.5](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5), die für P1 Air Unit, P1 AIO und Nexus aus der [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2).
