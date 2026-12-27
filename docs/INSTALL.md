@@ -1,6 +1,6 @@
 # Installation
 
-> ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
+> ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. BETAFPV P1 HD VRX, P1 VRX Nano und Ascent Lite liefen bei Testern. Andere Geräte sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
 
 PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB), für den VRX Pro dazu das öffentliche Image von fpvOS (ca. 66 MB), und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
 
@@ -25,10 +25,22 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher 
 
 Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die Originalfirmware.
 
+<a id="p1"></a>
+## P1 HD VRX und P1 VRX Nano installieren
+
+1. Den VRX an externen Strom hängen und per USB an den PC stecken. Der Strom muss bis zum Ende dranbleiben. Geht etwas schief, startet er im schlimmsten Fall nicht mehr.
+2. Im Patcher links „BETAFPV P1 HD VRX (+ Nano)“ wählen und auf **PandoraOS installieren** klicken. Auf dem VRX muss die BETAFPV-Version 2.0.8 oder 2.1.4 laufen. Hast du eine andere, brich ab und melde dich im Discord. Der Patcher sagt jeden Schritt an. Die erste Installation geht nur am PC, nicht mit der Handy-App.
+3. Zurück geht es unter „Weitere Möglichkeiten“ mit **Zurück auf BETAFPV-Firmware**. Die Original-Firmware bleibt bei der Installation auf dem Gerät.
+
+**Kein Bild mit Original-Firmware auf der Air Unit?** Läuft auf deiner Ascent Lite oder Lite+ noch die Firmware von Caddx, bricht die Verbindung am P1 wahrscheinlich nach etwa einer Sekunde wieder ab. Bei einem Tester mit den Ascent Goggles war das so, am P1 selbst ist es nicht getestet. Zwei Wege:
+
+- Stell im Menü des VRX unter **Link › VRX-Funkfirmware** auf **STOCK** und bestätige mit OK. Auf den Ascent Goggles kam das Bild damit. Nach dem Aus- und Einschalten musst du es wahrscheinlich neu einstellen.
+- Oder spiel PandoraOS Air 1.14 auf die Ascent Lite oder Lite+. So lief der Test mit dem P1 HD VRX.
+
 <a id="beta"></a>
 ## Beta testen
 
-Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.6](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.6/PandoraOS-Patcher.exe).
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.7](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher.exe).
 
 ## Erste Schritte
 
