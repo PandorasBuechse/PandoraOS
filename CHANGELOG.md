@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.12.7: Patcher 1.12.7, Firmware 1.12.6 und Air 1.14 unverändert
+1.12.7 ist eine kleine Version. Neu ist nur der Patcher, für Windows und als Handy-App:
+
+- **BETAFPV P1 HD VRX und P1 VRX Nano sind keine Beta mehr.** Sie stehen jetzt ohne Beta-Schalter in der Liste.
+- Die Versionsliste nennt die Firmware und das Release, wenn die Nummern verschieden sind: `1.12.6 (v1.12.7)` ist die Firmware 1.12.6 aus dem Release 1.12.7.
+
+**Die Firmware ist unverändert die 1.12.6**, die Air Unit bleibt auf Air 1.14. Unter SYSTEM › Version steht deshalb weiter `1.12.6`. Hast du die schon drauf, musst du auf dem Gerät nichts neu installieren.
+
+**Was auf dem P1 geprüft ist:** Zedsispeho hat die 1.12.6 auf einem echten P1 HD VRX am Tisch getestet: Installation mit dem Patcher, dann rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ bei 25 mW. Laut Log kamen 35.199 Bilder an, im Decoder ging keins verloren, und die Aufnahmen sind in Ordnung. Der Chip wurde dabei bis 84,5 °C warm, sorg also für Luft am VRX. Einen Flug mit der 1.12.6 auf dem P1 hat mir noch niemand gemeldet.
+
+Der P1 VRX Nano bekommt dasselbe Paket, der Patcher kann die beiden nicht unterscheiden. Auf dem Nano von MarioFPV liefen die 1.12.5 Beta 1 und Beta 3, mit der Beta 3 auch ein Testflug. Zur 1.12.6 fehlt vom Nano noch eine Rückmeldung.
+
+**Weiter Beta:** Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro, P1 Air Unit, P1 AIO und Nexus X5 / X5S. Für die Ascent Goggles gibt es weiter nur „Nur prüfen“. HDZero und Analog sind nicht enthalten.
+
 ## 1.12.6 (VRX) + Air 1.14 (Ascent Lite und Lite+) + Patcher 1.12.6
 1.12.6 ist die neue normale Version für den **VRX Pro** und die Air Units **Ascent Lite+** und **Ascent Lite**. Den Beta-Schalter brauchst du dafür nicht. Die Air Unit bleibt auf Air 1.14.
 
