@@ -272,7 +272,7 @@ Alles im [CHANGELOG](CHANGELOG.md).
 
 > ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. Andere Kombinationen sind nicht getestet. Nutzung auf eigene Gefahr, Hobbyprojekt ohne Garantie.
 
-![Startbildschirm](docs/media/start-christmas.gif)
+![Startbildschirm](docs/media/start-newyear-2027.gif)
 
 <a id="uebersicht"></a>
 ## Was ändert sich gegenüber der Caddx-Firmware?

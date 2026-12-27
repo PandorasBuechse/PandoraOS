@@ -272,7 +272,7 @@ Everything in the [changelog](CHANGELOG.md).
 
 > ⚠️ Built and tested for the **Caddx Ascent VRX Pro + Ascent Lite+**. Other combinations are not tested. Use at your own risk, hobby project without warranty.
 
-![Start screen](docs/media/start-christmas.gif)
+![Start screen](docs/media/start-newyear-2027.gif)
 
 <a id="overview"></a>
 ## What changes compared to the Caddx firmware?
