@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.12.8: Patcher 1.12.8, Firmware 1.12.6 und Air 1.14 unverändert
+1.12.8 ist eine kleine Version. Neu ist nur der Patcher, für Windows und als Handy-App:
+
+- **Das BETAFPV P1 AIO lässt sich vorerst nicht mehr installieren.** Bei der bisherigen Beta wird PandoraOS dort fest eingestellt, bevor jemand den Rückweg auf einem echten Board ausprobiert hat. Eine Version mit besserem Schutz ist in Arbeit. Das Installieren kommt wieder, wenn der Rückweg auf einem echten Board funktioniert hat.
+- **Zurück auf die BETAFPV-Firmware geht weiter**, falls PandoraOS schon auf deinem P1 AIO läuft.
+- Nimm für das P1 AIO bitte keinen älteren Patcher, der würde PandoraOS noch installieren.
+- **Handy-App:** Die Korrektur aus der App 1.12.7.1 ist mit drin. Mit manchen Kartenlesern (NS1081) brach die App 1.12.7 beim Prüfen der Karte ab.
+
+**Alle anderen Geräte sind nicht betroffen.** Die Firmware ist unverändert die 1.12.6, die Air Unit bleibt auf Air 1.14. Unter SYSTEM › Version steht deshalb weiter `1.12.6`. Hast du die schon drauf, musst du auf dem Gerät nichts neu installieren.
+
 ## Handy-App 1.12.7.1 (28.12.2026)
 
 - **Behoben:** Mit manchen Kartenlesern (NS1081) brach die App nach dem Schreiben beim Prüfen der Karte ab, mit „Lesefehler bei 0 MB (Fehler 00/00/00)“.
@@ -14,9 +24,9 @@
 
 **Die Firmware ist unverändert die 1.12.6**, die Air Unit bleibt auf Air 1.14. Unter SYSTEM › Version steht deshalb weiter `1.12.6`. Hast du die schon drauf, musst du auf dem Gerät nichts neu installieren.
 
-**Was auf dem P1 geprüft ist:** Zedsispeho hat die 1.12.6 auf einem echten P1 HD VRX am Tisch getestet: Installation mit dem Patcher, dann rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ bei 25 mW. Laut Log kamen 35.199 Bilder an, im Decoder ging keins verloren, und die Aufnahmen sind in Ordnung. Der Chip wurde dabei bis 84,5 °C warm, sorg also für Luft am VRX. Einen Flug mit der 1.12.6 auf dem P1 hat mir noch niemand gemeldet.
+**Was auf dem P1 geprüft ist:** Zedsispeho hat die 1.12.6 auf einem echten P1 VRX Nano am Tisch getestet: Installation mit dem Patcher, dann rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ bei 25 mW. Laut Log kamen 35.199 Bilder an, im Decoder ging keins verloren, und die Aufnahmen sind in Ordnung. Der Chip wurde dabei bis 84,5 °C warm, sorg also für Luft am VRX. Am 28. Dezember hat derselbe Tester einen Flug mit einer Curve 16 gemeldet (welche Version lief, steht nicht im Log): flüssig, bei wenig Licht etwas verrauscht. Laut Log ging im Flug kein Bild verloren.
 
-Der P1 VRX Nano bekommt dasselbe Paket, der Patcher kann die beiden nicht unterscheiden. Auf dem Nano von MarioFPV liefen die 1.12.5 Beta 1 und Beta 3, mit der Beta 3 auch ein Testflug. Zur 1.12.6 fehlt vom Nano noch eine Rückmeldung.
+Der P1 HD VRX bekommt dasselbe Paket, der Patcher kann die beiden nicht unterscheiden. **Von einem P1 HD VRX habe ich noch keine Rückmeldung.** In den Texten zur 1.12.7 stand das falsch: Der Test dort lief auf einem Nano. Auf dem Nano von MarioFPV liefen die 1.12.5 Beta 1 und Beta 3, mit der Beta 3 auch ein Testflug.
 
 **Weiter Beta:** Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro, P1 Air Unit, P1 AIO und Nexus X5 / X5S. Für die Ascent Goggles gibt es weiter nur „Nur prüfen“. HDZero und Analog sind nicht enthalten.
 
@@ -60,7 +70,7 @@ Alles von oben und alles, was unter [1.12.6 Beta 1](#1126-beta-1-vrx--patcher-11
 
 **Zurück zu 1.12.5:** Stell vorher einen HUD-Stil ein, den es in der 1.12.5 gibt, falls du eins der neuen Cockpits benutzt. Dann im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, links 1.12.5 wählen und die Karte neu patchen. Die Air Unit bleibt, wie sie ist. Die 1.12.5 gibt es nur für den VRX Pro.
 
-**Bekannt:** OFF bei den Wiederholungen unter CUSTOM behandelt die Air Unit weiter als 4. Bei einem Tester reagierte der P1 HD VRX nach dem Trennen der Air Unit einige Minuten lang nicht mehr. Das war mit einer früheren Testversion, die Ursache ist unbekannt. Hast du das auch, schick mir bitte das Log. Im Flugbericht ist „MCS min“ um 2 zu hoch, das wird später behoben. Die größte Höhe im Flugbericht kann zu hoch sein, auch das wird später behoben.
+**Bekannt:** OFF bei den Wiederholungen unter CUSTOM behandelt die Air Unit weiter als 4. Bei einem Tester reagierte der P1 VRX Nano nach dem Trennen der Air Unit einige Minuten lang nicht mehr. Das war mit einer früheren Testversion, die Ursache ist unbekannt. Hast du das auch, schick mir bitte das Log. Im Flugbericht ist „MCS min“ um 2 zu hoch, das wird später behoben. Die größte Höhe im Flugbericht kann zu hoch sein, auch das wird später behoben.
 
 ## 1.12.6 Beta 1 (VRX) + Patcher 1.12.6 Beta 1
 Vorabversion, die normale Version war damals 1.12.5. Installieren und zurück: siehe [Beta-Bereich der README](README.md#beta).
@@ -146,7 +156,7 @@ Neue normale Version für den VRX Pro und die Ascent Lite+, löst die 1.12.3 ab.
 
 **Was geprüft ist:** Am 26. Dezember habe ich meine Ascent Lite+ mit dem VRX Pro über Funk von Air 1.12 auf 1.14 aktualisiert und bin danach zweimal geflogen, 18 und 36 Sekunden, bis 19 m weit. Laut Log ging kein Bild verloren und die Verbindung riss nie ab. Während das Update gesendet wird, ruckelt das Bild, das ist normal. Diese Version unterscheidet sich davon nur in einer Zeile im Log. Noch nicht auf echter Hardware geprüft: große Entfernung, lange Flüge und Air 1.14 mit diesem Patcher per USB. Abriss und Wiederverbinden sowie Air 1.12 und 1.13 sind in nachgebauten Geräten am PC geprüft. Erst ohne Propeller testen, mit einem Lüfter auf der Air Unit, danach nah und niedrig fliegen.
 
-**Zurück zu 1.12.3:** Im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, sonst steht nur die 1.12.5 in der Liste. Links 1.12.3 wählen und die Karte neu patchen. War Französisch eingestellt, startet 1.12.3 auf Deutsch, umstellen unter SYSTEM › Sprache. Für die Air Unit rechts 1.12.3 wählen und per USB flashen. Air 1.12 schreibt den Bootloader mit, der Strom darf dabei nicht ausfallen. Ein Gerät mit Caddx 18.21.17 oder neuer nimmt Air 1.12 nicht an.
+**Zurück zu 1.12.3:** Das geht über die Liste im Patcher nicht mehr. Für den VRX Pro reicht sie bis 1.12.5 zurück, für die Air Unit bietet sie nur noch Air 1.14 an.
 
 ## 1.12.5 Beta 3 (VRX), 25.12.2026
 Vorabversion, die normale Version bleibt 1.12.3. Wer die Beta 2 auf dem P1 HD VRX oder dem Ascent VRX ohne Pro hat, sollte vor dem nächsten Flug auf die Beta 3 gehen. Neu sind nur die Pakete für die VRX. Patcher, Handy-App und die Pakete für die Air Units bleiben die aus der [Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). Die Korrektur ist am PC geprüft, auf einem echten P1 noch nicht. Installieren und zurück: siehe [Beta-Bereich der README](README.md#beta).
@@ -172,7 +182,7 @@ Vorabversion auf Grundlage der 1.12.5 Beta 1, die normale Version bleibt 1.12.3.
 - **Game-Boy-Emulator**: Er ist wegen einer Lizenz neu gebaut und lief noch auf keinem VRX.
 - **Quelltexte**: Die Quelltexte der freien Programme liegen dem Release bei.
 - **Kleiner Bonus: Patcher fürs Android-Handy**: Er ist nur im Modell am PC getestet und lief noch auf keinem echten Handy. Die Datei heißt [PandoraOS-Patcher-Android-1.12.5-beta2.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.5-beta2/PandoraOS-Patcher-Android-1.12.5-beta2.apk) (rund 5,1 MB). Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG-Adapter und mindestens 25 % Akku oder das Ladegerät. Für die Karte des VRX Pro brauchst du außerdem einen USB-Kartenleser, der Kartenschacht im Handy geht dafür nicht, dazu rund 2 GB freien Speicher und beim ersten Mal etwa 450 MB Download. Neue Versionen meldet die App, installieren musst du sie selbst. Er beschreibt die Karte des VRX Pro und kann Einbau, Update und Rückweg bei Ascent Lite+, Lite, Ascent VRX ohne Pro und Nexus X5/X5S. P1 HD VRX, P1 Air Unit und P1 AIO kann er nur updaten und zurücksetzen, die erste Installation geht dort nur am PC.
-- **Bekannter Fehler, noch offen**: Bei einem Tester ging mit dem P1 HD VRX nach dem Trennen der Air Unit einige Minuten lang nichts mehr, auch das Menü nicht. Danach startete der VRX neu. Das war mit einer früheren Testversion. Die Ursache ist unbekannt, es kann also auch mit der Beta 2 passieren. Hast du das auch, schick mir bitte das Log.
+- **Bekannter Fehler, noch offen**: Bei einem Tester ging mit dem P1 VRX Nano nach dem Trennen der Air Unit einige Minuten lang nichts mehr, auch das Menü nicht. Danach startete der VRX neu. Das war mit einer früheren Testversion. Die Ursache ist unbekannt, es kann also auch mit der Beta 2 passieren. Hast du das auch, schick mir bitte das Log.
 
 ## 1.12.5 Beta 1 (VRX Pro) + Patcher 1.12.5 Beta 1, Air 1.13 unverändert
 Kleine Vorabversion auf Grundlage der 1.12.4 Beta, die normale Version bleibt 1.12.3. Installieren: siehe [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta1).
