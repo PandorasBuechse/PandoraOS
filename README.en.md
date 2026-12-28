@@ -209,7 +209,7 @@ Packages for the P1 HD VRX, P1 VRX Nano, Ascent VRX (not the Pro), SteadyDigital
   - Ascent Goggles: installing is still locked. PandoraOS starts on the first real goggles. With a test version they have had live video too since 27 December: pairing worked, and so did a short flight indoors. It is barely tested. The menu stutters, and after the air unit was switched off it didn’t open. “Check only” looks whether it would work and changes nothing. If you already have Beta 1 on them, you can still go back to the Caddx firmware. That way back has never run on real goggles.
   - Nexus X5 / X5S: it only installs on the versions V1.3-1.0 and V1.3-1.1 and refuses all others.
   - A damaged PandoraOS file ends in an error message, it no longer crashes the patcher.
-- **Phone app**: it starts in the language of the phone and can upload highscores. It has never run on a real phone.
+- **Phone app**: it starts in the language of the phone and can upload highscores. Since app 1.12.7.1 it has also run on a real phone.
 
 ### Already in 1.12.6 Beta 1, new compared with 1.12.5
 
@@ -270,7 +270,7 @@ This was new in 1.12.5 for the VRX Pro and the Ascent Lite+. All of it is in 1.1
 - **One game at a time**: the trick counter and races no longer run together.
 - **Fixed**: moving over a menu row no longer changes it, and a damaged recording no longer crashes the VRX.
 - **Patcher**: in seven languages. Our package is only 30 MB. The first time, the patcher also downloads about 66 MB from fpvOS and about 350 MB from Caddx. For the air unit it’s about 16 MB.
-- **Patcher for Android phones**, attached to the release. It has only been tested in the model on a PC and has never run on a real phone. [What you need and what it can do](#phone-app).
+- **Patcher for Android phones**, attached to the release. So far it has run on one real phone. [What you need and what it can do](#phone-app).
 
 **What has been tested:** on 26 December I updated my Ascent Lite+ from Air 1.12 to 1.14 over the link with my VRX Pro and then flew twice, 18 and 36 seconds, up to 19 m away. According to the log no picture was lost and the link never dropped. While the update is being sent the picture stutters, that’s normal. The release differs from that build only in one line of the log. Not tested on real hardware yet: long range, long flights and flashing Air 1.14 by USB with this patcher. Losing and regaining the link, Air 1.12 and 1.13 were checked in simulated devices on a PC. Test with the props off first, with a fan on the air unit, then fly close and low.
 
@@ -631,7 +631,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 <a id="phone-app"></a>
 #### Patcher for Android phones
 
-It is attached to the release: [PandoraOS-Patcher-Android-1.12.7.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher-Android-1.12.7.apk) (about 5.2 MB). It has only been tested in the model on a PC and has never run on a real phone.
+It is attached to the release: [PandoraOS-Patcher-Android-1.12.7.1.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher-Android-1.12.7.1.apk) (about 5.2 MB). For one tester it wrote an SD card for the VRX Pro on a real phone and checked it without errors (Pixel 10a, card reader with NS1081). Other phones and card readers have not been tried yet.
 
 You need Android 8.0 or newer with 64 bit, a USB data cable or an OTG adapter, and at least 25% battery or the charger. For the VRX Pro’s card you also need a USB card reader, the phone’s own card slot won’t work, plus about 2 GB of free storage and about 450 MB of download the first time. The app tells you about new versions, you install them yourself.
 

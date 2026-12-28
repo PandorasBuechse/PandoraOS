@@ -1,5 +1,11 @@
 # Changelog
 
+## Handy-App 1.12.7.1 (28.12.2026)
+
+- **Behoben:** Mit manchen Kartenlesern (NS1081) brach die App nach dem Schreiben beim Prüfen der Karte ab, mit „Lesefehler bei 0 MB (Fehler 00/00/00)“.
+- Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Andere Handys und Kartenleser sind noch nicht ausprobiert.
+- Neu ist nur die App. Windows-Patcher und Firmware bleiben gleich.
+
 ## 1.12.7: Patcher 1.12.7, Firmware 1.12.6 und Air 1.14 unverändert
 1.12.7 ist eine kleine Version. Neu ist nur der Patcher, für Windows und als Handy-App:
 

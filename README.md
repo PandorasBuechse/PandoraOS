@@ -209,7 +209,7 @@ Pakete für P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VR
   - Ascent Goggles: Das Installieren ist noch gesperrt. PandoraOS startet auf der ersten echten Brille. Mit einer Testversion hat sie seit dem 27.12. auch ein Livebild: Koppeln ging, dazu ein kurzer Flug im Zimmer. Getestet ist das kaum. Das Menü ruckelt, und nach dem Ausschalten der Air Unit ging es nicht auf. „Nur prüfen“ schaut nach, ob es gehen würde, und ändert nichts. Wer die Beta 1 schon drauf hat, kann weiter zurück zur Caddx-Firmware. Auf einer echten Brille lief dieser Rückweg noch nie.
   - Nexus X5 / X5S: Er installiert nur auf den Ausführungen V1.3-1.0 und V1.3-1.1, alle anderen lehnt er ab.
   - Eine beschädigte PandoraOS-Datei führt zu einer Fehlermeldung, der Patcher stürzt dabei nicht mehr ab.
-- **Handy-App**: Sie startet in der Sprache des Handys und kann Highscores hochladen. Auf einem echten Handy lief sie noch nie.
+- **Handy-App**: Sie startet in der Sprache des Handys und kann Highscores hochladen. Seit der App 1.12.7.1 lief sie auch auf einem echten Handy.
 
 ### Schon in der 1.12.6 Beta 1 dabei, neu gegenüber der 1.12.5
 
@@ -270,7 +270,7 @@ Das war neu in der 1.12.5 für VRX Pro und Ascent Lite+. In der 1.12.6 ist alles
 - **Nur ein Spiel gleichzeitig**: Trick-Zähler und Rennen laufen nicht mehr zusammen.
 - **Behoben**: Über eine Menüzeile zu gehen verstellt nichts mehr, und eine beschädigte Aufnahme bringt den VRX nicht mehr zum Absturz.
 - **Patcher**: in sieben Sprachen. Unser Paket ist nur noch 30 MB groß. Beim ersten Mal lädt der Patcher dazu rund 66 MB von fpvOS und rund 350 MB von Caddx. Für die Air Unit sind es rund 16 MB.
-- **Patcher fürs Android-Handy**, als Anhang im Release. Er ist nur im Modell am PC getestet und lief noch auf keinem echten Handy. [Was du brauchst und was damit geht](#handy-app).
+- **Patcher fürs Android-Handy**, als Anhang im Release. Er lief bisher auf einem echten Handy. [Was du brauchst und was damit geht](#handy-app).
 
 **Was geprüft ist:** Am 26. Dezember habe ich meine Ascent Lite+ mit dem VRX Pro über Funk von Air 1.12 auf 1.14 aktualisiert und bin danach zweimal geflogen, 18 und 36 Sekunden, bis 19 m weit. Laut Log ging kein Bild verloren und die Verbindung riss nie ab. Während das Update gesendet wird, ruckelt das Bild, das ist normal. Diese Version unterscheidet sich davon nur in einer Zeile im Log. Noch nicht auf echter Hardware geprüft: große Entfernung, lange Flüge und Air 1.14 mit diesem Patcher per USB. Abriss und Wiederverbinden sowie Air 1.12 und 1.13 sind in nachgebauten Geräten am PC geprüft. Erst ohne Propeller testen, mit einem Lüfter auf der Air Unit, danach nah und niedrig fliegen.
 
@@ -631,7 +631,7 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 <a id="handy-app"></a>
 #### Patcher fürs Android-Handy
 
-Er liegt dem Release bei: [PandoraOS-Patcher-Android-1.12.7.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher-Android-1.12.7.apk) (rund 5,2 MB). Er ist nur im Modell am PC getestet und lief noch auf keinem echten Handy.
+Er liegt dem Release bei: [PandoraOS-Patcher-Android-1.12.7.1.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher-Android-1.12.7.1.apk) (rund 5,2 MB). Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Andere Handys und Kartenleser sind noch nicht ausprobiert.
 
 Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG-Adapter und mindestens 25 % Akku oder das Ladegerät. Für die Karte des VRX Pro brauchst du außerdem einen USB-Kartenleser, der Kartenschacht im Handy geht dafür nicht, dazu rund 2 GB freien Speicher und beim ersten Mal etwa 450 MB Download. Neue Versionen meldet die App, installieren musst du sie selbst.
 
