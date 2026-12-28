@@ -1,6 +1,6 @@
 # Installation
 
-> ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. BETAFPV P1 HD VRX, P1 VRX Nano und Ascent Lite liefen bei Testern. Andere Geräte sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
+> ⚠️ Gebaut und getestet für **Caddx Ascent VRX Pro + Ascent Lite+**. P1 VRX Nano und Ascent Lite liefen bei Testern. Der BETAFPV P1 HD VRX bekommt dasselbe Paket wie der Nano, von ihm fehlt noch eine Rückmeldung. Andere Geräte sind nicht getestet. Die Nutzung erfolgt auf eigene Gefahr.
 
 PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher lädt einmal die Original-Firmware von Caddx (`Ascent_V18.21.10.zip`, ca. 350 MB), für den VRX Pro dazu das öffentliche Image von fpvOS (ca. 66 MB), und baut PandoraOS daraus auf deinem PC zusammen. Das fertige Image wird Bit für Bit mit dem geprüften verglichen, sonst wird nichts geschrieben.
 
@@ -35,12 +35,12 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 **Kein Bild mit Original-Firmware auf der Air Unit?** Läuft auf deiner Ascent Lite oder Lite+ noch die Firmware von Caddx, bricht die Verbindung am P1 wahrscheinlich nach etwa einer Sekunde wieder ab. Bei einem Tester mit den Ascent Goggles war das so, am P1 selbst ist es nicht getestet. Zwei Wege:
 
 - Stell im Menü des VRX unter **Link › VRX-Funkfirmware** auf **STOCK** und bestätige mit OK. Auf den Ascent Goggles kam das Bild damit. Nach dem Aus- und Einschalten musst du es wahrscheinlich neu einstellen.
-- Oder spiel PandoraOS Air 1.14 auf die Ascent Lite oder Lite+. So lief der Test mit dem P1 HD VRX.
+- Oder spiel PandoraOS Air 1.14 auf die Ascent Lite oder Lite+. So lief der Test mit dem P1 VRX Nano.
 
 <a id="beta"></a>
 ## Beta testen
 
-Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.7](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.7/PandoraOS-Patcher.exe).
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8/PandoraOS-Patcher.exe).
 
 ## Erste Schritte
 
@@ -64,6 +64,6 @@ Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg 
 
 **Zurück zu 1.12.5:** Stell vorher einen HUD-Stil ein, den es in der 1.12.5 gibt, falls du eins der neuen Cockpits benutzt. Dann im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, links 1.12.5 wählen und die Karte neu patchen. Die Air Unit bleibt, wie sie ist. Die 1.12.5 gibt es nur für den VRX Pro.
 
-**Zurück zu 1.12.3:** Im Patcher unter „Weitere Optionen“ den Beta-Schalter einschalten, sonst steht nur die neueste Version in der Liste. Links 1.12.3 wählen und die Karte neu patchen. War Französisch eingestellt, startet 1.12.3 auf Deutsch, umstellen unter SYSTEM › Sprache. Für die Air Unit rechts 1.12.3 wählen und per USB flashen. Air 1.12 schreibt den Bootloader mit, der Strom darf dabei nicht ausfallen. Ein Gerät mit Caddx 18.21.17 oder neuer nimmt Air 1.12 nicht an.
+**Zurück zu 1.12.3:** Das geht über die Liste im Patcher nicht mehr. Für den VRX Pro reicht sie bis 1.12.5 zurück, für die Air Unit bietet sie nur noch Air 1.14 an.
 
 Air Unit startet gar nicht mehr? Dann hilft [RETTUNG-AIRUNIT.md](RETTUNG-AIRUNIT.md).
