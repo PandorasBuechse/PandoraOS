@@ -142,6 +142,8 @@ Reagiert ein Gerät nach der Installation nicht mehr: Strom anlassen und im Disc
 <a id="neu1128"></a>
 ## Neu in 2.0
 
+<a href="https://youtu.be/PGVS9tNbAO4"><img src="docs/media/promo-20-play.jpg" alt="Video: Das ist neu in PandoraOS 2.0" width="560"></a>
+
 Neu sind vor allem Analogempfang, 13 AR-Spiele, Heim-WLAN und neue Menüs. Das meiste davon gibt es nur auf dem VRX Pro. Auf dem P1 HD VRX und P1 VRX Nano kommt der Analogempfang dazu.
 
 ### Digitales HUD im analogen Modus
@@ -172,19 +174,54 @@ Der **VRX Pro**, der **P1 HD VRX** und der **P1 VRX Nano** empfangen jetzt norma
 
 ### 13 AR-Spiele ohne GPS
 
-Die Spiele werden ins Livebild gezeichnet, mit 8-Bit-Tönen und Bestwerten. Es gibt sie nur auf dem **VRX Pro** und nur im digitalen Betrieb mit einer Ascent Air Unit. Sie sind neu und noch wenig geflogen.
+Die Spiele erscheinen direkt im Livebild, und du steuerst sie mit deiner Drohne: durch Büchsen fliegen, Neon-Drohnen fangen oder gegen dich selbst ein Rennen fliegen. GPS brauchst du dafür nicht. Dazu gibt es 8-Bit-Töne, und deine Bestwerte bleiben auf der Karte.
 
-PANDORA’S BOX, LID RUSH, DROP A BOX, NEON TWIN, WINGMATE, LOCKPICK, MOTHERSHIP, BOX STACK, LIGHT LASSO, SNAP LIDS, KEY RING, SHOW OFF und RADIO WEATHER.
+Es gibt sie nur auf dem **VRX Pro** und nur im digitalen Betrieb mit einer Ascent Air Unit. Sie sind neu und noch wenig geflogen.
 
-| MOTHERSHIP: durch den leuchtenden Propeller | PANDORA’S BOX: Fang die Drohnen aus der Büchse |
-|---|---|
-| ![AR-Spiel MOTHERSHIP: durch den leuchtenden Propeller](docs/media/ar-mothership-2.jpg) | ![AR-Spiel PANDORA’S BOX: Die Drohnen kommen aus der Büchse](docs/media/ar-pandoras-box.jpg) |
+[Die Spiele im Video](https://youtu.be/PGVS9tNbAO4?t=26) (ab 0:26)
 
-*Am PC nachgestellt, keine Aufnahme aus einem Flug.*
+#### Alle 13 Spiele
 
-- **So startest du:** Seite SPIELE//RENNEN//TRICKS, „AR-Spiele“, Spiel wählen. **Erst danach armen**, dann mindestens einen halben Meter steigen.
-- Warst du schon scharf, disarme und arme noch einmal.
-- Die Spiele wissen nicht, wo Bäume und Wände sind. Such dir freie Fläche.
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/box.webp" alt="PANDORA’S BOX" width="100%"><br><b>PANDORA’S BOX</b><br><b>Ziel:</b> Fang alle Drohnen, die aus der Büchse fliegen.<br><br>Flieg zur Büchse, dann geht sie auf und Neon-Drohnen schwärmen aus. Flieg durch sie hindurch, um sie zu fangen. Mehrere kurz hintereinander geben mehr Punkte. Zuletzt kommt die goldene Hoffnung, sie zählt am meisten.<br><br><b>Ende:</b> 90 Sekunden oder alle gefangen</td>
+<td width="50%" valign="top"><img src="docs/media/ar/lids.webp" alt="LID RUSH" width="100%"><br><b>LID RUSH</b><br><b>Ziel:</b> Komm durch so viele Büchsen wie möglich.<br><br>Vor dir hängen offene Büchsen, eine hinter der anderen. Flieg durch jede durch. Sie werden enger und die Strecke wird kurviger. Schnell fliegen und lange nichts verpassen gibt mehr Punkte.<br><br><b>Ende:</b> nach drei verpassten Büchsen</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/dropabox.webp" alt="DROP A BOX" width="100%"><br><b>DROP A BOX</b><br><b>Ziel:</b> Bau deine eigene Strecke und flieg die beste Runde.<br><br>Mit OK am VRX oder einem Schalter an der Funke hängst du Büchsen in die Luft, genau dort, wo du gerade fliegst. Ab drei Büchsen schließt ein Flug durch die erste die Strecke. Deine beste Runde fliegt als Neon-Drohne mit.<br><br><b>Ende:</b> nach drei Runden, die schnellste zählt</td>
+<td width="50%" valign="top"><img src="docs/media/ar/twin.webp" alt="NEON TWIN" width="100%"><br><b>NEON TWIN</b><br><b>Ziel:</b> Schlag deinen eigenen Zwilling.<br><br>Flieg eine beliebige Runde, die Tore setzen sich von selbst. Kommst du wieder am Start vorbei, hebt dein Zwilling ab und fliegt genau deine Runde nach. Bist du schneller, wird die neue Runde zum Zwilling. Auf höheren Stufen fliegt er etwas schneller, als du es warst.<br><br><b>Ende:</b> nach vier Runden gegen den Zwilling</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/wingmate.webp" alt="WINGMATE" width="100%"><br><b>WINGMATE</b><br><b>Ziel:</b> Bleib dicht hinter der Neon-Drohne.<br><br>Sie fliegt voraus, ein Ring zeigt deinen Platz direkt dahinter. Je genauer du ihn hältst, desto mehr Punkte bekommst du. Sie wird immer schneller. Bist du zu lange weg, fliegt sie allein heim.<br><br><b>Ende:</b> 90 Sekunden oder sie verliert die Lust</td>
+<td width="50%" valign="top"><img src="docs/media/ar/lockpick.webp" alt="LOCKPICK" width="100%"><br><b>LOCKPICK</b><br><b>Ziel:</b> Knack 16 Schlösser mit der richtigen Schräglage.<br><br>Jeder Schlitz steht in einem anderen Winkel. Leg die Drohne so schräg, dass sie hindurchpasst. Bis 8 Grad daneben gibt es 150 Punkte, danach immer weniger. Mehrere perfekte hintereinander geben Bonus.<br><br><b>Ende:</b> nach 16 Schlössern</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/mothership.webp" alt="MOTHERSHIP" width="100%"><br><b>MOTHERSHIP</b><br><b>Ziel:</b> Flieg durch eine Drohne, so groß wie ein Haus.<br><br>Es geht durch ihre Propeller, unter ihrem Bauch durch, zwischen ihren Armen hindurch und am Ende von oben in die offene Büchse in der Mitte. Jeder Teil gibt Punkte, anecken kostet 50. Ist ein Schiff geschafft, kommt seine Schwester.<br><br><b>Ende:</b> nach 2 Minuten</td>
+<td width="50%" valign="top"><img src="docs/media/ar/stack.webp" alt="BOX STACK" width="100%"><br><b>BOX STACK</b><br><b>Ziel:</b> Triff die offene Büchse, bevor sie zugeht.<br><br>Vor dir steht ein wackliger Stapel aus sechs Büchsen. Nur eine ist offen, und nie lange. Schlüpf hindurch, dann öffnet sich eine andere. Weiter oben gibt es mehr Punkte, schnell sein auch. Anecken kostet 50.<br><br><b>Ende:</b> nach 2 Minuten</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/lasso.webp" alt="LIGHT LASSO" width="100%"><br><b>LIGHT LASSO</b><br><b>Ziel:</b> Fang Neon-Drohnen mit einem Seil aus Licht.<br><br>Du ziehst das Seil hinter dir her. Flieg eine enge Schlinge um die Drohnen. Schließt sie sich, sind alle darin gefangen. Eine gibt 100 Punkte, zwei auf einmal 400, drei 900. Das Seil zu berühren macht nichts.<br><br><b>Ende:</b> nach 90 Sekunden</td>
+<td width="50%" valign="top"><img src="docs/media/ar/snap.webp" alt="SNAP LIDS" width="100%"><br><b>SNAP LIDS</b><br><b>Ziel:</b> Sei durch, bevor die Klappen zu sind.<br><br>Um dich herum hängen drei Büchsen, und alle gehen langsam zu. Such dir aus, welche du noch schaffst. Je weiter sie noch offen ist, desto mehr Punkte gibt es. Ohne Fehler steigen die Punkte bis auf das Dreifache.<br><br><b>Ende:</b> nach 75 Sekunden</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/keys.webp" alt="KEY RING" width="100%"><br><b>KEY RING</b><br><b>Ziel:</b> Sammle alle 40 Schlüssel, bevor die Zeit abläuft.<br><br>Die Schlüssel hängen in Reihen zu fünf in der Luft. Jeder bringt Punkte und etwas Zeit, eine ganze Reihe gibt Bonus. Du startest je nach Stufe mit 35, 28 oder 22 Sekunden.<br><br><b>Ende:</b> Zeit um oder alle 40 gefunden</td>
+<td width="50%" valign="top"><img src="docs/media/ar/showoff.webp" alt="SHOW OFF" width="100%"><br><b>SHOW OFF</b><br><b>Ziel:</b> Zeig dem Drohnen-Publikum acht Tricks.<br><br>Das Spiel sagt einen Trick an, zum Beispiel Rolle, Flip, Powerloop, Split-S oder einen Sturzflug durch vier Ringe. Der Trick-Zähler im VRX prüft, ob er geklappt hat. An der Station zählt er voll, woanders halb. Schnell sein gibt Bonus.<br><br><b>Ende:</b> nach acht Aufgaben</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/weather.webp" alt="RADIO WEATHER" width="100%"><br><b>RADIO WEATHER</b><br><b>Ziel:</b> Finde heraus, wo dein Empfang gut ist.<br><br>Beim Fliegen malt der VRX die Signalstärke in die Luft, vom heiteren Himmel bis zum Gewitter. Jedes neue Stück Himmel gibt 10 Punkte. So siehst du zum Beispiel, hinter welchem Baum das Signal schwächer wird.<br><br><b>Ende:</b> wenn du fast alles abgeflogen hast oder selbst Schluss machst</td>
+</tr>
+</table>
+
+*Die Clips zeigen die echten Spiele aus der Firmware über einer gezeichneten Landschaft, geflogen vom Testpiloten am PC. Es sind keine Aufnahmen aus einem Flug.*
+
+#### So startest du
+
+1. Öffne am VRX die Seite **SPIELE//RENNEN//TRICKS** und dort **AR-Spiele**.
+2. Wähle ein Spiel. **Platz** (KLEIN, MITTEL, GROSS) passt die Größe an deine Drohne an, **Schwierigkeit** hat drei Stufen.
+3. **Arme erst danach.** Warst du schon scharf, disarme und arme noch einmal.
+4. Steig mindestens einen halben Meter, dann geht es los.
+
+> ⚠ **Die Spiele sehen keine Bäume, Wände oder Menschen.** Such dir freie Fläche und halte Abstand zu anderen. Bei schwachem Akku oder schwachem Signal endet das Spiel von selbst und dein Ergebnis bleibt gespeichert.
 
 ### Neue Menüs mit 7 Seiten
 
@@ -767,6 +804,8 @@ SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro und Ascent Goggles gehen nur mit 
 ---
 
 ## Installation
+
+<a href="https://youtu.be/uHxIB4u8Ilo"><img src="docs/media/install-video-play.jpg" alt="Video: PandoraOS installieren" width="560"></a>
 
 🎬 Als Video (5:33, Englisch mit deutschen Untertiteln): [PandoraOS installieren mit Windows und Android](https://youtu.be/uHxIB4u8Ilo)
 

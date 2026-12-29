@@ -142,6 +142,8 @@ If a device stops responding after the installation: leave the power on and tell
 <a id="new-1128"></a>
 ## New in 2.0
 
+<a href="https://youtu.be/PGVS9tNbAO4"><img src="docs/media/promo-20-play.jpg" alt="Video: what is new in PandoraOS 2.0" width="560"></a>
+
 The main additions are analog reception, 13 AR games, home WiFi and new menus. Most of it is only on the VRX Pro. The P1 HD VRX and P1 VRX Nano get analog reception.
 
 ### Digital HUD in analog mode
@@ -172,19 +174,54 @@ The **VRX Pro**, the **P1 HD VRX** and the **P1 VRX Nano** now receive normal an
 
 ### 13 AR games without GPS
 
-The games are drawn into the live picture, with 8-bit sounds and best scores. They are only on the **VRX Pro** and only in digital mode with an Ascent air unit. They are new and haven’t been flown much.
+The games appear right in your live picture, and you play them by flying: go through boxes, catch neon drones or race against yourself. You don’t need GPS. There are 8-bit sounds, and your best scores stay on the card.
 
-PANDORA’S BOX, LID RUSH, DROP A BOX, NEON TWIN, WINGMATE, LOCKPICK, MOTHERSHIP, BOX STACK, LIGHT LASSO, SNAP LIDS, KEY RING, SHOW OFF and RADIO WEATHER.
+They are only on the **VRX Pro** and only in digital mode with an Ascent air unit. They are new and haven’t been flown much.
 
-| MOTHERSHIP: through the glowing prop | PANDORA’S BOX: catch the drones from the box |
-|---|---|
-| ![AR game MOTHERSHIP: through the glowing prop](docs/media/ar-mothership-2.jpg) | ![AR game PANDORA’S BOX: the drones leave the box](docs/media/ar-pandoras-box.jpg) |
+[The games on video](https://youtu.be/PGVS9tNbAO4?t=26) (from 0:26)
 
-*Recreated on a PC, not a recording of a flight.*
+#### All 13 games
 
-- **How to start:** page GAMES//RACES//TRICKS, “AR Games”, pick a game. **Arm after that**, then climb at least half a metre.
-- If you were armed already, disarm and arm again.
-- The games don’t know where trees and walls are. Pick open space.
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/box.webp" alt="PANDORA’S BOX" width="100%"><br><b>PANDORA’S BOX</b><br><b>Goal:</b> Catch every drone that escapes from the box.<br><br>Fly to the box, it opens and neon drones swarm out. Fly through them to catch them. Several in quick succession score more. Golden Hope comes out last and is worth the most.<br><br><b>Ends:</b> 90 seconds, or all caught</td>
+<td width="50%" valign="top"><img src="docs/media/ar/lids.webp" alt="LID RUSH" width="100%"><br><b>LID RUSH</b><br><b>Goal:</b> Get through as many boxes as you can.<br><br>Open boxes hang in front of you, one behind the other. Fly through each of them. They get tighter and the course gets twistier. Flying fast and not missing any scores more.<br><br><b>Ends:</b> after three missed boxes</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/dropabox.webp" alt="DROP A BOX" width="100%"><br><b>DROP A BOX</b><br><b>Goal:</b> Build your own track and fly the best lap.<br><br>Press OK on the VRX or flip a switch on your radio to hang boxes in the air, right where you are flying. With three or more, flying through the first one closes the track. Your best lap flies along as a neon drone.<br><br><b>Ends:</b> after three laps, the fastest one counts</td>
+<td width="50%" valign="top"><img src="docs/media/ar/twin.webp" alt="NEON TWIN" width="100%"><br><b>NEON TWIN</b><br><b>Goal:</b> Beat your own twin.<br><br>Fly any lap you like, the gates place themselves. When you pass the start again, your twin takes off and flies exactly that lap. If you are faster, your new lap becomes the twin. On higher levels it flies a little faster than you did.<br><br><b>Ends:</b> after four laps against the twin</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/wingmate.webp" alt="WINGMATE" width="100%"><br><b>WINGMATE</b><br><b>Goal:</b> Stay close behind the neon drone.<br><br>She flies ahead, and a ring shows your place right behind her. The better you hold it, the more you score. She keeps getting faster. Stay away too long and she flies home alone.<br><br><b>Ends:</b> 90 seconds, or she gets bored</td>
+<td width="50%" valign="top"><img src="docs/media/ar/lockpick.webp" alt="LOCKPICK" width="100%"><br><b>LOCKPICK</b><br><b>Goal:</b> Pick 16 locks by banking at the right angle.<br><br>Every slot has its own angle. Bank the quad so it fits through. Up to 8 degrees off gives 150 points, less after that. Several perfect ones in a row give a bonus.<br><br><b>Ends:</b> after 16 locks</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/mothership.webp" alt="MOTHERSHIP" width="100%"><br><b>MOTHERSHIP</b><br><b>Goal:</b> Fly through a drone as big as a house.<br><br>Go through her props, under her belly, between her arms, and finally from above into the open box in the middle. Every part scores, bumping into her costs 50. Finish one ship and her sister turns up.<br><br><b>Ends:</b> after 2 minutes</td>
+<td width="50%" valign="top"><img src="docs/media/ar/stack.webp" alt="BOX STACK" width="100%"><br><b>BOX STACK</b><br><b>Goal:</b> Hit the open box before it shuts.<br><br>A wobbly pile of six boxes stands in front of you. Only one is open, and never for long. Slip through and another one opens. Higher boxes score more, and so does being quick. Bumping into the pile costs 50.<br><br><b>Ends:</b> after 2 minutes</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/lasso.webp" alt="LIGHT LASSO" width="100%"><br><b>LIGHT LASSO</b><br><b>Goal:</b> Catch neon drones with a rope of light.<br><br>You pull the rope behind you. Fly a tight loop around the drones. When it closes, everything inside is caught. One is worth 100 points, two at once 400, three 900. Touching the rope does no harm.<br><br><b>Ends:</b> after 90 seconds</td>
+<td width="50%" valign="top"><img src="docs/media/ar/snap.webp" alt="SNAP LIDS" width="100%"><br><b>SNAP LIDS</b><br><b>Goal:</b> Be through before the flaps close.<br><br>Three boxes hang around you, and all of them are slowly closing. Pick the one you can still make. The wider it still is, the more it scores. Without mistakes the points go up to three times as much.<br><br><b>Ends:</b> after 75 seconds</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/keys.webp" alt="KEY RING" width="100%"><br><b>KEY RING</b><br><b>Goal:</b> Collect all 40 keys before time runs out.<br><br>The keys hang in the air in rows of five. Each one gives points and a little time, a whole row gives a bonus. You start with 35, 28 or 22 seconds, depending on the level.<br><br><b>Ends:</b> time is up, or all 40 found</td>
+<td width="50%" valign="top"><img src="docs/media/ar/showoff.webp" alt="SHOW OFF" width="100%"><br><b>SHOW OFF</b><br><b>Goal:</b> Show eight tricks to a crowd of drones.<br><br>The game calls a trick, such as a roll, flip, power loop, split-S or a dive through four rings. The trick counter in the VRX checks whether you did it. At the station it counts in full, elsewhere half. Being quick gives a bonus.<br><br><b>Ends:</b> after eight dares</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/ar/weather.webp" alt="RADIO WEATHER" width="100%"><br><b>RADIO WEATHER</b><br><b>Goal:</b> Find out where your signal is good.<br><br>As you fly, the VRX paints the signal strength into the air, from clear sky to thunder. Every new piece of sky gives 10 points. It shows you, for example, behind which tree the signal drops.<br><br><b>Ends:</b> when you have covered almost everything, or when you stop it</td>
+</tr>
+</table>
+
+*The clips show the real games from the firmware over a drawn landscape, flown by the test pilot on a PC. They are not recordings of a flight.*
+
+#### How to start
+
+1. On the VRX, open the page **GAMES//RACES//TRICKS** and then **AR Games**.
+2. Pick a game. **Space** (SMALL, MEDIUM, LARGE) fits the size to your quad, **Difficulty** has three levels.
+3. **Arm only after that.** If you were armed already, disarm and arm again.
+4. Climb at least half a metre and it starts.
+
+> ⚠ **The games can’t see trees, walls or people.** Pick open space and keep away from others. If the battery or the signal gets weak, the game ends by itself and your result is saved.
 
 ### New menus with 7 pages
 
@@ -767,6 +804,8 @@ I tested 1.12.6 on the VRX Pro with the Ascent Lite+ on the bench and on a short
 ---
 
 ## Install
+
+<a href="https://youtu.be/uHxIB4u8Ilo"><img src="docs/media/install-video-play.jpg" alt="Video: how to install PandoraOS" width="560"></a>
 
 🎬 As a video (5:33): [How to install PandoraOS with Windows and Android](https://youtu.be/uHxIB4u8Ilo)
 
