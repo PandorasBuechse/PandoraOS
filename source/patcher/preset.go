@@ -33,6 +33,9 @@ type PresetOption struct {
 	// 1.4 (PandoraOS 1.5): the values this choice sets for other keys - the
 	// profile's (RADIO > Profile); those keys' own choices give way to them.
 	Sets map[string]string `json:"sets,omitempty"`
+	// 1.12.4: lines written with this choice only (a language: ui_lang_set, so
+	// the VRX does not ask). Patchers before it leave them out: then it asks.
+	Also map[string]string `json:"also,omitempty"`
 }
 
 type PresetItem struct {
@@ -137,10 +140,21 @@ func (p *Preset) effective(chosen map[string]string) map[string]string {
 	return out
 }
 
+func writeSorted(b *strings.Builder, also map[string]string) {
+	keys := make([]string, 0, len(also))
+	for k := range also {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(b, "%s: %s\n", k, also[k])
+	}
+}
+
 // compose: the yaml as tools/make_yaml.py writes it - the base, a marker
 // line, one line per catalogue item in catalogue order (its chosen value or
 // its default; an empty value writes no line: the setting stays unset), the
-// item's "also" lines, then lines of '#' up to exactly Size bytes.
+// item's "also" lines and the chosen option's, then lines of '#' up to exactly Size bytes.
 func (p *Preset) compose(chosen map[string]string) ([]byte, error) {
 	chosen = p.effective(chosen)
 	var b strings.Builder
@@ -155,13 +169,11 @@ func (p *Preset) compose(chosen map[string]string) ([]byte, error) {
 			if v != "" {
 				fmt.Fprintf(&b, "%s: %s\n", it.Key, v)
 			}
-			keys := make([]string, 0, len(it.Also))
-			for k := range it.Also {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				fmt.Fprintf(&b, "%s: %s\n", k, it.Also[k])
+			writeSorted(&b, it.Also)
+			for _, o := range it.Options {
+				if o.Value == v {
+					writeSorted(&b, o.Also)
+				}
 			}
 		}
 	}
@@ -182,7 +194,7 @@ func (p *Preset) compose(chosen map[string]string) ([]byte, error) {
 }
 
 // write: the checked image copied to out, the yaml's ranges replaced.
-func (p *Preset) write(checked, out string, yaml []byte) error {
+func (p *Preset) write(checked, out string, yaml []byte, prog func(int64)) error {
 	var total int64
 	for _, r := range p.Ranges {
 		total += r[1]
@@ -192,7 +204,13 @@ func (p *Preset) write(checked, out string, yaml []byte) error {
 	}
 	tmp := out + ".part"
 	os.MkdirAll(filepath.Dir(tmp), 0o755)
-	if err := copyFile(checked, tmp, func(int64) {}); err != nil {
+	ok := false
+	defer func() {
+		if !ok {
+			os.Remove(tmp)
+		}
+	}()
+	if err := copyFile(checked, tmp, prog); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(tmp, os.O_RDWR, 0)
@@ -203,7 +221,6 @@ func (p *Preset) write(checked, out string, yaml []byte) error {
 	for _, r := range p.Ranges {
 		if _, err := f.WriteAt(yaml[pos:pos+r[1]], r[0]); err != nil {
 			f.Close()
-			os.Remove(tmp)
 			return err
 		}
 		pos += r[1]
@@ -212,8 +229,14 @@ func (p *Preset) write(checked, out string, yaml []byte) error {
 		f.Close()
 		return err
 	}
-	f.Close()
-	return os.Rename(tmp, out)
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // /api/preset: {"values": {key: value}} - the choice, applied to the VRX
@@ -247,20 +270,38 @@ func apiPreset(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if len(chosen) == 0 {
 		mu.Lock()
+		defer mu.Unlock()
+		if busy() { // a card may be being written from the other one
+			return nil, errors.New("es läuft schon ein Vorgang")
+		}
 		s.Path, s.Chosen = s.Checked, nil
-		mu.Unlock()
 		return map[string]any{"changed": 0}, nil
 	}
 	yaml, err := s.Preset.compose(chosen)
 	if err != nil {
 		return nil, err
 	}
-	out := s.Checked + ".eingestellt"
-	if err := s.Preset.write(s.Checked, out, yaml); err != nil {
+	// a copy of the whole image, over a gigabyte: a job with its bar
+	mu.Lock()
+	j, err := startJob("preset", "Übernehme die Einstellungen ins Image")
+	mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
-	mu.Lock()
-	s.Path, s.Chosen = out, chosen
-	mu.Unlock()
-	return map[string]any{"changed": len(chosen)}, nil
+	go func() {
+		out := s.Checked + ".eingestellt"
+		var done int64
+		setJob(j, func(j *Job) { j.Art, j.Total = "bauen", s.size })
+		err := s.Preset.write(s.Checked, out, yaml, func(n int64) {
+			done += n
+			setJob(j, func(j *Job) { j.Done = done })
+		})
+		if err == nil {
+			mu.Lock()
+			s.Path, s.Chosen = out, chosen
+			mu.Unlock()
+		}
+		finishJob(j, err)
+	}()
+	return map[string]any{"changed": len(chosen), "job": true}, nil
 }

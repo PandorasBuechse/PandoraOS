@@ -40,6 +40,20 @@ func (c *countReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// xzWhole: an .xz that ends too early says so in its own words. io.ErrUnexpectedEOF is
+// also what io.ReadFull says about an image's last, shorter block.
+type xzWhole struct{ r io.Reader }
+
+var errCut = errors.New("Die Image-Datei ist unvollständig. Bitte neu herunterladen.")
+
+func (x xzWhole) Read(p []byte) (int, error) {
+	n, err := x.r.Read(p)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = errCut
+	}
+	return n, err
+}
+
 // openImage gives the image's bytes and the size of the file read (for progress).
 func openImage(path string) (io.Reader, *countReader, int64, func(), error) {
 	f, err := os.Open(path)
@@ -55,7 +69,7 @@ func openImage(path string) (io.Reader, *countReader, int64, func(), error) {
 			f.Close()
 			return nil, nil, 0, nil, fmt.Errorf("keine gültige .xz-Datei: %w", err)
 		}
-		r = x
+		r = xzWhole{x}
 	}
 	return r, cr, st.Size(), func() { f.Close() }, nil
 }
@@ -100,13 +114,21 @@ func writeImage(path string, dev Device, prog Progress) (int64, [32]byte, error)
 		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
 			break
 		}
+		if errors.Is(rerr, errCut) {
+			return off, sum, rerr
+		}
 		if rerr != nil {
 			return off, sum, fmt.Errorf("Image beschädigt: %w", rerr)
 		}
 	}
+	if cr.n != fileSize || strings.HasSuffix(strings.ToLower(path), ".img") && off != fileSize {
+		return off, sum, errShort // the file became shorter while it was read
+	}
 	copy(sum[:], h.Sum(nil))
 	return off, sum, nil
 }
+
+var errShort = errors.New("Die Image-Datei auf dem PC hat sich beim Schreiben verändert. Die Karte ist nicht fertig, bitte nochmal schreiben.")
 
 // verifyImage reads n bytes back from dev and compares their SHA-256.
 func verifyImage(dev Device, n int64, want [32]byte, prog Progress) error {

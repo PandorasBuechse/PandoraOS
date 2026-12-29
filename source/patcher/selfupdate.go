@@ -49,7 +49,29 @@ func verParts(s string) []int {
 	return out
 }
 
-// newer: a newer than b (1.6.1 > 1.6, 1.10 > 1.9).
+// verPre: where a pre-release stands among those of its version, -1 for a finished one. A preliminary
+// build ("beta2-app-vorab") comes before the release of its number: beta1 < beta2-app-vorab < beta2.
+func verPre(s string) int {
+	_, p, ok := strings.Cut(s, "-")
+	if !ok {
+		return -1
+	}
+	if strings.HasPrefix(p, "goggles") { // a test build: before the first beta of its number
+		return 0
+	}
+	p = strings.TrimLeft(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-")
+	i := 0
+	for i < len(p) && p[i] >= '0' && p[i] <= '9' {
+		i++
+	}
+	n, _ := strconv.Atoi(p[:i])
+	if n > 0 && i < len(p) {
+		return 2*n - 1
+	}
+	return 2 * n
+}
+
+// newer: a newer than b (1.6.1 > 1.6, 1.10 > 1.9, 1.12.5 > 1.12.5-beta2 > 1.12.5-beta1).
 func newer(a, b string) bool {
 	pa, pb := verParts(a), verParts(b)
 	if len(pa) == 0 || len(pb) == 0 {
@@ -67,29 +89,59 @@ func newer(a, b string) bool {
 			return x > y
 		}
 	}
-	return false
+	x, y := verPre(a), verPre(b)
+	return y >= 0 && (x < 0 || x > y)
 }
 
-// patcherUpdate: the release's patcher, when it is newer than this one and
-// this one can replace itself (Windows, the exe). Caller holds mu.
-func patcherUpdate() *Asset {
-	// 1.8-avrx4: never in the testers' build - the release's patcher (for
-	// everyone) has the devices in test locked, and would replace it.
-	if testerBuild == "1" {
-		return nil
+// patcherUpdate: the newest release with a patcher newer than this one, when
+// this one can replace itself (Windows, the exe). Pre-releases only with the
+// beta switch on (rels). Caller holds mu.
+func patcherUpdate() (*Release, *Asset) { return patcherUpdateFor(version) }
+
+func patcherUpdateFor(have string) (*Release, *Asset) {
+	if (runtime.GOOS != "windows" && os.Getenv("PATCHER_SELFUPDATE_ANYOS") == "") || os.Getenv("PATCHER_NO_SELFUPDATE") != "" {
+		return nil, nil
 	}
-	if rel == nil || (runtime.GOOS != "windows" && os.Getenv("PATCHER_SELFUPDATE_ANYOS") == "") || os.Getenv("PATCHER_NO_SELFUPDATE") != "" {
-		return nil
-	}
-	if !newer(rel.Tag, version) {
-		return nil
-	}
-	for i := range rel.Assets {
-		if rel.Assets[i].Name == patcherAsset {
-			return &rel.Assets[i]
+	var br *Release
+	var ba *Asset
+	for _, r := range rels {
+		if r.same || !newer(r.Tag, have) || br != nil && !newer(r.Tag, br.Tag) {
+			continue
+		}
+		for i := range r.Assets {
+			if r.Assets[i].Name == patcherAsset {
+				br, ba = r, &r.Assets[i]
+			}
 		}
 	}
-	return nil
+	return br, ba
+}
+
+// markSame: a release for the VRX alone may carry the patcher there already is. It has a newer
+// tag, but taking it would bring this same program back, which would then offer it again.
+// Before l is on the list; without the net nothing is marked.
+func markSame(l []*Release, have string) {
+	own := ""
+	for _, r := range l {
+		a := false
+		for i := range r.Assets {
+			a = a || r.Assets[i].Name == patcherAsset
+		}
+		if !a || !newer(r.Tag, have) {
+			continue
+		}
+		if own == "" {
+			exe, err := os.Executable()
+			if err != nil {
+				return
+			}
+			if own = sha256File(exe); own == "" {
+				return
+			}
+		}
+		sum, err := r.want(patcherAsset)
+		r.same = err == nil && sum == own
+	}
 }
 
 // The .old a previous update left behind (it may still be closing).
@@ -117,8 +169,7 @@ func apiSelfUpdate(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, errors.New("POST")
 	}
 	mu.Lock()
-	a := patcherUpdate()
-	release := rel
+	release, a := patcherUpdate()
 	if a == nil {
 		mu.Unlock()
 		return nil, errors.New("keine neuere Patcher-Version im Release")

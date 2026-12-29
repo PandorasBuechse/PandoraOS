@@ -49,8 +49,9 @@ def compose(catalog, chosen):
         for it in g['items']:
             v = chosen.get(it['key'], it['default'])
             if v != '': lines.append(f"{it['key']}: {v}\n")   # '' = unset (Auto)
-            for k, av in it.get('also', {}).items():
-                lines.append(f"{k}: {av}\n")
+            also = [it.get('also', {})] + [o.get('also', {}) for o in it.get('options', []) if o['value'] == v]
+            for a in also:   # the item's lines, then the chosen option's (1.12.4)
+                for k in sorted(a): lines.append(f"{k}: {a[k]}\n")
     text = ''.join(lines)
     assert len(text.encode()) < SIZE - 2, len(text)
     pad = SIZE - len(text.encode())

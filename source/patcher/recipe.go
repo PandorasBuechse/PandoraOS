@@ -17,8 +17,8 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
-	"compress/flate"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -27,20 +27,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
-	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unsafe"
 
 	"github.com/klauspost/compress/zstd"
-	lzo "github.com/rasky/go-lzo"
 	"modernc.org/libc"
 	"modernc.org/libz"
 )
 
 type RecipeSource struct {
-	Kind   string              `json:"kind"` // zip, rkaf, ubifs, url, tar, edit, otra, ubivol
+	Kind   string              `json:"kind"` // zip, rkaf, ubifs, url, tar, edit, otra, ubivol, nexus, cut, fpvos (format 2, fpvos.go)
 	Member string              `json:"member,omitempty"`
 	Of     string              `json:"of,omitempty"`
 	Part   string              `json:"part,omitempty"`
@@ -49,6 +49,7 @@ type RecipeSource struct {
 	Path   string              `json:"path,omitempty"`
 	URL    string              `json:"url,omitempty"`
 	Ops    [][]json.RawMessage `json:"ops,omitempty"`
+	Pieces [][3]int64          `json:"pieces,omitempty"` // cut: [place in the file, place in Of, length], zeros between
 	SHA256 string              `json:"sha256"`
 	Size   int64               `json:"size,omitempty"`
 	// PandoraOS 1.5: a source the image can do without (the NPU runtime,
@@ -71,7 +72,7 @@ type Fill struct {
 
 type Recipe struct {
 	Format int    `json:"format"`
-	Kind   string `json:"kind"` // vrx, air, avrx (1.8-avrx1: the standard Ascent VRX's .fwu)
+	Kind   string `json:"kind"` // vrx, air, nexus, avrx (1.8-avrx1: the standard Ascent VRX's .fwu)
 	Name   string `json:"name"` // file name of the finished image
 	Out    struct {
 		Size   int64  `json:"size"`
@@ -95,6 +96,8 @@ type Recipe struct {
 	Warn string `json:"-"`
 }
 
+var recipeName = regexp.MustCompile(`(?i)^[a-z0-9][\w.+-]*\.(img|fwu)$`)
+
 func readRecipe(path string) (*Recipe, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -117,14 +120,20 @@ func readRecipe(path string) (*Recipe, error) {
 	if err := json.Unmarshal(js, &r); err != nil {
 		return nil, fmt.Errorf("Rezeptdatei beschädigt: %w", err)
 	}
-	if r.Format != 1 || (r.Kind != "vrx" && r.Kind != "air" && r.Kind != "avrx") || r.Out.Size <= 0 || len(r.Out.SHA256) != 64 {
+	if r.Format != 1 && r.Format != 2 || (r.Kind != "vrx" && r.Kind != "air" && r.Kind != "avrx" && r.Kind != "nexus") || r.Out.Size <= 0 || len(r.Out.SHA256) != 64 {
 		return nil, errors.New("Rezeptdatei: unbekanntes Format (neueren Patcher verwenden)")
+	}
+	if !recipeName.MatchString(r.Name) { // it becomes a file on this PC: no folders, no ".."
+		return nil, errors.New("Rezeptdatei: ungültiger Dateiname")
 	}
 	if r.Kind == "air" && !airNameRe.MatchString(r.Name) {
 		return nil, errors.New("Rezeptdatei: falscher Name für die Air Unit")
 	}
-	if r.Kind == "avrx" && !avrxNameRe.MatchString(r.Name) {
-		return nil, errors.New("Rezeptdatei: falscher Name für den Ascent VRX")
+	if (r.Kind == "nexus") != nexusNameRe.MatchString(r.Name) {
+		return nil, errors.New("Rezeptdatei: ungültiger Dateiname")
+	}
+	if r.Kind == "avrx" { // 1.8-avrx1 to 3 are the only ones there ever were
+		return nil, errDeadAvrx
 	}
 	r.path, r.skelOff = path, int64(10+n)
 	return &r, nil
@@ -147,7 +156,10 @@ type assembler struct {
 	zip    string
 	cache  string
 	data   map[string][]byte
+	big    map[string]*blob // sources too big for the memory: in files (bigsource.go)
+	trees  map[string]*ubifs
 	status func(string)
+	load   func(phase string, done, total int64) // the bar while something is downloaded
 	// optional sources that could not be had, and why
 	skipped map[string]string
 }
@@ -166,29 +178,34 @@ func (a *assembler) source(id string) ([]byte, error) {
 	case "zip":
 		b, err = zipMember(a.zip, s.Member)
 	case "rkaf":
-		var img []byte
-		if img, err = a.source(s.Of); err == nil {
+		var img *blob
+		if img, err = a.blob(s.Of); err == nil {
 			b, err = rkafPart(img, s.Part)
 		}
 	case "ubifs":
-		var img []byte
-		if img, err = a.source(s.Of); err == nil {
-			if s.Offset < 0 || s.Offset > int64(len(img)) {
+		var img *blob
+		if img, err = a.blob(s.Of); err == nil {
+			if s.Offset < 0 || s.Offset > img.size {
 				return nil, errors.New("Rezept: UBI-Bereich außerhalb")
 			}
-			u := img[s.Offset:]
-			if s.Length > 0 && s.Length <= int64(len(u)) {
-				u = u[:s.Length]
+			n := img.size - s.Offset
+			if s.Length > 0 && s.Length <= n {
+				n = s.Length
 			}
 			a.status("Lese das Dateisystem der Caddx-Firmware …")
-			b, err = ubifsCached(a, s.Of, s.Offset, u, s.Path)
+			b, err = a.ubifsFile(s.Of, s.Offset, blob{io.NewSectionReader(img, s.Offset, n), n}, s.Path)
 		}
 	case "url":
 		label := s.Label
 		if label == "" {
-			label = "HiSilicon-Bibliotheken"
+			label = "Die HiSilicon-Bibliotheken"
 		}
-		b, err = fetchCached(s.URL, s.SHA256, a.cache, label)
+		b, err = fetchCached(s.URL, s.SHA256, a.cache, label, s.Size, func(d, t int64) {
+			if a.load != nil {
+				a.load("Lade "+strings.ToLower(label[:1])+label[1:], d, t)
+			}
+		})
+		a.status("Prüfe die Caddx-Firmware …")
 	case "tar":
 		var tgz []byte
 		if tgz, err = a.source(s.Of); err == nil {
@@ -199,6 +216,17 @@ func (a *assembler) source(id string) ([]byte, error) {
 		if base, err = a.source(s.Of); err == nil {
 			b, err = applyEdit(base, s.Ops)
 		}
+	case "cut": // tables out of a bigger file, at other places
+		var base []byte
+		if base, err = a.source(s.Of); err == nil {
+			b, err = cutPieces(base, s.Size, s.Pieces)
+		}
+	case "nexus": // Caddx's image for the Nexus X5 / X5S (nexus.go)
+		b, err = nexusStock(func(d, t int64) {
+			if a.load != nil {
+				a.load(map[bool]string{true: "Lade die Original-Firmware des Nexus von Caddx", false: loadCaddx17}[a.r.Kind == "nexus"], d, t)
+			}
+		})
 	case "otra": // 1.8-avrx1: a NAND partition of Caddx's Ascent VRX image
 		var img []byte
 		if img, err = a.source(s.Of); err == nil {
@@ -223,34 +251,35 @@ func (a *assembler) source(id string) ([]byte, error) {
 	return b, nil
 }
 
-var ubifsTrees = map[string]map[string][]byte{}
-
-func ubifsCached(a *assembler, of string, off int64, u []byte, path string) ([]byte, error) {
-	key := fmt.Sprintf("%s@%d", of, off)
-	t, ok := ubifsTrees[key]
-	if !ok {
-		var err error
-		if t, err = readUBIFS(u); err != nil {
-			return nil, err
-		}
-		ubifsTrees[key] = t
-	}
-	b, ok := t[strings.TrimPrefix(path, "/")]
-	if !ok {
-		return nil, fmt.Errorf("%s fehlt in der Caddx-Firmware", path)
-	}
-	return b, nil
-}
-
 // assemble builds the image into out (via out.part) and checks its SHA-256.
 func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, done, total int64)) error {
-	defer func() { ubifsTrees = map[string]map[string][]byte{} }()
 	a := &assembler{r: r, zip: zipPath, cache: cache, data: map[string][]byte{},
-		status: func(s string) { prog(s, 0, 0) }, skipped: map[string]string{}}
+		status: func(s string) { prog(s, 0, 0) }, load: prog, skipped: map[string]string{}}
+	defer a.close()
 	r.Warn = ""
 	// every source first: a missing or wrong one stops before anything is written
 	prog("Prüfe die Caddx-Firmware …", 0, 0)
+	for id, s := range r.Sources { // the big ones into files, before others ask for them
+		if s.Kind == "zip" {
+			if err := a.unpack(id, s); err != nil {
+				return err
+			}
+		}
+	}
+	base := map[string]string{} // fpvOS's packed images, on this PC
 	for id, s := range r.Sources {
+		if s.Kind == "fpvos" {
+			p, err := a.fpvosFile(s)
+			if err != nil {
+				return err
+			}
+			base[id] = p
+			prog("Prüfe die Caddx-Firmware …", 0, 0)
+			continue
+		}
+		if a.big[id] != nil {
+			continue
+		}
 		if _, err := a.source(id); err != nil {
 			if s.Optional && r.Out.SHA256Without != "" {
 				a.skipped[id] = err.Error()
@@ -318,9 +347,23 @@ func (r *Recipe) assemble(zipPath, cache, out string, prog func(phase string, do
 	if n != r.Out.Size {
 		return errors.New("Rezeptdatei beschädigt (zu kurz)")
 	}
+	for id, p := range base {
+		var l []Fill
+		for _, fl := range r.Fills {
+			if fl.S == id {
+				l = append(l, fl)
+			}
+		}
+		if err := fpvosFills(p, l, f, r.Out.Size, func(d, t int64) { prog(unpackFpvos, d, t) }); err != nil {
+			return err
+		}
+	}
 	z := newDeflater()
 	defer z.close()
 	for i, fl := range r.Fills {
+		if base[fl.S] != "" {
+			continue
+		}
 		if _, skip := a.skipped[fl.S]; skip {
 			continue // stays zero, as in the image checked without it
 		}
@@ -479,37 +522,53 @@ func zipMember(zipPath, member string) ([]byte, error) {
 				return nil, err
 			}
 			defer rc.Close()
-			return io.ReadAll(rc)
+			b := bytes.NewBuffer(make([]byte, 0, min(f.UncompressedSize64, 256<<20)+bytes.MinRead))
+			_, err = b.ReadFrom(rc) // in one go: io.ReadAll copies it again and again while it grows
+			return b.Bytes(), err
 		}
 	}
 	return nil, fmt.Errorf("%s fehlt in der Caddx-ZIP", member)
 }
 
 // rkafPart: a partition file out of a Rockchip update image (RKFW > RKAF).
-func rkafPart(img []byte, name string) ([]byte, error) {
-	base := bytes.Index(img, []byte("RKAF"))
-	if base < 0 || base+0x8c > len(img) {
+func rkafPart(img *blob, name string) ([]byte, error) {
+	base, err := img.index([]byte("RKAF"))
+	if err != nil {
+		return nil, err
+	}
+	head := make([]byte, 0x8c+32*0x70)
+	if base < 0 || base+0x8c > img.size {
 		return nil, errors.New("Caddx-VRX-Image: RKAF fehlt")
 	}
-	n := int(binary.LittleEndian.Uint32(img[base+0x88:]))
+	if n, err := img.ReadAt(head, base); err != nil && err != io.EOF {
+		return nil, err
+	} else {
+		head = head[:n]
+	}
+	n := int(binary.LittleEndian.Uint32(head[0x88:]))
 	for i := 0; i < n && i < 32; i++ {
-		e := base + 0x8c + i*0x70
-		if e+0x70 > len(img) {
+		e := 0x8c + i*0x70
+		if e+0x70 > len(head) {
 			break
 		}
-		nm := string(bytes.TrimRight(img[e:e+32], "\x00"))
-		if j := bytes.IndexByte(img[e:e+32], 0); j >= 0 {
-			nm = string(img[e : e+j])
+		nm := string(bytes.TrimRight(head[e:e+32], "\x00"))
+		if j := bytes.IndexByte(head[e:e+32], 0); j >= 0 {
+			nm = string(head[e : e+j])
 		}
 		if nm != name {
 			continue
 		}
-		pos := int(binary.LittleEndian.Uint32(img[e+96:]))
-		size := int(binary.LittleEndian.Uint32(img[e+108:]))
-		if base+pos+size > len(img) || size <= 0 {
+		pos := int64(binary.LittleEndian.Uint32(head[e+96:]))
+		size := int64(binary.LittleEndian.Uint32(head[e+108:]))
+		if base+pos+size > img.size || size <= 0 {
 			return nil, errors.New("Caddx-VRX-Image: Partition außerhalb")
 		}
-		return img[base+pos : base+pos+size], nil
+		b := make([]byte, size)
+		_, err := img.ReadAt(b, base+pos)
+		if err == io.EOF {
+			err = nil
+		}
+		return b, err
 	}
 	return nil, fmt.Errorf("Caddx-VRX-Image: Partition %s fehlt", name)
 }
@@ -562,6 +621,22 @@ func applyEdit(base []byte, ops [][]json.RawMessage) ([]byte, error) {
 	return bytes.Join(out, []byte("\n")), nil
 }
 
+func cutPieces(base []byte, size int64, l [][3]int64) ([]byte, error) {
+	bad := errors.New("Rezeptdatei beschädigt (Bereich)")
+	if size <= 0 || size > 64<<20 {
+		return nil, bad
+	}
+	b := make([]byte, size)
+	for _, p := range l {
+		to, from, n := p[0], p[1], p[2]
+		if n <= 0 || n > size || to < 0 || to > size-n || from < 0 || from > int64(len(base))-n {
+			return nil, bad
+		}
+		copy(b[to:to+n], base[from:from+n])
+	}
+	return b, nil
+}
+
 func latin1(s string) []byte {
 	b := make([]byte, 0, len(s))
 	for _, r := range s {
@@ -570,228 +645,23 @@ func latin1(s string) []byte {
 	return b
 }
 
-// --------------------------------------------------------------- UBIFS ----
-
-// readUBIFS: every regular file of the UBIFS in volume 0 of a UBI image, by
-// path. Enough for a freshly made image (Caddx's): the newest node of each
-// key wins, directory entries name the inodes.
-func readUBIFS(u []byte) (map[string][]byte, error) {
-	if len(u) < 64 || string(u[:4]) != "UBI#" {
-		return nil, errors.New("Caddx-Firmware: kein UBI-Dateisystem")
-	}
-	vidOff := int(binary.BigEndian.Uint32(u[0x10:]))
-	dataOff := int(binary.BigEndian.Uint32(u[0x14:]))
-	peb := bytes.Index(u[4:], []byte("UBI#")) + 4
-	if peb < 4096 || vidOff+64 > peb || dataOff >= peb {
-		return nil, errors.New("Caddx-Firmware: UBI-Kopf unbekannt")
-	}
-	type leb struct {
-		off   int
-		sqnum uint64
-	}
-	lebs := map[uint32]leb{}
-	for p := 0; p+peb <= len(u); p += peb {
-		b := u[p : p+peb]
-		if string(b[:4]) != "UBI#" || string(b[vidOff:vidOff+4]) != "UBI!" {
-			continue
-		}
-		vol := binary.BigEndian.Uint32(b[vidOff+8:])
-		ln := binary.BigEndian.Uint32(b[vidOff+12:])
-		sq := binary.BigEndian.Uint64(b[vidOff+40:])
-		if vol != 0 {
-			continue
-		}
-		if old, ok := lebs[ln]; !ok || sq >= old.sqnum {
-			lebs[ln] = leb{p + dataOff, sq}
-		}
-	}
-	lsz := peb - dataOff
-	type dent struct {
-		parent uint32
-		name   string
-		sq     uint64
-	}
-	type dnode struct {
-		data  []byte
-		compr uint16
-		size  uint32
-		sq    uint64
-	}
-	type ino struct {
-		size uint64
-		mode uint32
-		sq   uint64
-		link string
-	}
-	dents := map[uint64]dent{}
-	inos := map[uint32]ino{}
-	data := map[uint32]map[uint32]dnode{}
-	for _, l := range lebs {
-		d := u[l.off : l.off+lsz]
-		for i := 0; i+24 <= len(d); {
-			if binary.LittleEndian.Uint32(d[i:]) != 0x06101831 {
-				i += 8
-				continue
-			}
-			nl := int(binary.LittleEndian.Uint32(d[i+16:]))
-			if nl < 24 || i+nl > len(d) {
-				i += 8
-				continue
-			}
-			n := d[i : i+nl]
-			sq := binary.LittleEndian.Uint64(n[8:])
-			switch n[20] {
-			case 0: // inode
-				if nl >= 160 {
-					in := binary.LittleEndian.Uint32(n[24:])
-					if o, ok := inos[in]; !ok || sq > o.sq {
-						dl := int(binary.LittleEndian.Uint32(n[112:]))
-						link := ""
-						if dl > 0 && 160+dl <= nl {
-							link = string(n[160 : 160+dl])
-						}
-						inos[in] = ino{binary.LittleEndian.Uint64(n[48:]), binary.LittleEndian.Uint32(n[104:]), sq, link}
-					}
-				}
-			case 1: // data
-				if nl >= 48 {
-					in := binary.LittleEndian.Uint32(n[24:])
-					blk := binary.LittleEndian.Uint32(n[28:]) & 0x1FFFFFFF
-					if data[in] == nil {
-						data[in] = map[uint32]dnode{}
-					}
-					if o, ok := data[in][blk]; !ok || sq > o.sq {
-						data[in][blk] = dnode{n[48:], binary.LittleEndian.Uint16(n[44:]), binary.LittleEndian.Uint32(n[40:]), sq}
-					}
-				}
-			case 2: // directory entry
-				if nl >= 56 {
-					target := binary.LittleEndian.Uint64(n[40:])
-					nlen := int(binary.LittleEndian.Uint16(n[50:]))
-					if 56+nlen <= nl && target != 0 {
-						if o, ok := dents[target]; !ok || sq > o.sq {
-							dents[target] = dent{binary.LittleEndian.Uint32(n[24:]), string(n[56 : 56+nlen]), sq}
-						}
-					}
-				}
-			}
-			i += (nl + 7) &^ 7
-		}
-	}
-	var pathOf func(in uint64, depth int) (string, bool)
-	pathOf = func(in uint64, depth int) (string, bool) {
-		if in == 1 {
-			return "", true
-		}
-		d, ok := dents[in]
-		if !ok || depth > 64 {
-			return "", false
-		}
-		p, ok := pathOf(uint64(d.parent), depth+1)
-		if !ok {
-			return "", false
-		}
-		if p == "" {
-			return d.name, true
-		}
-		return p + "/" + d.name, true
-	}
-	files := map[string][]byte{}
-	links := map[string]string{}
-	for in, info := range inos {
-		if info.mode&0o170000 == 0o120000 {
-			if p, ok := pathOf(uint64(in), 0); ok {
-				links[p] = info.link
-			}
-			continue
-		}
-		if info.mode&0o170000 != 0o100000 || info.size > 512<<20 {
-			continue
-		}
-		p, ok := pathOf(uint64(in), 0)
-		if !ok {
-			continue
-		}
-		b := make([]byte, info.size)
-		for blk, dn := range data[in] {
-			var raw []byte
-			switch dn.compr {
-			case 0:
-				raw = dn.data
-			case 1:
-				var err error
-				raw, err = lzo.Decompress1X(bytes.NewReader(dn.data), len(dn.data), int(dn.size))
-				if err != nil {
-					return nil, fmt.Errorf("Caddx-Firmware: %s nicht lesbar (lzo)", p)
-				}
-			case 2:
-				var err error
-				raw, err = io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(dn.data)), int64(dn.size)+1))
-				if err != nil {
-					return nil, fmt.Errorf("Caddx-Firmware: %s nicht lesbar (zlib)", p)
-				}
-			case 3:
-				dec, _ := zstd.NewReader(nil)
-				var err error
-				raw, err = dec.DecodeAll(dn.data, nil)
-				dec.Close()
-				if err != nil {
-					return nil, fmt.Errorf("Caddx-Firmware: %s nicht lesbar (zstd)", p)
-				}
-			default:
-				return nil, fmt.Errorf("Caddx-Firmware: unbekannte Kompression in %s", p)
-			}
-			if len(raw) != int(dn.size) {
-				return nil, fmt.Errorf("Caddx-Firmware: %s beschädigt", p)
-			}
-			off := int64(blk) * 4096
-			if off+int64(len(raw)) > int64(len(b)) {
-				if off >= int64(len(b)) {
-					continue
-				}
-				raw = raw[:int64(len(b))-off]
-			}
-			copy(b[off:], raw)
-		}
-		files[p] = b
-	}
-	// symbolic links: point the link's path at the file it names
-	for p, target := range links {
-		cur := p
-		for i := 0; i < 8; i++ {
-			t := links[cur]
-			if t == "" {
-				break
-			}
-			if strings.HasPrefix(t, "/") {
-				cur = strings.TrimPrefix(path.Clean(t), "/")
-			} else {
-				cur = strings.TrimPrefix(path.Clean("/"+path.Dir(cur)+"/"+t), "/")
-			}
-			if b, ok := files[cur]; ok {
-				files[p] = b
-				break
-			}
-		}
-		_ = target
-	}
-	return files, nil
-}
-
-// fetchCached downloads url once into cache (checked by its SHA-256).
-func fetchCached(url, want, cache, label string) ([]byte, error) {
+// fetchCached downloads url once into cache (checked by its SHA-256). size 0: not known.
+func fetchCached(url, want, cache, label string, size int64, prog func(done, total int64)) ([]byte, error) {
 	p := filepath.Join(cache, "quellen", want)
 	if b, err := os.ReadFile(p); err == nil && sha256hex(b) == want {
 		return b, nil
 	}
-	b, err := get(url)
-	if err != nil {
-		return nil, fmt.Errorf("%s nicht ladbar (%s): %w", label, url, err)
+	prog(0, size)
+	if err := fetchFile(url, p, want, size, prog); err != nil {
+		log.Println(label, url, err)
+		var no net.Error
+		switch {
+		case !strings.Contains(label, "HiSilicon"): // optional: it goes on without
+			return nil, fmt.Errorf("%s: %w", label, err)
+		case errors.As(err, &no) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled):
+			return nil, errors.New("Die HiSilicon-Bibliotheken konnte der Patcher nicht laden. Internetverbindung prüfen und nochmal versuchen.")
+		}
+		return nil, fmt.Errorf("HiSilicon-Bibliotheken nicht ladbar: %w", err)
 	}
-	if sha256hex(b) != want {
-		return nil, fmt.Errorf("%s: Prüfsumme stimmt nicht", label)
-	}
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, b, 0o644)
-	return b, nil
+	return os.ReadFile(p)
 }

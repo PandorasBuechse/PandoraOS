@@ -26,22 +26,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-const version = "1.12.3"
-
-// 1.8-avrx4: the standard Ascent VRX (ohne Pro) is still in test. The patcher
-// for everyone shows its card greyed out ("MOMENTAN IM TEST"); the testers'
-// build opens it: go build -ldflags "-X main.testerBuild=1".
-var testerBuild = ""
-
-func avrxOpen() bool { return testerBuild == "1" }
-
-var errAvrxLocked = errors.New("Der Ascent VRX (ohne Pro) ist momentan noch im Test – nur für Tester")
+// Another one at the build: tools/bauen.sh 1.12.5.
+var version = "2.0"
 
 //go:embed web
 var webFS embed.FS
@@ -53,38 +47,53 @@ type Disk struct {
 	Bus     string   `json:"bus"`
 	Serial  string   `json:"serial"`
 	Letters []string `json:"letters"`
+	Hard    bool     `json:"hard,omitempty"`  // a hard disk or too big: named, not offered (disk.go)
+	Doubt   bool     `json:"doubt,omitempty"` // may be no card: a tick before it is written
+	Card    bool     `json:"card,omitempty"`  // clearly an SD card: chosen by itself when it is the only drive
+	sys     []string // letters Windows gave PandoraOS's own system partitions, unreadable by nature
 }
 
 type Source struct {
 	From string `json:"from"` // "github" or "file"
 	Name string `json:"name"`
 	Tag  string `json:"tag,omitempty"`
+	File string `json:"file,omitempty"` // the package of the user's own that Name was built from
 	Path string `json:"-"`
 	// 1.3: the VRX image's settings catalogue (preset.go), the checked image
 	// (Path is a copy of it with the chosen settings) and what was chosen.
 	Preset  *Preset           `json:"-"`
 	Catalog *PresetCatalog    `json:"catalog,omitempty"`
 	Checked string            `json:"-"`
+	size    int64             // of the checked file; not that long any more = not written
 	Chosen  map[string]string `json:"chosen,omitempty"`
 }
 
+// the writing helper without its patcher: another one answers, or none for so long
+var errStranger = errors.New("another patcher answers")
+
+const helperAlone = 30 * time.Second
+
 type Job struct {
-	Kind     string `json:"kind"` // download, backup, sd
-	Phase    string `json:"phase"`
-	Done     int64  `json:"done"`
-	Total    int64  `json:"total"`
-	Text     string `json:"text"`
-	Error    string `json:"error,omitempty"`
-	Finished bool   `json:"finished"`
-	Result   string `json:"result,omitempty"`
-	Started  int64  `json:"started"`
-	Need     string `json:"need,omitempty"` // "caddx": the Caddx zip is needed (download failed)
-	Warn     string `json:"warn,omitempty"` // built, but without an optional part (the NPU runtime)
-	Page     string `json:"page,omitempty"`
-	What     string `json:"what,omitempty"`
+	Kind     string   `json:"kind"` // download, backup, sd
+	Phase    string   `json:"phase"`
+	Done     int64    `json:"done"`
+	Total    int64    `json:"total"`
+	Text     string   `json:"text"`
+	Error    string   `json:"error,omitempty"`
+	Finished bool     `json:"finished"`
+	Result   string   `json:"result,omitempty"`
+	Started  int64    `json:"started"`
+	Need     string   `json:"need,omitempty"` // "caddx": the Caddx zip is needed (download failed)
+	Warn     string   `json:"warn,omitempty"` // built, but without an optional part (the NPU runtime)
+	Page     string   `json:"page,omitempty"`
+	What     string   `json:"what,omitempty"`
+	Art      string   `json:"art,omitempty"`         // 1.12.4: laden, bauen, schreiben, pruefen (web/progress.js)
+	Missed   int      `json:"missed,omitempty"`      // files and folders the card did not give away
+	MissedOf []string `json:"missedNames,omitempty"` // the first of them
 }
 
 type sdTask struct {
+	ID     int64  `json:"id"` // the job it belongs to: the helper stops when that is over
 	Disk   int    `json:"disk"`
 	Serial string `json:"serial"`
 	Size   int64  `json:"size"`
@@ -96,13 +105,15 @@ type sdTask struct {
 var (
 	mu      sync.Mutex
 	token   string
-	rel     *Release
+	rel     *Release   // the newest stable one
+	rels    []*Release // newest first; without the beta switch only rel
 	relErr  string
 	sdSrc   *Source
 	airSrc  *Source
-	avrxSrc *Source // 1.8-avrx1: the standard Ascent VRX's .fwu, built from its recipe
 	job     *Job
 	task    *sdTask
+	taskID  int64        // of the card job, running or last
+	beat    atomic.Int32 // seconds without a word from the helper; -1: it is not at work
 	lastAct = time.Now()
 )
 
@@ -154,7 +165,15 @@ func main() {
 	os.MkdirAll(cacheDir(), 0o755)
 	cleanupOldExe() // 1.7: what an update left behind
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// The browser remembers a device the user allowed per address, port included.
+	// The port therefore stays the same: a P1 chosen once need not be chosen again
+	// at the next start. Taken (a second patcher): any other.
+	loadBeta()
+	loadWriting()
+	ln, err := net.Listen("tcp", "127.0.0.1:"+pagePort)
+	if err != nil {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -178,10 +197,16 @@ func main() {
 	log.Fatal(http.Serve(ln, routes(p)))
 }
 
+const pagePort = "47811"
+
 func routes(port int) http.Handler {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
-	mux.Handle("/", http.FileServer(http.FS(sub)))
+	files := http.FileServer(http.FS(sub))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store") // another patcher may have used this port
+		files.ServeHTTP(w, r)
+	})
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request) (any, error)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			// only this program's page: the token, and our own host (no DNS rebinding)
@@ -193,7 +218,7 @@ func routes(port int) http.Handler {
 			lastAct = time.Now()
 			mu.Unlock()
 			v, err := h(w, r)
-			if err != nil {
+			if err = plainErr(err); err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(400)
 				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -210,28 +235,63 @@ func routes(port int) http.Handler {
 	api("/api/use", apiUse)
 	api("/api/upload", apiUpload)
 	api("/api/air/check", apiAirCheck)
+	api("/api/air/openipc", apiAirOpenIPC)
 	api("/api/air/file", apiAirFile)
-	api("/api/disks", func(w http.ResponseWriter, r *http.Request) (any, error) { return listDisks() })
+	api("/api/disks", func(w http.ResponseWriter, r *http.Request) (any, error) { return allDisks() })
 	api("/api/backup", apiBackup)
 	api("/api/logs", apiLogs)
 	api("/api/settings/save", apiSettingsSave)
 	api("/api/settings/restore", apiSettingsRestore)
 	api("/api/settings/list", apiSettingsList)
+	api("/api/wlan", apiWlan)
 	api("/api/sd/write", apiSDWrite)
 	api("/api/preset", apiPreset)
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
 	api("/api/caddx/air", apiCaddxAir)
-	api("/api/caddx/vrx", avrxOnly(apiCaddxVrx))          // 1.8-avrx1
-	api("/api/vrx/caddx-file", avrxOnly(apiVrxCaddxFile)) // 1.8-avrx1
-	api("/api/vrx/file", avrxOnly(apiVrxFile))            // 1.8-avrx1
-	api("/api/selfupdate", apiSelfUpdate)                 // 1.7
-	api("/api/lang", apiLang)                             // 1.11: English, or German when chosen
-	api("/api/uncrashed/list", apiUncrashedList)          // 1.12: race tracks from Uncrashed
+	api("/api/caddx/vrx", betaOnly(apiCaddxVrx))          // 1.8-avrx1
+	api("/api/vrx/caddx-file", betaOnly(apiVrxCaddxFile)) // 1.8-avrx1
+	api("/api/p1/detect", boardOnly(apiP1Detect))         // what runs on it
+	api("/api/p1/unit", boardOnly(apiP1Unit))             // which ground unit: P1 HD VRX or VR04 goggles
+	api("/api/p1/build", boardOnly(apiP1Build))           // the package, put together from ours and fpvOS's
+	api("/api/p1/firmware", boardOnly(apiP1Firmware))     // ... and handed to the page
+	api("/api/p1/plugged", apiP1Plugged)
+	api("/api/p1/aio/install", betaOnly(unlocked(aioBoardRe, apiP1AioInstall))) // 1.12.5: P1 AIO
+	api("/api/p1/aio/select", betaOnly(unlocked(aioBoardRe, apiP1AioSelect)))
+	api("/api/p1/aio/rescue", betaOnly(apiP1AioRescue))
+	api("/api/air/new", apiAirNew)                    // beta.go
+	api("/api/nexus/build", nexusOnly(apiNexusBuild)) // Caddx Nexus X5 / X5S (nexus.go)
+	api("/api/nexus/check", nexusOnly(apiNexusCheck))
+	api("/api/nexus/firmware", nexusOnly(apiNexusFirmware))
+	api("/api/beta", apiBeta)       // 1.12.4
+	api("/api/writing", apiWriting) // is a firmware perhaps half written?
+	api("/api/tidy", apiTidy)
+	api("/api/stop", apiStop)
+	api("/api/p1/prepare", boardOnly(apiP1Prepare))       // 1.12.3: BETAFPV P1
+	api("/api/p1/sky", betaOnly(apiP1Sky))                // SteadyDigital, Draco VRX: from the maker's firmware (skyloader.go)
+	api("/api/p1/sky-original", betaOnly(apiSkyOriginal)) // before anything is written: whose original is in the flash (skystock.go)
+	api("/api/p1/diag-folder", betaOnly(apiDiagFolder))
+	api("/api/p1/draco-diag", betaOnly(apiDracoDiag)) // why the unit refuses: read only (dracodiag.go)
+	api("/api/p1/openipc", boardOnly(apiP1Openipc))   // P1 HD VRX: from OpenIPC back to stock
+	api("/api/selfupdate", apiSelfUpdate)             // 1.7
+	api("/api/lang", apiLang)                         // 1.11: English, or German when chosen
+	api("/api/uncrashed/list", apiUncrashedList)      // 1.12: race tracks from Uncrashed
 	api("/api/uncrashed/thumb", apiUncrashedThumb)
 	api("/api/uncrashed/copy", apiUncrashedCopy)
 	api("/api/uncrashed/open", apiUncrashedOpen) // 1.12-t2: the map's folder in Explorer
 	api("/api/tracks/card", apiTracksCard)
+	api("/api/highscores", apiHighscores) // 1.12.5: the card's flights onto the online highscores
+	api("/api/highscores/send", apiHighscoresSend)
+	api("/api/highscores/stop", apiHighscoresStop)
+	api("/api/highscores/skip", apiHighscoresSkip)
+	api("/api/zuschauer", apiZuschauer) // 1.13: the live picture for many in the home network (zuschauer.go)
+	api("/api/zuschauer/start", apiZuschauerStart)
+	api("/api/zuschauer/quelle", apiZuschauerQuelle)
+	api("/api/zuschauer/werte", apiZuschauerWerte)
+	api("/api/zuschauer/trennen", apiZuschauerTrennen)
+	api("/api/zuschauer/code", apiZuschauerCode)
+	api("/api/zuschauer/stop", apiZuschauerStop)
+	api("/api/zuschauer/bild", apiZuschauerBild)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -240,6 +300,7 @@ func routes(port int) http.Handler {
 		}
 		t := *task
 		task = nil // once
+		go watchHelper(job)
 		return t, nil
 	})
 	api("/api/helper/progress", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -248,33 +309,58 @@ func routes(port int) http.Handler {
 			return nil, err
 		}
 		mu.Lock()
+		defer mu.Unlock()
+		if id := r.URL.Query().Get("id"); id != "" && (id != fmt.Sprint(taskID) || job == nil || job.Kind != "sd" || job.Finished) {
+			return map[string]bool{"stop": true}, nil // given up, or another card's turn
+		}
+		beat.Store(0)
+		if r.URL.Query().Has("alive") {
+			return map[string]bool{"ok": true}, nil
+		}
 		if job != nil && job.Kind == "sd" && !job.Finished {
 			j.Kind, j.Started = "sd", job.Started
 			*job = j // 1.12.2-t7: the same job, not another in its place - the watches below took that for its end, some seconds in
+			if j.Finished && j.Error == "" {
+				go tidyAfterWrite()
+			}
 		}
-		mu.Unlock()
 		return map[string]bool{"ok": true}, nil
 	})
 	return mux
 }
 
 func loadRelease() {
-	r, err := fetchRelease()
+	with := beta.Load()
+	r, l, err := fetchReleases(with)
+	if err == nil {
+		markSame(l, version)
+	}
 	mu.Lock()
 	defer mu.Unlock()
+	if with != beta.Load() {
+		return // the switch was turned meanwhile: its own request brings the right list
+	}
 	if err != nil {
 		relErr = err.Error()
+		shown() // the switch went off without a net: the pre-releases go all the same
 		return
 	}
-	rel, relErr = r, ""
+	rel, rels, relErr = r, l, ""
 }
 
 func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	_, caddxReady := caddxOK[caddxSHA]
-	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "avrx": avrxSrc, "job": job.copied(), "releaseError": relErr, "caddxReady": caddxReady,
-		"avrxOpen": avrxOpen(), "tester": testerBuild == "1"}
+	caddxReady := caddxKnown(caddxSHA) != ""
+	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "job": job.copied(), "releaseError": relErr, "caddxReady": caddxReady,
+		"beta": beta.Load(), "airNew": airNew.Load(), "writing": writing()}
+	opts := map[string][]Option{}
+	for w := range assetRe {
+		if allowed(w) || w == "nexus" && airNew.Load() {
+			opts[w] = options(w)
+		}
+	}
+	st["options"] = opts
 	if rel != nil {
 		ri := map[string]any{"tag": rel.Tag, "name": rel.Name}
 		if a := rel.find(vrxRe); a != nil {
@@ -284,9 +370,9 @@ func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 			ri["air"] = a
 		}
 		st["release"] = ri
-		if a := patcherUpdate(); a != nil { // 1.7: a newer patcher in the release
-			st["patcherUpdate"] = map[string]any{"tag": rel.Tag, "size": a.Size}
-		}
+	}
+	if r, a := patcherUpdate(); a != nil { // 1.7: a newer patcher in the release
+		st["patcherUpdate"] = map[string]any{"tag": r.Tag, "size": a.Size, "beta": r.Prerelease}
 	}
 	return st, nil
 }
@@ -300,6 +386,13 @@ func (j *Job) copied() *Job {
 	return &c
 }
 
+// jobNow: the job as it is, for an answer that is written without the lock.
+func jobNow(j *Job) *Job {
+	mu.Lock()
+	defer mu.Unlock()
+	return j.copied()
+}
+
 func busy() bool { return job != nil && !job.Finished }
 
 func startJob(kind, text string) (*Job, error) {
@@ -307,6 +400,7 @@ func startJob(kind, text string) (*Job, error) {
 		return nil, errors.New("es läuft schon ein Vorgang")
 	}
 	job = &Job{Kind: kind, Text: text, Started: time.Now().Unix()}
+	newLoad()
 	return job, nil
 }
 
@@ -324,23 +418,19 @@ func apiUse(w http.ResponseWriter, r *http.Request) (any, error) {
 	what := r.URL.Query().Get("what")
 	mu.Lock()
 	defer mu.Unlock()
-	if rel == nil {
-		return nil, errors.New("das Release von GitHub ist noch nicht geladen")
+	if what != "air" {
+		what = "sd"
 	}
-	re := vrxRe
-	if what == "air" {
-		re = airRe
-	}
-	a := rel.find(re)
-	if a == nil {
-		return nil, errors.New("diese Datei fehlt im Release")
+	rl, a, err := pickRelease(what, r.URL.Query().Get("tag"))
+	if err != nil {
+		return nil, err
 	}
 	j, err := startJob("download", "Lade "+a.Name)
 	if err != nil {
 		return nil, err
 	}
 	j.What = what
-	rl, asset := rel, *a
+	asset := *a
 	go func() {
 		p, err := rl.download(&asset, cacheDir(), func(d, t int64) { setJob(j, func(j *Job) { j.Done, j.Total = d, t }) })
 		if err != nil {
@@ -349,17 +439,29 @@ func apiUse(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		buildJob(j, what, p, "github", rl.Tag)
 	}()
-	return j, nil
+	return j.copied(), nil
 }
 
 func finishJob(j *Job, err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	j.Finished = true
-	if err != nil {
+	if err = plainErr(err); err != nil {
 		j.Error = err.Error()
 	}
 }
+
+// plainErr: a full disk is said in one plain sentence, wherever it happens.
+func plainErr(err error) error {
+	if err != nil && isFull(err) {
+		return errFull
+	}
+	return err
+}
+
+var errCardFull = errors.New("Auf der Karte ist kein Speicherplatz mehr frei.")
+
+var errFull = errors.New("Auf dem PC ist kein Speicherplatz mehr frei. Bitte Platz schaffen und nochmal versuchen.")
 
 // buildJob: recipe -> Caddx zip (cached, downloaded, or asked for) -> image.
 func buildJob(j *Job, what, recipePath, from, tag string) {
@@ -368,7 +470,7 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 		finishJob(j, err)
 		return
 	}
-	if (what == "air") != (rc.Kind == "air") || (what == "avrx") != (rc.Kind == "avrx") {
+	if want := map[string]string{"air": "air", "sd": "vrx"}[what]; rc.Kind != want {
 		finishJob(j, errors.New("diese Rezeptdatei ist für ein anderes Gerät"))
 		return
 	}
@@ -379,10 +481,20 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 		})
 		zipPath = haveCaddx(rc.Caddx.SHA256)
 		if zipPath == "" && os.Getenv("PATCHER_NO_CADDX_DOWNLOAD") == "" {
-			setJob(j, func(j *Job) { j.Text = "Lade die Original-Firmware von Caddx (" + rc.Caddx.Name + ", ca. 350 MB) …" })
+			setJob(j, func(j *Job) {
+				j.Art, j.Text = "laden", "Lade die Original-Firmware von Caddx ("+rc.Caddx.Name+", ca. 350 MB) …"
+			})
 			zipPath, err = downloadCaddx(rc.Caddx.SHA256, rc.Caddx.URLs, func(d, t int64) { setJob(j, func(j *Job) { j.Done, j.Total = d, t }) })
+			if loadCtx().Err() != nil {
+				finishJob(j, errStopped)
+				return
+			}
 			if err != nil {
 				log.Println("Caddx-Download:", err)
+				if isFull(err) { // choosing the zip by hand would not help
+					finishJob(j, err)
+					return
+				}
 			}
 		}
 		if zipPath == "" {
@@ -396,9 +508,15 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	out := filepath.Join(cacheDir(), "gebaut", rc.Out.SHA256[:16], rc.Name)
 	if sha256File(out) != rc.Out.SHA256 {
 		err = rc.assemble(zipPath, cacheDir(), out, func(phase string, d, t int64) {
-			setJob(j, func(j *Job) { j.Phase, j.Text, j.Done, j.Total = "build", phase, d, t })
+			setJob(j, func(j *Job) { j.Phase, j.Art, j.Text, j.Done, j.Total = "build", artOf(phase), phase, d, t })
 		})
 		if err != nil {
+			caddxForget(rc.Caddx.SHA256)     // looked at again next time
+			if errors.Is(err, errNexusZip) { // Air from 1.14 on is made from the file the Nexus takes
+				mu.Lock()
+				j.Need, j.Page = "nexus", caddxPage
+				mu.Unlock()
+			}
 			finishJob(j, err)
 			return
 		}
@@ -407,7 +525,10 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	defer mu.Unlock()
 	j.Warn = rc.Warn
 	j.Finished = true
-	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out, Checked: out}
+	s := &Source{From: from, Name: rc.Name, Tag: tag, Path: out, Checked: out, size: rc.Out.Size}
+	if from == "file" {
+		s.File = filepath.Base(recipePath)
+	}
 	if rc.Preset != nil && rc.Kind == "vrx" {
 		s.Preset = rc.Preset
 		s.Catalog = &rc.Preset.Catalog
@@ -415,45 +536,82 @@ func buildJob(j *Job, what, recipePath, from, tag string) {
 	switch what {
 	case "air":
 		airSrc = s
-	case "avrx":
-		avrxSrc = s
 	default:
 		sdSrc = s
 	}
 	j.Result = rc.Name
 }
 
-// /api/upload?what=sd|air&name=…: a file of your own.
-// avrxOnly: the Ascent VRX's calls, refused while it is in test (not the testers' build).
-func avrxOnly(h func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error) {
-	return func(w http.ResponseWriter, r *http.Request) (any, error) {
-		if !avrxOpen() {
-			return nil, errAvrxLocked
-		}
-		return h(w, r)
+// artOf: what a phase of the building is, for the bar.
+func artOf(phase string) string {
+	switch {
+	case strings.HasPrefix(phase, "Lade "):
+		return "laden"
+	case strings.HasPrefix(phase, "Prüfe "):
+		return "pruefen"
 	}
+	return "bauen"
 }
 
+// /api/upload?what=sd|air&name=…: a file of your own. Nothing else runs meanwhile:
+// the file it replaces may be the one a card is being written from.
 func apiUpload(w http.ResponseWriter, r *http.Request) (any, error) {
 	what, name := r.URL.Query().Get("what"), filepath.Base(r.URL.Query().Get("name"))
+	switch what {
+	case "sd", "air", "caddx", "p1", "betafpv", "nexus", "caddx17":
+	default: // it names a folder that is emptied first
+		return nil, errors.New("unbekanntes Gerät")
+	}
+	mu.Lock()
+	j, err := startJob("upload", "")
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	v, next, err := takeUpload(w, r, what, name)
+	mu.Lock()
+	defer mu.Unlock()
+	j.Finished = true
+	if err != nil || next == nil {
+		return v, err
+	}
+	return next()
+}
+
+// takeUpload: next starts the job that goes on with the file (mu held).
+func takeUpload(w http.ResponseWriter, r *http.Request, what, name string) (v any, next func() (any, error), err error) {
 	low := strings.ToLower(name)
-	if what == "avrx" && !avrxOpen() {
-		return nil, errAvrxLocked
+	if (what == "p1" || what == "betafpv") && !allowed(r.URL.Query().Get("board")) || what == "nexus" && !airNew.Load() && !beta.Load() {
+		return nil, nil, errBetaOff
+	}
+	if what == "p1" {
+		next, err = uploadP1(w, r, name)
+		return nil, next, err
+	}
+	if strings.HasSuffix(low, ".pandora-p1") {
+		return nil, nil, errors.New("Diese Datei ist für ein BETAFPV P1 oder einen Ascent VRX ohne Pro. Dafür oben das richtige Gerät auswählen.")
+	}
+	if what == "nexus" || what == "caddx17" { // the same file; caddx17: for the Lite and Lite+, without the beta switch
+		v, err = uploadNexus(w, r)
+		return v, nil, err
 	}
 	if what == "caddx" {
-		return uploadCaddx(w, r)
+		v, err = uploadCaddx(w, r)
+		return v, nil, err
+	}
+	if what == "betafpv" {
+		v, err = uploadBetafpv(w, r)
+		return v, nil, err
 	}
 	if strings.HasSuffix(low, ".pandora") {
-		return uploadRecipe(w, r, what, name)
-	}
-	if what == "avrx" {
-		return nil, errors.New("für den Ascent VRX die PandoraOS-Datei (.pandora) wählen")
+		next, err = uploadRecipe(w, r, what, name)
+		return nil, next, err
 	}
 	if what == "air" && !strings.HasSuffix(low, ".img") {
-		return nil, errors.New("für die Air Unit eine .img-Datei wählen (Ascent_H_Sky_18_21_10.img)")
+		return nil, nil, errors.New("für die Air Unit eine .img-Datei wählen (Ascent_H_Sky_18_21_10.img)")
 	}
 	if what != "air" && !strings.HasSuffix(low, ".img.xz") && !strings.HasSuffix(low, ".img") {
-		return nil, errors.New("für die SD-Karte eine .img.xz- oder .img-Datei wählen")
+		return nil, nil, errors.New("für die SD-Karte eine .img.xz- oder .img-Datei wählen")
 	}
 	dir := filepath.Join(cacheDir(), "eigene", what)
 	os.RemoveAll(dir)
@@ -461,12 +619,14 @@ func apiUpload(w http.ResponseWriter, r *http.Request) (any, error) {
 	p := filepath.Join(dir, name)
 	f, err := os.Create(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, 4<<30))
-	f.Close()
+	if e := f.Close(); err == nil {
+		err = e
+	}
 	if err != nil {
-		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
+		return nil, nil, fmt.Errorf("Datei nicht übernommen: %w", err)
 	}
 	if what != "air" && strings.HasSuffix(low, ".xz") { // a whole pass now, so a broken file shows before the card is touched
 		rd, _, _, done, err := openImage(p)
@@ -475,27 +635,21 @@ func apiUpload(w http.ResponseWriter, r *http.Request) (any, error) {
 			done()
 		}
 		if err != nil {
-			return nil, fmt.Errorf("die .xz-Datei ist beschädigt: %w", err)
+			return nil, nil, fmt.Errorf("die .xz-Datei ist beschädigt: %w", err)
 		}
 	}
 	mu.Lock()
-	s := &Source{From: "file", Name: name, Path: p}
+	s := &Source{From: "file", Name: name, Path: p, size: n}
 	if what == "air" {
 		airSrc = s
 	} else {
 		sdSrc = s
 	}
 	mu.Unlock()
-	return map[string]any{"name": name, "size": n}, nil
+	return map[string]any{"name": name, "size": n}, nil, nil
 }
 
 func uploadCaddx(w http.ResponseWriter, r *http.Request) (any, error) {
-	mu.Lock()
-	if busy() {
-		mu.Unlock()
-		return nil, errors.New("es läuft schon ein Vorgang")
-	}
-	mu.Unlock()
 	tmp := filepath.Join(cacheDir(), "caddx", "upload.part")
 	os.MkdirAll(filepath.Dir(tmp), 0o755)
 	f, err := os.Create(tmp)
@@ -503,7 +657,9 @@ func uploadCaddx(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, 2<<30))
-	f.Close()
+	if e := f.Close(); err == nil {
+		err = e
+	}
 	if err != nil {
 		os.Remove(tmp)
 		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
@@ -515,7 +671,7 @@ func uploadCaddx(w http.ResponseWriter, r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
-func uploadRecipe(w http.ResponseWriter, r *http.Request, what, name string) (any, error) {
+func uploadRecipe(w http.ResponseWriter, r *http.Request, what, name string) (func() (any, error), error) {
 	dir := filepath.Join(cacheDir(), "eigene", what)
 	os.RemoveAll(dir)
 	os.MkdirAll(dir, 0o755)
@@ -525,19 +681,21 @@ func uploadRecipe(w http.ResponseWriter, r *http.Request, what, name string) (an
 		return nil, err
 	}
 	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, 2<<30))
-	f.Close()
+	if e := f.Close(); err == nil {
+		err = e
+	}
 	if err != nil {
 		return nil, fmt.Errorf("Datei nicht übernommen: %w", err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	j, err := startJob("download", "Baue "+name)
-	if err != nil {
-		return nil, err
-	}
-	j.What = what
-	go buildJob(j, what, p, "file", "")
-	return j, nil
+	return func() (any, error) {
+		j, err := startJob("download", "Baue "+name)
+		if err != nil {
+			return nil, err
+		}
+		j.What = what
+		go buildJob(j, what, p, "file", "")
+		return j.copied(), nil
+	}, nil
 }
 
 func apiAirCheck(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -551,7 +709,9 @@ func apiAirCheck(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return checkAirImage(s.Name, b), nil
+	v := checkAirImage(s.Name, b)
+	v.App = airApp(b)
+	return v, nil
 }
 
 // The air image for the page's flasher - only one that passed the brick check.
@@ -575,25 +735,13 @@ func apiAirFile(w http.ResponseWriter, r *http.Request) (any, error) {
 	return nil, nil
 }
 
-func findDisk(n int, serial string, size int64) (*Disk, error) {
-	ds, err := listDisks()
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range ds {
-		if d.Number == n && d.Serial == serial && d.Size == size {
-			return &d, nil
-		}
-	}
-	return nil, errors.New("die gewählte Karte ist nicht mehr da oder hat sich geändert: bitte neu auswählen")
-}
-
 type diskReq struct {
 	Disk   int    `json:"disk"`
 	Serial string `json:"serial"`
 	Size   int64  `json:"size"`
 	Verify bool   `json:"verify"`
 	Format bool   `json:"format"`
+	Sure   bool   `json:"sure"` // the tick: it is the right drive
 }
 
 // /api/backup: every file on the card's readable partitions (its recordings
@@ -631,99 +779,153 @@ func copyFromCard(r *http.Request, folder, text string, keep func(string) bool) 
 	if len(d.Letters) == 0 {
 		return nil, errors.New("auf dieser Karte ist keine Partition lesbar: es gibt nichts zu sichern")
 	}
-	dest := filepath.Join(documentsDir(), folder, time.Now().Format("2006-01-02_15-04"))
 	mu.Lock()
 	j, err := startJob("backup", text)
 	mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	dest, err := newFolder(filepath.Join(documentsDir(), folder), time.Now())
+	if err != nil {
+		finishJob(j, err)
+		return nil, err
+	}
+	now := jobNow(j)
 	go func() {
-		var total int64
-		for _, l := range d.Letters {
-			filepath.WalkDir(volumeRoot(l), func(p string, e fs.DirEntry, err error) error {
-				if err == nil && !e.IsDir() && (keep == nil || keep(e.Name())) {
-					if i, err := e.Info(); err == nil {
-						total += i.Size()
-					}
-				}
-				return skipSys(e, err)
-			})
-		}
-		setJob(j, func(j *Job) { j.Total = total })
-		var done int64
-		var files int
-		var cerr error
-		for _, l := range d.Letters {
-			root := volumeRoot(l)
-			to := filepath.Join(dest, l)
-			filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
-				if s := skipSys(e, err); s != nil || err != nil {
-					return s
-				}
-				rp, _ := filepath.Rel(root, p)
-				t := filepath.Join(to, rp)
-				if e.IsDir() {
-					return nil
-				}
-				if keep != nil && !keep(e.Name()) {
-					return nil
-				}
-				if err := copyFile(p, t, func(n int64) {
-					done += n
-					setJob(j, func(j *Job) { j.Done = done })
-				}); err != nil {
-					cerr = fmt.Errorf("%s: %w", rp, err)
-					return err
-				}
-				files++
-				return nil
-			})
-			if cerr != nil {
-				break
-			}
+		files, missed, err := copyCard(d, dest, keep, func(done, total int64) {
+			setJob(j, func(j *Job) { j.Done, j.Total = done, total })
+		})
+		if files == 0 {
+			os.Remove(dest) // only when empty
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		j.Finished = true
-		if cerr != nil {
-			j.Error = "Sicherung fehlgeschlagen bei " + cerr.Error()
+		if err != nil {
+			if isFull(err) {
+				err = errFull
+			}
+			j.Error = "Sicherung fehlgeschlagen: " + err.Error()
 			return
 		}
+		j.Missed, j.MissedOf = len(missed), missed[:min(len(missed), 8)]
 		if files == 0 {
-			j.Result = ""
 			j.Text = "Keine Dateien auf der Karte"
 			return
 		}
 		j.Text = fmt.Sprintf("%d Dateien gesichert", files)
 		j.Result = dest
 	}()
-	return j, nil
+	return now, nil
 }
 
-func skipSys(e fs.DirEntry, err error) error {
-	if err != nil {
-		if e != nil && e.IsDir() {
-			return fs.SkipDir
-		}
-		return nil
+// newFolder: one of its own for every run, also for two cards in the same minute.
+func newFolder(in string, at time.Time) (string, error) {
+	if err := os.MkdirAll(in, 0o755); err != nil {
+		return "", err
 	}
-	if e.IsDir() {
-		switch strings.ToLower(e.Name()) {
-		case "system volume information", "$recycle.bin":
-			return fs.SkipDir
+	for i := 1; ; i++ {
+		p := filepath.Join(in, stamp(at, i))
+		if err := os.Mkdir(p, 0o755); err == nil || !os.IsExist(err) {
+			return p, err
 		}
 	}
-	return nil
 }
+
+func stamp(at time.Time, i int) string {
+	s := at.Format("2006-01-02_15-04")
+	if i > 1 {
+		s += fmt.Sprintf("-%d", i)
+	}
+	return s
+}
+
+// copyCard copies what the card gives away. What it does not is in missed, every
+// file and folder of it: the user decides whether that matters. err: the PC's side
+// failed (no space), or the card is gone; then nothing is complete.
+func copyCard(d *Disk, dest string, keep func(string) bool, prog func(done, total int64)) (files int, missed []string, err error) {
+	// each walks a partition; bad is told what cannot be read
+	walk := func(l string, bad func(p string), each func(p, rel string, e fs.DirEntry) error) error {
+		root := volumeRoot(l)
+		return filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				bad(p)
+				return nil // a folder that broke off: what it did list is still taken
+			}
+			if e.IsDir() {
+				switch strings.ToLower(e.Name()) {
+				case "system volume information", "$recycle.bin":
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if isCardWlan(p) { // the key of the WiFi at home: in no copy
+				return nil
+			}
+			if keep != nil && !keep(e.Name()) {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			return each(p, rel, e)
+		})
+	}
+	var done, total int64
+	for _, l := range d.Letters {
+		walk(l, func(string) {}, func(_, _ string, e fs.DirEntry) error {
+			if i, err := e.Info(); err == nil {
+				total += i.Size()
+			}
+			return nil
+		})
+	}
+	prog(0, total)
+	for _, l := range d.Letters {
+		bad := func(p string) {
+			rel, _ := filepath.Rel(volumeRoot(l), p)
+			if rel == "." {
+				if slices.Contains(d.sys, l) {
+					return // PandoraOS's own system: nobody's files
+				}
+				rel = ""
+			}
+			missed = append(missed, l+":/"+filepath.ToSlash(rel))
+		}
+		err := walk(l, bad, func(p, rel string, _ fs.DirEntry) error {
+			t := filepath.Join(dest, l, rel)
+			err := copyFile(p, t, func(n int64) { done += n; prog(done, total) })
+			var from errSource
+			if errors.As(err, &from) {
+				os.Remove(t)
+				bad(p)
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			files++
+			return nil
+		})
+		if err != nil {
+			return files, missed, err
+		}
+	}
+	return files, missed, nil
+}
+
+// errSource: the file to copy could not be read (and the copy is not to blame).
+type errSource struct{ error }
+
+func (e errSource) Unwrap() error { return e.error }
 
 func copyFile(src, dst string, add func(int64)) error {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return errSource{err}
 	}
 	defer in.Close()
-	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -743,7 +945,7 @@ func copyFile(src, dst string, add func(int64)) error {
 		}
 		if rerr != nil {
 			out.Close()
-			return rerr
+			return errSource{rerr}
 		}
 	}
 	return out.Close()
@@ -755,13 +957,24 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 		return nil, err
 	}
-	if _, err := findDisk(q.Disk, q.Serial, q.Size); err != nil {
+	d, err := findDisk(q.Disk, q.Serial, q.Size)
+	if err != nil {
 		return nil, err
+	}
+	if d.Doubt && !q.Sure {
+		return nil, errors.New("Dieses Laufwerk ist vielleicht keine SD-Karte. Ohne das Häkchen wird es nicht beschrieben.")
 	}
 	mu.Lock()
 	if sdSrc == nil && !q.Format {
 		mu.Unlock()
 		return nil, errors.New("noch kein VRX-Image gewählt")
+	}
+	if !q.Format {
+		if st, err := os.Stat(sdSrc.Path); err != nil || st.Size() != sdSrc.size {
+			sdSrc = nil // built or taken again
+			mu.Unlock()
+			return nil, errors.New("Die Image-Datei auf dem PC ist nicht mehr vollständig. Bitte nochmal versuchen.")
+		}
 	}
 	j, err := startJob("sd", "Warte auf die Admin-Freigabe (Windows fragt)")
 	if err != nil {
@@ -819,13 +1032,16 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 		shellDone()
 		watchLog("card job: watch over")
 	}()
+	taskID = time.Now().UnixNano()
+	beat.Store(-1)
 	if q.Format {
-		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Format: true}
+		task = &sdTask{ID: taskID, Disk: q.Disk, Serial: q.Serial, Size: q.Size, Format: true}
 	} else {
-		task = &sdTask{Disk: q.Disk, Serial: q.Serial, Size: q.Size, Image: sdSrc.Path, Verify: q.Verify}
+		task = &sdTask{ID: taskID, Disk: q.Disk, Serial: q.Serial, Size: q.Size, Image: sdSrc.Path, Verify: q.Verify}
 	}
 	port := strings.Split(r.Host, ":")[1]
 	mu.Unlock()
+	hsQuiet() // the search for highscores has let go of the card
 	if err := runElevated(fmt.Sprintf("--sd-helper --port %s --token %s", port, token)); err != nil {
 		mu.Lock()
 		j.Finished, j.Error, task = true, err.Error(), nil
@@ -843,6 +1059,33 @@ func apiSDWrite(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	return j.copied(), nil
+}
+
+// How long the helper may stay silent, in ticks; variables for the tests.
+var (
+	helperTick  = time.Second
+	helperQuiet = int32(30)
+)
+
+// watchHelper: the second window can be closed, or its process ended. It counts
+// ticks, not the clock: a PC that slept is not taken for that.
+func watchHelper(j *Job) {
+	beat.Store(0)
+	for {
+		time.Sleep(helperTick)
+		mu.Lock()
+		if job != j || j.Finished {
+			mu.Unlock()
+			return
+		}
+		if beat.Add(1) > helperQuiet {
+			j.Finished = true
+			j.Error = "Das zweite Fenster des Patchers wurde geschlossen oder antwortet nicht mehr. Die Karte ist nicht fertig geschrieben und so nicht brauchbar. Bitte nochmal starten und das Fenster offen lassen."
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+	}
 }
 
 // The settings PandoraOS keeps on the recordings partition (PandoraOS 1.4 and
@@ -883,8 +1126,12 @@ func apiSettingsSave(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		return nil, err
 	}
-	dst := filepath.Join(settingsDir(), time.Now().Format("2006-01-02_15-04")+".yaml")
+	dst, now := "", time.Now()
+	for i := 1; dst == "" || exists(dst); i++ {
+		dst = filepath.Join(settingsDir(), stamp(now, i)+".yaml")
+	}
 	if err := copyFile(p, dst, func(int64) {}); err != nil {
+		os.Remove(dst)
 		return nil, err
 	}
 	return map[string]string{"path": dst, "dir": settingsDir()}, nil
@@ -911,6 +1158,9 @@ func apiSettingsRestore(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	if err := copyFile(src, p, func(int64) {}); err != nil {
+		if isFull(err) {
+			return nil, errCardFull
+		}
 		return nil, err
 	}
 	writeCardDate(filepath.Dir(p)) // PandoraOS/date.txt next to settings.yaml (1.12)
@@ -931,6 +1181,8 @@ func apiSettingsList(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	return map[string]any{"files": names, "dir": settingsDir()}, nil
 }
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 func apiOpen(w http.ResponseWriter, r *http.Request) (any, error) {
 	p := r.URL.Query().Get("path")
@@ -965,6 +1217,9 @@ func runHelper(port int, tok string) {
 			return err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == 403 {
+			return errStranger
+		}
 		if resp.StatusCode != 200 {
 			b, _ := io.ReadAll(resp.Body)
 			return errors.New(string(b))
@@ -978,11 +1233,38 @@ func runHelper(port int, tok string) {
 	if err := call("/api/helper/task", nil, &t); err != nil {
 		return
 	}
+	// A word every two seconds, also while Windows formats: the patcher tells the
+	// user when it stays away. "stop": it has given this card up, so must we.
+	// Closed, or started again (then with another token): nobody watches this card
+	// any more and the next one may already be written, so we stop as well.
+	var heard atomic.Int64
+	heard.Store(time.Now().UnixNano())
+	tell := func(path string, j Job) {
+		for i := 0; i < 3; i++ {
+			var a struct{ Stop bool }
+			err := call("/api/helper/progress?id="+fmt.Sprint(t.ID)+path, j, &a)
+			if err == nil {
+				heard.Store(time.Now().UnixNano())
+			}
+			if a.Stop || errors.Is(err, errStranger) || time.Duration(time.Now().UnixNano()-heard.Load()) > helperAlone {
+				os.Exit(1)
+			}
+			if err == nil || !j.Finished {
+				return // the end is the one word that must arrive
+			}
+		}
+	}
+	go func() {
+		for {
+			time.Sleep(2 * time.Second)
+			tell("&alive", Job{})
+		}
+	}()
 	last := time.Time{}
 	report := func(j Job, force bool) {
 		if force || time.Since(last) > 250*time.Millisecond {
 			last = time.Now()
-			call("/api/helper/progress", j, nil)
+			tell("", j)
 		}
 	}
 	fail := func(err error) { report(Job{Phase: "failed", Error: err.Error(), Finished: true}, true) }
@@ -1004,6 +1286,10 @@ func runHelper(port int, tok string) {
 	defer dev.Close()
 	if dev.Size() != t.Size {
 		fail(errors.New("die Karte hat eine andere Größe als ausgewählt: abgebrochen"))
+		return
+	}
+	if otherDisk(t.Disk, t.Serial) { // changed between looking and opening
+		fail(errors.New("die gewählte Karte ist nicht mehr da oder hat sich geändert: bitte neu auswählen"))
 		return
 	}
 	if t.Format {

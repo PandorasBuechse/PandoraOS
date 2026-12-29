@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -62,7 +64,7 @@ func TestPresetAgainstImage(t *testing.T) {
 		t.Fatal("the choice is not in the yaml")
 	}
 	out := filepath.Join(t.TempDir(), "x.img")
-	if err := p.write(ip, out, y); err != nil {
+	if err := p.write(ip, out, y, func(int64) {}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(read(out), y) {
@@ -108,3 +110,123 @@ func TestPresetAgainstImage(t *testing.T) {
 		}
 	}
 }
+
+// Settings from older versions (a settings file saved from the card, a choice made before) go by key
+// and value. "Betaflight OSD" is called "Flight Controller OSD" since 1.12.5, for the VRX it is
+// still bf_osd. Every key, value and default of 1.12.5 Beta 2 has to be there with its meaning,
+// only the default for radio_retries is BALANCED's new one.
+func TestOldSettingsStillFit(t *testing.T) {
+	p := &Preset{Size: 16384}
+	b, err := os.ReadFile("tools/settings-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &p.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, l := range strings.Split(strings.TrimSpace(settingsBeta2), "\n") {
+		f := strings.Split(l, "|") // key|default|value,value,...
+		it := p.item(f[0])
+		if it == nil {
+			t.Errorf("%s is gone", f[0])
+			continue
+		}
+		if it.Default != f[1] {
+			t.Errorf("%s: default %q, was %q", f[0], it.Default, f[1])
+		}
+		if it.Type == "text" {
+			continue
+		}
+		for _, v := range strings.Split(f[2], ",") {
+			if err := p.validate(map[string]string{f[0]: v}); err != nil {
+				t.Error(err)
+			}
+			n++
+		}
+	}
+	if n < 100 {
+		t.Error("only", n, "values looked at")
+	}
+	for v, want := range map[string]string{"0": "AUS", "1": "AN"} {
+		y, err := p.compose(map[string]string{"bf_osd": v})
+		if err != nil || !strings.Contains(string(y), "\nbf_osd: "+v+"\n") {
+			t.Error("bf_osd", v, err)
+		}
+		for _, o := range p.item("bf_osd").Options {
+			if o.Value == v && !strings.HasPrefix(o.Label, want) {
+				t.Errorf("bf_osd %s is now %q", v, o.Label)
+			}
+		}
+	}
+}
+
+// 1.12.6: the three cockpits. The catalogue is in the VRX Pro's image alone (tools/add_preset.py), the
+// one receiver that has the graphics chip CHOPPER and FIGHTER JET need.
+func TestCockpitStyles(t *testing.T) {
+	p := &Preset{Size: 16384}
+	b, err := os.ReadFile("tools/settings-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &p.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	const firmware = "2.0" // the VRX Pro's; the other packages stay at 1.12.6
+	if p.Catalog.Version != firmware {
+		t.Errorf("catalogue %s, patcher %s", p.Catalog.Version, firmware)
+	}
+	for _, v := range []string{"20", "21", "22", "23", "24"} {
+		y, err := p.compose(map[string]string{"hud_overlay": v})
+		if err != nil || !strings.Contains(string(y), "\nhud_overlay: "+v+"\n") {
+			t.Error(v, err)
+		}
+	}
+	if p.validate(map[string]string{"hud_overlay": "25"}) == nil {
+		t.Error("a style the VRX does not have")
+	}
+}
+
+const settingsBeta2 = `
+link_preset|1|0,1,2,3,4,5
+bf_osd|0|0,1
+hud_overlay|17|1,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,2,3,0
+signal_border|3|3,2,1,0
+missing_slices|3|3,2,0,1
+night_mode|0|0,1,2,3
+detect_warn|2|0,1,2
+cam_sharp_apply|0|0,-1,2,5
+screen_mode||,1280x720@100,1920x1080@60,1280x720@60
+display_lock|3|3,0,1,2
+tx_power_mw|500|500,501,400,316,200,150,100,25
+ar8030_max_bw_mhz|40|40,20,10
+ar8030_link_profile|1|3,1,0,2
+ar8030_frame_mode|2|2,0
+enc_profile|0|2,1,0
+heal_speed|1|2,1,0
+breakup_style|0|0,1
+radio_retries|4|3,1,4,5,0,2
+temporal_layers|0|0,1
+video_smooth|1|1,2,0
+dvr_auto|1|1,0
+dvr_audio|1|1,0
+dvr_screen_size|0|0,1
+usb_camera|0|0,1
+warn_tones|0|0,1
+voice|0|0,1,2
+settings_backup|1|1,0
+anim_level|2|2,1,0
+season_greet|1|1,0
+volt_mode|0|0,1
+ui_lang||,0,1,2,3,4,5,6
+pilot_name|PandorasBuechse|
+web_test_api|1|1,0
+rc_sticks|1|1,0
+trick_counter|0|0,1
+highlight_clips|1|1,0
+race_scale|100|100,75,50,35,25,15
+signal_compass|1|1,0
+crash_assist|1|1,0
+crash_rec|0|1,0
+trick_hs_reset|0|0,1
+`

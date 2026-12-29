@@ -8,7 +8,7 @@ import (
 )
 
 func TestWriteVerify(t *testing.T) {
-	img := "/home/claude/img/PandoraOS-1.2.4-VRXPro.img.xz"
+	img := work("img/PandoraOS-1.2.4-VRXPro.img.xz")
 	if _, err := os.Stat(img); err != nil {
 		t.Skip()
 	}
@@ -30,7 +30,7 @@ func TestWriteVerify(t *testing.T) {
 	if n != 1153433600 || last == 0 {
 		t.Fatalf("n=%d last=%d", n, last)
 	}
-	raw, _ := os.Open("/home/claude/img/PandoraOS-1.2.4-VRXPro.img")
+	raw, _ := os.Open(work("img/PandoraOS-1.2.4-VRXPro.img"))
 	h := sha256.New()
 	io.Copy(h, raw)
 	var want [32]byte
