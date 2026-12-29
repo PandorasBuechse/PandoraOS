@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:57:44 +0100
+Subject: [PATCH 157/198] HUD: corners shared by triangles are sent once; race
+ gates turned into the view once, the running clock's hundredths kept as
+ pictures
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_styles.cpp     | 135 ++++++++++++++++++++++++++++-------------
+ render/canvas.hpp      |   8 +++
+ render/canvas_gles.cpp |  24 ++++++++
+ render/canvas_gles.hpp |   3 +
+ render/gles_2d.hpp     |   2 +-
+ 5 files changed, 129 insertions(+), 43 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 5379053..d533351 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -65,12 +65,13 @@ public:
+         tx = c3(T.text); da = c3(T.accent); gr = c3(T.ground); qu = c3(T.quiet); a2 = c3(T.accent2);
+         // 1.12.3: the lists of the Kit before, at the size they had grown to: a new one each time
+         // grew from nothing to 370 kB in every frame.
+-        tri_.swap(spare().tri); txt_.swap(spare().txt); xy_.swap(spare().xy);
++        tri_.swap(spare().tri); idx_.swap(spare().idx); txt_.swap(spare().txt); xy_.swap(spare().xy);
+     }
+     ~Kit() {
+         flush();
+         Spare& k = spare();
+         if (tri_.size() > k.tri.size()) tri_.swap(k.tri);
++        if (idx_.size() > k.idx.size()) idx_.swap(k.idx);
+         if (txt_.capacity() > k.txt.capacity()) txt_.swap(k.txt);
+         if (xy_.capacity() > k.xy.capacity()) xy_.swap(k.xy);
+     }
+@@ -115,21 +116,22 @@ public:
+         const float hw = 0.5f * w, core = std::max(0.0f, hw - f), out = hw + f;
+         const float aa = a * std::min(1.0f, w / px);
+         auto P = [&](V2 b, float o) { return V2{b.x + nx * o, b.y + ny * o}; };
+-        quad(P(p, -out), P(q, -out), P(q, -core), P(p, -core), c, 0, 0, aa, aa);
+-        quad(P(p, -core), P(q, -core), P(q, core), P(p, core), c, aa, aa, aa, aa);
+-        quad(P(p, core), P(q, core), P(q, out), P(p, out), c, aa, aa, 0, 0);
++        room(8, 18);
++        band(P(p, -out), P(p, -core), P(p, core), P(p, out), c, aa, false);
++        band(P(q, -out), P(q, -core), P(q, core), P(q, out), c, aa, true);
+     }
+-    void polyline(const std::vector<V2>& p, float w, C3 c, float a = 1.0f) {
++    void polyline(const std::vector<V2>& p, float w, C3 c, float a = 1.0f) { polyline(p.data(), p.size(), w, c, a); }
++    void polyline(const V2* p, size_t np, float w, C3 c, float a = 1.0f) {
+         // A thin line of many short pieces (TELEMETRY's curves, 120 points
+         // each): its joins mitred. A disc at every join was 90 of the 108
+         // vertices a piece - 80000 a frame.
+-        if (w <= 4.0f * px && p.size() > 8) {
++        if (w <= 4.0f * px && np > 8) {
+             anc_ok_ = false;
+             const float f = 0.5f * px, hw = 0.5f * w, core = std::max(0.0f, hw - f), out = hw + f;
+             const float aa = a * std::min(1.0f, w / px);
+             V2 b0{}, n0{};
+-            for (size_t i = 0; i < p.size(); ++i) {
+-                V2 b = p[i], q = p[i ? i - 1 : i], r = p[i + 1 < p.size() ? i + 1 : i];
++            for (size_t i = 0; i < np; ++i) {
++                V2 b = p[i], q = p[i ? i - 1 : i], r = p[i + 1 < np ? i + 1 : i];
+                 xf(b); xf(q); xf(r);
+                 auto nrm = [](V2 s, V2 t) { const float dx = t.x - s.x, dy = t.y - s.y, l = std::sqrt(dx * dx + dy * dy); return l > 0 ? V2{-dy / l, dx / l} : V2{0, 0}; };
+                 const V2 na = nrm(q, b), nb = nrm(b, r);
+@@ -139,18 +141,19 @@ public:
+                 const V2& s = (na.x != 0 || na.y != 0) ? na : nb;
+                 const float d = std::max(0.5f, n.x * s.x + n.y * s.y);
+                 n.x /= d; n.y /= d;
+-                if (i) {
+-                    auto P = [](V2 c0, V2 m, float o) { return V2{c0.x + m.x * o, c0.y + m.y * o}; };
+-                    quad(P(b0, n0, -out), P(b, n, -out), P(b, n, -core), P(b0, n0, -core), c, 0, 0, aa, aa);
+-                    quad(P(b0, n0, -core), P(b, n, -core), P(b, n, core), P(b0, n0, core), c, aa, aa, aa, aa);
+-                    quad(P(b0, n0, core), P(b, n, core), P(b, n, out), P(b0, n0, out), c, aa, aa, 0, 0);
++                auto P = [&](float o) { return V2{b.x + n.x * o, b.y + n.y * o}; };
++                if (!i || full()) {   // (a new list: the point before once more)
++                    room(8, 18);
++                    if (i) band({b0.x - n0.x * out, b0.y - n0.y * out}, {b0.x - n0.x * core, b0.y - n0.y * core}, {b0.x + n0.x * core, b0.y + n0.y * core}, {b0.x + n0.x * out, b0.y + n0.y * out}, c, aa, false);
+                 }
++                room(4, 18);
++                band(P(-out), P(-core), P(core), P(out), c, aa, i > 0);
+                 b0 = b; n0 = n;
+             }
+             return;
+         }
+-        for (size_t i = 1; i < p.size(); ++i) line(p[i - 1].x, p[i - 1].y, p[i].x, p[i].y, w, c, a);
+-        for (size_t i = 1; i + 1 < p.size(); ++i) disc(p[i].x, p[i].y, w * 0.5f, c, a);   // the joins
++        for (size_t i = 1; i < np; ++i) line(p[i - 1].x, p[i - 1].y, p[i].x, p[i].y, w, c, a);
++        for (size_t i = 1; i + 1 < np; ++i) disc(p[i].x, p[i].y, w * 0.5f, c, a);   // the joins
+     }
+     // A convex polygon, its edges faded over a pixel.
+     void fill(std::vector<V2> p, C3 c, float a = 1.0f) {
+@@ -187,10 +190,15 @@ public:
+         V2 ctr{0, 0};
+         for (size_t i = 0; i < n; ++i) { ctr.x += in[i].x; ctr.y += in[i].y; }
+         ctr.x /= n; ctr.y /= n;
++        room(2 * n + 1, 9 * n);
++        const size_t o = vn_;
++        vtx(ctr, c, a);
++        for (size_t i = 0; i < n; ++i) vtx(in[i], c, a);
++        for (size_t i = 0; i < n; ++i) vtx(out[i], c, 0);
+         for (size_t i = 0; i < n; ++i) {
+-            const size_t j = (i + 1) % n;
+-            tri(ctr, in[i], in[j], c, a, a, a);
+-            quad(in[i], in[j], out[j], out[i], c, a, a, 0, 0);
++            const size_t i0 = o + 1 + i, i1 = o + 1 + (i + 1) % n;
++            three(o, i0, i1);
++            four(i0, i1, i1 + n, i0 + n);
+         }
+     }
+     void rect(float x, float y, float w, float h, C3 c, float a = 1.0f) {
+@@ -223,12 +231,11 @@ public:
+         const float f = 0.5f * px, w = r1 - r0;
+         const float i0 = std::min(r0 + f, r0 + w * 0.5f), i1 = std::max(r1 - f, r0 + w * 0.5f);
+         const float aa = a * std::min(1.0f, w / px);
+-        for (int i = 0; i < n; ++i) {
+-            const float t0 = a0 + span * i / n, t1 = a0 + span * (i + 1) / n;
+-            auto P = [&](float t, float r) { V2 v{cx + r * std::cos(t), cy + r * std::sin(t)}; xf(v); return v; };
+-            quad(P(t0, r0 - f), P(t1, r0 - f), P(t1, i0), P(t0, i0), c, 0, 0, aa, aa);
+-            quad(P(t0, i0), P(t1, i0), P(t1, i1), P(t0, i1), c, aa, aa, aa, aa);
+-            quad(P(t0, i1), P(t1, i1), P(t1, r1 + f), P(t0, r1 + f), c, aa, aa, 0, 0);
++        room((size_t)(n + 1) * 4, (size_t)n * 18);
++        for (int i = 0; i <= n; ++i) {
++            const float t = a0 + span * i / n, co = std::cos(t), si = std::sin(t);
++            auto P = [&](float r) { V2 v{cx + r * co, cy + r * si}; xf(v); return v; };
++            band(P(r0 - f), P(i0), P(i1), P(r1 + f), c, aa, i > 0);
+         }
+         if (caps) {
+             const float rm = 0.5f * (r0 + r1);
+@@ -328,8 +335,10 @@ public:
+     }
+ 
+     void flush() {
+-        if (tn_) cv_->triangles(tri_.data(), (int)(tn_ / 6), mvp_);
+-        tn_ = 0;
++        cut();
++        for (const Part& q : parts_) cv_->triangles_indexed(&tri_[q.v * 6], (int)q.nv, &idx_[q.i], (int)q.ni, mvp_);
++        parts_.clear();
++        v0_ = vn_ = i0_ = in_ = 0;
+         bool hi = false;
+         for (auto& e : txt_) {
+             cv_->set_transform(e.m);
+@@ -368,15 +377,35 @@ private:
+             p.x += dx * fw;
+         }
+         a *= dim_;
+-        if (tn_ + 6 > tri_.size()) tri_.resize(std::max<size_t>(tri_.size() * 2, 6144));
+-        float* const o = &tri_[tn_];
++        float* const o = &tri_[vn_++ * 6];
+         o[0] = p.x; o[1] = p.y; o[2] = c.r * a; o[3] = c.g * a; o[4] = c.b * a; o[5] = a;
+-        tn_ += 6;
+     }
+-    void tri(V2 p, V2 q, V2 r, C3 c, float a0, float a1, float a2_) { vtx(p, c, a0); vtx(q, c, a1); vtx(r, c, a2_); }
++    // 1.12.4: corners shared by a shape's triangles are worked out and sent once (a line 8, not 18;
++    // a disc a third to a quarter). 16-bit places: a list of more than 65535 corners goes in parts.
++    static constexpr size_t kPart = 65535;
++    // Room for a shape of nv corners and ni places. Before its first vtx().
++    void room(size_t nv, size_t ni) {
++        if (vn_ - v0_ + nv > kPart) cut();
++        if ((vn_ + nv) * 6 > tri_.size()) tri_.resize(std::max({tri_.size() * 2, (vn_ + nv) * 6, (size_t)6144}));
++        if (in_ + ni > idx_.size()) idx_.resize(std::max({idx_.size() * 2, in_ + ni, (size_t)2048}));
++    }
++    bool full() const { return vn_ - v0_ + 8 > kPart; }
++    void cut() {
++        if (in_ > i0_) parts_.push_back({v0_, vn_ - v0_, i0_, in_ - i0_});
++        v0_ = vn_; i0_ = in_;
++    }
++    void three(size_t p, size_t q, size_t r) { uint16_t* const o = &idx_[in_]; o[0] = (uint16_t)(p - v0_); o[1] = (uint16_t)(q - v0_); o[2] = (uint16_t)(r - v0_); in_ += 3; }
++    void four(size_t p, size_t q, size_t r, size_t s) { three(p, q, r); three(p, r, s); }
++    void tri(V2 p, V2 q, V2 r, C3 c, float a0, float a1, float a2_) { room(3, 3); vtx(p, c, a0); vtx(q, c, a1); vtx(r, c, a2_); three(vn_ - 3, vn_ - 2, vn_ - 1); }
+     void quad(V2 p0, V2 p1, V2 p2, V2 p3, C3 c, float a0, float a1, float a2_, float a3) {
+-        tri(p0, p1, p2, c, a0, a1, a2_);
+-        tri(p0, p2, p3, c, a0, a2_, a3);
++        room(4, 6);
++        vtx(p0, c, a0); vtx(p1, c, a1); vtx(p2, c, a2_); vtx(p3, c, a3);
++        four(vn_ - 4, vn_ - 3, vn_ - 2, vn_ - 1);
++    }
++    // Across a line or a band: its two faded edges and the core between, joined to the ones before.
++    void band(V2 p0, V2 p1, V2 p2, V2 p3, C3 c, float a, bool join) {
++        vtx(p0, c, 0); vtx(p1, c, a); vtx(p2, c, a); vtx(p3, c, 0);
++        if (join) { const size_t q = vn_ - 4, p = vn_ - 8; for (size_t i = 0; i < 3; ++i) four(p + i, q + i, q + i + 1, p + i + 1); }
+     }
+ 
+     render::Canvas* cv_;
+@@ -385,11 +414,14 @@ private:
+     float A_[6] = {1, 0, 0, 1, 0, 0};
+     V2 anc_{0, 0};
+     bool anc_ok_ = false;
+-    std::vector<float> tri_;   // tn_ of it in use
+-    size_t tn_ = 0;
++    std::vector<float> tri_;       // the corners, six floats each: vn_ in use, this part's from v0_
++    std::vector<uint16_t> idx_;    // three a triangle, counted from the part's first corner: in_ in use
++    size_t vn_ = 0, v0_ = 0, in_ = 0, i0_ = 0;
++    struct Part { size_t v, nv, i, ni; };
++    std::vector<Part> parts_;
+     std::vector<Txt> txt_;
+     std::vector<float> xy_;
+-    struct Spare { std::vector<float> tri; std::vector<Txt> txt; std::vector<float> xy; };
++    struct Spare { std::vector<float> tri; std::vector<uint16_t> idx; std::vector<Txt> txt; std::vector<float> xy; };
+     static Spare& spare() { static thread_local Spare s; return s; }
+ };
+ 
+@@ -2407,11 +2439,14 @@ struct RaceProj {
+     // the track's point -> the HUD plane; false behind or too far to the side
+     bool operator()(const race::V3& X, V2* o) const {
+         const race::V3 c = race::mul(Rcw, X - p);
+-        const double r = std::hypot(c.x, c.y), th = std::atan2(r, c.z);
+-        if (th > 82.0 * race::kDeg) return false;
+-        const double rho = th / (kLensHalfFovDeg * race::kDeg) * fw;
+-        o->x = r > 1e-9 ? (float)(c.x / r * rho) : 0.0f;
+-        o->y = r > 1e-9 ? (float)(-c.y / r * rho) : 0.0f;
++        return cam((float)c.x, (float)c.y, (float)c.z, o);
++    }
++    // ... a point as the camera sees it (x right, y down, z ahead)
++    bool cam(float x, float y, float z, V2* o) const {
++        const float r = std::sqrt(x * x + y * y), th = std::atan2(r, z);
++        if (th > (float)(82.0 * race::kDeg)) return false;
++        const float k = r > 1e-6f ? th * fw / ((float)(kLensHalfFovDeg * race::kDeg) * r) : 0.0f;
++        o->x = x * k; o->y = -y * k;
+         return true;
+     }
+ };
+@@ -2465,11 +2500,16 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+     // Round the frame: beam e (0 top, 1 the far side, 2 bottom, 3 the near side), i of N along it.
+     // A ring: those points `ex` outside the opening's rim at the depth z, on the HUD plane, each worked out once.
+     struct Ring { V2 q[48 + 1]; bool ok[48 + 1]; };
++    // (1.12.4: the gate turned into the camera's view once, not point by point)
++    const race::V3 Cc = race::mul(P.Rcw, g.c - P.p), Cs = race::mul(P.Rcw, sd), Cu = race::mul(P.Rcw, up), Cn = race::mul(P.Rcw, n);
+     auto ring = [&](Ring& R, double ex, double z) {
++        const race::V3 m = Cc + Cn * z, sx = Cs * (hw + ex), uy = Cu * (hh + ex);
++        const float mx = (float)m.x, my = (float)m.y, mz = (float)m.z, ax = (float)sx.x, ay = (float)sx.y, az = (float)sx.z,
++                    bx = (float)uy.x, by = (float)uy.y, bz = (float)uy.z;
+         for (int j = 0; j < 4 * N; ++j) {
+             const int e = j / N;
+-            const double q = (j % N) / (double)N, x = hw + ex, y = hh + ex;
+-            R.ok[j] = P(g.c + sd * (x * (su[e] + (su[e + 1] - su[e]) * q)) + up * (y * (sv[e] + (sv[e + 1] - sv[e]) * q)) + n * z, &R.q[j]);
++            const float q = (float)(j % N) / (float)N, x = su[e] + (su[e + 1] - su[e]) * q, y = sv[e] + (sv[e + 1] - sv[e]) * q;
++            R.ok[j] = P.cam(mx + ax * x + bx * y, my + ay * x + by * y, mz + az * x + bz * y, &R.q[j]);
+         }
+         R.q[4 * N] = R.q[0]; R.ok[4 * N] = R.ok[0];
+     };
+@@ -2478,6 +2518,9 @@ void race_gate(Kit& k, const RaceProj& P, const race::Gate& g, int idx, int role
+         if (A.ok[j] && A.ok[j + 1] && B.ok[j] && B.ok[j + 1]) k.quad_a(A.q[j], A.q[j + 1], B.q[j + 1], B.q[j], c, a0, a0, a1, a1);
+     };
+     auto edge = [&](const Ring& R, float w, C3 c, float al) {
++        bool all = w <= 4.0f * k.px;   // (as polyline()'s thin line)
++        for (int j = 0; j < 4 * N; ++j) all = all && R.ok[j];
++        if (all) { k.polyline(R.q, (size_t)(4 * N + 1), w, c, al); return; }
+         for (int j = 0; j < 4 * N; ++j)
+             if (R.ok[j] && R.ok[j + 1]) k.line(R.q[j].x, R.q[j].y, R.q[j + 1].x, R.q[j + 1].y, w, c, al);
+     };
+@@ -2680,6 +2723,14 @@ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     std::string left = v.started ? fmt(de ? "R %d/%d" : "L %d/%d", std::max(1, v.lap), v.track.laps) : (v.armed ? (de ? "ZUM START" : "TO THE START") : (de ? "ARMEN" : "ARM"));
+     std::string right = v.finished ? (de ? "ZIEL" : "FINISH") : fmt(de ? "TOR %s" : "GATE %s", v.next == 0 ? "S/Z" : fmt("%d", v.next + 1).c_str());
+     std::vector<Piece> p{{L.small, left, 9, k.da, 1.0f, 10}, {L.big, big, 18, k.tx, 1.0f, 10}, {L.small, right, 9, k.da}};
++    if (v.started && !v.finished && big.size() > 2) {
++        // 1.12.4: the running clock's hundredths by themselves: a hundred strings that come again, not a
++        // new one to render in every frame (and the card no longer trembles with their width)
++        const std::string end = big.substr(big.size() - 2);
++        const float slot = k.width(L.big, "00", 18) / k.S(1);
++        p[1].s = big.substr(0, big.size() - 2); p[1].gap = 0;
++        p.insert(p.begin() + 2, {L.big, end, 18, k.tx, 1.0f, 10 + slot - k.width(L.big, end.c_str(), 18) / k.S(1)});
++    }
+     const float w = row_width(k, p) + k.S(30);
+     race_frame(k, L, 0, cy, w, h, k.da, 1.0f);
+     row(k, p, 0, cy - k.S(6), 1, L.shade);
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index 9069b6b..71f9527 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -112,6 +112,14 @@ public:
+     // (or a strip of them), through mvp - which the shapes' transform is
+     // afterwards too.
+     virtual void triangles(const float* v, int n, const float* mvp, bool strip = false) = 0;
++    // 1.12.4: separate triangles whose corners are shared: ni places in the nv vertices, three a triangle.
++    virtual void triangles_indexed(const float* v, int nv, const uint16_t* idx, int ni, const float* mvp) {
++        (void)nv;
++        std::vector<float> t;
++        t.reserve((size_t)ni * 6);
++        for (int i = 0; i < ni; ++i) t.insert(t.end(), v + (size_t)idx[i] * 6, v + (size_t)idx[i] * 6 + 6);
++        triangles(t.data(), ni, mvp);
++    }
+     // One colour over a strip of four corners (x, y, z, u, v), faded by alpha.
+     virtual void solid_quad(const float* v, float r, float g, float b, float alpha) = 0;
+     // A string with its left at x (align 0), centred on it (1) or its right at
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index 5dd7694..f5990fb 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -343,6 +343,30 @@ void CanvasGles::triangles(const float* v, int n, const float* mvp, bool strip)
+     set_transform(mvp);
+ }
+ 
++#if !KESTREL_SOFT_HUD
++void CanvasGles::triangles_indexed(const float* v, int nv, const uint16_t* idx, int ni, const float* mvp) {
++    flush_batch();
++    if (!gl_.flat || nv <= 0 || ni <= 0) return;
++    if (!gl_.flat_vbo) glGenBuffers(1, &gl_.flat_vbo);
++    if (!gl_.flat_ibo) glGenBuffers(1, &gl_.flat_ibo);
++    glUseProgram(gl_.flat);
++    glUniformMatrix4fv(gl_.flat_mvp, 1, GL_FALSE, mvp);
++    glBindBuffer(GL_ARRAY_BUFFER, gl_.flat_vbo);
++    glBufferData(GL_ARRAY_BUFFER, (size_t)nv * 6 * sizeof(float), v, GL_STREAM_DRAW);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_.flat_ibo);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (size_t)ni * sizeof(uint16_t), idx, GL_STREAM_DRAW);
++    glEnableVertexAttribArray(gl_.flat_pos);
++    glVertexAttribPointer(gl_.flat_pos, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
++    glEnableVertexAttribArray(gl_.flat_col);
++    glVertexAttribPointer(gl_.flat_col, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(2 * sizeof(float)));
++    glDrawElements(GL_TRIANGLES, (GLsizei)ni, GL_UNSIGNED_SHORT, (void*)0);
++    glDisableVertexAttribArray(gl_.flat_pos);
++    glDisableVertexAttribArray(gl_.flat_col);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
++    set_transform(mvp);
++}
++#endif
++
+ void CanvasGles::solid_quad(const float* v, float r, float g, float b, float a) {
+     flush_batch();
+     glUniform1i(gl_.u_is_text, 0);
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index 059e857..7263f62 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -50,6 +50,9 @@ public:
+     void submit() override;
+     void copy_quad(ImageId image, const float* v, const float* mvp, float alpha, bool replace = false) override;
+     void triangles(const float* v, int n, const float* mvp, bool strip) override;
++#if !KESTREL_SOFT_HUD   // (drawn on the CPU: taken apart into triangles(), nothing is won)
++    void triangles_indexed(const float* v, int nv, const uint16_t* idx, int ni, const float* mvp) override;
++#endif
+     void solid_quad(const float* v, float r, float g, float b, float alpha) override;
+     float text_quad(const char* text, float x, float gy, float scale, int align,
+                     const float* rgb, float a) override;
+diff --git a/render/gles_2d.hpp b/render/gles_2d.hpp
+index 0460dd4..b0f6023 100644
+--- a/render/gles_2d.hpp
++++ b/render/gles_2d.hpp
+@@ -28,7 +28,7 @@ struct Gles2d {
+     GLuint ext_warp = 0;      // ... with the warp-zoom
+     GLuint snap = 0;          // a texture of premultiplied RGBA as it is (the gallery's copy of the screen)
+     GLuint flat = 0;          // a colour per vertex, premultiplied (the stats charts, pixel-space fills)
+-    GLuint flat_vbo = 0;
++    GLuint flat_vbo = 0, flat_ibo = 0;
+     GLint  flat_mvp = -1, flat_pos = -1, flat_col = -1;
+ 
+     // EGL's DMA-BUF import (a video picture as a texture, no copy).
+-- 
+2.43.0
+

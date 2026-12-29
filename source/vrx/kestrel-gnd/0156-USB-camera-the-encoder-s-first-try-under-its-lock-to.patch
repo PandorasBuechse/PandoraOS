@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:57:44 +0100
+Subject: [PATCH 156/198] USB camera: the encoder's first try under its lock
+ too (OFF and ON at once)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dvr/usb_camera.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/dvr/usb_camera.cpp b/dvr/usb_camera.cpp
+index f259cbc..15fb09f 100644
+--- a/dvr/usb_camera.cpp
++++ b/dvr/usb_camera.cpp
+@@ -270,8 +270,11 @@ static int wait_byte(int s, int ms) {
+ bool UsbCamera::session(Impl& c) {
+     state_ = kStarting;
+     // Before the USB port is touched: is there an encoder at all?
+-    if (!c.jpeg->init(1280, 720, c.quality.q())) { printf("usb camera: no JPEG encoder\n"); return false; }
+-    c.jpeg->deinit();
++    {
++        std::lock_guard<std::mutex> lk(jm_);   // OFF and ON at once: a sampler of the last session may still be in it
++        if (!c.jpeg->init(1280, 720, c.quality.q())) { printf("usb camera: no JPEG encoder\n"); return false; }
++        c.jpeg->deinit();
++    }
+     pid_t pid = -1;
+     const int sock = usbgadget::spawn_guard(&pid);
+     if (sock < 0) { printf("usb camera: the guard does not start: %s\n", strerror(errno)); return false; }
+-- 
+2.43.0
+

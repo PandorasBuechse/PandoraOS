@@ -1,0 +1,346 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:05:40 +0100
+Subject: [PATCH 159/198] analog: the engine and its own radio client build as
+ module kg_analog; no setenv in the running process, setters safe without a
+ demodulator
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                             | 23 +++++++++++++-
+ base/frame_mode.cpp                        |  1 +
+ base/frame_mode.hpp                        |  2 ++
+ hal/picture.hpp                            |  2 ++
+ third_party/analogascention/README.md      | 13 ++++++--
+ third_party/analogascention/aa_engine.c    | 26 +++++++--------
+ third_party/analogascention/ardsp.c        |  5 +--
+ third_party/analogascention/ardsp.h        |  6 ++++
+ third_party/analogascention/dma_wide.inc   |  2 +-
+ third_party/ar_libre/README.md             |  7 ++++
+ third_party/ar_libre/analog_client_names.h | 37 ++++++++++++++++++++++
+ third_party/ar_libre/arlink.c              |  2 +-
+ 12 files changed, 104 insertions(+), 22 deletions(-)
+ create mode 100644 third_party/ar_libre/README.md
+ create mode 100644 third_party/ar_libre/analog_client_names.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f7a23e5..5d07b63 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -180,6 +180,23 @@ kestrel_module(bsp FOLDERS bsp DEPS base
+     SOURCES bsp/board.cpp ${KESTREL_BOARD_SRC})
+ # The parts of the system as the rest sees them (interfaces, no code).
+ kestrel_module(system FOLDERS system DEPS base)
++# The analog receiver (analog/): AnalogAscention's engine, built as its Makefile builds it, and the engine's own copy
++# of ar_libre's client under names of its own (third_party/ar_libre/README.md); the HD link's library stays as it is.
++set(_aa third_party/analogascention)
++set(_aa_srcs ${_aa}/aa_engine.c ${_aa}/ardsp.c ${_aa}/dma_tl.c ${_aa}/dma_tl4.c ${_aa}/aa_latdbg.c ${_aa}/aa_rxlog.c
++             ${_aa}/aa_fast.c ${_aa}/aa_fusion.c ${_aa}/aaf.c)
++kestrel_module(analog FOLDERS analog DEPS hal system
++    SOURCES analog/analog_system.cpp analog/receiver.cpp ${_aa_srcs} third_party/ar_libre/arlink.c
++    LIBS pthread m)
++target_compile_options(kg_analog PRIVATE
++    "SHELL:-include ${CMAKE_SOURCE_DIR}/third_party/ar_libre/analog_client_names.h")
++set(_aa_cpu "")
++if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
++    set(_aa_cpu "-mcpu=cortex-a55")
++endif()
++set_source_files_properties(${_aa_srcs} PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-w;-DAA_FAST;${_aa_cpu}")
++# (without -ffast-math: its reference arithmetic models the CPU's half-precision floats exactly)
++set_source_files_properties(${_aa}/aaf.c PROPERTIES COMPILE_OPTIONS "-O3;-w;${_aa_cpu}")
+ kestrel_module(region FOLDERS region DEPS base
+     SOURCES region/zones.cpp region/zones_data.cpp region/fpv_rules.cpp)
+ kestrel_module(render FOLDERS render DEPS base
+@@ -219,7 +236,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+     SOURCES web/webstream.cpp web/test_api.cpp)
+-kestrel_module(app FOLDERS app DEPS web radio)
++kestrel_module(app FOLDERS app DEPS web radio analog)
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+@@ -386,6 +403,10 @@ if(KESTREL_TESTS)
+     add_executable(usb_camera_test tools/test/usb_camera_test.cpp dvr/usb_gadget.cpp)   # 1.12.3: the USB camera's gadget and answers
+     target_include_directories(usb_camera_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME usb_camera_test COMMAND usb_camera_test)
++    # The analog receiver: its channel table; the switch, the choice at start and the fields without an engine.
++    kestrel_test(analog_channels_test)
++    kestrel_test(analog_receiver_test analog)
++    target_link_options(analog_receiver_test PRIVATE -Wl,--wrap=aa_field_chroma)
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/base/frame_mode.cpp b/base/frame_mode.cpp
+index c6a0569..03329cd 100644
+--- a/base/frame_mode.cpp
++++ b/base/frame_mode.cpp
+@@ -5,3 +5,4 @@ std::atomic<int> g_camera_fps{0};
+ std::atomic<int> g_video_smooth{1};
+ std::atomic<int> g_smooth_catchup_test_ms{0};
+ std::atomic<int> g_camera_lines{0};
++std::atomic<int> g_camera_rows_race{0};
+diff --git a/base/frame_mode.hpp b/base/frame_mode.hpp
+index 315fb7a..01fc18b 100644
+--- a/base/frame_mode.hpp
++++ b/base/frame_mode.hpp
+@@ -31,6 +31,8 @@ extern std::atomic<int> g_video_smooth;
+ extern std::atomic<int> g_smooth_catchup_test_ms;
+ // ... and its lines (the picture's height), written before the rate.
+ extern std::atomic<int> g_camera_lines;
++// The analog receiver hands its fields over row by row (VIDEO > Display LOW DELAY). Never in PandoraOS yet: kept 0.
++extern std::atomic<int> g_camera_rows_race;
+ 
+ static inline const char *frame_mode_label(int m) {
+     switch (m) {
+diff --git a/hal/picture.hpp b/hal/picture.hpp
+index c452629..82fc7d0 100644
+--- a/hal/picture.hpp
++++ b/hal/picture.hpp
+@@ -57,6 +57,8 @@ struct DecodedUnit{
+     // missing part after that. The whole picture follows as usual, same pts.
+     bool early = false;
+     std::shared_ptr<std::atomic<uint64_t>> bottom_eta_us;
++    // An analog field put up as its rows come: how long a row takes, us (0: not one).
++    double row_us = 0;
+     // Each slice's own timing (base/slice_times.hpp), where the source has it.
+     SliceTimesPtr slices;
+ 
+diff --git a/third_party/analogascention/README.md b/third_party/analogascention/README.md
+index b6b720b..09ecb64 100644
+--- a/third_party/analogascention/README.md
++++ b/third_party/analogascention/README.md
+@@ -28,13 +28,20 @@ Since v0.1.0-beta9 (the copy before, at bcb07a7), as its `CHANGELOG.md` has it -
+ - carrier placement that follows the picture's brightness, opt-in (`AA_PLACE=1`; off by default).
+ `aa_engine.h` only gained `aa_fusion_active()` (0 here, always): nothing kestrel-gnd calls changed.
+ 
+-Not taken: its copy of ar_libre's client library (`engine/arlink.c`). The engine runs on the client kestrel-gnd
+-already links (ar_libre's `libar8030_client`), which has the three calls AnalogAscention added to its copy
++Not taken: its copy of ar_libre's client library (`engine/arlink.c`). In PandoraOS the engine has a client of its own,
++ar_libre's source built into the program under other names (`third_party/ar_libre/README.md`): the HD link keeps the
++`libar8030_client.so` it always had. That source has the three calls AnalogAscention added to its copy
+ (`arlink_post`, `arlink_set_heartbeat`, `arlink_devfd`) from ar_libre's `analog-native` branch on. `arlink.h` here is
+ that library's header. The engine calls no other function of it than before. (Its copy's change since beta4 - its
+ timed waits on the monotonic clock instead of the wall clock - is that library's business, not the engine's.)
+ 
+-Not changed for kestrel-gnd: the files are AnalogAscention's as they are. What kestrel-gnd needs (HD and analog in
++Changed for PandoraOS (each place is marked `PandoraOS:` in the code):
++- `ardsp.h`, `ardsp.c`, `dma_wide.inc`, `aa_engine.c`: three run-wide switches are variables (`ardsp_run_debug`,
++  `ardsp_run_sweep`, `ardsp_run_dmaw`) instead of environment variables set with `setenv` while the process has other
++  threads; the wide stage's switch follows each run instead of the first one of the process;
++- `aa_engine.c`: the sharpness, detail and chroma gate setters do nothing without a running demodulator.
++
++The rest is AnalogAscention's as it is. What kestrel-gnd needs (HD and analog in
+ one process) is AnalogAscention's own now: each `aa_start()` starts from scratch (queue, sequence counters, threads,
+ counters, gain, search, the receive filter, the AFC and the narrow filter's AUTO), `aa_stop()` closes the sample
+ socket (without that, arlink.ko stays in use and the radio cannot be reloaded for HD), frees the demodulator, joins
+diff --git a/third_party/analogascention/aa_engine.c b/third_party/analogascention/aa_engine.c
+index b35efea..a3c1030 100644
+--- a/third_party/analogascention/aa_engine.c
++++ b/third_party/analogascention/aa_engine.c
+@@ -2870,7 +2870,7 @@ static bb_host_t *g_host;
+ static pthread_t th_reader, th_worker[4], th_agc, th_sweep, th_lsync, th_scan, th_track, th_dmadiv, th_plan, th_fusion;
+ // which of them run (each joined once, by aa_stop), and how far aa_start got with the radio
+ static int have_reader, have_worker[4], have_agc, have_sweep_th, have_lsync_th, have_scan, have_track, have_dmadiv, have_plan, have_fusion;
+-static int connected, streaming, set_env_sweep, set_env_debug, set_env_dmaw;
++static int connected, streaming;
+ // The lock watchdog (flight safety; tracker, once a second). No picture for AA_LOCKWD (3) s while the tracker measures
+ // a strong signal (C/N >= AA_LOCKWD_CN, 15 dB) and no search runs: the levels, the line lock and the vertical lock start
+ // afresh (ardsp_retune), as at a channel change; while it stays lost, again after twice the wait each time (at most
+@@ -3146,7 +3146,7 @@ int aa_start(const aa_config_t *c, const aa_sink_t *s) {
+     running = 1;
+     // The demodulator's debug messages: lock events, line-length and edge statistics. Without a signal they are about
+     // 40 lines (2.4 kB) a second (measured), locked about 8 (0.75 kB, from the code): only when asked for.
+-    if (cfg.verbose && !getenv("ARDSP_DEBUG")) { setenv("ARDSP_DEBUG", "1", 0); set_env_debug = 1; }
++    ardsp_run_debug = cfg.verbose != 0;   // PandoraOS: a variable, not setenv (other threads of the process call getenv)
+     debug_hooks = getenv("AA_DEBUG_HOOKS") && atoi(getenv("AA_DEBUG_HOOKS")) > 0;
+     // (sample path DMA: on by default. Offline on the box (the engine's threads on a 35 dB recording at the radio's pace,
+     // tools harness dreplay): capture -> consumed 1.88 -> 1.60 ms median, 2.33 -> 1.95 p90, CPU the same; overloaded
+@@ -3186,7 +3186,7 @@ int aa_start(const aa_config_t *c, const aa_sink_t *s) {
+         sweep_ok = !r;
+         fprintf(stderr, "aa: sweep-step frame program (0x%x ticks) -> %d%s\n", sweep_dur, r, r ? " (old firmware? using the broadcast receive)" : "");
+     }
+-    if (sweep_ok && !getenv("ARDSP_SWEEP")) { setenv("ARDSP_SWEEP", "1", 0); set_env_sweep = 1; }   // colour table of that receive path
++    ardsp_run_sweep = sweep_ok != 0;   // colour table of that receive path
+     rx_narrow = 0; told_narrow = 0; narrow_cn = 99; narrow_switches = afc_moves = afc_jumps = g1_kicks = 0; afc_khz = 0; afc_reside(); afc_flips = 0;
+     hole_seen_n = 0; hole_seen_t = 0; g1_hint = -1; g1_ticks = 0; g1_last = g1_quiet = 0;
+     wide_code = cfg.bwcode >= 0 && cfg.bwcode <= 5 ? cfg.bwcode : 4;
+@@ -3261,9 +3261,8 @@ int aa_start(const aa_config_t *c, const aa_sink_t *s) {
+     // the process (dmaw_on), and ardsp_new already asks it (the comb's ring); set later, the menu's DMA start (no test
+     // variables) ran without the wide stage. On mode 29, where the fallback below may land, it changes nothing: that
+     // stream is decoded narrow only)
+-    if (sample_dma && (getenv("AA_DMA_WIDE") ? atoi(getenv("AA_DMA_WIDE")) == 1 : 1) && dma_base != 29 && !getenv("ARDSP_DMAW")) {
+-        setenv("ARDSP_DMAW", "1", 0); set_env_dmaw = 1;
+-    }
++    if (sample_dma && (getenv("AA_DMA_WIDE") ? atoi(getenv("AA_DMA_WIDE")) == 1 : 1) && dma_base != 29) ardsp_run_dmaw = 1;
++    else ardsp_run_dmaw = 0;   // PandoraOS: each run its own (a CPU path run after a DMA one)
+     dma_rate_on = 0;
+     {   // AA_DMA_RATE (above dma_rate_write): the native period before ardsp_new and the prewarm (the filters are designed for it)
+         const char *e = sample_dma && !fusion_on ? getenv("AA_DMA_RATE") : NULL;   // (the pair stream sets its own)
+@@ -3425,10 +3424,8 @@ void aa_stop(void) {
+     if (fast_dec) { fast_dec = 0; aa_fast_stop(); }
+     if (dsp) { ardsp_free(dsp); dsp = NULL; }                   // (made again by the next aa_start)
+     if (pmqos_fd >= 0) { close(pmqos_fd); pmqos_fd = -1; }      // (the request ends with the descriptor)
+-    // the variables this run set for the demodulator (ardsp_new reads them), so that the next run decides afresh
+-    if (set_env_sweep) { unsetenv("ARDSP_SWEEP"); set_env_sweep = 0; }
+-    if (set_env_debug) { unsetenv("ARDSP_DEBUG"); set_env_debug = 0; }
+-    if (set_env_dmaw) { unsetenv("ARDSP_DMAW"); set_env_dmaw = 0; }
++    // what this run told the demodulator (ardsp.h), so that the next run decides afresh
++    ardsp_run_sweep = ardsp_run_debug = ardsp_run_dmaw = 0;
+ }
+ int  aa_running(void) { return running; }
+ void aa_set_cpu_capped(int pct) { __atomic_store_n(&cpu_cap_pct, pct < 0 ? 0 : pct, __ATOMIC_RELAXED); }
+@@ -3446,16 +3443,17 @@ void aa_set_lo_offset(int khz) {
+     if (khz != lo_off_khz) { lo_off_khz = khz; rx_tune(cur_khz); }
+ }
+ void aa_set_gain(int gain) { fixed_gain = gain; if (scan.active) scan.old_gain = gain; }
+-void aa_set_sharpness(int level) { ardsp_set_sharpness(dsp, level); aa_fast_set_sharpness(level); }
+-void aa_set_dma_detail(int mode) { ardsp_set_dma_detail(dsp, mode); aa_fast_set_detail(mode); }
++// PandoraOS: "if (dsp)" on the sharpness, detail and chroma gate setters too, as the ones below have it
++void aa_set_sharpness(int level) { if (dsp) ardsp_set_sharpness(dsp, level); aa_fast_set_sharpness(level); }
++void aa_set_dma_detail(int mode) { if (dsp) ardsp_set_dma_detail(dsp, mode); aa_fast_set_detail(mode); }
+ // Sound (aa_engine.h): the demodulator's own switch (engine/dma_audio.inc); held across runs
+ void aa_set_audio(int khz) { ardsp_audio_set(khz < 0 ? 0 : khz); audio_route(); }
+ int  aa_audio_khz(void) { return ardsp_audio_khz(); }
+ int  aa_audio_read(int16_t *mono, int max) { return ardsp_audio_read(mono, max); }
+ void aa_audio_trim(double ppm) { ardsp_audio_trim(ppm); }
+ void aa_audio_info(aa_audio_info_t *ai) { ardsp_audio_stat_t as; ardsp_audio_stat(&as); ai->khz = as.khz; ai->playing = as.open; ai->spread = as.cv; ai->dev_khz = as.dev_khz; ai->off_khz = as.off_khz; ai->samples = as.samples; }
+-void aa_set_dma_chroma_gate(int lo, int hi) { ardsp_set_dma_chroma_gate(dsp, lo, hi); aa_fast_set_chroma_gate(lo, hi); }
+-void aa_set_dma_chroma_gates(int lo, int hi, int slo, int shi) { ardsp_set_dma_chroma_gates(dsp, lo, hi, slo, shi); aa_fast_set_chroma_gates(lo, hi, slo, shi); }
++void aa_set_dma_chroma_gate(int lo, int hi) { if (dsp) ardsp_set_dma_chroma_gate(dsp, lo, hi); aa_fast_set_chroma_gate(lo, hi); }
++void aa_set_dma_chroma_gates(int lo, int hi, int slo, int shi) { if (dsp) ardsp_set_dma_chroma_gates(dsp, lo, hi, slo, shi); aa_fast_set_chroma_gates(lo, hi, slo, shi); }
+ // (the setters below do nothing while the engine is stopped: the demodulator they set is made by aa_start; the
+ // application sets them after it, and not while aa_stop runs)
+ void aa_set_noise_reduction(int on) { if (dsp) ardsp_set_noise_reduction(dsp, on); aa_fast_set_noise_reduction(on); }
+diff --git a/third_party/analogascention/ardsp.c b/third_party/analogascention/ardsp.c
+index 3f2117e..7d03ad6 100644
+--- a/third_party/analogascention/ardsp.c
++++ b/third_party/analogascention/ardsp.c
+@@ -4,6 +4,7 @@
+ #include "ardsp.h"
+ #include "aa_latdbg.h"
+ #include <limits.h>
++int ardsp_run_debug, ardsp_run_sweep, ardsp_run_dmaw;   // PandoraOS: see ardsp.h
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -577,7 +578,7 @@ ardsp_t *ardsp_new(double fs, ardsp_field_cb fcb, ardsp_line_cb lcb, void *user)
+     d->wavdbg = getenv("ARDSP_WAVDBG") ? atoi(getenv("ARDSP_WAVDBG")) : 0;
+     d->r_lo = getenv("ARDSP_RLO") ? atof(getenv("ARDSP_RLO")) : 4.7; d->r_hi = getenv("ARDSP_RHI") ? atof(getenv("ARDSP_RHI")) : 1.1;
+     if (getenv("ARDSP_HLOG")) d->hlog = fopen(getenv("ARDSP_HLOG"), "w");
+-    d->dbg = getenv("ARDSP_DEBUG") != NULL;
++    d->dbg = ardsp_run_debug || getenv("ARDSP_DEBUG") != NULL;
+     d->fullline = getenv("ARDSP_FULLLINE") != NULL;
+     if (getenv("ARDSP_LINES")) d->lf = fopen(getenv("ARDSP_LINES"), "w");
+     d->hofs = getenv("ARDSP_HOFS") ? atof(getenv("ARDSP_HOFS")) : 0;       // 0 = standard (9.4 / 10.5 us)
+@@ -602,7 +603,7 @@ ardsp_t *ardsp_new(double fs, ardsp_field_cb fcb, ardsp_line_cb lcb, void *user)
+     d->iqbal = getenv("ARDSP_IQBAL") ? atoi(getenv("ARDSP_IQBAL")) : 2;
+     d->iq_r = 1.0733; d->iq_x = 0.0738;                         // measured: I/Q power ratio, correlation
+     { const double g = sqrt(d->iq_r), cc = sqrt(1.0 - d->iq_x * d->iq_x); d->iq_a = (float)(g / cc - 1.0); d->iq_b = (float)(-d->iq_x / cc); }
+-    d->sweep = getenv("ARDSP_SWEEP") != NULL && atoi(getenv("ARDSP_SWEEP")) != 0;   // the radio runs the measurement-step program
++    d->sweep = getenv("ARDSP_SWEEP") != NULL ? atoi(getenv("ARDSP_SWEEP")) != 0 : ardsp_run_sweep;   // the radio runs the measurement-step program
+     // LEGACY colour trim (against the reference receiver; see docs/COLOUR.md for what it made up for)
+     d->sat_legacy = getenv("ARDSP_SAT") ? (float)atof(getenv("ARDSP_SAT")) : d->sweep ? 0.64f : 0.80f;
+     d->vsign = getenv("ARDSP_VSIGN") ? atoi(getenv("ARDSP_VSIGN")) : 1;
+diff --git a/third_party/analogascention/ardsp.h b/third_party/analogascention/ardsp.h
+index 6a0f692..6d73410 100644
+--- a/third_party/analogascention/ardsp.h
++++ b/third_party/analogascention/ardsp.h
+@@ -16,6 +16,12 @@
+ #include <stdint.h>
+ #include "dma_tl.h"                    // (dtl_seg_t: format level 7's counter segments)
+ 
++// PandoraOS: what the engine tells the demodulator for one run (set before ardsp_new, 0 again after it): the debug
++// messages, the measurement-step receive path, the DMA stream's wide stage. They were the environment variables
++// ARDSP_DEBUG, ARDSP_SWEEP and ARDSP_DMAW, set and unset by the engine: setenv in a process whose other threads call
++// getenv is undefined. The variables still work for tests, given from outside.
++extern int ardsp_run_debug, ardsp_run_sweep, ardsp_run_dmaw;
++
+ #define ARDSP_COLS 720
+ #define ARDSP_MAX_FIELD_LINES 320
+ 
+diff --git a/third_party/analogascention/dma_wide.inc b/third_party/analogascention/dma_wide.inc
+index 159fc16..d0185a2 100644
+--- a/third_party/analogascention/dma_wide.inc
++++ b/third_party/analogascention/dma_wide.inc
+@@ -47,7 +47,7 @@ struct dmaw_scratch {
+     int32_t bs[DMAW_NB + 1], be[DMAW_NB + 1];
+ };
+ static int dmaw_cwb(void) { static int v = -1; if (v < 0) { v = getenv("ARDSP_DMAW_CWB") ? atoi(getenv("ARDSP_DMAW_CWB")) : 4; v = v < 3 ? 3 : v > 6 ? 6 : v; } return v; }
+-static int dmaw_on(void) { static int v = -1; if (v < 0) v = getenv("ARDSP_DMAW") && atoi(getenv("ARDSP_DMAW")) != 0; return v; }
++static int dmaw_on(void) { static int v = -2; if (v == -2) v = getenv("ARDSP_DMAW") ? atoi(getenv("ARDSP_DMAW")) != 0 : -1; return v >= 0 ? v : ardsp_run_dmaw; }   // PandoraOS: the environment (tests) once, else this run's
+ // (ARDSP_DMAW_BR=0: no picture-only grid samples at the block change (dmaw_work), as before)
+ static int dmaw_br(void) { static int v = -1; if (v < 0) v = !getenv("ARDSP_DMAW_BR") || atoi(getenv("ARDSP_DMAW_BR")) != 0; return v; }
+ static int dmaw_curv(void) { static int v = -1; if (v < 0) v = getenv("ARDSP_DMAW_CURV") ? atoi(getenv("ARDSP_DMAW_CURV")) : 0; return v; }
+diff --git a/third_party/ar_libre/README.md b/third_party/ar_libre/README.md
+new file mode 100644
+index 0000000..d791636
+--- /dev/null
++++ b/third_party/ar_libre/README.md
+@@ -0,0 +1,7 @@
++# ar_libre's client, for the analog receiver
++
++From https://github.com/gehee/ar_libre at commit ff83411: `lib/arlink.c`, `lib/arlink.h`, `lib/ioctl_sizes.inc` and
++`driver/arlink_uapi.h`. Licence: GPL-2.0-or-later (each file's SPDX line; `LICENSE`).
++
++Changed for PandoraOS: the include path of `arlink_uapi.h`, and `analog_client_names.h` (new), which gives the public
++calls names of their own. See there for why. The HD link does not use this copy.
+diff --git a/third_party/ar_libre/analog_client_names.h b/third_party/ar_libre/analog_client_names.h
+new file mode 100644
+index 0000000..cbf8dfc
+--- /dev/null
++++ b/third_party/ar_libre/analog_client_names.h
+@@ -0,0 +1,37 @@
++/* PandoraOS: the analog receiver's own copy of ar_libre's client, under names of its own.
++ *
++ * The HD link runs on libar8030_client.so as the image has it. The analog engine needs a newer version of the same
++ * library (arlink_post, arlink_set_heartbeat, arlink_devfd). Both in one process under the same names would replace
++ * the HD link's calls too (the program exports its symbols), so this file is included first (-include, CMakeLists.txt)
++ * into arlink.c and into everything that uses the analog copy, and renames each public call. Only one of the two has
++ * the radio open at any time: the HD link lets go of it before analog starts, and the other way round.
++ */
++#ifndef PANDORA_ANALOG_CLIENT_NAMES_H
++#define PANDORA_ANALOG_CLIENT_NAMES_H
++#define bb_host_connect analog_bb_host_connect
++#define bb_host_disconnect analog_bb_host_disconnect
++#define bb_dev_getlist analog_bb_dev_getlist
++#define bb_dev_freelist analog_bb_dev_freelist
++#define bb_dev_open analog_bb_dev_open
++#define bb_dev_close analog_bb_dev_close
++#define bb_init analog_bb_init
++#define bb_start analog_bb_start
++#define bb_ioctl analog_bb_ioctl
++#define bb_ioctl_ex analog_bb_ioctl_ex
++#define bb_socket_open analog_bb_socket_open
++#define bb_socket_read analog_bb_socket_read
++#define bb_socket_write analog_bb_socket_write
++#define bb_socket_close analog_bb_socket_close
++#define arlink_version analog_arlink_version
++#define arlink_socket_rx_ns analog_arlink_socket_rx_ns
++#define arlink_socket_read_now analog_arlink_socket_read_now
++#define arlink_socket_poll_fd analog_arlink_socket_poll_fd
++#define arlink_socket_write_all analog_arlink_socket_write_all
++#define arlink_socket_write_nowait analog_arlink_socket_write_nowait
++#define arlink_socket_on_write analog_arlink_socket_on_write
++#define arlink_request analog_arlink_request
++#define arlink_subscribe analog_arlink_subscribe
++#define arlink_post analog_arlink_post
++#define arlink_set_heartbeat analog_arlink_set_heartbeat
++#define arlink_devfd analog_arlink_devfd
++#endif
+diff --git a/third_party/ar_libre/arlink.c b/third_party/ar_libre/arlink.c
+index 7238bf2..93337e2 100644
+--- a/third_party/ar_libre/arlink.c
++++ b/third_party/ar_libre/arlink.c
+@@ -36,7 +36,7 @@
+ #define _GNU_SOURCE
+ #include "arlink.h"
+ 
+-#include "../driver/arlink_uapi.h"
++#include "arlink_uapi.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+-- 
+2.43.0
+

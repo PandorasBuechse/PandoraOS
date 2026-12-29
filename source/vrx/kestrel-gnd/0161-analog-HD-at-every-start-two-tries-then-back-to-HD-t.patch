@@ -1,0 +1,1050 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:08:17 +0100
+Subject: [PATCH 161/198] analog: HD at every start, two tries then back to HD,
+ the second on the CPU path's image; dead radio seen; HD's firmware tried
+ twice; the radio's own USB interrupt; setters and stop never at once; bench
+ log line; tests
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ analog/analog_system.cpp                |  60 ++++--
+ analog/analog_system.hpp                |  16 +-
+ analog/receiver.cpp                     | 234 +++++++++++++++++-------
+ analog/receiver.hpp                     |  30 ++-
+ analog/retry.hpp                        |  52 ++++++
+ analog/settings.hpp                     |   6 +-
+ base/no_signal.hpp                      |   3 +-
+ system/gnd/analog_options.hpp           |   5 +-
+ third_party/analogascention/README.md   |   1 +
+ third_party/analogascention/aa_engine.c |   1 +
+ third_party/analogascention/aa_engine.h |   1 +
+ tools/test/analog_receiver_test.cpp     | 155 +++++++++++-----
+ 12 files changed, 433 insertions(+), 131 deletions(-)
+ create mode 100644 analog/retry.hpp
+
+diff --git a/analog/analog_system.cpp b/analog/analog_system.cpp
+index 00007d1..06156fe 100644
+--- a/analog/analog_system.cpp
++++ b/analog/analog_system.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <cctype>
+ #include <cstdio>
++#include <cstdlib>
+ #include <fstream>
+ #include <regex>
+ #include <sstream>
+@@ -61,11 +62,23 @@ void set_governors(const SystemState& st) {
+     for (auto& g : st.governors) write_file(g.first, "performance");
+ }
+ 
+-// The radio's USB interrupts (8000 a second) to core 3, the memory card, 2D
++// "...hcd:usb<bus>" in a line of /proc/interrupts, and not usb1 in usb12.
++bool on_usb_bus(const std::string& line, int bus) {
++    const std::string n = "hcd:usb" + std::to_string(bus);
++    for (size_t at = line.find(n); at != std::string::npos; at = line.find(n, at + 1))
++        if (at + n.size() >= line.size() || !std::isdigit((unsigned char)line[at + n.size()])) return true;
++    return false;
++}
++
++// The radio's USB interrupts to core 2 with the DMA stream (3700 a second;
++// core 3 is the thread's that reads the radio), to core 3 with the CPU path's
++// image (8000 a second), as AnalogAscention's analogascention-ctl does it; the
++// controller by the bus the radio is on now. The memory card, 2D
+ // engine and video codec to core 1: core 0 belongs to the receiver's tracking
+ // thread (AnalogAscention measured twice the dropped blocks with a recording's
+ // interrupts on core 0).
+-void record_irqs(SystemState& st, const SystemPaths& p) {
++void record_irqs(SystemState& st, const SystemPaths& p, bool dma) {
++    const int found = radio_usb_bus(p), bus = found > 0 ? found : 1;
+     std::ifstream f(p.interrupts);
+     std::string line;
+     while (std::getline(f, line)) {
+@@ -74,7 +87,7 @@ void record_irqs(SystemState& st, const SystemPaths& p) {
+         const std::string irq = trim(line.substr(0, colon));
+         if (irq.empty() || !std::isdigit((unsigned char)irq[0])) continue;
+         const char* mask = nullptr;
+-        if (line.find("ehci_hcd:usb1") != std::string::npos || line.find("dwc3") != std::string::npos) mask = "8";
++        if (on_usb_bus(line, bus) || line.find("dwc3") != std::string::npos) mask = dma ? "4" : "8";
+         else for (const char* n : {"dw-mci", "rga2", "rkvenc", "rkvdec", "vepu", "vdpu"})
+             if (line.find(n) != std::string::npos) { mask = "2"; break; }
+         if (!mask) continue;
+@@ -123,7 +136,7 @@ bool load_state(SystemState& st, const SystemPaths& p) {
+ // not leave() saved it there (the box is still as that one left it), else from
+ // the box, saved there before anything changes. Once: an enter() after an
+ // enter() without leave() keeps what the first saved.
+-std::string record(SystemState& st, const SystemPaths& p) {
++std::string record(SystemState& st, const SystemPaths& p, bool dma) {
+     if (st.fwpath_saved) return std::string();
+     if (load_state(st, p)) {
+         fprintf(stderr, "analog: %s is there - an analog session ended without putting the system back; "
+@@ -133,7 +146,7 @@ std::string record(SystemState& st, const SystemPaths& p) {
+     st.fwpath = trim(read_file(p.fw_path));
+     st.fwpath_saved = true;
+     record_governors(st, p);
+-    record_irqs(st, p);
++    record_irqs(st, p, dma);
+     if (!save_state(st, p)) {
+         st = SystemState();
+         return "could not write " + saved_path(p);
+@@ -155,11 +168,29 @@ void restore_fwpath(SystemState& st, const SystemPaths& p) {
+ 
+ }  // namespace
+ 
+-std::string radio_image(const SystemPaths& p) {
++int radio_usb_bus(const SystemPaths& p) {
++    DIR* d = opendir(p.usb_devices.c_str());
++    if (!d) return 0;
++    int bus = 0;
++    while (dirent* e = readdir(d)) {
++        const std::string dev = p.usb_devices + "/" + e->d_name;
++        const std::string id = trim(read_file(dev + "/idVendor")) + ":" + trim(read_file(dev + "/idProduct"));
++        if (id == "1d6b:8030" || id == "4152:8030") bus = atoi(read_file(dev + "/busnum").c_str());
++    }
++    closedir(d);
++    return bus;
++}
++
++bool has_standard(const SystemPaths& p) {
++    return dma_stream(p) && exists(p.firmware_dir + "/" + p.image);
++}
++
++std::string radio_image(const SystemPaths& p, bool standard) {
++    if (standard && exists(p.firmware_dir + "/" + p.image)) return p.image;
+     return !p.image_dma.empty() && exists(p.firmware_dir + "/" + p.image_dma) ? p.image_dma : p.image;
+ }
+ 
+-bool dma_stream(const SystemPaths& p) { return radio_image(p) == p.image_dma; }
++bool dma_stream(const SystemPaths& p, bool standard) { return radio_image(p, standard) == p.image_dma; }
+ 
+ bool installed(const SystemPaths& p) {
+     return exists(p.firmware_dir + "/" + radio_image(p)) && exists(p.hd_config) && access(p.bringup.c_str(), X_OK) == 0;
+@@ -187,12 +218,12 @@ std::string make_radio_config(const std::string& src, const std::string& dst, in
+     return std::string();
+ }
+ 
+-std::string enter(SystemState& st, int start_khz, const SystemPaths& p) {
++std::string enter(SystemState& st, int start_khz, const SystemPaths& p, bool standard) {
+     if (!installed(p)) return "the analog radio image is not installed";
+     mkdir(p.state_dir.c_str(), 0755);
+     const std::string why = make_radio_config(p.hd_config, p.state_dir + "/" + p.config_name, start_khz);
+     if (!why.empty()) return "radio config: " + why;
+-    const std::string saved = record(st, p);
++    const std::string saved = record(st, p, dma_stream(p, standard));
+     if (!saved.empty()) {
+         unlink((p.state_dir + "/" + p.config_name).c_str());
+         return "saving the system's settings: " + saved;
+@@ -201,7 +232,7 @@ std::string enter(SystemState& st, int start_khz, const SystemPaths& p) {
+     // /lib/firmware: the config made now is found there, the image in
+     // /lib/firmware.
+     write_file(p.fw_path, p.state_dir);
+-    const std::string image = radio_image(p);
++    const std::string image = radio_image(p, standard);
+     const std::string cmd = "BB_FW=" + image + " BB_CFG=" + p.config_name + " " + p.bringup +
+                             " < /dev/null > " + p.radio_log + " 2>&1";
+     const int rc = run_shell(cmd.c_str());
+@@ -249,8 +280,13 @@ std::string leave(SystemState& st, const SystemPaths& p, bool wait_for_radio) {
+         if (run_shell((cmd + " &").c_str()) != 0) return "the radio's reload did not start";
+         return std::string();
+     }
+-    if (run_shell(cmd.c_str()) != 0) return "the radio did not come back with its normal firmware (see " + p.radio_log + ")";
+-    return std::string();
++    // Twice: without the radio there is no HD either, and one more try costs seconds.
++    for (int i = 0; i < 2; i++) {
++        st.radio_back = run_shell(cmd.c_str()) == 0;
++        if (st.radio_back) return std::string();
++        fprintf(stderr, "analog: the radio did not come back with its normal firmware, try %d of 2\n", i + 1);
++    }
++    return "the radio did not come back with its normal firmware (see " + p.radio_log + ")";
+ }
+ 
+ }  // namespace analog
+diff --git a/analog/analog_system.hpp b/analog/analog_system.hpp
+index 499e6dd..aae2627 100644
+--- a/analog/analog_system.hpp
++++ b/analog/analog_system.hpp
+@@ -22,6 +22,7 @@ struct SystemState {
+     std::vector<std::pair<std::string, std::string>> irqs;        // smp_affinity file, "value-before mask"
+     bool fwpath_saved = false;                                    // all of it saved (memory and state_dir)
+     std::string fwpath;                                           // firmware_class.path before
++    bool radio_back = true;                                       // what the last leave() found: HD's firmware runs
+ };
+ 
+ // Paths and names, fpvOS's by default.
+@@ -45,13 +46,20 @@ struct SystemPaths {
+     std::string cpufreq = "/sys/devices/system/cpu/cpufreq";              // policy*/scaling_governor
+     std::string interrupts = "/proc/interrupts";
+     std::string irq_dir = "/proc/irq";                                     // <n>/smp_affinity
++    std::string usb_devices = "/sys/bus/usb/devices";                      // the bus the radio is on (radio_usb_bus)
+ };
+ 
+ // The analog radio image a session loads: image_dma where it is installed,
+ // else image.
+-std::string radio_image(const SystemPaths& p = SystemPaths());
++std::string radio_image(const SystemPaths& p = SystemPaths(), bool standard = false);
+ // That image is the DMA stream's: the engine's sample path 1.
+-bool dma_stream(const SystemPaths& p = SystemPaths());
++bool dma_stream(const SystemPaths& p = SystemPaths(), bool standard = false);
++// PandoraOS: both images are installed, so a session that fails on the DMA
++// stream can try the CPU path's (standard = true: that one, where installed).
++bool has_standard(const SystemPaths& p = SystemPaths());
++// PandoraOS: the USB bus the radio is on now (its number differs from boot to
++// boot), 0 if it is not found.
++int radio_usb_bus(const SystemPaths& p = SystemPaths());
+ // An analog image is installed and the HD config is there: analog can be offered.
+ bool installed(const SystemPaths& p = SystemPaths());
+ 
+@@ -63,7 +71,7 @@ std::string make_radio_config(const std::string& src, const std::string& dst, in
+ // The radio on the analog image (the HD link must have closed /dev/arlink*
+ // first), the governors at performance, the interrupts moved. "" = done, else
+ // why not (and everything is back as it was, the radio included).
+-std::string enter(SystemState& st, int start_khz, const SystemPaths& p = SystemPaths());
++std::string enter(SystemState& st, int start_khz, const SystemPaths& p = SystemPaths(), bool standard = false);
+ // At kestrel-gnd's start: if a kestrel-gnd before it stopped in ANALOG without
+ // leave(), its saved values put back (interrupts, governors, the firmware
+ // path), its files in state_dir removed, and - with reload_radio, when the
+@@ -72,7 +80,7 @@ std::string enter(SystemState& st, int start_khz, const SystemPaths& p = SystemP
+ bool recover(bool reload_radio, const SystemPaths& p = SystemPaths());
+ // Back: interrupts, governors and the firmware path as they were (those saved
+ // in state_dir by an earlier kestrel-gnd if st has none), the saved file
+-// removed, the radio reloaded with its normal firmware. "" = done.
++// removed, the radio reloaded with its normal firmware (tried twice). "" = done.
+ // wait_for_radio false (kestrel-gnd is stopping): the reload (bb_only.sh,
+ // seconds) is started and left to finish on its own; "" = started.
+ std::string leave(SystemState& st, const SystemPaths& p = SystemPaths(), bool wait_for_radio = true);
+diff --git a/analog/receiver.cpp b/analog/receiver.cpp
+index f4700f0..4a69975 100644
+--- a/analog/receiver.cpp
++++ b/analog/receiver.cpp
+@@ -1,6 +1,7 @@
+ #include "analog/receiver.hpp"
+ 
+ #include "system/gnd/analog_channels.hpp"
++#include "analog/retry.hpp"
+ #include "analog/settings.hpp"
+ #include "hal/analog_view.hpp"
+ #include "base/bus.hpp"
+@@ -18,6 +19,7 @@
+ #include <sched.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ 
+ #include <algorithm>
+@@ -158,15 +160,11 @@ Receiver::Receiver(Settings& settings, const hal::Scanout* scanout, bool lowest_
+         if (settings_.get(setting::analog_preset_saved(n))) st_.presets_saved |= (uint8_t)(1u << (n - 1));
+     flip_ = st_.opt[gnd::kOptFlip] != 0;
+     low_delay_ = st_.opt[gnd::kOptDisplay] != 0;
+-    // The receiver the box was last set to: started in it (the radio thread
+-    // starts analog first when this is set). Without the analog radio image
+-    // the box is an HD receiver, whatever the setting says.
+-    want_ = st_.installed && settings_.get(setting::analog_receiver);
++    // Always HD at the start (PandoraOS): the choice is not kept, so an analog
++    // session that takes the program or the box down ends in HD, not in a loop.
+     // A kestrel-gnd before this one gone in ANALOG (a crash, a kill -9): the
+-    // box put back now, also when this one starts in HD; the radio left on
+-    // the analog image only when this one starts in ANALOG (enter() reloads
+-    // it anyway).
+-    recover(!want_, paths_);
++    // box put back now, the radio on its normal firmware again.
++    recover(true, paths_);
+ }
+ 
+ Receiver::~Receiver() {
+@@ -194,46 +192,43 @@ void Receiver::set_analog(bool on) {
+         return;
+     }
+     if (on) publish([](gnd::AnalogState& s) { s.error[0] = 0; });
+-    // Kept: the next start is in this receiver too. (A switch that fails -
+-    // the radio or the engine - leaves the choice as it is: the next start
+-    // tries again.)
+-    settings_.set(setting::analog_receiver, on);
++    if (on && !want_) asked_us_ = get_time_us();
+     want_ = on;
+ }
+ 
+ void Receiver::tune(int mhz) {
+     settings_.set(setting::analog_freq_mhz, mhz);
+     publish([mhz](gnd::AnalogState& s) { s.freq_mhz = mhz; });
+-    if (running_) aa_tune(mhz * 1000);
++    engine([=] { aa_tune(mhz * 1000); });
+ }
+ void Receiver::set_antenna(int mode) {
+     publish([=](gnd::AnalogState& s) { s.ant_mode = mode; });
+     settings_.set(setting::analog_antenna, mode);
+-    if (running_) aa_set_antenna(mode);
++    engine([=] { aa_set_antenna(mode); });
+ }
+ void Receiver::set_standard(int mode) {
+     publish([=](gnd::AnalogState& s) { s.standard = mode; });
+     settings_.set(setting::analog_standard, mode);
+-    if (running_) aa_set_standard(mode);
++    engine([=] { aa_set_standard(mode); });
+ }
+ void Receiver::set_sharpness(int level) {
+     publish([=](gnd::AnalogState& s) { s.sharpness = level; });
+     settings_.set(setting::analog_sharpness, level);
+-    if (running_) aa_set_sharpness(level);
++    engine([=] { aa_set_sharpness(level); });
+ }
+ void Receiver::set_noise_reduction(bool on) {
+     publish([=](gnd::AnalogState& s) { s.noise_reduction = on; });
+     settings_.set(setting::analog_noise_reduction, on ? 1 : 0);
+-    if (running_) aa_set_noise_reduction(on);
++    engine([=] { aa_set_noise_reduction(on); });
+ }
+ void Receiver::set_colour(bool on) {
+     publish([=](gnd::AnalogState& s) { s.colour = on; });
+     settings_.set(setting::analog_colour, on ? 1 : 0);
+-    if (running_) aa_set_colour(on);
++    engine([=] { aa_set_colour(on); });
+ }
+ void Receiver::set_no_signal(int mode) {
+     no_signal_ = mode;
+-    if (running_) aa_set_no_signal(engine_no_signal(mode));
++    engine([=] { aa_set_no_signal(engine_no_signal(mode)); });
+ }
+ 
+ void Receiver::search() {
+@@ -244,7 +239,7 @@ void Receiver::search() {
+     int khz[gnd::kAnalogBandCount * 8];
+     for (int b = 0; b < bands; b++)
+         for (int c = 0; c < 8; c++) khz[b * 8 + c] = gnd::kAnalogBands[b].mhz[c] * 1000;
+-    aa_search_start(khz, bands * 8);
++    engine([&] { aa_search_start(khz, bands * 8); });
+     publish([bands](gnd::AnalogState& s) {
+         s.search_active = true;
+         s.search_finished = false;
+@@ -255,7 +250,7 @@ void Receiver::search() {
+     });
+ }
+ void Receiver::search_cancel() {
+-    if (running_) aa_search_cancel();
++    engine([] { aa_search_cancel(); });
+ }
+ 
+ int Receiver::opt(int id) const {
+@@ -281,6 +276,7 @@ void Receiver::apply_option(int id) {
+     case gnd::kOptAspect: if (running_) hal::g_analog_aspect = v; return;
+     default: break;
+     }
++    std::lock_guard<std::recursive_mutex> l(engine_m_);   // (as engine())
+     if (!running_) return;
+     switch (id) {
+     // The radio's LO sits 3 MHz below the channel; AUTO leaves it there.
+@@ -396,6 +392,7 @@ void Receiver::diag_run() {
+ }
+ 
+ void Receiver::apply_settings() {
++    std::lock_guard<std::recursive_mutex> l(engine_m_);
+     aa_set_standard(settings_.get(setting::analog_standard));
+     aa_set_sharpness(settings_.get(setting::analog_sharpness));
+     aa_set_noise_reduction(settings_.get(setting::analog_noise_reduction));
+@@ -527,6 +524,7 @@ uint64_t Receiver::queue(int b, int vis, bool complete, uint64_t pts, bool early
+         du->slices = st;
+     }
+     last_queued_ = b;
++    if (complete) shown_++;
+     const uint64_t n = du->pts;
+     sink_->queue_frame(du);
+     return n;
+@@ -581,7 +579,7 @@ void Receiver::on_field(const uint8_t* l, int lines, int pal, double line_us) {
+         return;
+     }
+     const int b = free_buffer();
+-    if (b < 0) return;   // every buffer still on its way: this field is dropped
++    if (b < 0) { no_buffer_++; return; }   // every buffer still on its way: this field is dropped
+     uint8_t* y = bufs_[b].map;
+     uint8_t* uv = y + (size_t)pitch_ * kRows;
+     const uint8_t* ch = aa_field_chroma();
+@@ -749,61 +747,133 @@ void Receiver::poll_engine() {
+     });
+ }
+ 
+-void Receiver::run(const std::atomic<bool>& stop) {
+-    ordinary_scheduling();
+-    // Leaving analog: the screen's mode back to what the HD link's camera gets
+-    // (DrmDevice::check_follow_camera; g_camera_rows_race).
+-    struct NoRace { ~NoRace() { g_camera_rows_race.store(0, std::memory_order_relaxed); } } no_race;
+-    auto fail = [this](const std::string& why) {
+-        fprintf(stderr, "analog: %s: staying in HD\n", why.c_str());
+-        want_ = false;
+-        publish([&](gnd::AnalogState& s) {
+-            s.mode = gnd::ANALOG_OFF;
+-            snprintf(s.error, sizeof s.error, "%s", why.c_str());
+-        });
+-    };
+-    publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; });
+-    printf("analog: entering analog mode (%d MHz)\n", settings_.get(setting::analog_freq_mhz));
+-    if (!sink_ || !make_buffers()) { fail("no picture buffers"); return; }
+-    const std::string why = enter(sys_, settings_.get(setting::analog_freq_mhz) * 1000, paths_);
+-    if (!why.empty()) { fail(why); return; }
++void Receiver::queue_black() {
++    const int b = free_buffer();
++    if (b < 0) return;
++    memset(bufs_[b].map, 16, (size_t)pitch_ * kRows);
++    memset(bufs_[b].map + (size_t)pitch_ * kRows, 128, (size_t)pitch_ * kRows / 2);
++    queue(b, kRows, true);
++}
++
++namespace {
++int read_number(const std::string& path, int none) {
++    FILE* f = fopen(path.c_str(), "r");
++    if (!f) return none;
++    int v = none;
++    if (fscanf(f, "%d", &v) != 1) v = none;
++    fclose(f);
++    return v;
++}
++uint64_t own_cpu_us() {
++    struct rusage u;
++    if (getrusage(RUSAGE_SELF, &u) != 0) return 0;
++    return (uint64_t)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000ull + (uint64_t)(u.ru_utime.tv_usec + u.ru_stime.tv_usec);
++}
++}  // namespace
++
++// The bench test's line: what came from the radio, what was made of it and
++// what it cost, over the last 5 s ("analog-bench:" finds them all). The
++// engine's own lines (status_every_s) and base/sys_load.hpp's have the detail.
++void Receiver::bench_line(uint64_t now) {
++    if (bench_.t && now - bench_.t < 5000000) return;
++    // A clock held down by the heat: the engine drops its optional stages.
++    const std::string cpu0 = paths_.cpufreq + "/policy0/";
++    const int top = read_number(cpu0 + "cpuinfo_max_freq", 0), cap = read_number(cpu0 + "scaling_max_freq", 0);
++    const int capped = top > 0 && cap > 0 && cap < top ? (int)(100 - 100LL * cap / top) : 0;
++    aa_set_cpu_capped(capped);
++    aa_status_t s;
++    aa_get_status(&s);
++    Bench b;
++    b.t = now; b.samples = s.samples; b.frames = s.frames; b.lost = s.frames_lost; b.dropped = s.blocks_dropped;
++    b.fields = shown_; b.cpu_us = own_cpu_us();
++    if (bench_.t) {
++        const double dt = (double)(b.t - bench_.t) / 1e6;
++        const int soc = read_number("/sys/class/thermal/thermal_zone0/temp", -1000000), radio = aa_radio_temp_c();
++        char soc_t[16] = "?", radio_t[16] = "?";
++        if (soc > -1000000) snprintf(soc_t, sizeof soc_t, "%d", soc / 1000);
++        if (radio > -1000) snprintf(radio_t, sizeof radio_t, "%d", radio);
++        printf("analog-bench: %d MHz %s %s | %.2f MS/s, radio frames %.0f/s, lost %llu, dropped %llu | fields shown %.1f/s, "
++               "no buffer %llu | C/N %.1f dB, antenna %c, gain %d, line locks lost %llu, stalls %llu | %s | program CPU %.0f%% "
++               "of 400%%, clock held down %d%%, SoC %s C, radio %s C\n",
++               (aa_tuned_khz() + 500) / 1000, s.locked ? "LOCKED" : "no picture", s.locked ? (s.pal ? "PAL" : "NTSC") : "-",
++               (double)(b.samples - bench_.samples) / dt / 1e6, (double)(b.frames - bench_.frames) / dt,
++               (unsigned long long)(b.lost - bench_.lost), (unsigned long long)(b.dropped - bench_.dropped),
++               (double)(b.fields - bench_.fields) / dt, (unsigned long long)no_buffer_.exchange(0), s.cn_db,
++               s.antenna ? 'B' : 'A', s.gain, (unsigned long long)s.lock_losses, (unsigned long long)s.stalls,
++               s.sample_path ? "DMA stream" : "CPU path", (double)(b.cpu_us - bench_.cpu_us) / dt / 1e4, capped, soc_t, radio_t);
++        fflush(stdout);
++    }
++    bench_ = b;
++}
++
++std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint64_t asked_us, uint64_t& ran_us,
++                              bool& radio_back) {
++    ran_us = 0;
++    radio_back = true;
++    const uint64_t t0 = get_time_us();
++    auto since = [](uint64_t t) { return (double)(get_time_us() - t) / 1e6; };
++    const std::string why = enter(sys_, settings_.get(setting::analog_freq_mhz) * 1000, paths_, standard);
++    if (!why.empty()) { radio_back = sys_.radio_back; return why; }   // (enter() has put HD's firmware back)
++    const double radio_s = since(t0);
++    const bool dma = dma_stream(paths_, standard);
+     aa_config_t cfg;
+     aa_config_default(&cfg);
+-    // The DMA stream where its radio image is installed (enter() loaded it):
+-    // the engine's fast decoder, as AnalogAscention's own receiver runs.
+-    cfg.sample_path = dma_stream(paths_) ? 1 : 0;
++    // The DMA stream where its radio image is loaded: the engine's fast
++    // decoder, as AnalogAscention's own receiver runs.
++    cfg.sample_path = dma ? 1 : 0;
++    cfg.status_every_s = 5;
+     g_rx = this;
+     // (the lines as they come: lowest delay's parts, LOW DELAY's rows)
+     const aa_sink_t sink = {field_cb, line_cb, nullptr};
+-    if (aa_start(&cfg, &sink) != 0) {
+-        g_rx = nullptr;
+-        arlink_set_heartbeat(120);
+-        leave(sys_, paths_);
+-        fail("the receiver did not start");
+-        return;
++    std::string failed;
++    const uint64_t t1 = get_time_us();
++    if (aa_start(&cfg, &sink) != 0) failed = "the receiver did not start";
++    aa_status_t st;
++    aa_get_status(&st);
++    if (failed.empty() && dma && st.sample_path == 0) {
++        // The engine has gone over to the CPU path on the DMA image by
++        // itself. The image made for that path is the better one, if there.
++        fprintf(stderr, "analog: the DMA stream did not start on this radio image\n");
++        if (has_standard(paths_)) failed = "the DMA stream did not start";
+     }
+-    running_ = true;
+-    apply_settings();
+-    publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ON; });
+-    printf("analog: receiving (%s, %s)\n", lowest_delay_ ? "lowest delay: lines as they come"
+-                                         : low_delay_ ? "LOW DELAY: fields up as their rows come where Refresh Sync holds, else whole"
+-                                                      : "whole fields",
+-           cfg.sample_path ? "DMA stream" : "CPU path");
+-    while (want_ && !stop) {
+-        usleep(50000);
+-        poll_engine();
++    if (failed.empty()) {
++        running_ = true;
++        apply_settings();
++        publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ON; s.error[0] = 0; });
++        printf("analog: receiving (%s, %s): radio reloaded in %.1f s, receiver started in %.1f s, %.1f s since it was asked for\n",
++               lowest_delay_ ? "lowest delay: lines as they come" : low_delay_ ? "LOW DELAY" : "whole fields",
++               st.sample_path ? "DMA stream" : "CPU path", radio_s, since(t1), since(asked_us));
++        const uint64_t up = get_time_us();
++        SessionWatch watch(up);
++        bench_ = Bench();
++        bool first = true;
++        while (want_ && !stop) {
++            usleep(50000);
++            poll_engine();
++            const uint64_t now = get_time_us();
++            aa_get_status(&st);
++            if (first && st.locked) {
++                first = false;
++                printf("analog: first picture %.1f s after the switch was asked for (%s, %d MHz)\n", since(asked_us),
++                       st.pal ? "PAL" : "NTSC", (aa_tuned_khz() + 500) / 1000);
++            }
++            bench_line(now);
++            if (const char* dead = watch.check(now, aa_running() != 0, st.frames)) { failed = dead; break; }
++        }
++        ran_us = get_time_us() - up;
+     }
++    const uint64_t t2 = get_time_us();
+     publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_LEAVING; s.locked = false; s.quality = 0; });
+-    printf("analog: leaving analog mode\n");
++    printf("analog: leaving analog mode%s%s\n", failed.empty() ? "" : ": ", failed.c_str());
+     hal::g_analog_aspect = -1;   // the HD picture has the whole rectangle
+-    running_ = false;
++    engine_down();
+     { std::lock_guard<std::mutex> wait_for_capture(diag_m_); }   // a capture under way stops at running_, then lets go
+     aa_stop();
+     g_rx = nullptr;
+-    // The engine turned the client's heartbeat off (its echoes cost stream
+-    // time); the HD link that comes next needs it.
++    // The engine turned its client's heartbeat off (its echoes cost stream time).
+     arlink_set_heartbeat(120);
+     sink_->request_flush();   // the pictures in flight let go of our buffers
++    queue_black();            // no old analog picture until HD's comes
+     // kestrel-gnd stopping (S70kestrel stop: SIGINT, kill -9 6 s later): the
+     // system put back now, the radio's reload (bb_only.sh, seconds) left to
+     // finish on its own - the rest of the shutdown (the recording closed, the
+@@ -812,11 +882,47 @@ void Receiver::run(const std::atomic<bool>& stop) {
+     const std::string back = leave(sys_, paths_, !stopping);
+     if (!back.empty()) fprintf(stderr, "analog: %s\n", back.c_str());
+     else if (stopping) printf("analog: stopping - the radio is reloaded with its normal firmware in the background\n");
++    else printf("analog: HD's radio firmware is back %.1f s after leaving began\n", since(t2));
++    radio_back = back.empty();
++    return failed;
++}
++
++void Receiver::run(const std::atomic<bool>& stop) {
++    ordinary_scheduling();
++    // Leaving analog: the screen's mode back to what the HD link's camera gets
++    // (DrmDevice::check_follow_camera; g_camera_rows_race).
++    struct NoRace { ~NoRace() { g_camera_rows_race.store(0, std::memory_order_relaxed); } } no_race;
++    const uint64_t asked_us = asked_us_ ? asked_us_.load() : get_time_us();
++    publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; });
++    printf("analog: entering analog mode (%d MHz)\n", settings_.get(setting::analog_freq_mhz));
++    // What the screen says when it is over ("" = it was asked for).
++    const char* error = "";
++    if (!sink_ || !make_buffers()) {
++        fprintf(stderr, "analog: no picture buffers: staying in HD\n");
++        error = "ANALOG DID NOT START";
++    } else {
++        queue_black();   // no old HD picture behind the messages
++        Retry retry;
++        while (want_ && !stop) {
++            uint64_t ran_us = 0;
++            bool radio_back = true;
++            const std::string why = session(stop, retry.standard(), asked_us, ran_us, radio_back);
++            if (!radio_back) { error = "RADIO DID NOT COME BACK"; break; }
++            if (why.empty()) break;
++            const bool again = retry.again(ran_us);
++            fprintf(stderr, "analog: failed %d of %d: %s: %s\n", retry.fails(), Retry::kTries, why.c_str(),
++                    again ? "trying once more" : "back to HD");
++            if (!again) { error = "ANALOG FAILED TWICE"; break; }
++            if (want_ && !stop) publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; });
++        }
++    }
+     want_ = false;
+     publish([&](gnd::AnalogState& s) {
+         s.mode = gnd::ANALOG_OFF;
+         s.search_active = false;
+-        if (!back.empty()) snprintf(s.error, sizeof s.error, "RADIO DID NOT COME BACK");
++        s.locked = false;
++        s.quality = 0;
++        snprintf(s.error, sizeof s.error, "%s", error);
+     });
+ }
+ 
+diff --git a/analog/receiver.hpp b/analog/receiver.hpp
+index 96fae17..f4c5bf5 100644
+--- a/analog/receiver.hpp
++++ b/analog/receiver.hpp
+@@ -61,6 +61,8 @@ public:
+     // (the engine's threads take theirs from it, then set their own).
+     bool wants_analog() const { return want_.load(); }
+     void run(const std::atomic<bool>& stop);
++    // PandoraOS: a display that shows nothing old: one black picture.
++    void queue_black();
+ 
+     // The engine's callbacks (C), forwarded here.
+     void on_field(const uint8_t* luma, int lines, int pal, double line_us = 0);
+@@ -91,11 +93,28 @@ private:
+         return !lowest_delay_ && low_delay_.load(std::memory_order_relaxed) && !flip_.load(std::memory_order_relaxed);
+     }
+     void rows_line(int r, int row, const uint8_t* px, int pal);
++    // PandoraOS: one try with one of the two radio images, from the reload to
++    // the way back to HD's firmware. "" = ended because it was asked to; else
++    // why it failed. ran_us: how long it received. radio_back: false when the
++    // HD firmware did not come up again.
++    std::string session(const std::atomic<bool>& stop, bool standard, uint64_t asked_us, uint64_t& ran_us,
++                        bool& radio_back);
++    void bench_line(uint64_t now_us);       // the log's summary, every 5 s
++    // A call into the engine: only while it runs, and never while it is being
++    // stopped (aa_stop frees the demodulator the setters write to).
++    template <typename F> void engine(F f) {
++        std::lock_guard<std::recursive_mutex> l(engine_m_);
++        if (running_) f();
++    }
++    void engine_down() {
++        std::lock_guard<std::recursive_mutex> l(engine_m_);
++        running_ = false;
++    }
+     void apply_settings();
+     void publish(const std::function<void(gnd::AnalogState&)>& f);
+     void poll_engine();
+     bool withhold() const;                  // nothing to the screen now (see the .cpp)
+-    std::atomic<int> no_signal_{base::kNoSignalIdle};   // DISPLAY > No Signal, for the engine's threads
++    std::atomic<int> no_signal_{base::kNoSignalSnow};   // DISPLAY > No Signal, for the engine's threads
+     std::atomic<uint64_t> unlocked_since_us_{1};    // no picture since (0: there is one; 1: none yet)
+     bool withheld_ = false;                 // this field held back (lines as they come: the engine's thread)
+ 
+@@ -109,7 +128,12 @@ private:
+     gnd::AnalogState st_;
+     std::atomic<uint32_t> version_{0};
+     std::atomic<bool> want_{false};
+-    std::atomic<bool> running_{false};   // the engine is up: its setters may be called
++    std::atomic<bool> running_{false};   // the engine is up: its setters may be called (engine())
++    std::recursive_mutex engine_m_;
++    // The bench log's: the figures at the last line, the first picture.
++    struct Bench { uint64_t t = 0, samples = 0, frames = 0, lost = 0, dropped = 0, fields = 0, cpu_us = 0; } bench_;
++    std::atomic<uint64_t> shown_{0}, no_buffer_{0};   // fields given to the screen; dropped, every buffer in use
++    std::atomic<uint64_t> asked_us_{0};  // when the switch to analog was asked for
+     SystemState sys_;
+     const SystemPaths paths_;
+ 
+@@ -128,7 +152,7 @@ private:
+     // thread's: this field's buffer (-1: whole fields, copied at the end), its
+     // picture number, the last row written and when, and when its last row
+     // will be in (the renderer reads it).
+-    std::atomic<bool> low_delay_{true};
++    std::atomic<bool> low_delay_{false};
+     int rows_buf_ = -1;
+     uint64_t rows_pts_ = 0;
+     int rows_last_ = -1;
+diff --git a/analog/retry.hpp b/analog/retry.hpp
+new file mode 100644
+index 0000000..4a82d8f
+--- /dev/null
++++ b/analog/retry.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++// PandoraOS: when an analog session counts as failed, and what follows. Kept
++// apart from the receiver so that it runs in a test without a radio.
++//
++// A session has failed when the engine has stopped by itself (it does so when
++// reading the radio fails) or when the radio has sent nothing for
++// kSilentUs; a transmitter that is off is no failure, the radio's samples
++// (noise) come all the same. After a failure there is one more try, with the
++// CPU path's radio image where both are installed; after two in a row the
++// receiver goes back to HD. A session that ran for kGoodUs has cleared the
++// count.
++#include <cstdint>
++
++namespace analog {
++
++class SessionWatch {
++public:
++    // Longer than the engine's own repairs: it asks for the stream again
++    // after 1 s and 3 s of silence.
++    static constexpr uint64_t kSilentUs = 8000000;
++    explicit SessionWatch(uint64_t now_us) : last_us_(now_us) {}
++    // frames: the engine's count of radio frames so far. nullptr: all well;
++    // else why the session is over.
++    const char* check(uint64_t now_us, bool engine_running, uint64_t frames) {
++        if (!engine_running) return "the engine stopped (the radio could not be read)";
++        if (frames != frames_) { frames_ = frames; last_us_ = now_us; }
++        return now_us - last_us_ > kSilentUs ? "no samples from the radio" : nullptr;
++    }
++private:
++    uint64_t frames_ = 0, last_us_;
++};
++
++class Retry {
++public:
++    static constexpr uint64_t kGoodUs = 60000000;
++    static constexpr int kTries = 2;
++    // A session that ran for ran_us (0: it did not start) has failed. true:
++    // try once more; false: back to HD.
++    bool again(uint64_t ran_us) {
++        if (ran_us >= kGoodUs) fails_ = 0;
++        short_ = ran_us < kGoodUs;
++        return ++fails_ < kTries;
++    }
++    // The next session on the CPU path's image: after one that failed soon.
++    bool standard() const { return fails_ > 0 && short_; }
++    int fails() const { return fails_; }
++private:
++    int fails_ = 0;
++    bool short_ = false;
++};
++
++}  // namespace analog
+diff --git a/analog/settings.hpp b/analog/settings.hpp
+index aec62b0..9d628a3 100644
+--- a/analog/settings.hpp
++++ b/analog/settings.hpp
+@@ -1,14 +1,14 @@
+ #pragma once
+ // The analog receiver's settings (see Setting, base/settings.hpp): RADIO's
+-// rows while the receiver is ANALOG, and RADIO > Receiver itself, which the
+-// box starts in.
++// rows while the receiver is ANALOG. RADIO > Receiver itself is not kept
++// (PandoraOS): the box always starts in HD, so a start that fails in ANALOG
++// cannot come back at every start.
+ #include <string>
+ 
+ #include "base/settings.hpp"
+ 
+ namespace analog::setting {
+ 
+-inline constexpr Setting<bool> analog_receiver{"analog_receiver", false}; // RADIO > Receiver: false HD, true ANALOG
+ inline constexpr Setting<int> analog_freq_mhz{"analog_freq_mhz", 5740};    // the channel, MHz (F1)
+ inline constexpr Setting<int> analog_antenna{"analog_antenna", 0};         // 0 auto, 1 A, 2 B
+ inline constexpr Setting<int> analog_standard{"analog_standard", 0};       // 0 auto, 1 NTSC, 2 PAL
+diff --git a/base/no_signal.hpp b/base/no_signal.hpp
+index 14f615a..f183ebc 100644
+--- a/base/no_signal.hpp
++++ b/base/no_signal.hpp
+@@ -14,6 +14,7 @@ enum NoSignal {
+ // A picture missing this long counts as gone: the idle screen comes back.
+ inline constexpr uint64_t kNoSignalIdleAfterUs = 1500000;
+ namespace setting {
+-inline constexpr Setting<int> no_signal{"no_signal", kNoSignalIdle};
++// PandoraOS: SNOW, and no row for it in the menu yet. It is the one choice that never leaves an old picture standing.
++inline constexpr Setting<int> no_signal{"no_signal", kNoSignalSnow};
+ }
+ }  // namespace base
+diff --git a/system/gnd/analog_options.hpp b/system/gnd/analog_options.hpp
+index f558e69..bfccf7d 100644
+--- a/system/gnd/analog_options.hpp
++++ b/system/gnd/analog_options.hpp
+@@ -44,7 +44,7 @@ enum AnalogOpt {
+     kOptLevelFix,       // the fast decoder's level colour fix: 0 off, 1 on (the default)
+     kOptFlip,           // upside down
+     kOptAspect,         // 0 4:3 (the default), 1 16:9 (the whole screen), 2 ZOOM (4:3 filling the width)
+-    kOptDisplay,        // 0 WHOLE FIELDS, 1 LOW DELAY (the default): each field up as its rows come, where Refresh Sync holds
++    kOptDisplay,        // 0 WHOLE FIELDS, 1 LOW DELAY: each field up as its rows come, where Refresh Sync holds
+     kOptPreset,         // 1 .. 3: the preset Save Preset and Load Preset use
+     // THE CHANNEL PAGE (the HUD's alone: the receiver only keeps it)
+     kOptChannelView,    // 0 GRID (every channel, band by band), 1 SPECTRUM (the lanes on one frequency axis, the default)
+@@ -138,7 +138,8 @@ inline constexpr AnalogOptInfo kAnalogOpts[kAnalogOptCount] = {
+     {"analog_aspect", "Aspect Ratio", 0, 0, 2, 1, detail::kAspect, nullptr,
+      "The picture's shape on the screen. 4:3: the camera's own, with bars at the sides. 16:9: "
+      "stretched to fill the screen. ZOOM: 4:3 filling the screen's width, its top and bottom cut."},
+-    {"analog_display", "Display", 1, 0, 1, 1, detail::kDisplay, nullptr,
++    {"analog_display", "Display", 0, 0, 1, 1,   // PandoraOS: WHOLE FIELDS, its display has no part for rows as they come
++     detail::kDisplay, nullptr,
+      "LOW DELAY: each field goes up while its rows are still coming in, so a row is on the screen about "
+      "2 ms after the radio has it instead of a whole field (20 ms) later. Only where DISPLAY > Refresh "
+      "Sync holds the screen in step with the camera, and not with Flip or while the screen is recorded: "
+diff --git a/third_party/analogascention/README.md b/third_party/analogascention/README.md
+index 09ecb64..1a47580 100644
+--- a/third_party/analogascention/README.md
++++ b/third_party/analogascention/README.md
+@@ -39,6 +39,7 @@ Changed for PandoraOS (each place is marked `PandoraOS:` in the code):
+ - `ardsp.h`, `ardsp.c`, `dma_wide.inc`, `aa_engine.c`: three run-wide switches are variables (`ardsp_run_debug`,
+   `ardsp_run_sweep`, `ardsp_run_dmaw`) instead of environment variables set with `setenv` while the process has other
+   threads; the wide stage's switch follows each run instead of the first one of the process;
++- `aa_engine.{c,h}`: `aa_status_t.samples`;
+ - `aa_engine.c`: the sharpness, detail and chroma gate setters do nothing without a running demodulator.
+ 
+ The rest is AnalogAscention's as it is. What kestrel-gnd needs (HD and analog in
+diff --git a/third_party/analogascention/aa_engine.c b/third_party/analogascention/aa_engine.c
+index a3c1030..474ad28 100644
+--- a/third_party/analogascention/aa_engine.c
++++ b/third_party/analogascention/aa_engine.c
+@@ -3586,6 +3586,7 @@ void aa_get_status(aa_status_t *o) {
+     o->frames = r_frames; o->frames_lost = r_lost; o->blocks_dropped = r_dropped; o->lock_losses = st.hlost; o->fields = st.fields;
+     o->narrow = rx_narrow; o->afc_khz = afc_khz; o->sample_path = sample_dma;
+     o->dma_mode = sample_dma ? dma_mode : 0; o->auto_is_a = sample_dma && dma_base != 29 && dma_base != 53; o->b_narrow = sample_dma && dma_base != 29 && dma_base != 53 && !dma_b_fail;
++    o->samples = st.samples;   // PandoraOS
+     o->weak_active = st.weak_active; o->held_frames = st.held_frames; o->lines_b_pct = r_lines ? 100.0 * (double)r_linesb / (double)r_lines : 0;
+ }
+ 
+diff --git a/third_party/analogascention/aa_engine.h b/third_party/analogascention/aa_engine.h
+index 48b4660..187c659 100644
+--- a/third_party/analogascention/aa_engine.h
++++ b/third_party/analogascention/aa_engine.h
+@@ -182,6 +182,7 @@ typedef struct {
+     int b_narrow;             /* 1: antenna B (held) is read with the narrow filter on this path */
+     int stalled;              /* 1: no stream from the radio now, or no field for 0.5 s (then locked is 0) */
+     uint64_t stalls;          /* stream stalls so far (the reader's stall guard) */
++    uint64_t samples;         /* PandoraOS: picture samples decoded so far (8.40 M a second when none is missing) */
+ } aa_status_t;
+ void aa_get_status(aa_status_t *st);
+ 
+diff --git a/tools/test/analog_receiver_test.cpp b/tools/test/analog_receiver_test.cpp
+index 3eb3320..2864e4c 100644
+--- a/tools/test/analog_receiver_test.cpp
++++ b/tools/test/analog_receiver_test.cpp
+@@ -44,6 +44,7 @@
+ 
+ #include "analog/analog_system.hpp"
+ #include "analog/receiver.hpp"
++#include "analog/retry.hpp"
+ #include "analog/settings.hpp"
+ #include "base/settings.hpp"
+ 
+@@ -171,6 +172,7 @@ int main() {
+     p.cpufreq = d + "/cpufreq";
+     p.interrupts = d + "/interrupts";
+     p.irq_dir = d + "/irq";
++    p.usb_devices = d + "/usb";
+     put(p.hd_config, kHdConfig);
+ 
+     // installed()
+@@ -295,8 +297,7 @@ int main() {
+         CHECK(as_before());
+     }
+     // Gone in ANALOG, and the next kestrel-gnd starts: put back as it starts.
+-    // In HD the radio is reloaded with its normal firmware too; in ANALOG it
+-    // is left on the image for enter(), which then saves the box as it is.
++    // The radio is reloaded with its normal firmware too: the start is in HD.
+     {
+         const std::string file = d + "/start.yaml";
+         auto as_before = [&] {
+@@ -314,25 +315,15 @@ int main() {
+         };
+         gone_in_analog();
+         {
+-            put(file, "analog_receiver: false\n");
++            put(file, "");
+             Settings s;
+             s.load(file);
+-            analog::Receiver r(s, nullptr, false, p);      // HD
++            analog::Receiver r(s, nullptr, false, p);
+             CHECK(!r.wants_analog());
+         }
+         CHECK(as_before());
+         CHECK(slurp(calls) == "fw= cfg= path=\n");
+         CHECK(trimmed(p.fw_name) == "normal.img");
+-        gone_in_analog();
+-        {
+-            put(file, "analog_receiver: true\n");
+-            Settings s;
+-            s.load(file);
+-            analog::Receiver r(s, nullptr, false, p);      // ANALOG
+-            CHECK(r.wants_analog());
+-        }
+-        CHECK(as_before());
+-        CHECK(!exists(calls) && trimmed(p.fw_name) == p.image);
+         analog::SystemState st;
+         CHECK(analog::enter(st, 5740000, p).empty());
+         CHECK(st.fwpath_saved && st.fwpath.empty() && exists(saved));
+@@ -384,51 +375,131 @@ int main() {
+         CHECK(!exists(calls));
+     }
+ 
+-    // ---- RADIO > Receiver, kept
++    // ---- the radio's USB controller: the bus it is on, core 2 with the DMA
++    // stream's image and core 3 with the CPU path's
++    {
++        analog::SystemPaths u = p;
++        u.usb_devices = d + "/usb2";
++        u.interrupts = d + "/interrupts2";
++        u.image_dma = "analog-dma2.img";
++        CHECK(analog::radio_usb_bus(u) == 0);
++        mkdir(u.usb_devices.c_str(), 0755);
++        for (const char* n : {"1-1", "2-1", "usb2"}) mkdir((u.usb_devices + "/" + n).c_str(), 0755);
++        put(u.usb_devices + "/1-1/idVendor", "0bda\n"); put(u.usb_devices + "/1-1/idProduct", "8812\n");
++        put(u.usb_devices + "/1-1/busnum", "1\n");
++        put(u.usb_devices + "/2-1/idVendor", "1d6b\n"); put(u.usb_devices + "/2-1/idProduct", "8030\n");
++        put(u.usb_devices + "/2-1/busnum", "2\n");
++        CHECK(analog::radio_usb_bus(u) == 2);
++        put(u.interrupts, " 61: 5 0 0 0 GICv3 162 Level ehci_hcd:usb1\n"
++                          " 62: 5 0 0 0 GICv3 165 Level ehci_hcd:usb2\n"
++                          " 63: 5 0 0 0 GICv3 166 Level xhci-hcd:usb21\n");
++        for (const char* n : {"61", "62", "63"}) {
++            mkdir((u.irq_dir + "/" + n).c_str(), 0755);
++            put(u.irq_dir + "/" + n + "/smp_affinity", "f\n");
++        }
++        put(u.firmware_dir + "/" + u.image_dma, "image");
++        CHECK(analog::has_standard(u));
++        for (bool standard : {false, true}) {
++            unlink(calls.c_str());
++            analog::SystemState st;
++            CHECK(analog::enter(st, 5740000, u, standard).empty());
++            CHECK(trimmed(u.fw_name) == (standard ? u.image : u.image_dma));
++            CHECK(aff("62") == (standard ? "8" : "4") && aff("61") == "f" && aff("63") == "f");
++            CHECK(analog::leave(st, u).empty() && aff("62") == "f");
++        }
++        // HD's firmware comes up at the second try, or not at all.
++        const std::string flaky = d + "/flaky.sh", count = d + "/count";
++        put(flaky, "#!/bin/sh\necho x >> " + count + "\n[ $(wc -l < " + count + ") -ge 2 ]\n");
++        chmod(flaky.c_str(), 0755);
++        u.bringup = flaky;
++        analog::SystemState st;
++        CHECK(analog::leave(st, u).empty() && st.radio_back && slurp(count) == "x\nx\n");
++        put(flaky, "#!/bin/sh\necho x >> " + count + "\nexit 1\n");
++        unlink(count.c_str());
++        CHECK(!analog::leave(st, u).empty() && !st.radio_back && slurp(count) == "x\nx\n");
++        unlink((u.firmware_dir + "/" + u.image_dma).c_str());
++        CHECK(!analog::has_standard(u));
++    }
++
++    // ---- when a session has failed, and what follows
++    {
++        using analog::Retry;
++        using analog::SessionWatch;
++        const uint64_t s = 1000000;
++        SessionWatch w(10 * s);
++        CHECK(!w.check(11 * s, true, 100) && !w.check(18 * s, true, 100));
++        CHECK(w.check(20 * s, true, 100));            // 9 s of silence
++        CHECK(!w.check(21 * s, true, 101));           // the radio is there again
++        CHECK(w.check(21 * s, false, 102));           // the engine gone
++        SessionWatch never(0);
++        CHECK(!never.check(7 * s, true, 0) && never.check(9 * s, true, 0));
++        Retry r;
++        CHECK(!r.standard());
++        CHECK(r.again(0) && r.standard());            // once more, on the other image
++        CHECK(!r.again(5 * s));                       // twice in a row: HD
++        Retry l;
++        CHECK(l.again(600 * s) && !l.standard());     // after ten good minutes: the same image
++        CHECK(l.again(600 * s) && !l.standard());     // and the count starts afresh
++        CHECK(!l.again(5 * s));
++    }
++
++    // ---- a whole switch on a box without a radio: two tries, then HD with
++    // a message, and the box as it was
++    {
++        analog::SystemPaths u = p;
++        u.image_dma = "analog-dma3.img";
++        put(u.firmware_dir + "/" + u.image_dma, "image");
++        unlink(calls.c_str());
++        setenv("ARLINK_DEV", (d + "/no-radio").c_str(), 1);
++        Settings s;
++        s.load(d + "/run.yaml");
++        analog::Receiver r(s, nullptr, false, u);
++        analog::ReceiverTest t(r);
++        r.set_analog(true);
++        CHECK(r.wants_analog());
++        std::atomic<bool> stop{false};
++        r.run(stop);
++        CHECK(!r.wants_analog() && r.state().mode == gnd::ANALOG_OFF);
++        CHECK(std::string(r.state().error) == "ANALOG FAILED TWICE");
++        const std::string in = " cfg=analog.json path=" + u.state_dir + "\n", hd = "fw= cfg= path=\n";
++        CHECK(slurp(calls) == "fw=" + u.image_dma + in + hd + "fw=" + u.image + in + hd);
++        CHECK(trimmed(u.fw_name) == "normal.img" && !exists(saved) && aff("45") == "f");
++        CHECK(trimmed(u.cpufreq + "/policy0/scaling_governor") == "schedutil");
++        CHECK(!t.sink->got.empty() && t.sink->got.front()->data[0][0] == 16);   // black, not the last picture
++        // The setters while the engine is not there: kept, nothing else.
++        r.set_sharpness(1); r.tune(5800); r.set_antenna(1); r.set_standard(2);
++        CHECK(r.state().freq_mhz == 5800 && r.state().ant_mode == 1 && r.state().standard == 2);
++        unlink((u.firmware_dir + "/" + u.image_dma).c_str());
++        unsetenv("ARLINK_DEV");
++    }
++
++    // ---- RADIO > Receiver is not kept: every start is in HD
+     {
+         const std::string file = d + "/kestrel-gnd.yaml";
+-        put(file, "analog_receiver: true\n");
++        put(file, "analog_receiver: true\n");             // (a file from kestrel-gnd itself)
+         analog::SystemPaths none = p;
+         none.image = "missing.img";
+         {
+             Settings s;
+             s.load(file);
+-            analog::Receiver r(s, nullptr, false, none);   // the image is not there: HD
++            analog::Receiver r(s, nullptr, false, none);   // the image is not there
+             CHECK(!r.state().installed && !r.wants_analog());
+             r.set_analog(true);
+             CHECK(!r.wants_analog() && std::string(r.state().error) == "NOT INSTALLED");
+-            CHECK(s.get(analog::setting::analog_receiver));   // the choice as it was
+-        }
+-        {
+-            Settings s;
+-            s.load(file);
+-            analog::Receiver r(s, nullptr, false, p);      // installed: started in ANALOG
+-            CHECK(r.state().installed && r.wants_analog());
+-            r.set_analog(false);
+-            CHECK(!r.wants_analog() && !s.get(analog::setting::analog_receiver));
+-            s.flush();
+         }
+         {
+             Settings s;
+             s.load(file);
+-            CHECK(!s.get(analog::setting::analog_receiver));   // on disk
+             analog::Receiver r(s, nullptr, false, p);
+-            CHECK(!r.wants_analog());
++            CHECK(r.state().installed && !r.wants_analog());
+             r.set_analog(true);
+-            CHECK(r.wants_analog() && s.get(analog::setting::analog_receiver));
++            CHECK(r.wants_analog());
+             s.flush();
+         }
+         {
+             Settings s;
+             s.load(file);
+             analog::Receiver r(s, nullptr, false, p);
+-            CHECK(r.wants_analog());
+-        }
+-        {
+-            put(file, "");
+-            Settings s;
+-            s.load(file);
+-            analog::Receiver r(s, nullptr, false, p);      // never set: HD
+             CHECK(!r.wants_analog());
+         }
+     }
+@@ -447,8 +518,8 @@ int main() {
+             CHECK(a.opt[gnd::kOptWhiteLevel] == 100 && a.opt[gnd::kOptColourTemp] == 0 && a.opt[gnd::kOptTint] == 0);
+             CHECK(a.opt[gnd::kOptPreset] == 1 && a.presets_saved == 0);
+             CHECK(a.opt[gnd::kOptLevelFix] == 1);
+-            CHECK(a.opt[gnd::kOptDisplay] == 1);    // LOW DELAY
+-            r.set_option(gnd::kOptDisplay, 0);
++            CHECK(a.opt[gnd::kOptDisplay] == 0);    // WHOLE FIELDS
++            r.set_option(gnd::kOptDisplay, 1);
+             r.set_option(gnd::kOptNarrow, 2);
+             r.set_option(gnd::kOptFadeHold, 0);
+             r.set_option(gnd::kOptWhiteLevel, 110);
+@@ -465,7 +536,7 @@ int main() {
+             CHECK(r.state().opt[gnd::kOptWhiteLevel] == 100 && r.state().opt[gnd::kOptTint] == 0);
+             CHECK(r.state().opt[gnd::kOptLevelFix] == 1);
+             CHECK(r.state().opt[gnd::kOptBrightness] == 0 && r.state().colour && r.state().sharpness == 2);
+-            CHECK(r.state().opt[gnd::kOptDisplay] == 0);   // not a picture's: Reset Picture leaves it
++            CHECK(r.state().opt[gnd::kOptDisplay] == 1);   // not a picture's: Reset Picture leaves it
+             r.set_option(gnd::kOptFlip, 1);
+             s.flush();
+         }
+@@ -483,8 +554,8 @@ int main() {
+             CHECK(a.opt[gnd::kOptLevelFix] == 0);
+             CHECK(a.sharpness == 3 && !a.colour && a.noise_reduction);
+             CHECK(a.opt[gnd::kOptFlip] == 1 && a.opt[gnd::kOptNarrow] == 2);   // not a preset's
+-            CHECK(a.opt[gnd::kOptDisplay] == 0);            // WHOLE FIELDS, kept; not a preset's
+-            CHECK(s.all_text().find("analog_display: 0\n") != std::string::npos);
++            CHECK(a.opt[gnd::kOptDisplay] == 1);            // LOW DELAY, kept; not a preset's
++            CHECK(s.all_text().find("analog_display: 1\n") != std::string::npos);
+             CHECK(s.all_text().find("analog_preset2_display") == std::string::npos);
+             CHECK(s.all_text().find("analog_preset2_brightness: 10\n") != std::string::npos);
+             CHECK(s.all_text().find("analog_preset2_saved: true\n") != std::string::npos);
+-- 
+2.43.0
+
