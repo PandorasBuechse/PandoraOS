@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:22:10 +0100
+Subject: [PATCH 239/245] =?UTF-8?q?Profil=20RANGE:=20am=20VRX=20Pro=2020?=
+ =?UTF-8?q?=20MHz=20statt=2010,=20damit=20Men=C3=BC=20und=20Funk=20=C3=BCb?=
+ =?UTF-8?q?ereinstimmen?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Der Funk des VRX Pro beginnt bei 20 MHz (open8030.json), 10 lehnt er ab. Die
+kleinste Breite steht jetzt beim Gerät (bsp Radio.min_bw_mhz), P1 HD VRX und
+Ascent VRX behalten 10. Wer RANGE mit 10 gespeichert hat (ältere Version oder
+Patcher), bekommt am VRX Pro 20; von Hand gesetzte Breiten (CUSTOM) bleiben.
+
+Am Modell (VRX Pro, Lite+, Air 1.14, Funk 31d238f; je 1 Lauf, vorher / 20 MHz):
+  ruhig, Datenrate       11,2 / 19,0 Mbit/s
+  fallendes Signal, Bild bis  -3,8 / -3,4 dB (P1 bei je 3 Läufen mit 20 MHz:
+                              -3,8 bis -3,1, also im Bereich der Streuung)
+  10 MHz erzwungen       bis +2,0 dB, also schlechter
+P1 HD VRX, je 3 Läufe, 10 / 20 MHz: bis -3,8 (-3,9 bis -3,4) / -3,3 dB (-3,8
+bis -3,1), kein klarer Unterschied. Unter 20 MHz rechnet das Modell keinen
+Gewinn, deshalb bleibt es dort bei 10.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/ascent_main.cpp               |  2 +-
+ app/options.cpp                   |  2 +-
+ app/pandora_ascent_main.cpp       |  2 +-
+ bsp/bsp.hpp                       |  3 +++
+ bsp/vrx_pro.cpp                   |  2 +-
+ hud/osd_detail.hpp                |  8 +++++++-
+ hud/osd_keys.cpp                  |  2 +-
+ hud/osd_menu_rows.cpp             |  2 +-
+ radio/ar8030_policy.hpp           |  8 +++++++-
+ tools/test/ar8030_policy_test.cpp | 10 ++++++++++
+ tools/test/bsp_test.cpp           |  1 +
+ 11 files changed, 34 insertions(+), 8 deletions(-)
+
+diff --git a/app/ascent_main.cpp b/app/ascent_main.cpp
+index d8ee9d4..16b6456 100644
+--- a/app/ascent_main.cpp
++++ b/app/ascent_main.cpp
+@@ -221,7 +221,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
+         o.platform.display_width = mode.current.width();
+         zones::load(settings);
+         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
+-        ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
++        ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz, bsp::board().radio.min_bw_mhz);
+         // Asked of an air unit that has them (the P1's); and its exposure cap.
+         o.link.strips=settings.get(radio::setting::ar8030_strips);
+         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
+diff --git a/app/options.cpp b/app/options.cpp
+index 3c30838..0b3148f 100644
+--- a/app/options.cpp
++++ b/app/options.cpp
+@@ -300,7 +300,7 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions&
+ 	ar_cfg.strips        = settings.get(radio::setting::ar8030_strips);
+ 	// The cap on the video link's bandwidth (RF menu, Max Bandwidth): 20 or 40 MHz,
+ 	// with Open8030 here also AUTO (0: nothing sent), 5 or 10.
+-	ar8030_load_policy(ar_cfg, settings, bsp::board().radio.default_max_bw_mhz);
++	ar8030_load_policy(ar_cfg, settings, bsp::board().radio.default_max_bw_mhz, bsp::board().radio.min_bw_mhz);
+ 	// RADIO > VRX Radio Firmware: Open8030 when its image is on the unit, unless
+ 	// the menu said STOCK (0) - as bb_only.sh decides what it uploads.
+ 	printf("board: %s\n", bsp::board().name);
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index 293fa4a..3073a5b 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -330,7 +330,7 @@ static int run(int argc, char** argv) {
+     kernel_log_start();
+     o.link.air_logs = g_settings.get(hud::setting::hud_debug) || g_settings.get(hud::setting::sd_log_always);
+     o.link.max_kbps = g_settings.get(radio::setting::ar8030_max_kbps);
+-    ar8030_load_policy(o.link, g_settings, bsp::board().radio.default_max_bw_mhz);
++    ar8030_load_policy(o.link, g_settings, bsp::board().radio.default_max_bw_mhz, bsp::board().radio.min_bw_mhz);
+     o.link.strips = g_settings.get(radio::setting::ar8030_strips);
+     o.link.max_exp_us = g_settings.get(radio::setting::ar8030_max_exp_us);
+     o.link.tx_power_mw = o.link.tx_power_want_mw = g_settings.get(radio::setting::tx_power_mw);
+diff --git a/bsp/bsp.hpp b/bsp/bsp.hpp
+index a46baf1..cb8b4fb 100644
+--- a/bsp/bsp.hpp
++++ b/bsp/bsp.hpp
+@@ -55,6 +55,9 @@ struct Radio {
+     const char *open8030_fw;
+     // Startup bandwidth cap when no user choice is saved.
+     int default_max_bw_mhz = 40;
++    // The narrowest width its Open8030 config allows (bw_auto.range.low): a
++    // profile that wants a narrower one (RANGE, 10) gets this. 0: as wanted.
++    int min_bw_mhz = 0;
+ };
+ 
+ struct Board {
+diff --git a/bsp/vrx_pro.cpp b/bsp/vrx_pro.cpp
+index 48c7dc5..a666c89 100644
+--- a/bsp/vrx_pro.cpp
++++ b/bsp/vrx_pro.cpp
+@@ -40,7 +40,7 @@ static const Board kVrxPro = {
+     // 1024, mean of 10 samples, * 16 - 300. Full scale 28.5 V covers 1S-6S.
+     { { "/sys/bus/iio/devices/iio:device0/in_voltage5_raw", 1800, 1024 }, 16, 300, 10 },
+     "/sys/class/thermal/thermal_zone0/temp",
+-    { "/lib/firmware/open8030-vrxpro-usb.img" },
++    { "/lib/firmware/open8030-vrxpro-usb.img", 40, 20 },
+ };
+ 
+ const Board &vrx_pro() { return kVrxPro; }
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index 7201837..5ca54da 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -164,7 +164,7 @@ static const int kArHealCount = 3;
+ struct LinkPreset {
+     const char* label;
+     int profile;   // Link Profile (Open8030): 0 LOW LATENCY 1 BALANCED 2 QUALITY 3 RANGE
+-    int bw_mhz;    // Max Bandwidth (stock radio: 10 -> 20)
++    int bw_mhz;    // Max Bandwidth (10 -> 20 where the radio starts at 20: ar_preset_bw)
+     int frame;     // Radio Frame mode: 2 SHORT, 0 STANDARD
+     int enc;       // Encoder Profile: 0 STANDARD 1 DETAIL 2 RANGE
+     int heal;      // Heal Speed: 0 NORMAL 1 FAST 2 FASTEST
+@@ -180,6 +180,12 @@ static const LinkPreset kLinkPresets[] = {
+     { "CADDX ORIGINAL", 1, 40, 0, 0, 0, 0, 0, 2 },
+ };
+ static const int kLinkPresetCount = 5;
++// The profile's Max Bandwidth on this box: its Open8030 config may not go as
++// narrow (the VRX Pro: 20 MHz); stock's radio has 20 and 40.
++static inline int ar_preset_bw(int mhz, bool open8030) {
++    if (!open8030) return mhz >= 40 ? 40 : 20;
++    return mhz > 0 ? std::max(mhz, bsp::board().radio.min_bw_mhz) : mhz;
++}
+ static const char* kArPresetLabels[] = { "LATENCY", "BALANCED", "QUALITY", "RANGE", "CADDX ORIGINAL", "CUSTOM" };
+ static const int kArPresetCount = 6;
+ static const int kArPresetCustom = 5;
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 3a48731..74eee18 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -910,7 +910,7 @@ void OSD::format_card_enter() {
+ void OSD::apply_link_preset(int p) {
+     const LinkPreset &lp = kLinkPresets[p];
+     const bool open8030 = link_view().radio_fw == 1;
+-    const int bw = open8030 ? lp.bw_mhz : (lp.bw_mhz >= 40 ? 40 : 20);
++    const int bw = ar_preset_bw(lp.bw_mhz, open8030);
+     printf("menu: profile %s - link profile %d, %d MHz, frame %s, encoder %s, heal %s, "
+            "retries %d, smoothing %s, missing slices %d\n", lp.label, lp.profile, bw,
+            lp.frame ? "SHORT" : "STANDARD", kArEncProfLabels[lp.enc], kArHealLabels[lp.heal],
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 51c821c..4a656eb 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -103,7 +103,7 @@ int OSD::preset_match() const {
+     const bool open8030 = link_->radio_fw == 1;
+     for (int i = 0; i < kLinkPresetCount; i++) {
+         const LinkPreset &p = kLinkPresets[i];
+-        const int bw = open8030 ? p.bw_mhz : (p.bw_mhz >= 40 ? 40 : 20);
++        const int bw = ar_preset_bw(p.bw_mhz, open8030);
+         if (open8030 && menu_ar_profile != p.profile) continue;
+         if (kArMaxBwVals[menu_ar_maxbw % kArMaxBwCount] != bw) continue;
+         if (kArFrameVals[menu_ar_frame % kArFrameCount] != p.frame) continue;
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 7be7b34..3e121db 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -11,7 +11,13 @@
+ #include "radio/settings.hpp"
+ #include "base/latency_guard.hpp"
+ 
+-inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int default_bw_mhz = 40) {
++inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int default_bw_mhz = 40, int min_bw_mhz = 0) {
++    // Profile RANGE says 10 MHz; a radio that starts at 20 (the VRX Pro's) runs
++    // that. Saved with 10, by an older version or the patcher, it moves along;
++    // a width set by hand is saved as CUSTOM and stays.
++    if (min_bw_mhz > 10 && settings.get(radio::setting::link_preset) == 3 &&
++        settings.get(radio::setting::ar8030_max_bw_mhz) == 10)
++        settings.set(radio::setting::ar8030_max_bw_mhz, min_bw_mhz);
+     const int bw = settings.get(Setting<int>{radio::setting::ar8030_max_bw_mhz.key, default_bw_mhz});
+     cfg.max_bw_mhz = ar_maxbw_valid(bw) ? bw : default_bw_mhz;
+     const int mcs = settings.get(radio::setting::ar8030_max_mcs);
+diff --git a/tools/test/ar8030_policy_test.cpp b/tools/test/ar8030_policy_test.cpp
+index 3377f29..3f955f4 100644
+--- a/tools/test/ar8030_policy_test.cpp
++++ b/tools/test/ar8030_policy_test.cpp
+@@ -66,5 +66,15 @@ int main() {
+         if (ar_maxbw_ask(10, [&](int) { n++; return -7; }, used) != -7 || used != 10 || n != 1) return 24;
+         if (ar_maxbw_ask(5, [](int) { return -22; }, used) != -22 || used != 40) return 25;   // ends
+     }
++    // RANGE saved with 10 MHz: 20 on a radio that starts there (the VRX Pro's),
++    // 10 on the others. A width set by hand (CUSTOM, or no profile) stays.
++    for (const int least : {20, 0}) for (const int preset : {3, 5, -1}) {
++        Settings old;
++        if (preset >= 0) old.set(radio::setting::link_preset, preset);
++        old.set(radio::setting::ar8030_max_bw_mhz, 10);
++        ar8030_load_policy(cfg, old, 40, least);
++        const int want = preset == 3 && least == 20 ? 20 : 10;
++        if (cfg.max_bw_mhz != want || old.get(radio::setting::ar8030_max_bw_mhz) != want) return 30;
++    }
+     std::puts("Persisted radio policy restored and validated");
+ }
+diff --git a/tools/test/bsp_test.cpp b/tools/test/bsp_test.cpp
+index 0e5588a..54b79e6 100644
+--- a/tools/test/bsp_test.cpp
++++ b/tools/test/bsp_test.cpp
+@@ -71,6 +71,7 @@ static void test_vrx_pro_tables() {
+     CHECK(bsp::supply_mv(b.supply, bsp::adc_mv(b.supply.adc, 1023)) == 28468);  // full scale, 6S
+ 
+     CHECK(std::string(b.radio.open8030_fw) == "/lib/firmware/open8030-vrxpro-usb.img");
++    CHECK(b.radio.default_max_bw_mhz == 40 && b.radio.min_bw_mhz == 20);
+ }
+ 
+ static void test_pc_board_has_nothing() {

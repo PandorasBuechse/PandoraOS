@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:14:38 +0100
+Subject: [PATCH 221/228] =?UTF-8?q?P1-Tasten:=20Ger=C3=A4t=20neu=20=C3=B6f?=
+ =?UTF-8?q?fnen,=20h=C3=A4ngende=20LINK-Taste=20sperrt=20nicht=20mehr=20al?=
+ =?UTF-8?q?les?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+platform/p1_panel.cpp suchte das Tastengerät nur beim Start. War es da
+nicht frei oder verschwand es später (ENODEV), blieben die Tasten bis zum
+Neustart tot. Jetzt wird es geschlossen und höchstens einmal je Sekunde
+neu gesucht, mit Logzeile.
+
+platform/panel_logic.hpp: liest die Leiter dauerhaft LINK, wurde jede
+andere Taste ohne Logzeile verworfen, denn die Erkennung hängender Tasten
+nahm LINK aus. Sie gilt für LINK jetzt nach 30 s (betrifft auch die
+Ascent VRX).
+
+Tests: p1_panel_test (stumm, Fehler, weg und wieder da), ascent_panel_test
+erweitert; beide laufen jetzt auch im PC-Testlauf.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                   |   5 ++
+ cmake/ascent.cmake               |   2 +
+ platform/p1_panel.cpp            |  46 +++++++++----
+ platform/panel_logic.hpp         |   7 +-
+ tools/test/ascent_panel_test.cpp |  11 ++++
+ tools/test/p1_panel_test.cpp     | 109 +++++++++++++++++++++++++++++++
+ 6 files changed, 164 insertions(+), 16 deletions(-)
+ create mode 100644 tools/test/p1_panel_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9ce7424..e81e8ee 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -414,6 +414,11 @@ if(KESTREL_TESTS)
+     add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
+     target_include_directories(kf_watch_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME kf_watch_test COMMAND kf_watch_test)
++    foreach(_t ascent_panel_test p1_panel_test)   # the native panels' keys (the AR9311 build has them in cmake/ascent.cmake)
++        add_executable(${_t} tools/test/${_t}.cpp)
++        target_include_directories(${_t} PRIVATE ${CMAKE_SOURCE_DIR})
++        add_test(NAME ${_t} COMMAND ${_t})
++    endforeach()
+     add_executable(race_sim_test tools/test/race_sim_test.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp)   # 1.12: virtual race
+     target_include_directories(race_sim_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME race_sim_test COMMAND race_sim_test)
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 35386b2..aa6f2db 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -121,6 +121,8 @@ if(KESTREL_TESTS)
+     add_test(NAME v4l2_queue COMMAND v4l2_queue_test)
+     add_executable(ascent_panel_test tools/test/ascent_panel_test.cpp)
+     add_test(NAME ascent_panel COMMAND ascent_panel_test)
++    add_executable(p1_panel_test tools/test/p1_panel_test.cpp)
++    add_test(NAME p1_panel COMMAND p1_panel_test)
+     add_executable(clock_lock_test tools/test/clock_lock_test.cpp)
+     target_include_directories(clock_lock_test PRIVATE ${PROJECT_SOURCE_DIR})
+     add_test(NAME clock_lock COMMAND clock_lock_test)
+diff --git a/platform/p1_panel.cpp b/platform/p1_panel.cpp
+index f4d0cdd..af39c28 100644
+--- a/platform/p1_panel.cpp
++++ b/platform/p1_panel.cpp
+@@ -31,39 +31,58 @@ class P1Panel final : public NativePanel {
+     int fd_ = -1;
+     PanelReplay replay_;
+     bool lost_ = true;   // events lost, or none read yet: the state is asked for
+-    std::string path_;
++    std::string sys_, dev_, path_;
+     bool own_times_ = false;
+-  public:
+-    P1Panel() {
++    uint64_t looked_ms_ = 0;   // when the device was last looked for
++
++    static uint64_t clock_ms() {
++        return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count();
++    }
++    void find() {
++        looked_ms_ = clock_ms();
+         std::error_code ec;
+-        for (const auto& entry : std::filesystem::directory_iterator("/sys/class/input", ec)) {
++        for (const auto& entry : std::filesystem::directory_iterator(sys_, ec)) {
+             const auto name = entry.path().filename().string();
+             if (name.rfind("event", 0) != 0) continue;
+             std::ifstream file(entry.path() / "device/name");
+             std::string device; std::getline(file, device);
+             if (device != "p1-goggle-keys") continue;
+-            path_ = "/dev/input/" + name;
++            path_ = dev_ + "/" + name;
+             fd_ = open(path_.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+             if (fd_ >= 0 && flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+                 close(fd_); fd_ = -1;
+             }
+             if (fd_ >= 0) {   // the events' times on the clock used here
+                 int clock = CLOCK_MONOTONIC;
+-                if (ioctl(fd_, EVIOCSCLOCKID, &clock) != 0) own_times_ = true;
++                own_times_ = ioctl(fd_, EVIOCSCLOCKID, &clock) != 0;
+             }
+             break;
+         }
++    }
++    // A device that fails is closed and looked for again (take), once a second.
++    void drop() {
++        printf("panel: the keypad cannot be read (%s) - opening it again\n", strerror(errno));
++        close(fd_); fd_ = -1;
++        lost_ = true;
++        looked_ms_ = clock_ms();
++    }
++  public:
++    explicit P1Panel(std::string sys = "/sys/class/input", std::string dev = "/dev/input")
++        : sys_(std::move(sys)), dev_(std::move(dev)) {
++        find();
+         printf("panel: P1 evdev=%s\n", fd_ >= 0 ? path_.c_str() : "unavailable");
+     }
+     ~P1Panel() override { if (fd_ >= 0) close(fd_); }
+     std::vector<PanelEvent> take() override {
+-        if (fd_ < 0) return {};
++        if (fd_ < 0) {
++            if (clock_ms() - looked_ms_ < 1000) return {};
++            find();
++            if (fd_ < 0) return {};
++            printf("panel: P1 evdev=%s, open again\n", path_.c_str());
++        }
+         // The kernel's changes with their times (PanelReplay): a short press is one
+         // even when it is over before this looks.
+-        const auto clock_ms = [] {
+-            return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+-                std::chrono::steady_clock::now().time_since_epoch()).count();
+-        };
+         std::vector<PanelReplay::Change> changes;
+         input_event event{};
+         ssize_t n;
+@@ -77,13 +96,12 @@ class P1Panel final : public NativePanel {
+             changes.push_back({key, event.value == 1, ms});
+         }
+         if (n < 0 && errno != EAGAIN && errno != EINTR) {
+-            if (!lost_) printf("panel: the keypad cannot be read (%s)\n", strerror(errno));
+-            lost_ = true;
++            drop();
+             return {};
+         }
+         if (lost_) {
+             unsigned char keys[(KEY_MAX + 8) / 8]{};
+-            if (ioctl(fd_, EVIOCGKEY(sizeof(keys)), keys) < 0) return {};
++            if (ioctl(fd_, EVIOCGKEY(sizeof(keys)), keys) < 0) { drop(); return {}; }
+             PanelKey held = PanelKey::None;
+             for (unsigned code = 0; code <= KEY_MAX; ++code)
+                 if ((keys[code / 8] & (1u << (code % 8))) && mapped(code) != PanelKey::None) held = mapped(code);
+diff --git a/platform/panel_logic.hpp b/platform/panel_logic.hpp
+index 6e4e024..c1fe5b1 100644
+--- a/platform/panel_logic.hpp
++++ b/platform/panel_logic.hpp
+@@ -70,8 +70,10 @@ class PanelDebouncer {
+             next_ = now + 450;
+             if (raw != PanelKey::Link && raw != PanelKey::OkBack)
+                 return PanelEvent{raw, false, now};
+-        } else if (raw == held_ && raw != PanelKey::Link && raw != PanelKey::OkBack && now - pressed_ >= stuck_ms) {
+-            std::printf("panel: key %d held for 10 s on end - taken as stuck, ignored until it lets go\n", (int)raw);
++        } else if (raw == held_ && raw != PanelKey::OkBack &&
++                   now - pressed_ >= (raw == PanelKey::Link ? link_stuck_ms : stuck_ms)) {
++            std::printf("panel: key %d held for %d s on end - taken as stuck, ignored until it lets go\n",
++                        (int)raw, (int)((now - pressed_) / 1000));
+             stuck_ = raw;
+             held_ = PanelKey::None;
+             armed_ = true;   // another key can be a press
+@@ -94,6 +96,7 @@ class PanelDebouncer {
+     uint64_t settle_ms_;
+     static constexpr uint64_t hold_ms = 500;
+     static constexpr uint64_t stuck_ms = 10000;   // 1.9.1-t2
++    static constexpr uint64_t link_stuck_ms = 30000;   // LINK is held 8 s and more on purpose
+     PanelKey stuck_ = PanelKey::None;
+     uint64_t idle_since_ = 0;
+     bool held_fired_ = false;
+diff --git a/tools/test/ascent_panel_test.cpp b/tools/test/ascent_panel_test.cpp
+index 94f383a..9a6dac9 100644
+--- a/tools/test/ascent_panel_test.cpp
++++ b/tools/test/ascent_panel_test.cpp
+@@ -196,4 +196,15 @@ int main() {
+     st.sample(K::None, 30);
+     st.sample(K::Down, 3);
+     check(st.events.size() == n_stuck + 3 && st.events.back().key == K::Down, "the stuck key let go is read again");
++    // LINK reading held for 30 s on end (a ladder resting off zero): the other keys work.
++    Samples ls;
++    ls.sample(K::None, 3);
++    ls.sample(K::Link, 1510);   // 30.2 s
++    ls.sample(K::Ok, 3);
++    check(ls.events.size() == 1 && ls.events[0].key == K::Ok, "another key works while LINK is stuck");
++    ls.sample(K::Link, 10);
++    ls.sample(K::Back, 3);
++    check(ls.events.size() == 2 && ls.events[1].key == K::Back, "... and the next one");
++    ls.sample(K::None, 30);
++    check(ls.events.size() == 2, "the stuck LINK let go does not bind");
+ }
+diff --git a/tools/test/p1_panel_test.cpp b/tools/test/p1_panel_test.cpp
+new file mode 100644
+index 0000000..6249f5e
+--- /dev/null
++++ b/tools/test/p1_panel_test.cpp
+@@ -0,0 +1,109 @@
++// The P1's keypad device (platform/p1_panel.cpp) when it is silent, fails, goes away and
++// comes back: a directory stands in for sysfs and a FIFO for the evdev node.
++#include "platform/native_panel.hpp"
++#include <cerrno>
++#include <chrono>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <fcntl.h>
++#include <linux/input.h>
++#include <sys/file.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <thread>
++#include <time.h>
++#include <unistd.h>
++
++static int g_read_error = 0, g_state_error = 0;
++static ssize_t test_read(int fd, void* to, size_t n) {
++    if (g_read_error) { errno = g_read_error; return -1; }
++    return ::read(fd, to, n);
++}
++static int test_ioctl(int, unsigned long request, void* arg) {
++    if (_IOC_NR(request) != _IOC_NR(EVIOCGKEY(0))) return 0;
++    if (g_state_error) { errno = g_state_error; return -1; }
++    memset(arg, 0, _IOC_SIZE(request));
++    return 0;
++}
++#define read test_read
++#define ioctl test_ioctl
++#include "platform/p1_panel.cpp"
++#undef read
++#undef ioctl
++
++namespace fs = std::filesystem;
++static fs::path g_root;
++static int g_pipe = -1;
++static void check(bool ok, const char* message) {
++    if (!ok) { fprintf(stderr, "%s\n", message); fs::remove_all(g_root); exit(1); }
++}
++static void plug(const char* name) {
++    fs::create_directories(g_root / "sys" / name / "device");
++    std::ofstream(g_root / "sys" / name / "device/name") << "p1-goggle-keys\n";
++    check(mkfifo((g_root / "dev" / name).c_str(), 0600) == 0, "mkfifo");
++    g_pipe = open((g_root / "dev" / name).c_str(), O_RDWR | O_NONBLOCK);
++    check(g_pipe >= 0, "fifo");
++}
++static void unplug(const char* name) {
++    close(g_pipe);
++    fs::remove_all(g_root / "sys" / name);
++    fs::remove(g_root / "dev" / name);
++}
++static void change(int code, int value) {
++    timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++    input_event e[2]{};
++    e[0].type = EV_KEY; e[0].code = code; e[0].value = value;
++    for (auto& x : e) { x.input_event_sec = t.tv_sec; x.input_event_usec = t.tv_nsec / 1000; }
++    check(write(g_pipe, e, sizeof(e)) == (ssize_t)sizeof(e), "write");
++}
++static int looks(platform::NativePanel& p, int ms) {
++    int n = 0;
++    for (int i = 0; i < ms; i += 20) {
++        n += (int)p.take().size();
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    }
++    return n;
++}
++static int press(platform::NativePanel& p) {
++    change(KEY_ENTER, 1); int n = looks(p, 80);
++    change(KEY_ENTER, 0); return n + looks(p, 80);
++}
++int main() {
++    char dir[] = "/tmp/p1_panel_XXXXXX";
++    if (!mkdtemp(dir)) return 1;
++    g_root = dir;
++    fs::create_directories(g_root / "sys"); fs::create_directories(g_root / "dev");
++    platform::P1Panel p((g_root / "sys").string(), (g_root / "dev").string());
++    check(looks(p, 100) == 0, "no keypad: no key");
++    plug("event0");
++    looks(p, 1200);
++    check(press(p) == 1, "a keypad that comes after the start is found");
++    check(looks(p, 300) == 0, "a silent keypad: no key");
++    check(press(p) == 1, "... and works afterwards");
++    for (int e : {EINTR, EAGAIN}) {
++        g_read_error = e; looks(p, 100); g_read_error = 0;
++        check(press(p) == 1, "EINTR and EAGAIN cost nothing");
++    }
++    g_read_error = EIO; looks(p, 200); g_read_error = 0;
++    looks(p, 1200);
++    check(press(p) == 1, "works again after a read error");
++    {   // events lost: the state is asked for, and that fails too
++        input_event e{}; e.type = EV_SYN; e.code = SYN_DROPPED;
++        g_state_error = EIO;
++        check(write(g_pipe, &e, sizeof(e)) == (ssize_t)sizeof(e), "write");
++        looks(p, 200); g_state_error = 0;
++        looks(p, 1200);
++        check(press(p) == 1, "works again after lost events and a failed state");
++    }
++    g_read_error = ENODEV; looks(p, 100); unplug("event0"); g_read_error = 0;
++    check(looks(p, 1200) == 0, "gone: no key");
++    plug("event1");
++    looks(p, 1200);
++    check(press(p) == 1, "gone and back under another name: found again");
++    fs::remove_all(g_root);
++    puts("P1 keypad: silent, failing, gone and back tests passed");
++}

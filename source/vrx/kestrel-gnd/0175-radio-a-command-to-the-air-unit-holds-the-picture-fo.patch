@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:27:16 +0100
+Subject: [PATCH 175/198] radio: a command to the air unit holds the picture
+ for 40 ms at most (was 500); one without an answer goes again
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ radio/ar8030_link.hpp     |  3 +++
+ radio/ar8030_link_air.cpp | 10 +++++++---
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index c2baa06..fbacc71 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -819,6 +819,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+             std::vector<uint8_t> bytes;  // PandoraOS 1.8.1: an FC MSP request's, likewise
+         };
+         static constexpr int kSkyAckMs = 1000;
++        // A write to the air unit made while video runs: how long the radio's
++        // answer is waited for, on the thread that also takes the video.
++        static constexpr int kLiveWriteMs = 40;
+         // A setting not acknowledged goes again, up to this many sends in
+         // all: one lost on the link (a 500mW AUTO, seen) was otherwise gone.
+         static constexpr int kSkySends = 3;
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index a374eaf..9f095f7 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1021,14 +1021,18 @@ void Ar8030Link::apply_pending_settings() {
+         } else {
+             f = sky_proto.build_u32(cmd, (uint32_t)sent.second);
+         }
+-        int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
++        // The video thread waits for the radio's answer here, and the picture
++        // with it: it is back in a few ms, a lost one cost 500 ms of picture.
++        int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), kLiveWriteMs);
+         // fs4: Camera Sync's hundredths and the radio's rate change often - counted, said every 5 s by the display lock
+         if ((item.first == CAM_CAMTRIM && kg::cam_sync().frac.load()) || item.first == CAM_RFRATE) { if (w <= 0) printf("ar8030: set %s = %d -> %d\n", name, item.second, w); }
+         else if (sent.second != item.second)
+             printf("ar8030: set %s = %d (asked %d) (cmd 0x%02X) -> %d\n", name, sent.second, item.second, cmd, w);
+         else
+             printf("ar8030: set %s = %d (cmd 0x%02X) -> %d\n", name, item.second, cmd, w);
+-        if (w > 0) {
++        // Not answered: it may have gone out all the same, so it is waited for
++        // and sent again like one without an ack (it was dropped).
++        {
+             sky_ack_.field = item.first;
+             sky_ack_.value = item.second;
+             sky_ack_.cmd = cmd;
+@@ -1628,6 +1632,6 @@ void Ar8030Link::send_caps() {
+ void Ar8030Link::request_air_idr() {
+     if (ctrl_sockfd < 0) return;
+     std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_ENABLE_IDR, 1);
+-    int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
++    int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), kLiveWriteMs);
+     printf("ar8030: asked the air unit for a keyframe (seq=0x%02X) -> %d\n", f[3], w);
+ }
+-- 
+2.43.0
+

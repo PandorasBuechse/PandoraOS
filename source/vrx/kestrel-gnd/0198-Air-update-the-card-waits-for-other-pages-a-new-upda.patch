@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:41:42 +0100
+Subject: [PATCH 198/198] Air update: the card waits for other pages, a new update
+ after Previous Air, "don't fly" over the menu
+
+The card about an old air unit could open over the first start's language page
+and take the OK meant for it: the update began. It now waits for whatever else
+is open or asks for OK, and 1.5 s after it and after any key (hud/prompt_gate.hpp).
+
+After Previous Air the menu stayed at "restarts" until the VRX's next start and
+took no update. It ends when the air unit is back with its info, or after 120 s.
+
+"Don't fly" during the trial of an air update was hidden by the menu: it now
+stands above the menu's panel.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |  3 +++
+ base/air_trial.hpp              | 19 +++++++++++++++++++
+ hud/hud_lang_ui.cpp             |  1 -
+ hud/osd.hpp                     |  3 +++
+ hud/osd_air_prompt.cpp          | 21 +++++++++++++--------
+ hud/osd_frame.cpp               |  2 ++
+ hud/osd_keys.cpp                |  1 +
+ hud/prompt_gate.hpp             | 20 ++++++++++++++++++++
+ radio/ar8030_link_assist.cpp    |  5 +++++
+ tools/test/air_trial_test.cpp   | 19 +++++++++++++++++++
+ tools/test/hud_shot.cpp         |  4 ++++
+ tools/test/prompt_gate_test.cpp | 19 +++++++++++++++++++
+ 12 files changed, 108 insertions(+), 9 deletions(-)
+ create mode 100644 hud/prompt_gate.hpp
+ create mode 100644 tools/test/prompt_gate_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c9d01b4..df1d190 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -418,6 +418,9 @@ if(KESTREL_TESTS)
+     add_executable(air_trial_test tools/test/air_trial_test.cpp)   # 1.12.4: the trial of an air update, with the air unit's guard
+     target_include_directories(air_trial_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME air_trial_test COMMAND air_trial_test)
++    add_executable(prompt_gate_test tools/test/prompt_gate_test.cpp)   # 1.12.4: the air update's card waits for other pages
++    target_include_directories(prompt_gate_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME prompt_gate_test COMMAND prompt_gate_test)
+     add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
+     target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME guided_test_test COMMAND guided_test_test)
+diff --git a/base/air_trial.hpp b/base/air_trial.hpp
+index 2219289..143cc61 100644
+--- a/base/air_trial.hpp
++++ b/base/air_trial.hpp
+@@ -98,6 +98,25 @@ private:
+     bool seen_down_ = false, was_back_ = false, asked_ = false;
+ };
+ 
++// After BACK ("Previous Air") was answered: when a new request may be made. No trial there, the one
++// before starts for good.
++class AirBack {
++public:
++    static constexpr uint64_t kStaysMs = 30000;          // not gone by then: it is not going
++    static constexpr uint64_t kBackMs = 120000;          // as AirTrial's
++    explicit AirBack(uint64_t answered_ms) : t0_(answered_ms) {}
++    // info: the air unit has said its version since the link last came up
++    bool over(uint64_t now, bool linked, bool info) {
++        const uint64_t t = now - t0_;
++        if (!linked) gone_ = true;
++        if (!gone_) return t >= kStaysMs;
++        return (linked && info) || t >= kBackMs;
++    }
++private:
++    uint64_t t0_;
++    bool gone_ = false;
++};
++
+ // What the pilot has to know, on the picture until it is no longer true.
+ class AirTrialNote {
+ public:
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index db254ae..1693764 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -108,7 +108,6 @@ void OSD::draw_overlays12(Frame& f) {
+ #ifdef PANDORA_GUIDED_TEST
+     draw_guided(f);
+ #endif
+-    draw_air_trial(f);
+     if (!name_open_ && !lang_pick_open_) return;
+     const float fw = f.frustum_w, fh = f.frustum_h;
+     canvas_->set_transform(f.mvp_c);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 2cc039b..89bd552 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -90,6 +90,7 @@ typedef struct png_closure
+ 
+ #include "hud/signal_border.hpp"
+ #include "hud/latency_ring.hpp"
++#include "hud/prompt_gate.hpp"
+ #include "base/bus.hpp"
+ #include "base/hitch.hpp"
+ #include "dvr/format_card.hpp"
+@@ -882,6 +883,8 @@ class OSD : public display::VideoListener {
+         bool tilt_from_menu_ = false;
+         int  tilt_edit_ = 0;
+         bool air_prompt_done_ = false;       // decided for this start
++        std::atomic<uint64_t> key_us_{0};   // the last key, whoever took it
++        hud::PromptGate air_prompt_gate_;    // 1.12.4: not over the first start's language, nor any other page
+         uint64_t air_seen_us_ = 0;           // the air unit's info there since
+         int  air_prompt_kind_ = 0;           // 1 over the link, 2 the Patcher first (its update check is too old), 3 not a PandoraOS Air
+         bool air_prompt_unsure_ = false;     // the versions do not tell which is newer
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 29ab411..8ce0fb3 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -47,10 +47,12 @@ const char* trial_say() {
+ }  // namespace
+ 
+ // 1.12.4: over the picture, on the ground and in the air, with any HUD style and with none,
+-// until the air unit has confirmed or restarted. The card says it itself.
++// until the air unit has confirmed or restarted. The card says it itself. With the menu open it goes
++// above it: the menu's panel begins at 73 of 720, its keys end at 675 (hud_menu.cpp).
+ void OSD::draw_air_trial(Frame& f) {
+     const char* line = trial_say();
+-    if (!line || f.is_menu_open || assist_page_ == 4) return;
++    if (!line || assist_page_ == 4) return;
++    const bool top = f.is_menu_open || name_open_ || lang_pick_open_;
+     canvas_->set_transform(f.mvp_c);
+     canvas_->set_feather(0.0f);
+     const bool goes = kg::air_ota_link().note.say() == kg::AirTrialNote::kRestarts;
+@@ -61,12 +63,12 @@ void OSD::draw_air_trial(Frame& f) {
+     auto rect = [&](float x, float y, float w, float h, float a, float r, float g, float b) {
+         canvas_->poly({{X(x), Y(y + h)}, {X(x + w), Y(y + h)}, {X(x + w), Y(y)}, {X(x), Y(y)}}, a, r, g, b);
+     };
+-    float cap = 18, tw = canvas_->text_width(line, cap * k / kCap) / k;
++    float cap = top ? 15 : 18, tw = canvas_->text_width(line, cap * k / kCap) / k;
+     if (tw > 1100) { cap *= 1100 / tw; tw = 1100; }
+-    const float w = tw + 64, x0 = 640 - w * 0.5f, y0 = 168, h = 60, sc = cap * k / kCap;
++    const float w = tw + 64, x0 = 640 - w * 0.5f, y0 = top ? 12 : 168, h = top ? 46 : 60, sc = cap * k / kCap;
+     rect(x0, y0, w, h, 0.85f, 0.02f, 0.02f, 0.05f);
+     rect(x0, y0, w, 5, 1.0f, 1.0f, goes ? 0.30f : 0.72f, goes ? 0.28f : 0.16f);
+-    canvas_->text(line, X(640) - tw * k * 0.5f, Y(y0 + 41) - sc * kBase, sc, false, 1.0f, goes ? 0.45f : 0.80f, goes ? 0.42f : 0.35f);
++    canvas_->text(line, X(640) - tw * k * 0.5f, Y(y0 + (top ? 32 : 41)) - sc * kBase, sc, false, 1.0f, goes ? 0.45f : 0.80f, goes ? 0.42f : 0.35f);
+ }
+ 
+ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+@@ -77,8 +79,11 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+         if (O.get_air_ver() == kg::air_ota_payload_version()) O.phase.store(kg::AirOtaLink::kDone);   // confirmed after all, its answer was lost
+         else { O.phase.store(kg::AirOtaLink::kFailed); air_prompt_again_ = true; }
+     }
+-    if (air_prompt_again_ && in.link_up && in.bf.arm != 1 && arm_seen_ != 1 &&
+-        !(menu_open || gallery_.active() || picker_open_ || (assist_page_ && assist_page_ != 4) || finder_open_ || kg::games().running())) {
++    // 1.12.4: whatever else is open, or would take the next OK for itself, comes first.
++    const bool may_open = air_prompt_gate_.open(menu_open || gallery_.active() || picker_open_ || (assist_page_ && assist_page_ != 4) || finder_open_ ||
++        kg::games().running() || lang_pick_open_ || name_open_ || ant_open_ || hud_edit_el_ >= 0 || wifi_card_until_us_ || retx_card_until_us_ ||
++        screen_confirm_ || sync_confirm_ || (crash_active_ && !crash_prompted_), now, key_us_.load());
++    if (air_prompt_again_ && in.link_up && in.bf.arm != 1 && arm_seen_ != 1 && may_open) {
+         air_prompt_again_ = false;
+         air_prompt_done_ = true;
+         air_prompt_from_ = O.get_air_ver();
+@@ -102,7 +107,7 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     if (in.bf.arm == 1 || arm_seen_ == 1) return;   // flying: after landing
+     const int ph = O.phase.load();
+     if (ph != kg::AirOtaLink::kIdle && ph != kg::AirOtaLink::kFailed) { air_prompt_done_ = true; return; }   // one under way already
+-    if (menu_open || gallery_.active() || picker_open_ || assist_page_ || finder_open_ || kg::games().running()) return;   // later
++    if (!may_open || assist_page_) return;   // later
+     air_prompt_done_ = true;
+     const std::string pv = kg::air_ota_payload_version();
+     if (pv.empty() || av == pv) return;
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index ffdbbfe..b386e67 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -40,6 +40,7 @@ void OSD::render_frame() {
+         if (!menu_open) draw_analog(f);
+         draw_menu(f);
+         draw_overlays12(f);
++        draw_air_trial(f);
+         draw_analog_note(f);
+         present_frame();
+         return;
+@@ -61,6 +62,7 @@ void OSD::render_frame() {
+     draw_link_edge(f);
+     draw_menu(f);
+     draw_overlays12(f);            // PandoraOS 1.2: the pilot's name, the first language
++    draw_air_trial(f);             // 1.12.4: "don't fly", over the menu too
+     draw_analog_note(f);           // a switch to analog refused or failed
+     if (gallery_capture_) gallery_capture_frame(f.screen_w, f.screen_h);   // before the swap
+     present_frame();
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index b693833..fd0029f 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -13,6 +13,7 @@
+ 
+ 
+ void OSD::handle_key(int key) {
++    key_us_ = get_time_us();
+     // PandoraOS 1.8: while a game runs, the keys are the game's (a keyboard,
+     // the web bridge). The VRX's buttons and the sticks are held keys, sent by
+     // the button thread (app/input.cpp) instead.
+diff --git a/hud/prompt_gate.hpp b/hud/prompt_gate.hpp
+new file mode 100644
+index 0000000..3e2a5e0
+--- /dev/null
++++ b/hud/prompt_gate.hpp
+@@ -0,0 +1,20 @@
++#pragma once
++// 1.12.4: when a page that asks by itself may open: never over something of the pilot's own, where OK
++// means something else, and not in the moment after it closed or after any key either - the next OK
++// may still be meant for what was there (tools/test/prompt_gate_test.cpp).
++#include <cstdint>
++
++namespace hud {
++class PromptGate {
++public:
++    static constexpr uint64_t kAfterUs = 1500000;
++    // Every frame. other: something else is open or waits for OK. key: when a key last came, 0 none.
++    bool open(bool other, uint64_t now, uint64_t key = 0) {
++        if (other) other_us_ = now;
++        return !other && since(now, other_us_) && since(now, key);
++    }
++private:
++    static bool since(uint64_t now, uint64_t t) { return !t || (now > t && now - t >= kAfterUs); }
++    uint64_t other_us_ = 0;
++};
++}  // namespace hud
+diff --git a/radio/ar8030_link_assist.cpp b/radio/ar8030_link_assist.cpp
+index 3444bd1..7025d54 100644
+--- a/radio/ar8030_link_assist.cpp
++++ b/radio/ar8030_link_assist.cpp
+@@ -201,6 +201,11 @@ void Ar8030Link::ota_run(int req) {
+         if (O.air_state.load() == OTA_ERROR) { fail(O.air_err.load() == 1 ? "DISARM FIRST" : O.air_err.load() == 7 ? "NOTHING TO GO BACK TO" : "REFUSED"); return; }
+         phase(kg::AirOtaLink::kRestarting);
+         printf("air update: back to the one before - the air unit restarts\n");
++        // 1.12.4: until it is back. Left at "restarts", the menu took no update until the VRX's next start.
++        kg::AirBack back(now_ms());
++        while (!*should_stop && !back.over(now_ms(), linked(), O.note.said() != kg::AirTrial::kNothing)) usleep(100000);
++        phase(kg::AirOtaLink::kIdle);
++        printf("air update: the way back is over, the air unit says \"%s\"\n", O.get_air_ver().c_str());
+         ota_busy_.store(false);
+         return;
+     }
+diff --git a/tools/test/air_trial_test.cpp b/tools/test/air_trial_test.cpp
+index 83d9bcc..40266f9 100644
+--- a/tools/test/air_trial_test.cpp
++++ b/tools/test/air_trial_test.cpp
+@@ -105,7 +105,26 @@ static Result run(const Case& c) {
+     return r;
+ }
+ 
++// "Previous Air": answered at 0, the unit goes at gone and is back with its info at back (ms; 0: never).
++static uint64_t back_over(uint64_t gone, uint64_t back) {
++    kg::AirBack b(1000);
++    AirTrialNote N; N.info(false);                       // the info from before
++    bool was = true;
++    for (uint64_t t = 0; t < 400000; t += 100) {
++        const bool link = !(gone && t >= gone && (!back || t < back));
++        if (!link && was) N.link_gone();
++        if (link && !was && t >= back + 700) { N.info(false); was = true; }
++        if (!link) was = false;
++        CHECK(N.say() == AirTrialNote::kNone);           // nothing is on trial on this way
++        if (b.over(1000 + t, link, N.said() != AirTrial::kNothing)) return t;
++    }
++    return 0;
++}
++
+ int main() {
++    CHECK(back_over(1500, 16000) == 16700);              // back: at its first info, not before
++    CHECK(back_over(1500, 0) == 120000);                 // never back (unplugged): the menu takes a request again all the same
++    CHECK(back_over(0, 0) == 30000);                     // it never went
+     { Case c; Result r = run(c); CHECK(r.said_done); CHECK(r.end < 40000); }
+     for (uint64_t at = 2600; at < 14000; at += 100) {          // one break, everywhere in the trial
+         Case c; c.gaps = {{at, 900}}; CHECK(run(c).said_done);
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 1a48fde..5482cb6 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -973,6 +973,10 @@ int main(int argc, char** argv) {
+                 osd.test_air_prompt(1, "pandora-1.12", "pandora-1.13", 7, 0); osd.test_air_trial(3); step(6); named("trial_card_back");
+                 osd.test_air_trial(1); osd.test_air_prompt(0, "", "", 0, 0); step(6); named("trial_banner");
+                 osd.test_air_trial(2); step(6); named("trial_banner_goes");
++                osd.test_name_editor(true, 0); step(6); named("trial_name"); osd.test_name_editor(false, 0);
++                osd.test_lang_pick(true, 1); step(6); named("trial_lang"); osd.test_lang_pick(false, 0);
++                osd.handle_key(kOk); step(20); named("trial_menu"); osd.handle_key(kRight); step(12); osd.test_air_trial(1); step(6); named("trial_menu_rows");
++                osd.handle_key(kBack); step(4); osd.handle_key(kBack); step(20);
+                 osd.test_air_trial(0);
+                 osd.test_air_prompt(2, "pandora-1.10.1", "pandora-1.12-t7", 0, 0); step(6); named("air_patcher");
+                 osd.test_air_prompt(1, "pandora-1.9", "pandora-1.12", 0, 0); step(6); named("air_ask_19");
+diff --git a/tools/test/prompt_gate_test.cpp b/tools/test/prompt_gate_test.cpp
+new file mode 100644
+index 0000000..e2e4b70
+--- /dev/null
++++ b/tools/test/prompt_gate_test.cpp
+@@ -0,0 +1,19 @@
++// hud/prompt_gate.hpp: a page that asks by itself waits for whatever else is open, and a moment after it.
++#include <cstdio>
++#include "hud/prompt_gate.hpp"
++int main() {
++    int bad = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++    { hud::PromptGate g; CHECK(g.open(false, 5)); }                              // nothing open since the start: at once
++    { hud::PromptGate g; uint64_t t = 1000;                                      // the first start's language, for a minute
++      for (; t < 60000000; t += 16667) CHECK(!g.open(true, t));
++      const uint64_t closed = t;
++      for (; t < closed + 1400000; t += 16667) CHECK(!g.open(false, t));         // a second OK right after is no answer to the page
++      for (t = closed + 1600000; t < closed + 9000000; t += 16667) CHECK(g.open(false, t)); }
++    { hud::PromptGate g; CHECK(!g.open(true, 1)); CHECK(!g.open(false, 1000000)); CHECK(!g.open(true, 1400000));   // the menu again meanwhile
++      CHECK(!g.open(false, 2800000)); CHECK(g.open(false, 2900000)); }
++    { hud::PromptGate g; CHECK(!g.open(false, 5000000, 5000000)); CHECK(!g.open(false, 5000000, 5000100));         // an OK on the picture opens the menu, not the page
++      CHECK(!g.open(false, 6400000, 5000000)); CHECK(g.open(false, 6600000, 5000000)); }
++    if (!bad) printf("ok\n");
++    return bad != 0;
++}
+-- 
+2.43.0
+

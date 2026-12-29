@@ -1,0 +1,1868 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:32:32 +0100
+Subject: [PATCH 219/228] INAV's OSD: its own symbols, its four canvases, its
+ modes
+
+INAV's own codes (two pages) and the ones it turns into Betaflight's (COMPAT)
+are told apart by the screen, the canvas (53x20, 50x18, 60x22, 30x16) by its
+crosshair, logo, level marks or the page after the flight. Missing symbols are
+drawn here. Voltage, current, link quality, timer, mode and the menu are read
+by INAV's codes; its box ids get a table of their own, and no arming flags are
+read from it. Betaflight's way is unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt               |   3 +-
+ app/ascent_main.cpp          |   2 +-
+ cmake/ascent.cmake           |   4 +-
+ cmake/pandora_soft.cmake     |   2 +-
+ hud/hud_betaflight.cpp       |  27 ++-
+ msp/betaflight_glyphs.cpp    |   6 +
+ msp/inav_glyphs.inc          | 284 ++++++++++++++++++++++++++++++
+ msp/inav_osd.cpp             | 322 +++++++++++++++++++++++++++++++++++
+ msp/inav_osd.hpp             | 109 ++++++++++++
+ msp/msp_osd.cpp              | 173 +++++++++++++++----
+ msp/msp_osd.hpp              |  31 +++-
+ msp/msp_telem.cpp            |  27 ++-
+ msp/msp_telem.hpp            |   5 +
+ system/flight_telemetry.hpp  |   4 +-
+ tools/test/hud_shot.cpp      |  29 ++++
+ tools/test/inav_osd_test.cpp | 221 ++++++++++++++++++++++++
+ tools/test/inav_screens.hpp  | 149 ++++++++++++++++
+ 17 files changed, 1344 insertions(+), 54 deletions(-)
+ create mode 100644 msp/inav_glyphs.inc
+ create mode 100644 msp/inav_osd.cpp
+ create mode 100644 msp/inav_osd.hpp
+ create mode 100644 tools/test/inav_osd_test.cpp
+ create mode 100644 tools/test/inav_screens.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8550bf2..9ce7424 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -240,7 +240,7 @@ kestrel_module(radio FOLDERS radio DEPS hal region system
+ kestrel_module(motion FOLDERS motion DEPS system
+     SOURCES motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ kestrel_module(msp FOLDERS msp DEPS motion
+-    SOURCES msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp
++    SOURCES msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp msp/inav_osd.cpp
+     LIBS ${CAIRO_LIBRARIES})
+ kestrel_module(display FOLDERS display DEPS hal
+     SOURCES display/kms/drm.c display/screen_id.c display/screen_tap.cpp display/renderer.cpp
+@@ -399,6 +399,7 @@ if(KESTREL_TESTS)
+     kestrel_test(bf_versions_test msp)   # 1.12.2-t6
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
++    kestrel_test(inav_osd_test msp)   # 1.12.5
+     kestrel_test(msp_hit_test msp)   # 1.12.2-t12
+     kestrel_test(gyro_scale_test msp)   # 1.12.2-t13
+     kestrel_test(cell_count_test msp)   # 1.12.3
+diff --git a/app/ascent_main.cpp b/app/ascent_main.cpp
+index 31bb99b..d8ee9d4 100644
+--- a/app/ascent_main.cpp
++++ b/app/ascent_main.cpp
+@@ -546,7 +546,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
+                     const int row=int(-y),col=int(x);
+                     if(row<0 || row>=20)return;
+                     for(size_t i=0;i<span.size() && col+int(i)<53;++i) if(col+int(i)>=0)
+-                        model.backend.bf_grid[row*53+col+i]=span[i];
++                        model.backend.bf_grid[row*53+col+i]=span[i]<256?span[i]:0;
+                 });
+             }
+             if (o.seconds && now - start >= uint64_t(o.seconds) * 1000000)
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 82daffb..35386b2 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -25,7 +25,7 @@ add_library(kg_region STATIC region/zones.cpp region/zones_data.cpp region/fpv_r
+ target_link_libraries(kg_region PUBLIC kg_base)
+ add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+-add_library(kg_msp STATIC msp/msp_osd.cpp msp/msp_telem.cpp)
++add_library(kg_msp STATIC msp/msp_osd.cpp msp/msp_telem.cpp msp/inav_osd.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion)
+ add_library(kg_radio STATIC radio/ar8030_link.cpp radio/ar8030_link_bb.cpp radio/ar8030_link_bind.cpp
+     radio/ar8030_link_air.cpp radio/ar8030_link_rf.cpp radio/ar8030_link_stats.cpp radio/ar8030_link_probe.cpp radio/ar8030_link_assist.cpp radio/ar8030_link_video.cpp
+@@ -90,7 +90,7 @@ if(KESTREL_TESTS)
+     add_executable(zones_location_test tools/test/zones_location_test.cpp)
+     target_link_libraries(zones_location_test PRIVATE kg_region)
+     add_test(NAME zones_location COMMAND zones_location_test)
+-    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test msp_hit_test gyro_scale_test)
++    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test inav_osd_test msp_hit_test gyro_scale_test)
+         add_executable(${msp_test} tools/test/${msp_test}.cpp)
+         target_link_libraries(${msp_test} PRIVATE kg_msp)
+         add_test(NAME ${msp_test} COMMAND ${msp_test})
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index ce5b2a2..fc06018 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -68,7 +68,7 @@ if(AR8030_LIB)
+ endif()
+ add_library(kg_motion STATIC motion/imu_stream.cpp motion/imu_reader.cpp motion/tricks.cpp motion/trick_core.cpp motion/flight_file.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp motion/ground_flow.cpp third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+ target_link_libraries(kg_motion PUBLIC kg_base)
+-add_library(kg_msp STATIC msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp)
++add_library(kg_msp STATIC msp/betaflight_glyphs.cpp msp/msp_osd.cpp msp/msp_telem.cpp msp/inav_osd.cpp)
+ target_link_libraries(kg_msp PUBLIC kg_motion ${CAIRO_LIBRARIES})
+ set(_soft_display display/soft_display.cpp display/screen_tap.cpp)
+ if(KESTREL_HAL STREQUAL "ar9311")
+diff --git a/hud/hud_betaflight.cpp b/hud/hud_betaflight.cpp
+index ced64cb..38ab82c 100644
+--- a/hud/hud_betaflight.cpp
++++ b/hud/hud_betaflight.cpp
+@@ -1,5 +1,6 @@
+ // The flight controller's own OSD: Betaflight's 53x20 canvas over the
+-// picture (HUD > Betaflight OSD), each cell a glyph or a letter.
++// picture (HUD > Flight Controller OSD), or INAV's (msp/inav_osd.hpp), each
++// cell a glyph or a letter.
+ #include "hud/osd_detail.hpp"
+ 
+ void OSD::draw_betaflight(Frame& f) {
+@@ -40,6 +41,17 @@ void OSD::draw_betaflight(Frame& f) {
+             for (int i = 0; i < 1024; i++) { char_w_px_[i] = 0; char_adv_px_[i] = 0; }
+         }
+ 
++        // 1.12.5: a cell of INAV's 30x16 is as wide as it is high. The horizon, the ladders and the
++        // tape fill it, so that they join up; the crosshair and the level marks keep their place in it; an icon or a
++        // unit stays as narrow as in the other canvases, next to its figure.
++        const bool wide = tw * 5 > th * 4 && msp_osd.canvas_wide();
++        const int  iw = wide ? std::max(8, th * 2 / 3) : tw;
++        auto fills = [](int c) {
++            return (c >= 0x80 && c <= 0x88) || c == 0x13 || (c >= 0x18 && c <= 0x1D) ||
++                   (c >= 0x32E && c <= 0x333) || (c >= 0x35A && c <= 0x35F);
++        };
++        auto crosses = [](int c) { return c == 0x02 || c == 0x03 || (c >= 0x72 && c <= 0x74) || (c >= 0x390 && c <= 0x3A6); };
++
+         auto ensure = [&](uint16_t char_idx) {
+             if (char_adv_px_[char_idx] != 0) return;           // done (a blank one has an advance too)
+             // The glyph table first, for every char_idx, not just the ones outside 32-126: a few
+@@ -56,8 +68,10 @@ void OSD::draw_betaflight(Frame& f) {
+             cairo_surface_destroy(probe);
+             cairo_text_extents_t extents;
+             char buf[2] = {(char)char_idx, 0};
++            const int icon_w = fills(char_idx) ? tw : iw;
+             if (icon) {
+-                adv = tw;
++                w = icon_w;
++                adv = crosses(char_idx) ? tw : icon_w;
+             } else {
+                 // Text: the canopy's face, sized to the cell's height and never stretched, spaced
+                 // as the rest of the HUD spaces it - each letter its own advance, a space its own
+@@ -80,7 +94,7 @@ void OSD::draw_betaflight(Frame& f) {
+             cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, th);
+             cairo_t *cr = cairo_create(surface);
+             if (icon) {
+-                BetaflightGlyphs::draw_glyph(cr, char_idx, tw, th);
++                BetaflightGlyphs::draw_glyph(cr, char_idx, icon_w, th);
+             } else {
+                 cairo_select_font_face(cr, "Pandora Mono", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+                 cairo_set_font_size(cr, 0.84 * th);
+@@ -105,7 +119,8 @@ void OSD::draw_betaflight(Frame& f) {
+             for (uint16_t char_idx : span) {
+                 if (char_idx >= 1024) { pen_px += tw; continue; }
+                 ensure(char_idx);
+-                const float cx = x + pen_px / px_per_unit_x;
++                const float mid = wide && crosses(char_idx) ? 0.5f * (tw - iw) : 0.0f;
++                const float cx = x + (pen_px + mid) / px_per_unit_x;
+                 if (char_tex_cache[char_idx] != 0) {
+                     const float qw = char_w_px_[char_idx] / px_per_unit_x;
+                     if (pass == 0)
+@@ -142,8 +157,8 @@ void OSD::draw_betaflight(Frame& f) {
+ 
+         const float avail_w = 2.0f * frustum_w;
+         const float avail_h = 2.0f * frustum_h;
+-        const int   gw = MspOsd::grid_w();
+-        const int   gh = MspOsd::grid_h();
++        int gw = MspOsd::grid_w(), gh = MspOsd::grid_h();
++        msp_osd.canvas_size(&gw, &gh);       // 1.12.5: INAV's may be another
+ 
+         // Independently, not aspect-locked: Betaflight's HD canvas is
+         // defined to map its 53x20 grid onto the WHOLE video frame, one
+diff --git a/msp/betaflight_glyphs.cpp b/msp/betaflight_glyphs.cpp
+index 896eee0..67e39c1 100644
+--- a/msp/betaflight_glyphs.cpp
++++ b/msp/betaflight_glyphs.cpp
+@@ -467,6 +467,8 @@ static void logo_tile(const Pen& p, int tile) {
+     p.rect(168, 98, 392, 7);
+ }
+ 
++#include "msp/inav_glyphs.inc"
++
+ bool draw_glyph(cairo_t* cr, int char_idx, int width, int height) {
+     // ASCII - 0x20-0x5F, which is all Betaflight's font keeps of it - is real
+     // OSD text, and passes through to the caller's text path. Everything above
+@@ -485,6 +487,10 @@ bool draw_glyph(cairo_t* cr, int char_idx, int width, int height) {
+ 
+     const Pen p{cr, width, height};
+ 
++    if (char_idx >= 0x200) {                 // msp/inav_osd.hpp, kOwn
++        draw_inav(p, char_idx - 0x200);
++        return true;
++    }
+     if (char_idx >= SYM_LOGO_START && char_idx <= SYM_END_OF_FONT) {
+         logo_tile(p, char_idx - SYM_LOGO_START);
+         return true;
+diff --git a/msp/inav_glyphs.inc b/msp/inav_glyphs.inc
+new file mode 100644
+index 0000000..8ce1655
+--- /dev/null
++++ b/msp/inav_glyphs.inc
+@@ -0,0 +1,284 @@
++// INAV's symbols that Betaflight has no glyph for (msp/inav_osd.hpp): code is
++// INAV's own, 0..0x1FF. Drawn here with the same pen as the rest of this file;
++// only the numbering is INAV's (src/main/drivers/osd_symbols.h). Included by
++// betaflight_glyphs.cpp.
++
++// Two short words, one over the other: "mAh" over "km".
++static void label2(const Pen& p, const char* top, const char* bottom) {
++    label(p, top, 25.0, 29.0);
++    label(p, bottom, 25.0, 52.0);
++}
++
++// A unit with a small mark over it, which tells a height from a distance.
++static void marked_unit(const Pen& p, const char* unit, bool height) {
++    label(p, unit, 32.0, 50.0);
++    p.cell();
++    if (height) p.poly({{12, 4}, {7, 11}, {17, 11}}, true);
++    else {
++        p.line(5, 8, 19, 8, kThin);
++        p.poly({{2, 8}, {7, 5}, {7, 11}}, true);
++        p.poly({{22, 8}, {17, 5}, {17, 11}}, true);
++    }
++}
++
++// The thermometer with the letter of what it measures.
++static void letter_temp(const Pen& p, const char* letter) {
++    p.cell();
++    p.frame(4.7, 7, 4.6, 15, 1.7);
++    p.disc(7, 26, 4.6);
++    p.tex();
++    cairo_select_font_face(p.cr, kGlyphFont, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++    cairo_set_font_size(p.cr, 28.0);
++    cairo_move_to(p.cr, 38, 32);
++    cairo_show_text(p.cr, letter);
++}
++
++// n chevrons in a row, pointing right at 0 degrees, clockwise.
++static void chevrons(const Pen& p, int n, double deg) {
++    p.cell();
++    cairo_save(p.cr);
++    cairo_translate(p.cr, 12, 18);
++    cairo_rotate(p.cr, deg * M_PI / 180);
++    for (int i = 0; i < n; i++) {
++        const double x = (i - (n - 1) / 2.0) * 6.0;
++        p.path({{x - 2.5, -6}, {x + 2.5, 0}, {x - 2.5, 6}});
++    }
++    cairo_restore(p.cr);
++}
++
++// The aircraft from behind, tilted the way it rolls.
++static void bank(const Pen& p, double deg) {
++    p.cell();
++    cairo_save(p.cr);
++    cairo_translate(p.cr, 12, 19);
++    cairo_rotate(p.cr, deg * M_PI / 180);
++    p.line(-10, 0, 10, 0, 2.2);
++    p.line(0, 0, 0, -6, 2.0);
++    p.disc(0, 0, 3.0);
++    cairo_restore(p.cr);
++}
++
++static void nose(const Pen& p, bool up) {
++    p.cell();
++    if (!up) { cairo_translate(p.cr, 0, 36); cairo_scale(p.cr, 1, -1); }
++    p.line(2, 25, 16, 25, 2.2);
++    p.poly({{14, 15}, {9, 22}, {19, 22}}, true);
++    p.line(14, 8, 14, 12, kThin);
++}
++
++static void wind(const Pen& p, bool vertical) {
++    p.cell();
++    if (vertical) {
++        for (double x : {6.0, 12.0, 18.0}) p.line(x, 10, x, 28, kThin);
++        p.poly({{12, 5}, {8, 12}, {16, 12}}, true);
++        return;
++    }
++    p.path({{2, 13}, {15, 13}});
++    p.arc(15, 9.5, 3.5, -170, 90);
++    p.path({{2, 18}, {19, 18}});
++    p.path({{2, 23}, {13, 23}});
++    p.arc(13, 26.5, 3.5, -90, 170);
++}
++
++static void waypoint(const Pen& p) {
++    p.cell();
++    p.arc(12, 14, 6.5, 150, 390);
++    p.path({{6.4, 17.2}, {12, 29}, {17.6, 17.2}});
++    p.disc(12, 14, 2.2);
++}
++
++// A switch by its lever: 0 down, 1 middle, 2 up.
++static void switch_pos(const Pen& p, int pos) {
++    p.cell();
++    p.frame(8, 7, 8, 22, kThin);
++    p.rect(6, 23.0 - 7.0 * pos, 12, 5);
++}
++
++// The wings beside the middle of a crosshair; side 0 left, 2 right.
++static void wing(const Pen& p, int side, double from, double to, double drop = 0) {
++    p.cell();
++    if (side == 2) { cairo_translate(p.cr, 24, 0); cairo_scale(p.cr, -1, 1); }
++    p.line(from, 18, to, 18);
++    if (drop) p.line(to, 18, to, 18 + drop);
++}
++
++// INAV's crosshair styles 3 to 8 (type 0 to 5), three cells each.
++static void crosshair(const Pen& p, int type, int part) {
++    p.cell();
++    if (part != 1) {
++        switch (type) {
++            case 0: wing(p, part, 10, 22); break;
++            case 1: wing(p, part, 4, 20, 5); break;
++            case 2: break;
++            case 3: wing(p, part, 14, 24); break;
++            case 4: wing(p, part, 2, 24); break;
++            default: wing(p, part, 8, 16); break;
++        }
++        return;
++    }
++    switch (type) {
++        case 0: p.disc(12, 18, 2.2); break;
++        case 1: p.path({{4, 23}, {12, 15}, {20, 23}}); break;
++        case 2: p.line(12, 9, 12, 15); p.line(12, 21, 12, 27); p.line(3, 18, 9, 18); p.line(15, 18, 21, 18); break;
++        case 3: p.line(12, 8, 12, 28); p.line(0, 18, 24, 18); break;
++        case 4: p.ring(12, 18, 8.0); p.disc(12, 18, 1.8); break;
++        default: p.ring(12, 18, 5.0); break;
++    }
++}
++
++// The aircraft crosshair, five cells wide.
++static void aircraft(const Pen& p, int part) {
++    p.cell();
++    cairo_translate(p.cr, -24.0 * part, 0);
++    p.line(8, 18, 46, 18, 2.4);
++    p.line(74, 18, 112, 18, 2.4);
++    p.path({{46, 18}, {53, 26}, {60, 18}, {67, 26}, {74, 18}}, 2.4);
++}
++
++// INAV's logo at power-up, 10 x 4 cells: the word, as Betaflight's is.
++static void inav_logo(const Pen& p, int tile) {
++    p.cell();
++    cairo_translate(p.cr, -(tile % 10) * kCellW, -(tile / 10) * kCellH);
++    cairo_select_font_face(p.cr, kGlyphFont, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++    cairo_set_font_size(p.cr, 90.0);
++    cairo_text_extents_t e;
++    cairo_text_extents(p.cr, "INAV", &e);
++    cairo_set_font_size(p.cr, 90.0 * 200.0 / e.width);
++    cairo_text_extents(p.cr, "INAV", &e);
++    cairo_move_to(p.cr, 120.0 - (e.x_bearing + e.width / 2.0), 68.0 - (e.y_bearing + e.height / 2.0));
++    cairo_show_text(p.cr, "INAV");
++    p.rect(20, 118, 200, 5);
++}
++
++static void draw_inav(const Pen& p, int c) {
++    struct Word { short code; const char* a; const char* b; };
++    static const Word words[] = {
++        {0x05, "AZ", nullptr},    {0x0C, "HDG", nullptr},  {0x0D, "MAP", nullptr},  {0x0E, "HD", nullptr},
++        {0x0F, "OP", nullptr},    {0x12, "dB", nullptr},   {0x13, "dBm", nullptr},  {0x14, "SNR", nullptr},
++        {0x22, "Ah", "km"},       {0x24, "Ah", "mi"},      {0x27, "VTX", nullptr},  {0x3F, "Ah", "nm"},
++        {0x60, "mAh", nullptr},   {0x61, "/nm", nullptr},  {0x6B, "mAh", nullptr},  {0x6C, "/km", nullptr},
++        {0x93, "mAh", nullptr},   {0x94, "/mi", nullptr},  {0x6D, "Wh", nullptr},   {0x6E, "Wh", "km"},
++        {0x6F, "Wh", "mi"},       {0x70, "Wh", "nm"},      {0x71, "W", nullptr},    {0x72, "mW", nullptr},
++        {0x73, "kW", nullptr},    {0x7B, "{", nullptr},    {0x7C, "|", nullptr},    {0x7D, "}", nullptr},
++        {0x85, "nm", nullptr},    {0x88, "3D", "kmh"},     {0x89, "3D", "mph"},     {0x8A, "3D", "kt"},
++        {0x8C, "AIR", nullptr},   {0x8E, "100", "ft/m"},   {0x92, "kt", nullptr},   {0x9A, "ON", "h"},
++        {0x9B, "FLY", "h"},       {0xAB, "AUT", nullptr},  {0xAC, "THR", nullptr},  {0xBC, "G", nullptr},
++        {0xBD, "Gx", nullptr},    {0xBE, "Gy", nullptr},   {0xBF, "Gz", nullptr},   {0xCE, "MAX", nullptr},
++        {0xCF, "PRF", nullptr},   {0xD3, "Ah", nullptr},   {0xD4, "GLD", "dist"},   {0xD5, "GLD", "min"},
++        {0xD6, "mAh", nullptr},   {0xD7, "V", "ft"},       {0xD8, "mAh", nullptr},  {0xD9, "V", "m"},
++        {0xDA, "LEFT", "min"},    {0xDB, "LEFT", "h"},     {0xDC, "COG", nullptr},  {0xDE, "MIN", "GS"},
++        {0xFB, "TF", nullptr},    {0xFC, "XTE", nullptr},  {0xFD, "ADSB", nullptr}, {0x167, "LEFT", "dist"},
++        {0x168, "ODO", nullptr},  {0x169, "BND", nullptr}, {0x16A, "RXM", nullptr},
++    };
++    for (const Word& w : words)
++        if (w.code == c) {
++            if (w.b) label2(p, w.a, w.b);
++            else label(p, w.a, w.a[1] ? (w.a[2] ? 28.0 : 34.0) : 36.0);
++            return;
++        }
++    auto in = [&](int a, int b) { return c >= a && c <= b; };
++
++    if (in(0x17, 0x1E)) {                              // eight small arrows, up first
++        p.cell();
++        cairo_save(p.cr);
++        cairo_translate(p.cr, 12, 18);
++        cairo_rotate(p.cr, (c - 0x17) * M_PI / 4);
++        p.poly({{0, -8}, {6, 6}, {0, 2.5}, {-6, 6}}, true);
++        cairo_restore(p.cr);
++    } else if (in(0xD0, 0xD2)) switch_pos(p, c - 0xD0);
++    else if (in(0x101, 0x128)) inav_logo(p, c - 0x101);
++    else if (in(0x12E, 0x133)) {                       // the side ladders: the notch at six heights
++        p.cell();
++        p.line(12, 0, 12, kCellH);
++        const double y = 18.0 + 6.0 * (c - 0x131);
++        p.line(7, y, 17, y, kThin);
++        if (y < 1) p.line(7, 36, 17, 36, kThin);
++    } else if (in(0x155, 0x158)) {                     // climb and sink, one or two arrows a cell
++        const bool up = c <= 0x156, two = c == 0x155 || c == 0x158;
++        p.cell();
++        if (!up) { cairo_translate(p.cr, 0, 36); cairo_scale(p.cr, 1, -1); }
++        p.poly({{12, 20}, {4, 32}, {20, 32}}, true);
++        if (two) p.poly({{12, 3}, {4, 15}, {20, 15}}, true);
++    } else if (in(0x15A, 0x15F)) {                     // the horizon standing upright, six places across
++        p.cell();
++        const double x = 2.0 + 4.0 * (c - 0x15A);
++        p.line(x, 0, x, kCellH);
++    } else if (in(0x160, 0x164)) {                     // a signal's four bars
++        p.cell();
++        for (int i = 0; i < 4; i++) {
++            const double bh = 5.0 + 5.0 * i;
++            if (i < c - 0x160) p.rect(2.5 + 5.0 * i, 28 - bh, 4, bh);
++            else p.rect(2.5 + 5.0 * i, 26.5, 4, 1.5);
++        }
++    } else if (in(0x16B, 0x16D)) {                     // the throttle's bar
++        p.cell();
++        p.line(6, 0, 6, kCellH, kThin);
++        p.line(18, 0, 18, kCellH, kThin);
++        if (c == 0x16D) p.rect(6, 0, 12, kCellH);
++        if (c == 0x16C) p.rect(6, 18, 12, 18);
++    } else if (in(0x190, 0x1A1)) crosshair(p, (c - 0x190) / 3, (c - 0x190) % 3);
++    else if (in(0x1A2, 0x1A6)) aircraft(p, c - 0x1A2);
++    else if (in(0x1AE, 0x1B0)) chevrons(p, c - 0x1AE + 1, 180);
++    else if (in(0x1B1, 0x1B3)) chevrons(p, c - 0x1B1 + 1, 0);
++    else if (in(0x1B4, 0x1B6)) chevrons(p, c - 0x1B4 + 1, -90);
++    else if (in(0x1B7, 0x1B9)) chevrons(p, c - 0x1B7 + 1, 90);
++    else if (in(0x1BA, 0x1C5)) {                       // where another aircraft is: behind first, clockwise
++        p.cell();
++        p.ring(12, 18, 9.0, kThin);
++        cairo_save(p.cr);
++        cairo_translate(p.cr, 12, 18);
++        cairo_rotate(p.cr, M_PI + (c - 0x1BA) * M_PI / 6);
++        p.poly({{0, -9}, {4.5, 0}, {-4.5, 0}}, true);
++        cairo_restore(p.cr);
++    } else switch (c) {
++        case 0x06: p.cell(); p.frame(7, 13, 10, 10, kThin); break;   // antenna tracker's bits
++        case 0x07: p.cell(); p.rect(6.3, 12.3, 11.4, 11.4); break;
++        case 0x62: {                                   // milliohm
++            label(p, "m", 26.0, 28.0);
++            p.cell();
++            p.arc(12, 23, 5.0, 125, 415, 1.8);
++            p.line(4.5, 28, 9.3, 28, 1.8);
++            p.line(14.7, 28, 19.5, 28, 1.8);
++            break;
++        }
++        case 0x76: marked_unit(p, "m", true); break;
++        case 0x77: marked_unit(p, "km", true); break;
++        case 0x78: marked_unit(p, "ft", true); break;
++        case 0x79: marked_unit(p, "kft", true); break;
++        case 0x7A: marked_unit(p, "m", false); break;
++        case 0x7E: marked_unit(p, "km", false); break;
++        case 0x7F: marked_unit(p, "ft", false); break;
++        case 0x80: marked_unit(p, "mi", false); break;
++        case 0x81: marked_unit(p, "nm", false); break;
++        case 0x86: wind(p, false); break;
++        case 0x87: wind(p, true); break;
++        case 0x9C: p.cell(); p.path({{2, 9}, {22, 26}, {2, 26}}); break;   // glide slope
++        case 0x9D: waypoint(p); break;
++        case 0xAD: bank(p, -25); break;
++        case 0xAE: bank(p, 0); break;
++        case 0xAF: bank(p, 25); break;
++        case 0xB0: nose(p, true); break;
++        case 0xBB: nose(p, false); break;
++        case 0xC0: letter_temp(p, "B"); break;
++        case 0xC1: letter_temp(p, "I"); break;
++        case 0xC3: letter_temp(p, "E"); break;
++        case 0xDD:                                     // alert
++            p.cell();
++            p.poly({{12, 8}, {2.5, 27}, {21.5, 27}}, false);
++            p.line(12, 14.5, 12, 21, 2.0);
++            p.disc(12, 24, 1.2);
++            break;
++        case 0x165:                                    // distance home
++            p.cell();
++            p.poly({{12, 5}, {4, 14}, {20, 14}}, true);
++            p.rect(6.5, 14, 11, 8);
++            p.line(5, 28, 19, 28, kThin);
++            p.poly({{2, 28}, {7, 25}, {7, 31}}, true);
++            p.poly({{22, 28}, {17, 25}, {17, 31}}, true);
++            break;
++        case 0x1C6: p.cell(); p.ring(12, 18, 6); p.disc(12, 18, 2); break;   // the camera on its servo: ahead, left, right
++        case 0x1C7: chevrons(p, 1, 180); p.cell(); p.disc(18, 18, 2); break;
++        case 0x1C8: chevrons(p, 1, 0); p.cell(); p.disc(6, 18, 2); break;
++        default: break;                                // free slots, and the pilot's own logo, which is not known here: blank
++    }
++}
+diff --git a/msp/inav_osd.cpp b/msp/inav_osd.cpp
+new file mode 100644
+index 0000000..0295928
+--- /dev/null
++++ b/msp/inav_osd.cpp
+@@ -0,0 +1,322 @@
++#include "msp/inav_osd.hpp"
++
++#include <cctype>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "system/flight_telemetry.hpp"
++
++namespace msp {
++namespace inav {
++
++bool grid_size(int grid, int* w, int* h) {
++    switch (grid) {
++        case k53x20: *w = 53; *h = 20; return true;
++        case k50x18: *w = 50; *h = 18; return true;
++        case k60x22: *w = 60; *h = 22; return true;
++        case k30x16: *w = 30; *h = 16; return true;
++        default: return false;
++    }
++}
++
++uint16_t glyph(uint16_t c) {
++    if (c == 0 || c == 0x20) return c;
++    if (c >= 0x21 && c <= 0x5F && c != 0x22 && c != 0x24 && c != 0x27 && c != 0x3F) return c;   // text
++    if (c >= 0x63 && c <= 0x69) return (uint16_t)(0x90 + (c - 0x63));                          // battery, full to empty
++    if (c >= 0xC8 && c <= 0xCD) return (uint16_t)(0x18 + (c - 0xC8));                          // the compass tape
++    if (c >= 0x13C && c <= 0x14B) return (uint16_t)(0x60 + ((8 - (c - 0x13C)) & 15));          // arrows: up first and clockwise; Betaflight: down first, the other way
++    if (c >= 0x14C && c <= 0x154) return (uint16_t)(0x80 + (c - 0x14C));                       // the horizon at nine heights
++    switch (c) {
++        case 0x01: case 0x11: return 0x01;             // RSSI (of either antenna)
++        case 0x02: return 0x7B;                        // link quality
++        case 0x03: return 0x89;  case 0x04: return 0x98;   // latitude, longitude
++        case 0x08: return 0x1E;  case 0x09: return 0x1F;   // satellites
++        case 0x0A: case 0x10: case 0x98: return 0x05;  // home
++        case 0x0B: return 0x08;                        // degrees
++        case 0x15: return 0x75;  case 0x16: return 0x76;   // small arrows
++        case 0x1F: return 0x06;                        // V
++        case 0x6A: return 0x9A;                        // A
++        case 0x74: return 0x0F;  case 0x82: return 0x0C;   // ft, m
++        case 0x75: return 0x71;                        // trip distance
++        case 0x83: return 0x7D;  case 0x84: return 0x7E;   // km, mi
++        case 0x8B: return 0x12;  case 0x8D: return 0x99;   // RPM, ft/s
++        case 0x8F: return 0x9F;  case 0x90: return 0x9E;  case 0x91: return 0x9D;   // m/s, km/h, mph
++        case 0x95: return 0x04;                        // throttle
++        case 0x96: return 0x0D;  case 0x97: return 0x0E;   // F, C
++        case 0x99: return 0x07;                        // mAh
++        case 0x9E: return 0x9B;  case 0x9F: return 0x9C;   // on and flight time
++        case 0xA0: return 0x79;                        // clock
++        case 0xC2: case 0xC4: case 0xC5: case 0xC6: case 0xC7: return 0x7A;   // temperature
++        case 0xFE: return 0x10;                        // blackbox
++        case 0x12C: return 0x03; case 0x12D: return 0x02;   // the horizon's level marks
++        case 0x13A: return 0x72; case 0x166: return 0x73; case 0x13B: return 0x74;   // crosshair
++        case 0x159: return 0x7F;                       // altitude
++        default: return (uint16_t)(kOwn + (c & 0x1FF));
++    }
++}
++
++uint16_t glyph_compat(uint8_t c) {
++    if (c == 0x24) return kOwn + 0xCE;                 // "MAX" there, a flag in Betaflight
++    if (c >= 0xA0) return 0;                           // Betaflight's boot logo: INAV sends none of it
++    return c;
++}
++
++// --- which codes, which canvas -----------------------------------------
++
++static inline uint8_t at(const Canvas& g, int r, int c) { return c >= 0 && c < kMaxW ? (uint8_t)g[r][c].char_idx : 0; }
++static inline bool dig(int c) { return c >= '0' && c <= '9'; }
++static bool mmss(const Canvas& g, int r, int c) {
++    return dig(at(g, r, c)) && dig(at(g, r, c + 1)) && at(g, r, c + 2) == ':' && dig(at(g, r, c + 3)) && dig(at(g, r, c + 4));
++}
++
++Detect::Codes Detect::codes_of(const Canvas& g) {
++    bool compat = false;
++    for (int r = 0; r < kMaxH; r++)
++        for (int c = 0; c < kMaxW; c++) {
++            const uint8_t ch = at(g, r, c);
++            if (!ch) continue;
++            // A page: only INAV's own codes have one (crosshair, horizon, arrows, logo).
++            if ((g[r][c].attr & 3) && ch != ' ') return kOwnCodes;
++            // A figure with the half points in its digits.
++            if (ch >= 0xA1 && ch <= 0xAA && at(g, r, c + 1) >= 0xB1 && at(g, r, c + 1) <= 0xBA) return kOwnCodes;
++            // The timers' symbols: 9E and 9F here, 9B and 9C in Betaflight's codes.
++            if ((ch == 0x9E || ch == 0x9F) && mmss(g, r, c + 1)) return kOwnCodes;
++            if (ch == 0x9C && mmss(g, r, c + 1)) compat = true;
++            // "16.4<V>", "12.3<A>": a point of its own and Betaflight's unit.
++            if ((ch == 0x06 || ch == 0x9A) && dig(at(g, r, c - 1))) {
++                int k = c - 1;
++                while (dig(at(g, r, k))) k--;
++                if (at(g, r, k) == '.' && dig(at(g, r, k - 1))) compat = true;
++            }
++        }
++    return compat ? kCompat : kUnknown;
++}
++
++// The canvas' size by what INAV puts in its middle (cols / 2) or centres; 0: not said.
++int Detect::grid_of(const Canvas& g, bool own) const {
++    auto code = [&](int r, int c) { return own ? (at(g, r, c) | (g[r][c].attr & 1) << 8) : at(g, r, c); };
++    auto by_centre = [](int x) { return x == 26 ? k53x20 : x == 25 ? k50x18 : x == 30 ? k60x22 : x == 15 ? k30x16 : 0; };
++    for (int r = 0; r < kMaxH; r++) {
++        int left = -1, right = -1, marks = 0, star = -1, star_end = -1;
++        for (int c = 0; c + 2 < kMaxW; c++) {
++            const int a = code(r, c), b = code(r, c + 1), d = code(r, c + 2);
++            bool cross = own ? (a == 0x13A && b == 0x166 && d == 0x13B) || (a == 0x1A3 && b == 0x1A4 && d == 0x1A5) ||
++                               (a >= 0x190 && a <= 0x19F && (a - 0x190) % 3 == 0 && b == a + 1 && d == a + 2)
++                             : (a == 0x72 && b == 0x73 && d == 0x74);
++            if (cross && by_centre(c + 1)) return by_centre(c + 1);
++            // The boot logo, ten wide in the middle (alone: beside the pilot's it is not).
++            if (own && a == 0x101 && b == 0x102 && d == 0x103) {
++                bool pilot = false;
++                for (int k = 0; k < kMaxW; k++) pilot |= code(r, k) >= 0x1D8;
++                if (!pilot) return c == 21 ? k53x20 : c == 20 ? k50x18 : c == 25 ? k60x22 : c == 10 ? k30x16 : 0;
++            }
++            if (a == (own ? 0x12D : 0x02)) { left = c; marks++; }
++            if (a == (own ? 0x12C : 0x03)) { right = c; marks++; }
++            if (a == '*' && b == '*' && d == '*') { if (star < 0) star = c; star_end = c + 2; }
++        }
++        // The horizon's two level marks, as far left as right of the middle.
++        if (marks == 2 && left >= 0 && right > left && (left + right) % 2 == 0 && by_centre((left + right) / 2))
++            return by_centre((left + right) / 2);
++        // "*** STATS ... ***", centred: cols = 2 * start + length, or one more.
++        if (star >= 0 && star_end > star + 8) {
++            const int cols = star + star_end + 1;
++            if (cols == 52 || cols == 53) return k53x20;
++            if (cols == 49 || cols == 50) return k50x18;
++            if (cols == 59 || cols == 60) return k60x22;
++            if (cols == 29 || cols == 30) return k30x16;
++        }
++    }
++    return 0;
++}
++
++bool Detect::screen(const Canvas& g) {
++    bool news = false;
++    // One screen settles what was open; to change its mind it takes five in a
++    // row (INAV set up anew and restarted), not one garbled one.
++    const Codes k = codes_of(g);
++    if (k == kUnknown || k == codes_) codes_n_ = 0;
++    else if (codes_ == kUnknown || ++codes_n_ >= 5) {
++        news = codes_ != kUnknown || k == kCompat;
++        codes_ = k;
++        codes_n_ = 0;
++    }
++
++    int c_max = -1, r_max = -1;
++    for (int r = 0; r < kMaxH; r++)
++        for (int c = 0; c < kMaxW; c++)
++            if (at(g, r, c) && at(g, r, c) != ' ') { if (c > c_max) c_max = c; r_max = r; }
++    if (c_max < 0) return news;
++    if (c_max > max_c_) max_c_ = c_max;
++    if (r_max > max_r_) max_r_ = r_max;
++    if (frames_ < 1000) frames_++;
++
++    int want = grid_of(g, own());
++    bool plain = want != 0;
++    int gw = 53, gh = 20;
++    grid_size(grid_, &gw, &gh);
++    if (!plain && (c_max >= gw || r_max >= gh)) {      // more than fits the one taken: the next that does
++        want = c_max >= 53 || r_max >= 20 ? k60x22 : k53x20;
++        plain = true;
++    }
++    if (!plain && !grid_plain_) {
++        // Nothing in the middle. All of it in 30x16, and reaching well across that: INAV's
++        // AUTO. Else 53x20, which a 50x18 differs from by a cell or two at the edges.
++        const bool sd = frames_ >= 10 && max_c_ < 30 && max_r_ < 16 && max_c_ >= 20 && max_r_ >= 11;
++        want = sd ? k30x16 : k53x20;
++        if (want != grid_) { grid_ = want; news = true; }
++        return news;
++    }
++    if (!plain) return news;
++    if (want == grid_) { grid_plain_ = true; cand_n_ = 0; return news; }
++    cand_n_ = want == cand_ ? cand_n_ + 1 : 1;
++    cand_ = want;
++    if (!grid_plain_ || cand_n_ >= 3) {
++        grid_ = want;
++        grid_plain_ = true;
++        cand_n_ = 0;
++        news = true;
++    }
++    return news;
++}
++
++bool Detect::options(int resolution) {
++    const int g = resolution == 0 ? k30x16 : resolution == 1 ? k50x18 : resolution == 3 ? k60x22 : resolution == 4 ? k53x20 : 0;
++    if (!g) return false;
++    grid_plain_ = true;
++    if (g == grid_) return false;
++    grid_ = g;
++    return true;
++}
++
++void show(const Canvas& in, bool own, int w, int h, Canvas& out) {
++    memset(&out, 0, sizeof(Canvas));
++    for (int r = 0; r < h && r < kMaxH; r++)
++        for (int c = 0; c < w && c < kMaxW; c++) {
++            const OsdCell& s = in[r][c];
++            out[r][c].char_idx = own ? glyph((uint16_t)((s.char_idx & 0xFF) | (s.attr & 1) << 8)) : glyph_compat((uint8_t)s.char_idx);
++            out[r][c].attr = s.attr & 0x40;
++        }
++}
++
++// --- what the HUD reads ------------------------------------------------
++
++static const char* const kModes[] = {   // osdElement FLYMODE in INAV's osd.c, without the padding
++    "ACRO", "LAND", "!FS!", "MANU", "GEO", "TURT", "WRTH", "RTH", "LOTR", "HOLD", "CRUZ", "CRSH", "WP", "AH", "ANGL", "HOR", "ANGH"
++};
++
++Found read(const Canvas& g, int w, int h, bool own, uint16_t (&elem)[kMaxH][kMaxW]) {
++    Found f;
++    memset(elem, 0, sizeof(elem));
++    if (w > kMaxW) w = kMaxW;
++    if (h > kMaxH) h = kMaxH;
++    char text[kMaxH][kMaxW + 1];
++    bool title = false, cursor = false;
++    for (int r = 0; r < h; r++) {
++        for (int c = 0; c < w; c++) {
++            const uint16_t ch = g[r][c].char_idx;
++            text[r][c] = ch > 32 && ch < 0x60 ? (char)ch : ch == 0 || ch == 32 ? ' ' : '\x01';   // 1: a symbol
++        }
++        text[r][w] = 0;
++        if (strstr(text[r], "*** STATS")) f.stats = true;
++        // The menu: a title "-- MAIN --" and the cursor '>' before an entry.
++        const char* a = strstr(text[r], "-- ");
++        const char* b = a ? strstr(a + 3, " --") : nullptr;
++        if (b && b > a + 3 && isalpha((unsigned char)a[3])) title = true;
++        for (int c = 0; c + 1 < w; c++)
++            if (text[r][c] == '>' && (c == 0 || text[r][c - 1] == ' ') && (text[r][c + 1] == ' ' || isalnum((unsigned char)text[r][c + 1]))) cursor = true;
++    }
++    f.menu = title && cursor;
++    if (f.stats || f.menu) return f;
++
++    auto mark = [&](int r, int b, int e, uint16_t k) { for (int c = b < 0 ? 0 : b; c <= e && c < w; c++) elem[r][c] = k; };
++    auto numeric = [&](uint16_t ch) { return dig(ch) || ch == '.' || is_point_digit(ch); };
++    for (int r = 0; r < h; r++) {
++        for (int c = 0; c < w; c++) {
++            const uint16_t ch = g[r][c].char_idx;
++            if (ch == 0x06 || ch == 0x9A) {            // "<battery>16.4<V>", "12.3<A>"
++                int b = c - 1;
++                while (b >= 0 && numeric(g[r][b].char_idx)) b--;
++                b++;
++                if (b >= c) continue;
++                std::string num;
++                for (int k = b; k < c; k++) {
++                    if (is_point_digit(g[r][k].char_idx)) point_digit(g[r][k].char_idx, k > b ? g[r][k - 1].char_idx : 0, &num);
++                    else num.push_back((char)g[r][k].char_idx);
++                }
++                const float v = strtof(num.c_str(), nullptr);
++                if (ch == 0x9A) {
++                    if (v < 1000.0f) { f.have_amps = true; f.amps = v; mark(r, b, c, BfTelem::kElAmps); }
++                    continue;
++                }
++                int lead = b - 1;
++                while (lead >= 0 && (g[r][lead].char_idx == ' ' || g[r][lead].char_idx == 0)) lead--;
++                if (lead < 0 || g[r][lead].char_idx < 0x90 || g[r][lead].char_idx > 0x96) continue;   // not the battery's
++                if (v > 0.0f && v < 5.0f) { f.have_cell_v = true; f.cell_v = v; mark(r, lead, c, BfTelem::kElCellV); }
++                else if (v >= 5.0f)       { f.have_pack_v = true; f.pack_v = v; mark(r, lead, c, BfTelem::kElPackV); }
++            } else if (ch == 0x7B || ch == 0x01) {     // link quality, RSSI
++                int b = c + 1;
++                while (b < w && text[r][b] == ' ') b++;
++                if (ch == 0x01 && b == c + 1 && b < w && g[r][b].char_idx == kOwn + 0xCE) { f.have_rssi = true; f.rssi_pct = 100; continue; }
++                if (ch == 0x7B) {                      // "2: 99": the figure after the colon
++                    int k = b;
++                    if (k < w && dig(text[r][k])) k++;
++                    if (k < w && k <= c + 2 && text[r][k] == ':') {
++                        b = k + 1;
++                        while (b < w && text[r][b] == ' ') b++;
++                    }
++                }
++                const bool neg = b < w && text[r][b] == '-';
++                if (neg) b++;
++                int e = b;
++                while (e < w && dig(text[r][e])) e++;
++                if (e == b || e - b > 3 || b - c > 5) continue;
++                const int v = atoi(text[r] + b);
++                const bool alone = e >= w || text[r][e] == ' ';
++                if (ch == 0x01 && neg) { if (v > 0 && v < 200) { f.have_dbm = true; f.rssi_dbm = -v; } }
++                else if (ch == 0x01) { if (alone && v <= 100) { f.have_rssi = true; f.rssi_pct = v; } }
++                // An arrow behind it is the downlink's; over 100 INAV's scale to 300.
++                else if (!neg && alone && v <= 100) { f.have_lq = true; f.lq_pct = v; mark(r, c, e - 1, BfTelem::kElLq); }
++            } else if (ch == 0x9C && own && c + 5 < w) {   // flight time; turned into Betaflight's codes it is not told from others
++                int mm, ss;
++                if (sscanf(text[r] + c + 1, "%2d:%2d", &mm, &ss) == 2 && dig(text[r][c + 1]) && dig(text[r][c + 5])) {
++                    f.have_timer = true;
++                    f.timer_s = mm * 60 + ss;
++                    mark(r, c, c + 5, BfTelem::kElTimer);
++                }
++            }
++        }
++        // The mode: one of INAV's words standing alone - a message or a name has
++        // another word a single space away.
++        for (int b = 0; b < w && !f.mode[0]; b++) {
++            if (text[r][b] == ' ') continue;
++            int e = b;
++            while (e + 1 < w && text[r][e + 1] != ' ') e++;
++            const bool alone = (b < 2 || text[r][b - 2] == ' ') && (e + 2 >= w || text[r][e + 2] == ' ');
++            if (alone)
++                for (const char* m : kModes)
++                    if ((int)strlen(m) == e - b + 1 && memcmp(text[r] + b, m, strlen(m)) == 0) {
++                        snprintf(f.mode, sizeof(f.mode), "%s", m);
++                        mark(r, b, e, BfTelem::kElMode);
++                    }
++            b = e;
++        }
++    }
++    return f;
++}
++
++const char* mode_of_boxes(const uint8_t* ids, int n, uint32_t flags, bool* turtle) {
++    enum { ANGLE = 1, HORIZON = 2, ALTHOLD = 3, RTH = 10, POSHOLD = 11, MANUAL = 12, FAILSAFE = 27, WP = 28,
++           LAUNCH = 36, COURSE_HOLD = 45, TURTLE = 52, CRUISE = 53, ANGLE_HOLD = 64 };
++    auto on = [&](int id) {
++        for (int i = 0; i < n && i < 32; i++) if (ids[i] == id && (flags >> i & 1)) return true;
++        return false;
++    };
++    *turtle = on(TURTLE);
++    return on(FAILSAFE) ? "!FS!" : on(MANUAL) ? "MANU" : on(TURTLE) ? "TURT" : on(RTH) ? "RTH" : on(LAUNCH) ? "LNCH"
++         : on(POSHOLD) ? "HOLD" : on(CRUISE) || (on(COURSE_HOLD) && on(ALTHOLD)) ? "CRUZ" : on(COURSE_HOLD) ? "CRSH"
++         : on(WP) ? "WP" : on(ALTHOLD) ? "AH" : on(ANGLE) ? "ANGL" : on(HORIZON) ? "HOR" : on(ANGLE_HOLD) ? "ANGH" : "ACRO";
++}
++
++}  // namespace inav
++}  // namespace msp
+diff --git a/msp/inav_osd.hpp b/msp/inav_osd.hpp
+new file mode 100644
+index 0000000..09766b6
+--- /dev/null
++++ b/msp/inav_osd.hpp
+@@ -0,0 +1,109 @@
++#pragma once
++// PandoraOS 1.12.5: INAV's OSD. INAV draws over the same MSP DisplayPort as
++// Betaflight, but in one of two ways (its osd_video_system):
++//
++//   HDZERO 50x18, AVATAR 53x20, DJIWTF 60x22, AUTO/PAL 30x16
++//       its own symbol codes, on two pages of 256: the page is in the low two
++//       bits of the attribute (src/main/drivers/osd_symbols.h, 7.x to 9.1)
++//   BF43COMPAT 30x16, BFHDCOMPAT 53x20
++//       already turned into Betaflight's codes by INAV, never a page
++//
++// Neither which of the two nor the canvas' size reaches the VRX (the air unit
++// drops SET_OPTIONS), so both are found out from what is drawn. Only used once
++// the flight controller has said it is INAV (MSP_FC_VARIANT): Betaflight's
++// screens never pass through here.
++//
++// Plain functions on a canvas, no drawing and no clock (tools/test/inav_osd_test).
++#include <cstddef>
++#include <cstdint>
++#include <string>
++
++namespace msp {
++
++struct OsdCell {
++    uint16_t char_idx;   // as received: a byte; as shown: BetaflightGlyphs' code
++    uint8_t attr;        // bit 6 blink; Betaflight: severity, INAV: page in bits 0-1
++};
++
++namespace inav {
++
++constexpr int kMaxW = 60, kMaxH = 22;     // the largest canvas (DJIWTF)
++typedef OsdCell Canvas[kMaxH][kMaxW];
++
++// INAV's symbols without a Betaflight one are drawn from here on: + the code.
++constexpr uint16_t kOwn = 0x200;
++
++// HUD > INAV Grid (hud::setting::inav_grid).
++enum Grid { kAuto = 0, k53x20, k50x18, k60x22, k30x16, kGrids };
++bool grid_size(int grid, int* w, int* h);
++
++// The code to draw for one of INAV's own (0..0x1FF).
++uint16_t glyph(uint16_t code);
++// The same for one INAV had turned into Betaflight's.
++uint16_t glyph_compat(uint8_t code);
++
++// INAV's digits with half of the decimal point in them: "16.4" is '1', '6.', '.4'.
++inline bool is_point_digit(uint16_t shown) {
++    return (shown >= kOwn + 0xA1 && shown <= kOwn + 0xAA) || (shown >= kOwn + 0xB1 && shown <= kOwn + 0xBA);
++}
++// Appends such a digit as the text it stands for; prev: the cell to its left.
++template <class V> void point_digit(uint16_t shown, uint16_t prev, V* out) {
++    if (shown <= kOwn + 0xAA) {
++        out->push_back((typename V::value_type)('0' + (shown - kOwn - 0xA1)));
++        out->push_back((typename V::value_type)'.');
++        return;
++    }
++    if (!(prev >= kOwn + 0xA1 && prev <= kOwn + 0xAA)) out->push_back((typename V::value_type)'.');
++    out->push_back((typename V::value_type)('0' + (shown - kOwn - 0xB1)));
++}
++
++// Which of INAV's modes is on the link: fed every complete screen.
++class Detect {
++public:
++    void reset() { *this = Detect(); }
++    // True when what it says has changed.
++    bool screen(const Canvas& g);
++    // SET_OPTIONS' resolution, where a link does pass it on: 0 30x16, 1 50x18, 3 60x22, 4 53x20.
++    bool options(int resolution);
++    bool own() const { return codes_ != kCompat; }   // INAV's own codes; until it is plain, as well
++    bool sure() const { return codes_ != kUnknown; }
++    int grid() const { return grid_; }               // Grid, never kAuto
++private:
++    enum Codes { kUnknown, kOwnCodes, kCompat };
++    static Codes codes_of(const Canvas& g);
++    int grid_of(const Canvas& g, bool own) const;
++    Codes codes_ = kUnknown;
++    int codes_n_ = 0;
++    int grid_ = k53x20;
++    bool grid_plain_ = false;          // by the crosshair, the logo ...; not only by what fits
++    int cand_ = 0, cand_n_ = 0;
++    int max_c_ = -1, max_r_ = -1, frames_ = 0;
++};
++
++// The canvas as it is to be drawn: every code turned into the glyphs' own.
++void show(const Canvas& in, bool own, int w, int h, Canvas& out);
++
++// What the HUD reads off a shown canvas. Anything not certain is left out;
++// height, speed and temperature are not read at all (INAV draws wind, air and
++// ground speed alike, and MSP has them).
++struct Found {
++    bool stats = false;        // the page after the flight: nothing read
++    bool menu = false;         // INAV's own menu (CMS) is on the screen
++    bool have_cell_v = false;  float cell_v = 0;
++    bool have_pack_v = false;  float pack_v = 0;
++    bool have_amps = false;    float amps = 0;
++    bool have_rssi = false;    int rssi_pct = 0;
++    bool have_dbm = false;     int rssi_dbm = 0;
++    bool have_lq = false;      int lq_pct = 0;
++    bool have_timer = false;   int timer_s = 0;
++    char mode[8] = {0};        // INAV's own word: "ANGL", "RTH", "!FS!" ...
++};
++// elem: which element each cell belongs to (BfTelem::Elem), cleared first.
++Found read(const Canvas& shown, int w, int h, bool own, uint16_t (&elem)[kMaxH][kMaxW]);
++
++// The flight mode by INAV's active boxes (their permanent ids, fc_msp_box.c),
++// in INAV's words; the same numbers mean other modes in Betaflight.
++const char* mode_of_boxes(const uint8_t* ids, int n, uint32_t flags, bool* turtle);
++
++}  // namespace inav
++}  // namespace msp
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index af3c853..e5f906f 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -30,6 +30,10 @@ static uint8_t crc8_dvb_s2(uint8_t crc, unsigned char a) {
+ 
+ MspOsd::MspOsd() {
+     memset(elem_, 0, sizeof(elem_));
++    memset(grid, 0, sizeof(grid));
++    memset(pending_grid, 0, sizeof(pending_grid));
++    memset(shown_, 0, sizeof(shown_));
++    kg::fc_stick_lock().set_fc(false);   // 1.12.5: until it is known not to be INAV
+     clear();
+ }
+ 
+@@ -40,8 +44,8 @@ void MspOsd::clear() {
+ 
+ void MspOsd::clear_internal() {
+     // Only clear pending grid
+-    for(int y=0; y<GRID_H; y++) {
+-        for(int x=0; x<GRID_W; x++) {
++    for(int y=0; y<MAX_H; y++) {
++        for(int x=0; x<MAX_W; x++) {
+             pending_grid[y][x].char_idx = 0; // Empty
+             pending_grid[y][x].attr = 0;
+         }
+@@ -326,8 +330,8 @@ bool MspOsd::handle_batched_displayport(const uint8_t* payload, size_t size) {
+     if (memcmp(grid, pending_grid, sizeof(grid)) != 0) {
+         memcpy(grid, pending_grid, sizeof(grid));
+         content_ver_++;
+-        note_blink_locked();
+-    }
++        show_locked();
++    } else if (fc_inav_ == 1) show_locked();   // its size is found out over several screens
+     trace_screen_locked("screen", payload[1] | (payload[2] << 8), recs, complete, size);
+     scrape_locked();
+     return true;
+@@ -532,7 +536,91 @@ void MspOsd::scan_osd_values(const uint8_t* payload, size_t size) {
+     }
+ }
+ 
++// 1.12.5: the canvas as it is drawn. Betaflight's is grid as it came.
++void MspOsd::show_locked() {
++    if (fc_inav_ != 1) {
++        memcpy(shown_, grid, sizeof(shown_));
++        shown_w_ = GRID_W; shown_h_ = GRID_H;
++        note_blink_locked();
++        return;
++    }
++    const bool news = inav_.screen(grid);
++    if (news) content_ver_++;
++    if (news || (!inav_said_ && inav_.sure())) {
++        inav_said_ = inav_.sure();
++        int w = 0, h = 0;
++        msp::inav::grid_size(inav_.grid(), &w, &h);
++        printf("inav osd: %s symbols, %dx%d by its screen%s\n", !inav_.sure() ? "unknown" : inav_.own() ? "INAV's own" : "Betaflight's (COMPAT)",
++               w, h, inav_grid_ != msp::inav::kAuto ? " (another set in the menu)" : "");
++    }
++    if (!msp::inav::grid_size(inav_grid_, &shown_w_, &shown_h_)) msp::inav::grid_size(inav_.grid(), &shown_w_, &shown_h_);
++    msp::inav::show(grid, inav_.own(), shown_w_, shown_h_, shown_);
++    note_blink_locked();
++}
++
++void MspOsd::set_inav_grid(int g) {
++    std::lock_guard<std::mutex> lock(mtx);
++    if (g < 0 || g >= msp::inav::kGrids) g = msp::inav::kAuto;
++    if (g == inav_grid_) return;
++    inav_grid_ = g;
++    if (fc_inav_ != 1) return;
++    show_locked();
++    scrape_locked();
++    content_ver_++;
++}
++
++// Which firmware is on the other end: 1 INAV, 0 another, -1 not said yet. What was
++// read off the screen with the other one's codes goes.
++void MspOsd::set_fc_locked(int inav) {
++    const bool was = fc_inav_ == 1, is = inav == 1;
++    fc_inav_ = inav;
++    mt_.set_inav(is);
++    kg::fc_stick_lock().set_fc(inav == 0);   // not said: handle_status() may tell
++    if (was == is) return;
++    inav_.reset();
++    inav_said_ = false;
++    memset(grid, 0, sizeof(grid));           // the next screen is a whole one
++    memset(pending_grid, 0, sizeof(pending_grid));
++    memset(elem_, 0, sizeof(elem_));
++    telem = BfTelem();
++    raw_have_cell_v_ = raw_have_pack_v_ = raw_have_mode_ = raw_have_fc_temp_ = false;
++    raw_values_us_ = 0;
++    msp_have_arm_dis_ = false;
++    msp_fc_temp_us_ = 0;
++    kg::rc_input().fc_menu = 0;
++    memcpy(shown_, grid, sizeof(shown_));
++    shown_w_ = GRID_W; shown_h_ = GRID_H;
++    note_blink_locked();
++    content_ver_++;
++}
++
++// INAV's screen, read by its own codes (msp/inav_osd.cpp); Betaflight's below.
++void MspOsd::scrape_inav_locked() {
++    BfTelem t;
++    t.stamp_us = get_time_us();
++    t.inav = true;
++    const msp::inav::Found f = msp::inav::read(shown_, shown_w_, shown_h_, inav_.own(), elem_);
++    if (f.stats) return;                     // as Betaflight's: the readings before it stay
++    t.inav_menu = f.menu;
++    kg::rc_input().fc_menu = f.menu && msp_arm_ != 1 ? 1 : 0;   // the sticks are its keys then
++    if (f.have_cell_v) { t.have_cell_v = true; t.cell_v = f.cell_v; t.osd_src |= BfTelem::kElCellV; }
++    if (f.have_pack_v) { t.have_pack_v = true; t.pack_v = f.pack_v; t.osd_src |= BfTelem::kElPackV; }
++    if (f.have_amps)   { t.have_amps = true; t.amps = f.amps; t.osd_src |= BfTelem::kElAmps; }
++    if (f.have_rssi)   { t.have_rssi = true; t.rssi_pct = f.rssi_pct; }
++    if (f.have_dbm)    { t.have_dbm = true; t.rssi_dbm = f.rssi_dbm; }
++    if (f.have_lq)     { t.have_lq = true; t.lq_pct = f.lq_pct; t.osd_src |= BfTelem::kElLq; }
++    if (f.mode[0])     { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", f.mode); t.osd_src |= BfTelem::kElMode; }
++    if (f.have_timer) {                      // it runs only armed, as Betaflight's
++        t.have_timer = true; t.timer_s = f.timer_s; t.osd_src |= BfTelem::kElTimer;
++        if (last_timer_s >= 0 && t.timer_s != last_timer_s) timer_moved_us = t.stamp_us;
++        last_timer_s = t.timer_s;
++        if (timer_moved_us) t.arm = t.stamp_us - timer_moved_us < 3000000ULL ? 1 : 0;
++    }
++    telem = t;
++}
++
+ void MspOsd::scrape_locked() {
++    if (fc_inav_ == 1) { scrape_inav_locked(); return; }
+     BfTelem t;
+     t.stamp_us = get_time_us();
+ 
+@@ -802,6 +890,11 @@ BfTelem MspOsd::get_telem() {
+     // after disarming left its last picture's "the timer moved: armed".
+     if (now - telem.stamp_us > 2000000ULL || (msp_status_us_ && telem.stamp_us < msp_status_us_ + 2000000ULL)) t.arm = -1;
+ 
++    if (fc_inav_ == 1) {
++        t.inav = true;
++        if (msp_status_us_ && now - msp_status_us_ > 3000000ULL) t.inav_menu = false;   // it is gone, and its last screen with it
++    }
++
+     // The structured replies win wherever they exist: more precision, no
+     // dependency on the pilot having enabled an OSD element, and for arm state
+     // they are the only honest source. Both go stale after two seconds, so a
+@@ -912,6 +1005,9 @@ BfTelem MspOsd::get_telem() {
+                               strcmp(raw_mode_, "RESC") == 0;
+         if (s.have_modes && fresh(MspTelem::G_MODES, 2000) && osd_resc && (strcmp(s.mode, "AUTO") == 0 || strcmp(s.mode, "FAIL") == 0)) {
+             t.turtle = s.turtle; t.turtle_switch = s.turtle_switch;
++        } else if (fc_inav_ == 1 && t.have_mode && now - telem.stamp_us < 2500000ULL) {
++            // INAV's own word on its OSD: more of them than the boxes tell (landing, turtle, loiter ...).
++            t.turtle = strcmp(t.mode, "TURT") == 0 && t.arm == 1;
+         } else if (s.have_modes && fresh(MspTelem::G_MODES, 2000)) { t.have_mode = true; snprintf(t.mode, sizeof(t.mode), "%s", s.mode); t.osd_src &= ~BfTelem::kElMode; t.turtle = s.turtle; t.turtle_switch = s.turtle_switch; }
+     }
+     for (int i = 0; i < 6; i++) if (mt_us_[i] > t.stamp_us) t.stamp_us = mt_us_[i];
+@@ -967,7 +1063,8 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+     // PandoraOS 1.6: the arming disable flags. After the profile bytes (13-14)
+     // come a count of extra flight mode bytes (15) and those bytes, then the
+     // flag count and the flags as u32 (Betaflight's msp.c, STATUS and STATUS_EX).
+-    if (n >= 16) {
++    // (Not INAV's: its flags mean other things, and MSP_STATUS has none.)
++    if (n >= 16 && fc_inav_ != 1) {
+         const size_t x = 16 + (p[15] & 0x0f);
+         if (n >= x + 5) {
+             msp_arm_dis_n_ = p[x];
+@@ -975,6 +1072,7 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
+             msp_have_arm_dis_ = msp_arm_dis_n_ > 0 && msp_arm_dis_n_ <= 32;
+             // PandoraOS 1.8.1: a change of the flags into the log (why it would
+             // not arm, after the fact), and Betaflight's own menu for the sticks.
++            if (fc_inav_ < 0 && msp_have_arm_dis_) kg::fc_stick_lock().set_fc(true);   // 1.12.5: an air unit that does not ask which it is
+             const uint32_t shown = msp_have_arm_dis_ ? msp_arm_dis_ : 0;
+             if (shown != msp_arm_dis_logged_) {
+                 printf("msp: arming disable flags 0x%08x (%d flags)%s\n", (unsigned)shown, msp_arm_dis_n_,
+@@ -1047,7 +1145,7 @@ void MspOsd::set_aircraft(const std::string& id, const std::string& saved) {
+     if (other) {   // all of it was the aircraft's before
+         gyro_div_ = 1.0;
+         gyro_known_ = gyro_learnt_ = gyro_kept_ = false;
+-        fc_inav_ = -1;
++        set_fc_locked(-1);
+         gyro_scale_.reset();
+         acc_1g_ = 2048.0; acc_1g_n_ = acc_1g_off_ = 0; g1_ = 2048.0;
+         acc_all_ = 0; acc_all_n_ = 0;
+@@ -1156,7 +1254,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+         handle_analog(payload, size);
+         return;
+     }
+-    if (function == 182) {
++    if (function == 182 && fc_inav_ != 1) {   // both read Betaflight's codes
+         scan_osd_angles(payload, size);
+         scan_osd_values(payload, size);
+     }
+@@ -1191,13 +1289,15 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                 // would deadlock on this non-recursive mutex.
+                 write_string_locked(row, col, payload + 4, size - 4, payload[3]);
+             }
++        } else if (subcmd == MSP_DP_SET_OPTIONS) {   // the air unit drops it today
++            if (size >= 3 && fc_inav_ == 1) inav_.options(payload[2]);
+         } else if (subcmd == MSP_DP_DRAW_SCREEN) {
+             // COMMIT pending to active - and tell the OSD only if it differs
+             if (memcmp(grid, pending_grid, sizeof(grid)) != 0) {
+                 memcpy(grid, pending_grid, sizeof(grid));
+                 content_ver_++;
+-                note_blink_locked();
+-            }
++                show_locked();
++            } else if (fc_inav_ == 1) show_locked();
+             trace_screen_locked("draw", -1, 0, true, 0);
+             // DON'T clear pending - let WRITE commands overwrite naturally
+             // This makes us immune to CLEAR packet loss
+@@ -1218,7 +1318,7 @@ void MspOsd::handle_msp_frame(uint16_t function, const uint8_t* payload, size_t
+                 gyro_known_ = gyro_learnt_ = gyro_kept_ = false;
+                 gyro_scale_.reset();
+             }
+-            fc_inav_ = inav;
++            set_fc_locked(inav);
+         }
+     } else if (function == 108) { // MSP_ATTITUDE (PandoraOS 1.8.1-t3)
+         if (size >= 6) {
+@@ -1352,10 +1452,11 @@ void MspOsd::write_string(uint8_t row, uint8_t col, const uint8_t* str, size_t l
+ 
+ void MspOsd::write_string_locked(uint8_t row, uint8_t col, const uint8_t* str, size_t len, uint8_t attr) {
+     // Basic bounds check
+-    if (row >= GRID_H) return;
++    const int max_w = fc_inav_ == 1 ? MAX_W : GRID_W, max_h = fc_inav_ == 1 ? MAX_H : GRID_H;
++    if (row >= max_h) return;
+ 
+     for (size_t i = 0; i < len; i++) {
+-        if (col + i >= GRID_W) break; // Clip line
++        if (col + i >= (size_t)max_w) break; // Clip line
+ 
+         // Write to PENDING grid
+         // Betaflight/INAV typically sends ASCII.
+@@ -1366,9 +1467,9 @@ void MspOsd::write_string_locked(uint8_t row, uint8_t col, const uint8_t* str, s
+ 
+ void MspOsd::note_blink_locked() {
+     bool any = false;
+-    for (int y = 0; y < GRID_H; y++)
+-        for (int x = 0; x < GRID_W; x++)
+-            if (grid[y][x].char_idx != 0 && grid[y][x].char_idx != ' ' && (grid[y][x].attr & kAttrBlink)) any = true;
++    for (int y = 0; y < shown_h_; y++)
++        for (int x = 0; x < shown_w_; x++)
++            if (shown_[y][x].char_idx != 0 && shown_[y][x].char_idx != ' ' && (shown_[y][x].attr & kAttrBlink)) any = true;
+     has_blink_.store(any, std::memory_order_relaxed);
+ }
+ 
+@@ -1382,15 +1483,15 @@ void MspOsd::draw(math::Mat4& projection, math::Mat4& view, std::function<void(f
+     float cell_w = base_cell_w * m_scale;
+     float cell_h = base_cell_h * m_scale;
+     
+-    float start_x = -( (float)GRID_W * cell_w ) / 2.0f;
+-    float start_y = ( (float)GRID_H * cell_h ) / 2.0f;
++    float start_x = -( (float)shown_w_ * cell_w ) / 2.0f;
++    float start_y = ( (float)shown_h_ * cell_h ) / 2.0f;
+     
+     // Adjust start_x to center the character in the cell
+     start_x += cell_w / 2.0f; 
+ 
+-    for(int y=0; y<GRID_H; y++) {
+-        for(int x=0; x<GRID_W; x++) {
+-            uint16_t ch = grid[y][x].char_idx;
++    for(int y=0; y<shown_h_; y++) {
++        for(int x=0; x<shown_w_; x++) {
++            uint16_t ch = shown_[y][x].char_idx;
+             if (ch != 0 && ch != ' ') {
+                 // Determine span start
+                 std::vector<uint16_t> span;
+@@ -1398,8 +1499,8 @@ void MspOsd::draw(math::Mat4& projection, math::Mat4& view, std::function<void(f
+                 float py = start_y - ( (float)y * cell_h );
+                 
+                 // Collect contiguous non-space characters
+-                while (x < GRID_W) {
+-                    uint16_t current_ch = grid[y][x].char_idx;
++                while (x < shown_w_) {
++                    uint16_t current_ch = shown_[y][x].char_idx;
+                     if (current_ch == 0 || current_ch == ' ') break;
+                     span.push_back(current_ch);
+                     x++;
+@@ -1423,12 +1524,12 @@ void MspOsd::draw_region(int r_start, int c_start, int r_cnt, int c_cnt, float x
+     const float cell_h = m_cell_h;
+     const bool blink_off = (get_time_us() / 200000ULL) & 1;   // Betaflight's own 200 ms on, 200 off
+     auto blank = [&](int r, int c) {
+-        uint16_t ch = grid[r][c].char_idx;
+-        return ch == 0 || ch == ' ' || (elem_[r][c] & hide) || (blink_off && (grid[r][c].attr & kAttrBlink));
++        uint16_t ch = shown_[r][c].char_idx;
++        return ch == 0 || ch == ' ' || (elem_[r][c] & hide) || (blink_off && (shown_[r][c].attr & kAttrBlink));
+     };
+     
+-    for(int r = r_start; r < r_start + r_cnt && r < GRID_H; r++) {
+-        for(int c = c_start; c < c_start + c_cnt && c < GRID_W; c++) {
++    for(int r = r_start; r < r_start + r_cnt && r < shown_h_; r++) {
++        for(int c = c_start; c < c_start + c_cnt && c < shown_w_; c++) {
+             if (!blank(r, c)) {
+                 std::vector<uint16_t> span;
+                 float px = x + (float)(c - c_start) * cell_w;
+@@ -1437,20 +1538,21 @@ void MspOsd::draw_region(int r_start, int c_start, int r_cnt, int c_cnt, float x
+                 // Text: a single space between two text characters stays inside the run, so a
+                 // phrase ("LOW BATTERY") is laid out as one string. An icon, or two or more
+                 // spaces, ends it.
+-                auto is_text = [&](uint16_t ch) { return ch >= 0x21 && ch <= 0x5F && ch != '$'; };
+-                while (c < c_start + c_cnt && c < GRID_W) {
+-                    uint16_t current_ch = grid[r][c].char_idx;
++                auto is_text = [&](uint16_t ch) { return (ch >= 0x21 && ch <= 0x5F && ch != '$') || msp::inav::is_point_digit(ch); };
++                while (c < c_start + c_cnt && c < shown_w_) {
++                    uint16_t current_ch = shown_[r][c].char_idx;
+                     if (blank(r, c)) {
+                         if (current_ch == ' ' && !span.empty() && is_text(span.back()) &&
+-                            c + 1 < c_start + c_cnt && c + 1 < GRID_W &&
+-                            !blank(r, c + 1) && is_text(grid[r][c + 1].char_idx)) {
++                            c + 1 < c_start + c_cnt && c + 1 < shown_w_ &&
++                            !blank(r, c + 1) && is_text(shown_[r][c + 1].char_idx)) {
+                             span.push_back(' ');
+                             c++;
+                             continue;
+                         }
+                         break;
+                     }
+-                    span.push_back(current_ch);
++                    if (msp::inav::is_point_digit(current_ch)) msp::inav::point_digit(current_ch, c ? shown_[r][c - 1].char_idx : 0, &span);
++                    else span.push_back(current_ch);
+                     c++;
+                 }
+                 
+@@ -1631,6 +1733,10 @@ void MspOsd::reset_screen() {
+     // grid is what the renderer reads, and a frame may not arrive to carry a
+     // cleared pending across.
+     memset(grid, 0, sizeof(grid));
++    memset(shown_, 0, sizeof(shown_));
++    shown_w_ = GRID_W; shown_h_ = GRID_H;
++    inav_.reset();
++    inav_said_ = false;
+     memset(elem_, 0, sizeof(elem_));
+     clear_internal();
+     telem = BfTelem();
+@@ -1653,12 +1759,13 @@ void MspOsd::reset_screen() {
+     msp_arm_ = -1;
+     kg::rc_input().armed = -1;
+     msp_armed_since_ = 0;
+-    if (aircraft_.empty()) { gyro_learnt_ = false; fc_inav_ = -1; }   // 1.12.2-t15: else it is this aircraft's until set_aircraft() names another
++    if (aircraft_.empty()) { gyro_learnt_ = false; set_fc_locked(-1); }   // 1.12.2-t15: else it is this aircraft's until set_aircraft() names another
+     gyro_scale_.reset();
+     msp_status_us_   = 0;
+     msp_have_arm_dis_ = false;
+     msp_arm_dis_logged_ = 0;
+     kg::rc_input().fc_menu = 0;
++    kg::fc_stick_lock().set_fc(false);   // 1.12.5: until this one has said what it is
+     msp_have_rssi_   = msp_have_pack_v_ = msp_have_amps_ = false;
+     msp_rssi_pct_    = 0;
+     msp_pack_v_      = msp_amps_ = 0.0f;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index e3d6dbb..d0bebff 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -10,6 +10,7 @@
+ #include "utils/math_utils.hpp"
+ #include <functional>
+ #include "msp/msp_telem.hpp"
++#include "msp/inav_osd.hpp"
+ #include "msp/gyro_scale.hpp"
+ #include "msp/cell_count.hpp"
+ #include "motion/cam_tilt.hpp"
+@@ -61,18 +62,27 @@ class MspOsd {
+         // 30x16 or 50x18 or 60x22 ?
+         // Standard HD is usually 50x18 or 60x22.
+         // We will store the characters and attributes in a grid.
+-        struct Cell {
+-            uint16_t char_idx; // 0-511
+-            uint8_t attr; // Blink, Invert, etc?
+-        };
++        typedef msp::OsdCell Cell;
+         
++        // Betaflight's canvas; the room is for INAV's largest (msp/inav_osd.hpp).
+         static const int GRID_W = 53;
+         static const int GRID_H = 20;
+-        Cell grid[GRID_H][GRID_W];
+-        Cell pending_grid[GRID_H][GRID_W]; // Back buffer for Double Buffering
+-        // Which element each cell of grid belongs to (BfTelem::Elem, 0 = none), as the
++        static const int MAX_W = msp::inav::kMaxW;
++        static const int MAX_H = msp::inav::kMaxH;
++        Cell grid[MAX_H][MAX_W];
++        Cell pending_grid[MAX_H][MAX_W]; // Back buffer for Double Buffering
++        // What is drawn: grid itself, or INAV's codes turned into the glyphs' (show_locked).
++        Cell shown_[MAX_H][MAX_W];
++        int shown_w_ = GRID_W, shown_h_ = GRID_H;
++        // Which element each cell of shown_ belongs to (BfTelem::Elem, 0 = none), as the
+         // last scrape found them: what draw_region can leave out.
+-        uint16_t elem_[GRID_H][GRID_W];
++        uint16_t elem_[MAX_H][MAX_W];
++        msp::inav::Detect inav_;
++        int inav_grid_ = msp::inav::kAuto;      // HUD > INAV Grid
++        bool inav_said_ = false;                // logged
++        void show_locked();
++        void scrape_inav_locked();
++        void set_fc_locked(int inav);           // fc_inav_, and all that hangs on it
+         
+         // Double buffer?
+         // MSP_DP_DRAW_SCREEN commits changes.
+@@ -263,6 +273,11 @@ class MspOsd {
+         void get_cell_size(float& w, float& h) { w = m_cell_w; h = m_cell_h; }
+         static int grid_w() { return GRID_W; }
+         static int grid_h() { return GRID_H; }
++        // 1.12.5: the canvas on the link: 53x20, or what INAV draws on.
++        void canvas_size(int* w, int* h) { std::lock_guard<std::mutex> l(mtx); *w = shown_w_; *h = shown_h_; }
++        // INAV's 30x16. No lock: for draw_region()'s callback, which runs inside it.
++        bool canvas_wide() const { return shown_w_ <= 30; }
++        void set_inav_grid(int grid);           // msp::inav::Grid
+         
+         // Retrieve dynamic bounce displacement offsets
+         // dx/dy are a translation, bank_rad a view-plane rotation (from roll).
+diff --git a/msp/msp_telem.cpp b/msp/msp_telem.cpp
+index 21bb178..7b4fdd6 100644
+--- a/msp/msp_telem.cpp
++++ b/msp/msp_telem.cpp
+@@ -1,4 +1,5 @@
+ #include "msp/msp_telem.hpp"
++#include "msp/inav_osd.hpp"
+ 
+ #include <cmath>
+ #include <cstdio>
+@@ -27,10 +28,28 @@ void MspTelem::reset() {
+     armed_before_ = modes_seen_ = false;
+ }
+ 
++void MspTelem::set_inav(bool on) {
++    if (inav_ == on) return;
++    inav_ = on;
++    st_.have_modes = st_.turtle = st_.turtle_switch = false;   // read with the other's table until now
++    st_.mode[0] = 0;
++    armed_before_ = modes_seen_ = false;
++    update_mode();
++}
++
+ // The mode the flags and the box list say: rescue and failsafe first, then angle and
+ // horizon, and acro when none of them is on. Not known until both have come.
+ void MspTelem::update_mode() {
+     if (!have_flags_ || !n_boxes_) return;
++    if (inav_) {
++        bool turtle = false;
++        const char* m = msp::inav::mode_of_boxes(box_ids_, n_boxes_, (uint32_t)flags_, &turtle);
++        st_.turtle = turtle && (flags_ & 1u);
++        st_.turtle_switch = turtle;
++        st_.have_modes = true;
++        std::snprintf(st_.mode, sizeof(st_.mode), "%s", m);
++        return;
++    }
+     bool angle = false, horizon = false, failsafe = false, rescue = false, flip = false, althold = false, poshold = false, autopilot = false;
+     for (int i = 0; i < n_boxes_ && i < 64; i++) {
+         if (!(flags_ & (1ull << i))) continue;
+@@ -109,9 +128,15 @@ unsigned MspTelem::handle(uint16_t fn, const uint8_t* p, size_t n) {
+         // more than 32 modes set up: the rest after the count at 15 (Betaflight's msp.c)
+         if (n >= 16)
+             for (int i = 0; i < (p[15] & 0x0f) && i < 4 && (size_t)(16 + i) < n; i++) flags_ |= (uint64_t)p[16 + i] << (32 + 8 * i);
+-        have_flags_ = true;
+         st_.have_arm = true;
+         st_.armed = flags_ & 1u;       // BOXARM is the first box
++        // INAV's setting enable_broken_o4_workaround makes its answer look like
++        // Betaflight's, the modes in DJI's order: only the arm bit holds then.
++        if (inav_ && fn == 101 && n != 11) {
++            have_flags_ = st_.have_modes = false;
++            return G_MODES;
++        }
++        have_flags_ = true;
+         update_mode();
+         return G_MODES;
+ 
+diff --git a/msp/msp_telem.hpp b/msp/msp_telem.hpp
+index d3014cb..e57cf93 100644
+--- a/msp/msp_telem.hpp
++++ b/msp/msp_telem.hpp
+@@ -38,6 +38,10 @@ public:
+ 
+     const MspTelemState& state() const { return st_; }
+     void reset();
++    // 1.12.5: the flight controller says it is INAV (MSP_FC_VARIANT). Its box ids
++    // mean other modes (35 is Turn Assist, not the crash flip; 46 braking, not
++    // the rescue), and its MSP_STATUS ends after the flags.
++    void set_inav(bool on);
+ 
+ private:
+     void update_mode();
+@@ -47,6 +51,7 @@ private:
+     uint8_t box_ids_[64] = {0};
+     int n_boxes_ = 0;
+     bool armed_before_ = false, modes_seen_ = false;
++    bool inav_ = false;
+ };
+ 
+ #endif
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index a94b37a..cccf9df 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -66,7 +66,9 @@ struct BfTelem {
+     static bool fc_menu_flag(bool have, uint32_t fl, int n) {
+         return have && n > kArmDisCmsMenu + 1 && (fl & (1u << kArmDisCmsMenu));
+     }
+-    bool fc_menu_open() const { return arm == 0 && fc_menu_flag(have_arm_dis, arm_dis, arm_dis_n); }
++    // 1.12.5: INAV sends no such flags; its menu is seen on its screen (msp/inav_osd.hpp).
++    bool inav = false, inav_menu = false;
++    bool fc_menu_open() const { return arm == 0 && (inav_menu || fc_menu_flag(have_arm_dis, arm_dis, arm_dis_n)); }
+     // PandoraOS 1.8.1-t3: the heading (deg, 0..360, clockwise): src 1 Betaflight's own
+     // (MSP_ATTITUDE, Air 1.8.1-t3), 2 the gyro's yaw added up (an older air unit:
+     // drifts, good for a minute); and Betaflight's roll and pitch, deg.
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 8a66d54..471c12e 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1,3 +1,4 @@
++#include "tools/test/inav_screens.hpp"
+ #include "base/kf_watch.hpp"
+ #include "base/grey_slices.hpp"
+ #include "base/retx_link.hpp"
+@@ -343,6 +344,20 @@ struct Rig {
+             fc.push(c);
+         }
+     }
++    // 1.12.5: one in MSP v2, as the air unit sends a whole DisplayPort screen.
++    void msp_v2(uint16_t fn, const std::vector<uint8_t>& payload) {
++        std::vector<uint8_t> b{'$', 'X', '>', 0, (uint8_t)fn, (uint8_t)(fn >> 8), (uint8_t)payload.size(), (uint8_t)(payload.size() >> 8)};
++        b.insert(b.end(), payload.begin(), payload.end());
++        uint8_t crc = 0;
++        for (size_t i = 3; i < b.size(); i++) { crc ^= b[i]; for (int k = 0; k < 8; k++) crc = crc & 0x80 ? (uint8_t)(crc << 1 ^ 0xD5) : (uint8_t)(crc << 1); }
++        b.push_back(crc);
++        for (size_t i = 0; i < b.size(); i += air::FcChunk::kMax) {
++            air::FcChunk c;
++            c.n = (uint16_t)std::min<size_t>(air::FcChunk::kMax, b.size() - i);
++            memcpy(c.b, &b[i], c.n);
++            fc.push(c);
++        }
++    }
+     // PandoraOS 1.8.1-t4: one MSP v1 reply from the FC (e.g. MSP_RAW_IMU).
+     void msp(uint8_t cmd, const std::vector<uint8_t>& payload) {
+         std::vector<uint8_t> bytes{'$', 'M', '>', (uint8_t)payload.size(), cmd};
+@@ -619,6 +634,20 @@ int main(int argc, char** argv) {
+     osd.set_video_resolution(1920, 1080);
+     // The FC's own screen over it (HUD > Betaflight OSD).
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
++    // 1.12.5: INAV's instead, HUD_INAV=<its osd_video_system>[:flight|menu|stats|symbols0|symbols1].
++    if (const char* iv = getenv("HUD_INAV")) {
++        const std::string what = iv;
++        const size_t colon = what.find(':');
++        const std::string part = colon == std::string::npos ? "flight" : what.substr(colon + 1);
++        r.msp(2, {'I', 'N', 'A', 'V'});
++        r.msp(101, {0, 0, 0, 0, 0, 0, (uint8_t)(part == "flight" ? 1 : 0), 0, 0, 0, 0});
++        for (const auto& m : inavtest::kModes) {
++            if (what.substr(0, colon) != m.name) continue;
++            r.msp_v2(182, inavtest::flight(m).air());
++            if (part != "flight")
++                r.msp_v2(182, (part == "menu" ? inavtest::menu(m) : part == "stats" ? inavtest::stats(m) : inavtest::all_symbols()[part == "symbols1"]).air(1));
++        }
++    }
+     if (getenv("HUD_DEMO")) osd.test_hud_demo(true);   // 1.8: every figure the styles show
+     if (getenv("HUD_FC_MENU")) osd.test_fc_menu(true);    // 1.8.1: Betaflight's own menu open
+     if (const char* ad = getenv("HUD_ARM_DIS")) osd.test_arm_dis((uint32_t)strtoul(ad, nullptr, 0));   // 1.9.1
+diff --git a/tools/test/inav_osd_test.cpp b/tools/test/inav_osd_test.cpp
+new file mode 100644
+index 0000000..f93f94b
+--- /dev/null
++++ b/tools/test/inav_osd_test.cpp
+@@ -0,0 +1,221 @@
++// PandoraOS 1.12.5: INAV's OSD on the VRX (msp/inav_osd.hpp), a screen in each of
++// its osd_video_system modes through the decoder, as the air unit sends them:
++// the size found, every cell where it belongs, what the HUD reads, nothing of
++// Betaflight's; damaged and oversized screens; and Betaflight's untouched.
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <string>
++#include <vector>
++
++#include "base/fc_stick_lock.hpp"
++#include "base/rc_control.hpp"
++#include "msp/msp_osd.hpp"
++#include "tools/test/inav_screens.hpp"
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d (%s): %s\n", __LINE__, where, #c); } } while (0)
++static const char* where = "";
++using namespace inavtest;
++
++static void send(MspOsd& o, uint16_t fn, const std::vector<uint8_t>& p) { o.handle_msp_frame(fn, p.data(), p.size()); }
++static void variant(MspOsd& o, const char* v) { send(o, 2, std::vector<uint8_t>(v, v + 4)); }
++static void status(MspOsd& o, uint32_t flags) { send(o, 101, {0, 0, 0, 0, 0, 0, (uint8_t)flags, (uint8_t)(flags >> 8), (uint8_t)(flags >> 16), (uint8_t)(flags >> 24), 0}); }
++
++// What draw_region draws: a string a row, a symbol as '#'.
++static std::vector<std::string> drawn(MspOsd& o, unsigned hide = 0) {
++    int w, h;
++    o.canvas_size(&w, &h);
++    std::vector<std::string> out(h, std::string(w + 8, ' '));
++    o.set_cell_size(1, 1);
++    o.draw_region(0, 0, h, w, 0, 0, [&](float x, float y, const std::vector<uint16_t>& sp) {
++        for (size_t i = 0; i < sp.size(); i++) out[(int)-y][(int)x + i] = sp[i] < 128 && sp[i] > 31 ? (char)sp[i] : '#';
++    }, hide);
++    return out;
++}
++static bool has(const std::vector<std::string>& v, const char* s) { for (auto& r : v) if (r.find(s) != std::string::npos) return true; return false; }
++
++int main() {
++    for (const Mode& m : kModes) {
++        where = m.name;
++        MspOsd o;
++        variant(o, "INAV");
++        const Screen s = flight(m);
++        send(o, 182, s.air());
++        int w, h;
++        o.canvas_size(&w, &h);
++        CHECK(w == m.w && h == m.h);
++        BfTelem t = o.get_telem();
++        CHECK(t.inav && !t.inav_menu);
++        CHECK(t.have_pack_v && std::fabs(t.pack_v - 16.4f) < 0.01f);
++        CHECK(t.have_cell_v && std::fabs(t.cell_v - 4.10f) < 0.01f);
++        CHECK(t.have_amps && std::fabs(t.amps - 12.3f) < 0.01f);
++        CHECK(t.have_lq && t.lq_pct == 98);            // not the downlink's 77
++        CHECK(t.have_dbm && t.rssi_dbm == -61);
++        CHECK(t.have_mode && !strcmp(t.mode, "ANGL"));
++        CHECK(!t.have_speed && !t.have_alt && !t.have_fc_temp);
++        CHECK(t.have_timer == !m.compat && (m.compat || t.timer_s == 201));
++        auto d = drawn(o);
++        CHECK(has(d, "#16.4#") && has(d, "#4.10#") && has(d, "12.3#") && has(d, "ANGL") && has(d, "842#"));
++        CHECK(d[m.h - 1].find("42#") != std::string::npos);
++        // Under the canopy: what it shows itself is gone, the rest stays.
++        d = drawn(o, BfTelem::kElPackV | BfTelem::kElCellV | BfTelem::kElAmps | BfTelem::kElMode);
++        CHECK(!has(d, "16.4") && !has(d, "4.10") && !has(d, "12.3") && !has(d, "ANGL") && has(d, "842#") && has(d, "2: 98"));
++
++        // The arrow home is where it should point: up and right, the crosshair in Betaflight's glyphs.
++        bool arrow = false, cross = false;
++        o.draw_region(0, 0, h, w, 0, 0, [&](float, float, const std::vector<uint16_t>& sp) {
++            for (size_t i = 0; i < sp.size(); i++) { arrow |= sp[i] == 0x66; cross |= i + 2 < sp.size() && sp[i] == 0x72 && sp[i + 1] == 0x73 && sp[i + 2] == 0x74; }
++        });
++        CHECK(arrow && cross);
++
++        // Its menu: seen, nothing read off it, the sticks its own; its end too.
++        status(o, 0);
++        send(o, 182, menu(m).air());
++        t = o.get_telem();
++        CHECK(t.fc_menu_open() && !t.have_mode && !t.have_pack_v && kg::rc_input().fc_menu.load() == 1);
++        send(o, 182, s.air());
++        CHECK(!o.get_telem().fc_menu_open() && kg::rc_input().fc_menu.load() == 0);
++        o.canvas_size(&w, &h);
++        CHECK(w == m.w && h == m.h);
++
++        // The page after the flight: its extremes are no readings.
++        send(o, 182, stats(m).air());
++        t = o.get_telem();
++        CHECK(std::fabs(t.pack_v - 16.4f) < 0.01f && std::fabs(t.amps - 12.3f) < 0.01f);
++        CHECK(has(drawn(o), "13.1#"));
++
++        // The words of the modes, blinking or not.
++        for (const char* f : {"ACRO", "LAND", "!FS!", "MANU", "GEO ", "TURT", "WRTH", "RTH ", "LOTR", "HOLD", "CRUZ", "CRSH", " WP ", " AH ", "ANGL", "HOR ", "ANGH"}) {
++            send(o, 182, flight(m, f).air());
++            std::string want = f;
++            while (want.back() == ' ') want.pop_back();
++            if (want[0] == ' ') want.erase(0, 1);
++            t = o.get_telem();
++            CHECK(t.have_mode && want == t.mode);
++            CHECK(!t.turtle);                          // disarmed
++        }
++        status(o, 1);
++        send(o, 182, flight(m, "TURT").air());
++        CHECK(o.get_telem().turtle);
++    }
++
++    {   // Nothing in the middle of the canvas: by the page after the flight, or by what is out of the others.
++        where = "no crosshair";
++        for (const Mode& m : kModes) {
++            MspOsd o;
++            variant(o, "INAV");
++            for (int i = 0; i < 12; i++) send(o, 182, flight(m, "ACRO", false).air(i));
++            int w, h;
++            o.canvas_size(&w, &h);
++            if (m.w == 50) {                           // cannot be told from 53x20 like that: the setting, or the page after the flight
++                CHECK(w == 53);
++                o.set_inav_grid(msp::inav::k50x18);
++                o.canvas_size(&w, &h);
++                CHECK(w == 50 && h == 18);
++                o.set_inav_grid(msp::inav::kAuto);
++                send(o, 182, stats(m).air());
++                o.canvas_size(&w, &h);
++            }
++            CHECK(w == m.w && h == m.h);
++        }
++    }
++    {   // Another mode set in INAV, which starts again: taken after a few screens. One stray screen is not.
++        where = "changed";
++        MspOsd o;
++        variant(o, "INAV");
++        send(o, 182, flight(kModes[0]).air());
++        int w, h;
++        send(o, 182, flight(kModes[4]).air());
++        o.canvas_size(&w, &h);
++        CHECK(w == 53 && !has(drawn(o), "?????"));
++        for (int i = 0; i < 6; i++) send(o, 182, flight(kModes[5]).air(i));
++        o.canvas_size(&w, &h);
++        CHECK(w == 30 && h == 16 && has(drawn(o), "#16.4#"));
++        for (int i = 0; i < 6; i++) send(o, 182, flight(kModes[2]).air(i));
++        o.canvas_size(&w, &h);
++        CHECK(w == 60 && h == 22 && has(drawn(o), "#16.4#"));
++    }
++    {   // The flags: INAV's boxes are not Betaflight's.
++        where = "boxes";
++        MspOsd o;
++        variant(o, "INAV");
++        send(o, 119, {0, 1, 35, 46, 51, 56, 10, 11});      // ARM, ANGLE, TURN ASSIST, BRAKING, PREARM, SOARING, RTH, POSHOLD
++        status(o, 1 | 4 | 8 | 16 | 32);
++        BfTelem t = o.get_telem();
++        CHECK(!strcmp(t.mode, "ACRO") && !t.turtle && !t.turtle_switch && t.arm == 1 && !t.have_arm_dis);
++        status(o, 1 | 2);  CHECK(!strcmp(o.get_telem().mode, "ANGL"));
++        status(o, 1 | 64); CHECK(!strcmp(o.get_telem().mode, "RTH"));
++        status(o, 1 | 128); CHECK(!strcmp(o.get_telem().mode, "HOLD"));
++        // enable_broken_o4_workaround: like Betaflight's answer, and not to be read as such.
++        std::vector<uint8_t> o4 = {0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 0x00, 0x40, 0, 0, 0};
++        send(o, 101, o4);
++        t = o.get_telem();
++        CHECK(!t.have_arm_dis && t.arm == 1 && !t.turtle && !t.have_mode);
++    }
++    {   // Box 51 is INAV's PREARM: the VRX must not hold it on.
++        where = "stick lock";
++        auto& l = kg::fc_stick_lock();
++        l.set_want(true);
++        MspOsd o;
++        std::vector<uint8_t> q;
++        uint64_t t = 100000;
++        auto asks = [&] { bool a = false; for (int i = 0; i < 30; i++) a |= l.next(true, true, 0, t += 100, &q); return a; };
++        CHECK(!asks());                                // nobody has said what it is
++        variant(o, "INAV");
++        status(o, 0);
++        CHECK(!asks());
++        variant(o, "BTFL");
++        CHECK(asks());
++        o.reset_screen();
++        CHECK(!asks());
++        // An air unit that does not ask for the name: Betaflight's status says it.
++        std::vector<uint8_t> st(24, 0);
++        st[16] = 29; st[17] = 1;
++        MspOsd o2;
++        CHECK(!asks());
++        send(o2, 101, st);
++        CHECK(asks());
++        l.set_want(false);
++    }
++    {   // Anything at all in the bytes, and every cell there can be.
++        where = "garbage";
++        std::mt19937 rnd(4);
++        for (int round = 0; round < 3000; round++) {
++            static MspOsd o;
++            if (round % 500 == 0) variant(o, round % 1000 ? "BTFL" : "INAV");
++            std::vector<uint8_t> p = {0x35, 0, 0};
++            const int n = rnd() % 40;
++            for (int i = 0; i < n; i++) {
++                const int len = rnd() % 70;
++                p.push_back((uint8_t)(len + 4)); p.push_back((uint8_t)rnd()); p.push_back((uint8_t)rnd()); p.push_back((uint8_t)rnd());
++                if (rnd() % 2) { p[p.size() - 3] %= 24; p[p.size() - 2] %= 62; }
++                for (int k = 0; k < len; k++) p.push_back((uint8_t)rnd());
++            }
++            if (rnd() % 5 == 0) p.resize(rnd() % (p.size() + 1));
++            send(o, 182, p);
++            if (round % 7 == 0) o.set_inav_grid(rnd() % 7);
++            size_t cells = 0;
++            o.draw_region(0, 0, 40, 90, 0, 0, [&](float, float, const std::vector<uint16_t>& sp) { cells += sp.size(); for (uint16_t c : sp) if (c >= 1024) fails++; });
++            CHECK(cells <= 60 * 22 * 2);
++            o.get_telem();
++        }
++    }
++    {   // Betaflight's, with severities in the bits that are INAV's page: as it always was.
++        where = "Betaflight";
++        MspOsd o;
++        variant(o, "BTFL");
++        std::vector<uint8_t> p = {0x35, 1, 0, 10, 1, 2, 0x43, 0x90, '1', '6', '.', '4', 0x06, 8, 5, 3, 1, 'A', 'N', 'G', 'L', 5, 19, 52, 0, 0x7F, 5, 21, 2, 0, 'X', 5, 2, 56, 0, 'X'};
++        send(o, 182, p);
++        BfTelem t = o.get_telem();
++        CHECK(t.have_pack_v && std::fabs(t.pack_v - 16.4f) < 0.01f && !strcmp(t.mode, "ANGL") && !t.inav);
++        int w, h, codes = 0;
++        o.canvas_size(&w, &h);
++        CHECK(w == 53 && h == 20);
++        o.draw_region(0, 0, h, w, 0, 0, [&](float, float, const std::vector<uint16_t>& sp) { for (uint16_t c : sp) { codes++; CHECK(c < 256 && c != 'X'); } });
++        CHECK(codes >= 5);
++    }
++    std::printf(fails ? "%d FAILED\n" : "inav_osd_test: ok\n", fails);
++    return fails != 0;
++}
+diff --git a/tools/test/inav_screens.hpp b/tools/test/inav_screens.hpp
+new file mode 100644
+index 0000000..468f774
+--- /dev/null
++++ b/tools/test/inav_screens.hpp
+@@ -0,0 +1,149 @@
++#pragma once
++// INAV's OSD as its flight controller sends it, rebuilt from its source (9.1.0:
++// osd.c, osd_grid.c, osd_hud.c, displayport_msp_osd.c, displayport_msp_dji_compat.c)
++// for inav_osd_test and hud_shot. The figures are made up; no position is shown.
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace inavtest {
++
++struct Mode { const char* name; int w, h; bool compat; };
++static const Mode kModes[] = {
++    {"AVATAR", 53, 20, false}, {"HDZERO", 50, 18, false}, {"DJIWTF", 60, 22, false}, {"PAL", 30, 16, false},
++    {"BFHDCOMPAT", 53, 20, true}, {"BF43COMPAT", 30, 16, true},
++};
++
++struct Screen {
++    int w, h; bool compat;
++    std::map<std::pair<int, int>, std::pair<uint16_t, uint8_t>> cell;   // row, column: INAV's code, blink
++    Screen(const Mode& m) : w(m.w), h(m.h), compat(m.compat) {}
++    void put(int r, int c, uint16_t code, bool blink = false) { if (r >= 0 && r < h && c >= 0 && c < w) cell[{r, c}] = {code, (uint8_t)(blink ? 0x40 : 0)}; }
++    void text(int r, int c, const std::string& s, bool blink = false) { for (char ch : s) put(r, c++, (uint8_t)ch, blink); }
++    // osdFormatCentiNumber: the point inside the digits, or its own cell in COMPAT.
++    void number(int r, int c, const char* s) {
++        for (const char* p = s; *p; p++) {
++            if (compat || !(p[1] == '.' || *p == '.' || (p > s && p[-1] == '.'))) { put(r, c++, (uint8_t)*p); continue; }
++            if (*p == '.') continue;
++            put(r, c++, (uint16_t)((p[1] == '.' ? 0xA1 : 0xB1) + (*p - '0')));
++        }
++    }
++    static int wide(bool compat, const char* s) { return (int)strlen(s) - (!compat && strchr(s, '.') ? 1 : 0); }
++    void value(int r, int c, uint16_t lead, const char* s, uint16_t unit) {
++        if (lead) put(r, c++, lead);
++        number(r, c, s);
++        if (unit) put(r, c + wide(compat, s), unit);
++    }
++    // getDJICharacter, the codes used here; '?' for what has none.
++    static uint8_t dji(uint16_t c) {
++        if (c >= 0x20 && c < 0x60 && c != 0x22 && c != 0x24 && c != 0x27 && c != 0x3F) return (uint8_t)c;
++        if (c >= 0x63 && c <= 0x69) return (uint8_t)(0x90 + c - 0x63);
++        if (c >= 0xC8 && c <= 0xCD) return (uint8_t)(0x18 + c - 0xC8);
++        if (c >= 0x13C && c <= 0x14B) return (uint8_t)(0x60 + ((8 - (c - 0x13C)) & 15));
++        if (c >= 0x14C && c <= 0x154) return (uint8_t)(0x80 + c - 0x14C);
++        if (c >= 0x12E && c <= 0x133) return 0x13;
++        switch (c) {
++            case 0x01: case 0x11: return 0x01; case 0x02: return 0x7B; case 0x08: return 0x1E; case 0x09: return 0x1F;
++            case 0x0A: case 0x10: return 0x11; case 0x0B: return 0x08; case 0x1F: return 0x06; case 0x6A: return 0x9A;
++            case 0x99: return 0x07; case 0x76: case 0x7A: case 0x82: return 0x0C; case 0x75: return 0x71; case 0x90: return 0x9E;
++            case 0x9E: return 0x9B; case 0x9F: return 0x9C; case 0x95: return 0x04; case 0x97: return 0x0E; case 0xC1: return 0x7A;
++            case 0x12C: return 0x03; case 0x12D: return 0x02; case 0x13A: return 0x72; case 0x166: return 0x73; case 0x13B: return 0x74;
++            case 0xCE: return 0x24;
++            default: return '?';
++        }
++    }
++    // The air unit's frame (function 182): 0x35, a sequence number, then a record a run.
++    std::vector<uint8_t> air(int seq = 0) const {
++        std::vector<uint8_t> p = {0x35, (uint8_t)seq, 0};
++        for (auto it = cell.begin(); it != cell.end();) {
++            const int r = it->first.first, c0 = it->first.second;
++            const bool page = !compat && it->second.first > 0xFF;
++            const uint8_t blink = it->second.second;
++            std::vector<uint8_t> run;
++            int c = c0;
++            while (it != cell.end() && it->first.first == r && it->first.second == c && it->second.second == blink &&
++                   (!compat && it->second.first > 0xFF) == page && run.size() < 60) {
++                run.push_back(compat ? dji(it->second.first) : (uint8_t)it->second.first);
++                ++it; ++c;
++            }
++            p.push_back((uint8_t)(run.size() + 4)); p.push_back((uint8_t)r); p.push_back((uint8_t)c0); p.push_back((uint8_t)(blink | (page ? 1 : 0)));
++            p.insert(p.end(), run.begin(), run.end());
++        }
++        return p;
++    }
++};
++
++// The screen in flight.
++inline Screen flight(const Mode& m, const char* mode = "ANGL", bool middle = true) {
++    Screen s(m);
++    const int R = s.w - 1, B = s.h - 1, cx = s.w / 2, cy = s.h / 2;
++    const bool sd = s.w == 30;
++    if (middle) {
++        s.put(cy, cx - 1, 0x13A); s.put(cy, cx, 0x166); s.put(cy, cx + 1, 0x13B);
++        const int side = sd ? 7 : 11;
++        for (int y = -3; y <= 3; y++) { s.put(cy + y, cx - side, 0x131); s.put(cy + y, cx + side, 0x131); }
++        s.put(cy, cx - side + 1, 0x12D); s.put(cy, cx + side - 1, 0x12C);
++        for (int x = -4; x <= 4; x++) s.put(cy + 2, cx + x, (uint16_t)(0x14C + (x + 4)));
++    }
++    s.value(0, 0, 0x63, "16.4", 0x1F);                 // pack
++    s.value(1, 0, 0x64, "4.10", 0x1F);                 // cell
++    s.value(2, 0, 0, "12.3", 0x6A);                    // A
++    s.value(3, 0, 0, "842", 0x99);                     // mAh
++    s.put(0, R - 5, 0x02); s.text(0, R - 4, "2: 98");  // link quality
++    s.put(1, R - 4, 0x02); s.text(1, R - 3, " 77"); s.put(1, R, 0x16);   // the downlink's
++    s.put(2, R - 5, 0x01); s.text(2, R - 4, " -61"); s.put(2, R, 0x13);  // dBm
++    s.put(3, R - 3, 0x08); s.put(3, R - 2, 0x09); s.text(3, R - 1, "14");
++    s.value(B, 0, 0x9F, "03:21", 0);                   // flight time
++    s.text(B - 1, 0, mode);
++    s.value(B, R - 4, 0, " 42", 0x90);                 // km/h
++    s.value(B - 1, R - 4, 0, " 31", 0x76);             // height
++    s.put(B - 2, R - 4, 0x10); s.text(B - 2, R - 3, "128"); s.put(B - 2, R, 0x7A);   // distance home
++    s.put(B - 3, R, 0x13C + 2);                        // the way home, up and right
++    for (int i = 0; i < 9; i++) s.put(0, cx - 4 + i, i == 4 ? 0xC8 : i % 4 == 2 ? 0xCC : 0xCD);
++    if (!sd) {
++        s.value(5, 0, 0xAF, "12.5", 0x0B);             // roll, pitch
++        s.value(6, 0, 0xBB, "4.0", 0x0B);
++        s.put(7, 0, 0xC1); s.text(7, 1, " 41"); s.put(7, 4, 0x97);
++        s.put(8, 0, 0x86); s.put(8, 1, 0x13C + 4); s.value(8, 2, 0, "5.3", 0x90);    // wind: not our speed
++        for (int i = 0; i < 5; i++) s.put(5 + i, R, i < 2 ? 0x16B : i == 2 ? 0x16C : 0x16D);
++        s.put(4, R - 3, 0x75); s.text(4, R - 2, "512");
++    }
++    return s;
++}
++
++// Every symbol of both pages, 16 a row, page 1 to the right of page 0.
++inline std::vector<Screen> all_symbols() {
++    std::vector<Screen> out;
++    for (int half = 0; half < 2; half++) {
++        Screen s(kModes[0]);
++        for (int c = half * 256; c < half * 256 + 256; c++) s.put(1 + (c & 255) / 16, 2 + ((c & 255) % 16) * 3, (uint16_t)c);
++        out.push_back(s);
++    }
++    return out;
++}
++
++inline Screen menu(const Mode& m) {
++    Screen s(m);
++    const int c = s.w == 30 ? 2 : 7;
++    s.text(1, c + 1, "-- MAIN --");
++    const char* rows[] = {"PID TUNING", "FEATURES", "OSD", "BATTERY", "FC+FW INFO", "MISC", "SAVE+REBOOT", "EXIT"};
++    for (int i = 0; i < 8; i++) { s.text(3 + i, c + 1, rows[i]); if (i < 6) s.put(3 + i, s.w - c - 1, '>'); }
++    s.put(3, c, '>');
++    return s;
++}
++
++inline Screen stats(const Mode& m) {
++    Screen s(m);
++    const std::string head = "*** STATS   1/2 -> ***";
++    s.text(1, (s.w - (int)head.size()) / 2, head);
++    s.text(3, 2, "MIN VOLTAGE"); s.value(3, 16, 0x68, "13.1", 0x1F);
++    s.text(4, 2, "MAX CURRENT"); s.value(4, 16, 0, "88.8", 0x6A);
++    s.text(5, 2, "FLIGHT TIME"); s.value(5, 16, 0x9F, "09:59", 0);
++    return s;
++}
++
++}  // namespace inavtest

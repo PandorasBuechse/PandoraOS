@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:17:59 +0100
+Subject: [PATCH 194/198] log: no GPS position in it, in figures or in bytes
+
+Pilots send their logs. The drone finder said the coordinates it read from
+the card; the first four MSP reads and each command's first message went in
+as bytes, and either can be the flight controller's GPS answer or a black
+box part with one. Now: that a position was read, the framing's three
+characters, the command and its length.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd.cpp               |  2 +-
+ radio/ar8030_link_air.cpp |  7 ++-----
+ radio/ar8030_link_bb.cpp  | 10 +++++-----
+ 3 files changed, 8 insertions(+), 11 deletions(-)
+
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 14f9fb6..1b318d9 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -482,7 +482,7 @@ void OSD::gps_load() {
+     if (n == 4 && la >= -90.0 && la <= 90.0 && lo >= -180.0 && lo <= 180.0 && (la != 0.0 || lo != 0.0)) {
+         gps_lat_ = gps_saved_lat_ = la; gps_lon_ = gps_saved_lon_ = lo; gps_sats_ = sa; gps_fix_ = fx;
+         gps_us_ = get_time_us(); gps_from_file_ = true;
+-        printf("finder: last GPS position from the card %.6f %.6f\n", la, lo);
++        printf("finder: the last GPS position read from the card\n");   // not where: pilots send their logs
+     }
+ }
+ 
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index cd5930e..784f796 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -589,12 +589,9 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
+             uint8_t cmd_byte = buf[i + 6];
+             if (!seen_cmd[cmd_byte]) {
+                 seen_cmd[cmd_byte] = true;
+-                const uint8_t *pl = buf + i + 6;
+                 size_t pl_len = len - 6 - 5;
+-                printf("ar8030: inbound cmd 0x%02x payload=%zu bytes:", cmd_byte, pl_len);
+-                for (size_t k = 0; k < pl_len && k < 96; k++) printf(" %02X", pl[k]);
+-                if (pl_len > 96) printf(" ...");
+-                printf("  (first sighting - sec 40)\n");
++                // Its bytes stay out of the log: the black box's hold a GPS position.
++                printf("ar8030: inbound cmd 0x%02x payload=%zu bytes (first sighting - sec 40)\n", cmd_byte, pl_len);
+             }
+         }
+ 
+diff --git a/radio/ar8030_link_bb.cpp b/radio/ar8030_link_bb.cpp
+index 8fda055..499e271 100644
+--- a/radio/ar8030_link_bb.cpp
++++ b/radio/ar8030_link_bb.cpp
+@@ -435,15 +435,15 @@ void Ar8030Link::drain_msp_socket() {
+         int n = read_queued(msp_sockfd, buf, sizeof(buf));
+         if (n <= 0) break;               // -1 is just "ring empty"
+ 
+-        // First bytes go to the log verbatim. If this port carries MSP at all
+-        // the '$' framing is visible immediately, and if it carries something
+-        // else that is worth seeing rather than silently feeding the parser.
++        // The first reads go to the log: how long, and the framing's three
++        // characters ("$M>", "$X>"). No more of them: one of these may be the
++        // flight controller's GPS answer, and pilots send their logs.
+         static int dumped = 0;
+         if (dumped < 4) {
+             dumped++;
+             printf("ar8030: msp rx %d bytes:", n);
+-            for (int j = 0; j < n && j < 32; j++) printf(" %02X", buf[j]);
+-            printf("%s\n", n > 32 ? " ..." : "");
++            for (int j = 0; j < n && j < 3; j++) printf(" %02X", buf[j]);
++            printf("%s\n", n > 3 ? " ..." : "");
+         }
+ 
+         msp_bytes += (unsigned long long)n;
+-- 
+2.43.0
+

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:32:32 +0100
+Subject: [PATCH 218/228] Stick lock: only on a flight controller with
+ Betaflight's boxes
+
+Box 51 is STICK COMMANDS DISABLE in Betaflight and PREARM in INAV: with the
+flight controller's OSD off the VRX would have held INAV's prearm switch on
+(in its RAM). set_fc() says whether the boxes are Betaflight's.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/fc_stick_lock.hpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/base/fc_stick_lock.hpp b/base/fc_stick_lock.hpp
+index 0d5c07f..d05af70 100644
+--- a/base/fc_stick_lock.hpp
++++ b/base/fc_stick_lock.hpp
+@@ -22,6 +22,9 @@
+ //   - no free range, or a flight controller that does not take it (older
+ //     Betaflight, no box 51) - set and read back three times without it
+ // Never while armed, never without the flight controller answering.
++// 1.12.5: never with INAV, where box 51 is PREARM - that range would hold the
++// prearm switch on - and not before the flight controller has shown that it
++// is not one (set_fc). Nothing is asked of it or taken off it then either.
+ //
+ // The logic alone - no threads, no radio - so it can be tested
+ // (tools/test/fc_stick_lock_test.cpp). MSP_MODE_RANGES (34) answers come from
+@@ -54,6 +57,8 @@ public:
+     void set_want(bool w) { want_.store(w ? 1 : 0); }
+     bool want() const { return want_.load() != 0; }
+     State state() const { return (State)state_.load(); }
++    // msp_osd.cpp: whether the flight controller is known to have Betaflight's boxes.
++    void set_fc(bool betaflight) { fc_ok_.store(betaflight); }
+ 
+     // MSP_MODE_RANGES: per range its box's permanent id, AUX channel, start and end step.
+     void on_ranges(const uint8_t* p, size_t n, uint64_t now_ms) {
+@@ -80,6 +85,14 @@ public:
+             fails_ = 0;
+             held_until_ = 0;
+         }
++        if (!fc_ok_.load()) {
++            phase_ = kIdle;
++            need_read_ = true;
++            our_slot_ = -1;
++            have_orig_ = false;
++            set_state(kOff);
++            return false;
++        }
+         if (!air_ok) {
+             phase_ = kIdle;
+             need_read_ = true;
+@@ -205,6 +218,7 @@ private:
+ 
+     std::mutex mtx_;
+     std::atomic<int> want_{0};
++    std::atomic<bool> fc_ok_{true};
+     std::atomic<int> state_{kOff};
+     bool want_seen_ = false;
+     bool need_read_ = true;

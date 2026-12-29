@@ -1,0 +1,395 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:27:16 +0100
+Subject: [PATCH 176/198] log: a hitch: line for each gap of 30 ms and more in
+ the live picture, and what it came from
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt              |   3 +
+ base/hitch.hpp              | 132 ++++++++++++++++++++++++++++++++++++
+ display/drm.hpp             |   1 +
+ display/renderer.cpp        |   6 ++
+ display/renderer.hpp        |   2 +
+ display/video_listener.hpp  |   2 +
+ hud/osd.hpp                 |   2 +
+ hud/osd_video.cpp           |  13 ++++
+ radio/ar8030_link.hpp       |   2 +
+ radio/ar8030_link_air.cpp   |   1 +
+ radio/ar8030_link_stats.cpp |   7 ++
+ tools/test/hitch_test.cpp   |  43 ++++++++++++
+ 12 files changed, 214 insertions(+)
+ create mode 100644 base/hitch.hpp
+ create mode 100644 tools/test/hitch_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7bd0a6f..58b1977 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -403,6 +403,9 @@ if(KESTREL_TESTS)
+     add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
+     target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME guided_test_test COMMAND guided_test_test)
++    add_executable(hitch_test tools/test/hitch_test.cpp)   # 1.12.4: the gaps in the live picture, a log line each
++    target_include_directories(hitch_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME hitch_test COMMAND hitch_test)
+     add_executable(usb_camera_test tools/test/usb_camera_test.cpp dvr/usb_gadget.cpp)   # 1.12.3: the USB camera's gadget and answers
+     target_include_directories(usb_camera_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME usb_camera_test COMMAND usb_camera_test)
+diff --git a/base/hitch.hpp b/base/hitch.hpp
+new file mode 100644
+index 0000000..e225a44
+--- /dev/null
++++ b/base/hitch.hpp
+@@ -0,0 +1,132 @@
++#pragma once
++// PandoraOS 1.12.4: where a gap in the live picture comes from. The renderer notes with each picture how
++// long the screen stood still before it (display/renderer.cpp, LatencyFrame::gap_us); the HUD's thread
++// feeds them in here and writes one line a gap from 30 ms on - never the threads the picture goes through.
++//
++//   hitch: t=812.345 gap=84ms cause=air-encoder miss=6 drop=0 | before enc=7.1 rf=9.0 dec=0.9 disp=6.1 |
++//          after enc=48.2 rf=12.3 dec=0.9 disp=6.0 | air ring=71 wait=19.0 write=3.3 | rx gap=71 | mcs=8 ...
++//
++// t: seconds of CLOCK_MONOTONIC. miss: pictures the air unit never encoded (by the capture times), drop:
++// arrived but never shown. cause: air-encoder (they were never made, or came out of it late), radio
++// (with the air unit's queue), decoder, display, unknown (no capture times).
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++
++namespace kg {
++
++// The most of the last 250 to 500 ms. One thread writes, any reads.
++class RecentMax {
++public:
++    void add(uint64_t ms, uint32_t v) {
++        const uint64_t s = ms / 250;
++        if (s != slot_.load(std::memory_order_relaxed)) {
++            prev_.store(s == slot_.load(std::memory_order_relaxed) + 1 ? cur_.load(std::memory_order_relaxed) : 0, std::memory_order_relaxed);
++            cur_.store(0, std::memory_order_relaxed);
++            slot_.store(s, std::memory_order_relaxed);
++        }
++        if (v > cur_.load(std::memory_order_relaxed)) cur_.store(v, std::memory_order_relaxed);
++    }
++    uint32_t get() const { return std::max(cur_.load(std::memory_order_relaxed), prev_.load(std::memory_order_relaxed)); }
++private:
++    std::atomic<uint64_t> slot_{0};
++    std::atomic<uint32_t> cur_{0}, prev_{0};
++};
++
++// What the radio's thread knows: the air unit's ring from the slices' headers, their arrival here, and the
++// encoder's pauses from the air unit's info (encpause=, from Air 1.13-t2 on; every 2 s).
++struct HitchLink {
++    RecentMax ring, wait_us, write_us, rx_gap_us;
++    std::atomic<uint32_t> pause_n{0}, pause_last_ms{0}, pause_max_ms{0}, pause_why{0};
++    std::atomic<bool> pause_said{false};
++    void pause_info(const char* v) {            // "n,last,longest,why"
++        unsigned n, l, m, w;
++        if (std::sscanf(v, "%u,%u,%u,%u", &n, &l, &m, &w) != 4) return;
++        pause_last_ms = l; pause_max_ms = m; pause_why = w; pause_n = n;
++        pause_said.store(true, std::memory_order_release);
++    }
++};
++inline HitchLink& hitch_link() { static HitchLink l; return l; }
++
++class HitchWatch {
++public:
++    static constexpr uint32_t kGapUs = 30000, kAwayUs = 1500000;   // from here on a hitch; longer: the picture was away
++    static constexpr int kLines = 8;                               // at most, in 5 s
++    struct Pic { uint64_t shown_us = 0; uint32_t gap_us = 0, capgap_us = 0; float enc = 0, rf = 0, dec = 0, disp = 0; unsigned dropped = 0; };
++    struct Now { int mcs = -1, bw_mhz = 0; float snr = 0, mbps = 0; bool rec = false, menu = false; int armed = -1; };
++
++    // Since reset_window(): what the guided test counts.
++    unsigned hitches = 0, dropped = 0, pictures = 0;
++    uint32_t longest_us = 0;
++    void reset_window() { hitches = dropped = pictures = 0; longest_us = 0; }
++
++    const char* cause(const Pic& p) const {
++        if (!p.capgap_us) return "unknown";
++        const float per = period_us_, over = (float)p.gap_us - per;
++        const int miss = missed(p);
++        if (miss * per >= over / 2) return "air-encoder";
++        const float e = p.enc - last_.enc, r = p.rf - last_.rf, d = p.dec - last_.dec, s = std::max(p.disp - last_.disp, p.dropped * per / 1000.0f);
++        const float m = std::max({e, r, d, s});
++        return m == e ? "air-encoder" : m == r ? "radio" : m == d ? "decoder" : "display";
++    }
++    int missed(const Pic& p) const {            // never encoded
++        return p.capgap_us ? std::max(0, (int)((float)p.capgap_us / period_us_ + 0.5f) - 1 - (int)p.dropped) : 0;
++    }
++
++    // One shown picture. True: `line` is to be written.
++    bool feed(const Pic& p, const HitchLink& l, const Now& n, char* line, size_t cap) {
++        bool say = false;
++        if (p.gap_us) { pictures++; dropped += p.dropped; }
++        if (p.gap_us >= kAwayUs) { std::snprintf(line, cap, "hitch: t=%.3f the picture was away for %.1f s", p.shown_us / 1e6, p.gap_us / 1e6); say = lines_++ < kLines; }
++        else if (p.gap_us >= kGapUs) {
++            hitches++; longest_us = std::max(longest_us, p.gap_us);
++            bin_[p.gap_us < 40000 ? 0 : p.gap_us < 100000 ? 1 : p.gap_us < 400000 ? 2 : 3]++;
++            long5_ = std::max(long5_, p.gap_us);
++            say = lines_++ < kLines;
++            if (say) std::snprintf(line, cap,
++                "hitch: t=%.3f gap=%.0fms cause=%s miss=%d drop=%u | before enc=%.1f rf=%.1f dec=%.1f disp=%.1f | after enc=%.1f rf=%.1f dec=%.1f disp=%.1f"
++                " | air ring=%u wait=%.1f write=%.1f | rx gap=%.0f | mcs=%d bw=%d snr=%.0f video=%.1f rec=%d menu=%d armed=%d",
++                p.shown_us / 1e6, p.gap_us / 1e3, cause(p), missed(p), p.dropped, last_.enc, last_.rf, last_.dec, last_.disp, p.enc, p.rf, p.dec, p.disp,
++                l.ring.get(), l.wait_us.get() / 1e3, l.write_us.get() / 1e3, l.rx_gap_us.get() / 1e3, n.mcs, n.bw_mhz, n.snr, n.mbps, n.rec, n.menu, n.armed);
++        }
++        else if (p.capgap_us) {                 // the camera's own period, from quiet pictures
++            const float c = (float)p.capgap_us / (p.dropped + 1);
++            if (c > 5000 && c < 40000) period_us_ += (c - period_us_) / 32;
++        }
++        last_ = p;
++        return say;
++    }
++    // About every frame: what is due besides the lines. True: write it, and ask again.
++    bool due(uint64_t now_us, HitchLink& l, char* line, size_t cap) {
++        if (l.pause_said.exchange(false, std::memory_order_acquire)) {
++            const uint32_t n = l.pause_n, w = l.pause_why;
++            const uint32_t was = pauses_;
++            const bool known = pauses_known_;
++            pauses_ = n; pauses_known_ = true;
++            if (n > was || (n && !known)) {
++                std::snprintf(line, cap, "hitch: t=%.3f the air unit paused its encoder: %u times (%u before), the last for %u ms, the longest %u ms, for%s%s%s",
++                              now_us / 1e6, n, was, l.pause_last_ms.load(), l.pause_max_ms.load(), w & 2 ? " its ring" : "", w & 8 ? " the latency limit" : "", w & 1 ? " the encoder's own queue" : "");
++                return true;
++            }
++        }
++        if (now_us - since_us_ < 5000000) return false;
++        since_us_ = now_us;
++        const bool any = bin_[0] + bin_[1] + bin_[2] + bin_[3] > 0;
++        if (any) std::snprintf(line, cap, "hitch: t=%.3f in 5 s: 30-40ms=%u 40-100ms=%u 100-400ms=%u longer=%u, the longest %.0f ms, %d without a line",
++                               now_us / 1e6, bin_[0], bin_[1], bin_[2], bin_[3], long5_ / 1e3, std::max(0, lines_ - kLines));
++        for (unsigned& b : bin_) b = 0;
++        long5_ = 0; lines_ = 0;
++        return any;
++    }
++private:
++    Pic last_;
++    float period_us_ = 10000;
++    unsigned bin_[4] = {0, 0, 0, 0};
++    uint32_t long5_ = 0, pauses_ = 0;
++    bool pauses_known_ = false;
++    int lines_ = 0;
++    uint64_t since_us_ = 0;
++};
++
++}  // namespace kg
+diff --git a/display/drm.hpp b/display/drm.hpp
+index 9a75551..cb1fbbe 100644
+--- a/display/drm.hpp
++++ b/display/drm.hpp
+@@ -39,6 +39,7 @@ struct SliceFlip {
+     uint64_t vblank_us;
+     SliceTimesPtr slices;
+     unsigned skipped = 0;      // (the renderer's) pictures before it never shown
++    uint32_t gap_us = 0, capgap_us = 0;   // (the renderer's) how long the one before it stood, the time between their captures
+ };
+ 
+ struct CompletedStats {
+diff --git a/display/renderer.cpp b/display/renderer.cpp
+index 0e39cbd..1534eb1 100644
+--- a/display/renderer.cpp
++++ b/display/renderer.cpp
+@@ -1605,6 +1605,9 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
+                 f.skipped = (unsigned)(st.pts - last_shown_pts_ - 1);
+             if (st.pts > last_shown_pts_) last_shown_pts_ = st.pts;
+         }
++        if (last_up_us_ && f.vblank_us > last_up_us_) f.gap_us = (uint32_t)std::min<uint64_t>(f.vblank_us - last_up_us_, 3600000000ull);
++        if (last_up_cap_us_ && st.frame_cap_us > last_up_cap_us_) f.capgap_us = (uint32_t)std::min<uint64_t>(st.frame_cap_us - last_up_cap_us_, 3600000000ull);
++        if (f.vblank_us > last_up_us_) { last_up_us_ = f.vblank_us; last_up_cap_us_ = st.frame_cap_us; }
+         slice_wait_.push_back(std::move(f));
+     }
+     // Each picture on its own, once all its slices are decoded and on screen
+@@ -1620,6 +1623,7 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
+             if (!st.s[i].done_us.load() || !st.lit_vblank(st.s[i].row)) all = false;
+         if (!all && now < f.vblank_us + 100000) { ++it; continue; }   // a slice still on its way
+         if (!all) slice_timeouts_++;
++        if (f.gap_us >= gap_us_) { gap_us_ = f.gap_us; capgap_us_ = f.capgap_us; }   // one without a sample hands its gap on
+         if (f.slices->counted.exchange(true)) { samples_again_++; it = slice_wait_.erase(it); continue; }
+         // One copy of the mode for every row of this picture.
+         const drmModeModeInfo mode = dev->current_mode();
+@@ -1801,6 +1805,8 @@ void Renderer::add_latency_sample(uint64_t tx_enc, uint64_t tx_proc, uint64_t de
+         };
+         lf.shown_us = shown_us;
+         lf.cap_us = cap_us;
++        lf.gap_us = gap_us_; lf.capgap_us = capgap_us_;
++        gap_us_ = capgap_us_ = 0;
+         lf.air = air ? 1 : 0;
+         if (waits) {
+             lf.processing_wait_ms = waits->enc_wait / 1000.0f;
+diff --git a/display/renderer.hpp b/display/renderer.hpp
+index 44812fd..91fbe01 100644
+--- a/display/renderer.hpp
++++ b/display/renderer.hpp
+@@ -251,6 +251,8 @@ class Renderer : public display::Presenter {
+         bool whole_picture_sample(const SliceTimes &st, double period, int rows, RowTime row_us, unsigned skipped);
+         int64_t last_shown_pts_ = -1;      // the last picture that reached the screen (per-slice path)
+         unsigned skipped_pending_ = 0;     // pictures never shown, for the next sample
++        uint64_t last_up_us_ = 0, last_up_cap_us_ = 0;   // when the last picture went up, and its capture
++        uint32_t gap_us_ = 0, capgap_us_ = 0;            // for the next sample: the longest gap since the last one
+         unsigned slice_fail_[6] = {0, 0, 0, 0, 0, 0};   // why a shown picture had no latency (5 s)
+         unsigned samples_sliced_ = 0, samples_whole_ = 0, samples_again_ = 0, slice_timeouts_ = 0;   // 5 s
+         unsigned skipped_5s_ = 0;   // pictures never shown (overtaken before their refresh), 5 s
+diff --git a/display/video_listener.hpp b/display/video_listener.hpp
+index 089fe11..5f0bbce 100644
+--- a/display/video_listener.hpp
++++ b/display/video_listener.hpp
+@@ -74,6 +74,8 @@ typedef struct {
+     uint8_t nslices = 0;
+     float slice_ms[kLatSlices] = {0, 0, 0, 0};
+     SliceStages sl[kLatSlices];   // each slice's stages and when it was captured
++    // How long the picture before it stood on the screen, and the time between their captures (0: not known) - base/hitch.hpp.
++    uint32_t gap_us = 0, capgap_us = 0;
+ } LatencyFrame;
+ 
+ namespace display {
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 6698c4b..7ebe914 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -91,6 +91,7 @@ typedef struct png_closure
+ #include "hud/signal_border.hpp"
+ #include "hud/latency_ring.hpp"
+ #include "base/bus.hpp"
++#include "base/hitch.hpp"
+ #include "dvr/format_card.hpp"
+ #include "dvr/replay_recording.hpp"
+ 
+@@ -281,6 +282,7 @@ class OSD : public display::VideoListener {
+         // it pushes without a lock, the HUD drains under osd_mutex at every
+         // wake of its loop and before anything reads the ring (sync_radio).
+         bus::Ring<LatencyFrame, 1024> latency_in_;
++        kg::HitchWatch hitch_;                   // the gaps in the live picture: a line each in the log (drain_latency_frames)
+         void drain_latency_frames();
+         std::atomic<uint32_t> sky_exposure_us_{5000}, sky_framerate_{120};   // the camera's, for the renderer: defaults, nothing sets them
+         std::atomic<uint64_t> last_flip_seen_us_{0};
+diff --git a/hud/osd_video.cpp b/hud/osd_video.cpp
+index 9fdc234..ce0c439 100644
+--- a/hud/osd_video.cpp
++++ b/hud/osd_video.cpp
+@@ -349,10 +349,23 @@ void OSD::add_latency_frame(LatencyFrame frame) {
+ // Under osd_mutex: the renderer's latency frames into the ring the HUD reads.
+ void OSD::drain_latency_frames() {
+     LatencyFrame f;
++    char line[512];
+     while (latency_in_.pop(f)) {
++        if (f.gap_us) {
++            kg::HitchWatch::Pic p;
++            p.shown_us = f.shown_us; p.gap_us = f.gap_us; p.capgap_us = f.air ? f.capgap_us : 0; p.dropped = f.skipped;
++            p.enc = f.processing_ms; p.rf = f.net_ms; p.dec = f.dec_ms; p.disp = f.disp_ms;
++            kg::HitchWatch::Now n;
++            if (f.gap_us >= kg::HitchWatch::kGapUs) {
++                n.mcs = f.mcs; n.bw_mhz = f.bw_idx >= 0 ? atoi(gnd::bw_step_label(f.bw_idx)) : 0; n.snr = f.snr; n.mbps = f.video_mbps;
++                n.rec = DvrRecorder::instance().is_recording(); n.menu = menu_open; n.armed = crash_last_arm_;
++            }
++            if (hitch_.feed(p, kg::hitch_link(), n, line, sizeof line)) printf("%s\n", line);
++        }
+         osd_vars.latency_ring.push(f);
+         osd_vars.latency_history_last_us = f.t_us;
+     }
++    while (hitch_.due(get_time_us(), kg::hitch_link(), line, sizeof line)) printf("%s\n", line);
+ }
+ 
+ // True if a decoded FPV frame arrived within the last 1.5s — the "pipeline is
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index fbacc71..feea55a 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -4,6 +4,7 @@
+ #include <atomic>
+ #include <functional>
+ #include "base/lat_test.hpp"
++#include "base/hitch.hpp"
+ #include <condition_variable>
+ #include <deque>
+ #include <mutex>
+@@ -575,6 +576,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // Air-side times of each slice, us, over 5 s windows, from the header.
+         std::vector<uint32_t> lat_enc_, lat_queue_, lat_write_;
+         unsigned lat_depth_max_ = 0;
++        uint64_t lat_here_us_ = 0;                 // the last slice's arrival
+         uint64_t lat_log_ms_ = 0;
+         void note_air_latency(const uint8_t *hdr);
+         // The radio's AP clock (BB_GET_AP_TIME, ms), which the air unit also
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 9f095f7..cd5930e 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1314,6 +1314,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+             if (e.first == "fsrate") { fs_rate = atoi(e.second.c_str()); fs_seen = true; }
+             if (e.first == "fsdrift") fs_drift = atoi(e.second.c_str());
+             if (e.first == "fslock") fs_lock = atoi(e.second.c_str());
++            if (e.first == "encpause") kg::hitch_link().pause_info(e.second.c_str());   // Air 1.13-t2
+             if (e.first == "win97") kg::lat_test().air_win97 = e.second == "1";
+             if (e.first == "latq" && e.second == "1" && !air_latq_.exchange(true)) {
+                 printf("ar8030: the air unit bounds its own video queue (latq=1): Latency Limit sent to it\n");
+diff --git a/radio/ar8030_link_stats.cpp b/radio/ar8030_link_stats.cpp
+index 9bbcfd1..d694fa4 100644
+--- a/radio/ar8030_link_stats.cpp
++++ b/radio/ar8030_link_stats.cpp
+@@ -713,6 +713,13 @@ void Ar8030Link::note_air_latency(const uint8_t *hdr) {
+     lat_write_.push_back(u16(39));
+     if (hdr[41] > lat_depth_max_) lat_depth_max_ = hdr[41];
+     const uint64_t t = now_ms();
++    {   // for the HUD's hitch lines
++        kg::HitchLink& H = kg::hitch_link();
++        const uint64_t us = now_us();
++        H.ring.add(t, hdr[41]); H.wait_us.add(t, u16(37)); H.write_us.add(t, u16(39));
++        if (lat_here_us_) H.rx_gap_us.add(t, (uint32_t)std::min<uint64_t>(us - lat_here_us_, 1000000));
++        lat_here_us_ = us;
++    }
+     if (!lat_log_ms_) lat_log_ms_ = t;
+     if (t - lat_log_ms_ < 5000) return;
+     printf("ar8030: air side, %zu slices in %.1fs: capture->encoder out p50 %.2f p99 %.2f ms | "
+diff --git a/tools/test/hitch_test.cpp b/tools/test/hitch_test.cpp
+new file mode 100644
+index 0000000..910b9bd
+--- /dev/null
++++ b/tools/test/hitch_test.cpp
+@@ -0,0 +1,43 @@
++// base/hitch.hpp: which gaps get a line, what it says they came from, and that there are not too many.
++#include <cstring>
++#include <string>
++#include "base/hitch.hpp"
++using kg::HitchWatch; using kg::HitchLink;
++static int bad = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++struct Bench {
++    HitchWatch w; HitchLink l; char line[512]; uint64_t t = 5000000; std::string last; int lines = 0;
++    static HitchWatch::Pic pic(uint32_t gap, uint32_t cap, float enc = 7, float rf = 9, float dec = 1, float disp = 6, unsigned drop = 0) {
++        HitchWatch::Pic p; p.gap_us = gap; p.capgap_us = cap; p.enc = enc; p.rf = rf; p.dec = dec; p.disp = disp; p.dropped = drop; return p; }
++    bool feed(HitchWatch::Pic p) { t += p.gap_us; p.shown_us = t; const bool s = w.feed(p, l, HitchWatch::Now{}, line, sizeof line); if (s) { last = line; lines++; } return s; }
++    void quiet(int n = 100, uint32_t per = 10000) { for (int i = 0; i < n; i++) CHECK(!feed(pic(per, per))); }
++    bool says(const char* s) const { return last.find(s) != std::string::npos; }
++};
++int main() {
++    { Bench b; b.quiet(); CHECK(b.w.hitches == 0);
++      CHECK(!b.feed(Bench::pic(20000, 20000)));                                             // one refresh later: none
++      CHECK(!b.feed(Bench::pic(29999, 29999)));
++      b.quiet(); CHECK(b.feed(Bench::pic(80000, 80000))); CHECK(b.says("gap=80ms cause=air-encoder miss=7 drop=0")); // the paused encoder
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 10000, 37))); CHECK(b.says("cause=air-encoder miss=0"));
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 10000, 7, 39))); CHECK(b.says("cause=radio"));
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 10000, 7, 9, 31))); CHECK(b.says("cause=decoder"));
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 10000, 7, 9, 1, 36))); CHECK(b.says("cause=display"));
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 40000, 7, 9, 1, 6, 3))); CHECK(b.says("cause=display miss=0 drop=3"));   // arrived, never shown
++      b.quiet(); CHECK(b.feed(Bench::pic(40000, 0))); CHECK(b.says("cause=unknown"));
++      CHECK(b.w.hitches == 7 && b.w.longest_us == 80000); }
++    { Bench b; b.quiet(300, 16667); CHECK(b.feed(Bench::pic(50000, 50000))); CHECK(b.says("miss=2")); }           // 60 pictures a second
++    { Bench b; b.quiet(); CHECK(b.feed(Bench::pic(9000000, 9000000))); CHECK(b.says("away for 9.0 s")); CHECK(b.w.hitches == 0); }   // a battery change is none
++    { Bench b; b.quiet(); char x[512]; b.w.due(b.t, b.l, x, sizeof x); int n = 0;                                 // at most 8 lines in 5 s, the rest counted
++      for (int i = 0; i < 50; i++) { b.feed(Bench::pic(50000, 50000)); b.feed(Bench::pic(10000, 10000)); }
++      CHECK(b.lines == 8 && b.w.hitches == 50); b.t += 5000000; while (b.w.due(b.t, b.l, x, sizeof x)) { n++; CHECK(strstr(x, "40-100ms=50") && strstr(x, "42 without a line")); } CHECK(n == 1);
++      b.t += 6000000; CHECK(!b.w.due(b.t, b.l, x, sizeof x)); CHECK(b.feed(Bench::pic(50000, 50000))); }
++    { Bench b; char x[512]; b.w.due(b.t, b.l, x, sizeof x); b.l.pause_info("0,0,0,0"); CHECK(!b.w.due(b.t, b.l, x, sizeof x));       // the air unit's word
++      b.l.pause_info("2,63,71,2"); CHECK(b.w.due(b.t, b.l, x, sizeof x)); CHECK(strstr(x, "2 times (0 before), the last for 63 ms, the longest 71 ms, for its ring"));
++      b.l.pause_info("2,63,71,2"); CHECK(!b.w.due(b.t, b.l, x, sizeof x)); b.l.pause_info("1,5,5,8"); CHECK(!b.w.due(b.t, b.l, x, sizeof x));  // it started again
++      b.l.pause_info("x"); CHECK(!b.w.due(b.t, b.l, x, sizeof x)); }
++    { kg::RecentMax m; m.add(1000, 7); m.add(1100, 3); CHECK(m.get() == 7); m.add(1250, 2); CHECK(m.get() == 7); m.add(1500, 1); CHECK(m.get() == 2); m.add(9000, 1); CHECK(m.get() == 1); }
++    { Bench b; b.quiet(); HitchWatch::Now n; n.mcs = 13; n.bw_mhz = 40; n.snr = -99; n.mbps = 99.9f; auto p = Bench::pic(1499999, 1499999, 999, 999, 999, 999, 65535);
++      p.shown_us = 99999999999ull; char x[512]; for (int i = 0; i < 2; i++) CHECK(b.w.feed(p, b.l, n, x, sizeof x)); CHECK(strlen(x) < 500 && strstr(x, "armed=-1")); }
++    printf(bad ? "hitch_test: %d FAILED\n" : "hitch_test: ok\n", bad);
++    return bad != 0;
++}
+-- 
+2.43.0
+

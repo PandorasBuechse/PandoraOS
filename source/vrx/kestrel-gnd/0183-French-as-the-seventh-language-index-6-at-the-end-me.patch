@@ -1,0 +1,1906 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:00:32 +0100
+Subject: [PATCH 183/198] French as the seventh language (index 6, at the end):
+ menu, HUD, cards, start screen, the texts written in the code, the phone
+ pages; hud_shot HUD_ALL_ROWS lights every menu row
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/web_link.hpp       |   2 +-
+ hud/hud_lang_ui.cpp     |   8 +-
+ hud/hud_race_page.cpp   |  34 +--
+ hud/hud_styles.cpp      |  34 +--
+ hud/lang_fr.inc         | 614 ++++++++++++++++++++++++++++++++++++++++
+ hud/lang_fr_code.inc    | 145 ++++++++++
+ hud/menu_de.cpp         |  19 +-
+ hud/osd.hpp             |   5 +
+ hud/osd_air_prompt.cpp  |  40 +--
+ hud/osd_assist.cpp      | 114 ++++----
+ hud/osd_detail.hpp      |   8 +-
+ hud/osd_games.cpp       |  12 +-
+ hud/osd_menu_rows.cpp   |  14 +-
+ hud/osd_tilt_prompt.cpp |  18 +-
+ hud/settings.hpp        |   2 +-
+ tools/test/hud_shot.cpp |  37 ++-
+ web/page_i18n.inc       | 214 +++++++-------
+ web/webstream.cpp       |   2 +-
+ 18 files changed, 1070 insertions(+), 252 deletions(-)
+ create mode 100644 hud/lang_fr.inc
+ create mode 100644 hud/lang_fr_code.inc
+
+diff --git a/base/web_link.hpp b/base/web_link.hpp
+index 9b5f478..bc9f3da 100644
+--- a/base/web_link.hpp
++++ b/base/web_link.hpp
+@@ -18,7 +18,7 @@
+ namespace kg {
+ 
+ struct WebStatus {
+-    int lang = 0;                         // the menu's language (ui_lang(): 0 de, 1 en, 2 es, 3 it, 4 zh, 5 ja)
++    int lang = 0;                         // the menu's language (ui_lang(): 0 de, 1 en, 2 es, 3 it, 4 zh, 5 ja, 6 fr)
+     bool linked = false;
+     bool have_cell = false, have_pack = false;
+     float cell_v = 0, pack_v = 0;
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index 109dab4..54b1744 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -145,15 +145,15 @@ void OSD::draw_overlays12(Frame& f) {
+     const bool blink = (now / 500000ULL) % 2 == 0;
+ 
+     if (lang_pick_open_) {
+-        // The whole frame: the start screen's violet, a list of the six, each in its own script.
++        // The whole frame: the start screen's violet, a list of them all, each in its own script.
+         poly({{-fw, -fh}, {fw, -fh}, {fw, fh}, {-fw, fh}}, 0.92f, {0.020f, 0.016f, 0.039f});
+         frame(340, 70, 600, 580, 26, 2, 0.8f, pink);
+         text("\x02PANDORA", 640 - tw("\x02PANDORA//OS", 22) * 0.5f, 128, 22, 0, white);
+         text("\x02//OS", 640 - tw("\x02PANDORA//OS", 22) * 0.5f + tw("\x02PANDORA", 22), 128, 22, 0, pink);
+-        // "Language" in all six, so whoever looks finds theirs.
+-        text("Sprache \xC2\xB7 Language \xC2\xB7 Idioma \xC2\xB7 Lingua \xC2\xB7 \xE8\xAF\xAD\xE8\xA8\x80 \xC2\xB7 \xE8\xA8\x80\xE8\xAA\x9E", 640, 164, 11, 1, quiet);
++        // "Language" in every one, so whoever looks finds theirs.
++        text("Sprache \xC2\xB7 Language \xC2\xB7 Idioma \xC2\xB7 Lingua \xC2\xB7 Langue \xC2\xB7 \xE8\xAF\xAD\xE8\xA8\x80 \xC2\xB7 \xE8\xA8\x80\xE8\xAA\x9E", 640, 164, 11, 1, quiet);
+         for (int i = 0; i < kUiLangs; ++i) {
+-            const float y = 200 + i * 62;
++            const float y = 186 + i * 58;
+             const bool on = i == lang_pick_sel_;
+             if (on) {
+                 frame(390, y, 500, 50, 12, 1.6f, 1.0f, cyan);
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index dbf15da..850b5bc 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -204,9 +204,9 @@ void OSD::render_race_page(int W, int H) {
+     const float x0 = px + pw * 0.08f, x1 = px + pw * 0.92f;
+     char b[200];
+     fill(0, 0, (float)W, (float)H, ground, 1.0f);
+-    text(de ? "RENNSTRECKEN" : "RACE TRACKS", x0, py + 130 * u, 60 * u, 0, ink, 1.0f);
++    text(de ? "RENNSTRECKEN" : fr("RACE TRACKS"), x0, py + 130 * u, 60 * u, 0, ink, 1.0f);
+     fill(x0, py + 152 * u, 120 * u, 5 * u, accent, 1.0f);
+-    text(de ? "VIRTUELLE TORE \xC2\xB7 OHNE GPS" : "VIRTUAL GATES \xC2\xB7 NO GPS", x1, py + 130 * u, 28 * u, 2, quiet, 1.0f);
++    text(de ? "VIRTUELLE TORE \xC2\xB7 OHNE GPS" : fr("VIRTUAL GATES \xC2\xB7 NO GPS"), x1, py + 130 * u, 28 * u, 2, quiet, 1.0f);
+ 
+     // ---- the list, left ----
+     const int n = (int)race_list_.size() + 1;
+@@ -220,8 +220,8 @@ void OSD::render_race_page(int W, int H) {
+         if (sel) fill(lx - 18 * u, y, lw + 36 * u, row - 6 * u, accent, 0.22f);
+         if (sel) fill(lx - 18 * u, y, 6 * u, row - 6 * u, accent, 1.0f);
+         if (i == 0) {
+-            text(de ? "AUS" : "OFF", lx, y + 40 * u, 30 * u, 0, sel ? ink : quiet, 1.0f);
+-            text(de ? "kein Rennen" : "no race", lx + 120 * u, y + 40 * u, 22 * u, 0, quiet, 0.8f);
++            text(de ? "AUS" : fr("OFF"), lx, y + 40 * u, 30 * u, 0, sel ? ink : quiet, 1.0f);
++            text(de ? "kein Rennen" : fr("no race"), lx + 120 * u, y + 40 * u, 22 * u, 0, quiet, 0.8f);
+         } else {
+             const race::Track& t = race_list_[i - 1];
+             // Not inside a letter of two bytes: cairo draws nothing of such a text.
+@@ -233,10 +233,10 @@ void OSD::render_race_page(int W, int H) {
+             };
+             const std::string nm = cut(t.name, 26);
+             text(nm, lx, y + 32 * u, 28 * u, 0, sel ? ink : ink, sel ? 1.0f : 0.85f);
+-            const std::string sub = !t.race.empty() ? t.race : t.id.rfind("builtin-", 0) == 0 ? (de ? "eingebaut" : "built in") : t.author;
++            const std::string sub = !t.race.empty() ? t.race : t.id.rfind("builtin-", 0) == 0 ? (de ? "eingebaut" : fr("built in")) : t.author;
+             text(cut(sub, 40), lx, y + 52 * u, 18 * u, 0, quiet, 0.85f);
+         }
+-        if (active) text(de ? "AKTIV" : "ACTIVE", lx + lw, y + 38 * u, 18 * u, 2, data, 1.0f);
++        if (active) text(de ? "AKTIV" : fr("ACTIVE"), lx + lw, y + 38 * u, 18 * u, 2, data, 1.0f);
+     }
+     if (first > 0) text("\xE2\x96\xB2", lx + lw * 0.5f, top - 10 * u, 18 * u, 1, quiet, 0.8f);
+     if (first + vis < n) text("\xE2\x96\xBC", lx + lw * 0.5f, top + vis * row + 14 * u, 18 * u, 1, quiet, 0.8f);
+@@ -246,7 +246,7 @@ void OSD::render_race_page(int W, int H) {
+     const float bh = std::min(rw * 9.0f / 16.0f, 430 * u), by = top;
+     fill(rx, by, rw, bh, quiet, 0.10f);
+     if (race_sel_ == 0) {
+-        text(de ? "KEIN RENNEN" : "NO RACE", rx + rw * 0.5f, by + bh * 0.5f + 10 * u, 34 * u, 1, quiet, 0.9f);
++        text(de ? "KEIN RENNEN" : fr("NO RACE"), rx + rw * 0.5f, by + bh * 0.5f + 10 * u, 34 * u, 1, quiet, 0.9f);
+     } else {
+         // 1.12-t3: as it will be flown - its start in front of the start gate, at Track Size
+         const int scale = settings_.get(hud::setting::race_scale);
+@@ -320,35 +320,35 @@ void OSD::render_race_page(int W, int H) {
+         std::string who = t.map;
+         if (!t.author.empty()) who += (who.empty() ? "" : "  \xC2\xB7  ") + t.author;
+         if (!who.empty()) { text(who, rx, y, 22 * u, 0, quiet, 0.9f); y += 36 * u; }
+-        snprintf(b, sizeof b, de ? "%zu TORE  \xC2\xB7  %d RUNDEN  \xC2\xB7  %.0f M DIE RUNDE%s" : "%zu GATES  \xC2\xB7  %d LAPS  \xC2\xB7  %.0f M A LAP%s",
++        snprintf(b, sizeof b, de ? "%zu TORE  \xC2\xB7  %d RUNDEN  \xC2\xB7  %.0f M DIE RUNDE%s" : fr("%zu GATES  \xC2\xB7  %d LAPS  \xC2\xB7  %.0f M A LAP%s"),
+                  t.gates.size(), t.laps, t.length_m(), scale < 100 ? (scale == 75 ? " (75 %)" : scale == 50 ? " (50 %)" : scale == 35 ? " (35 %)" : scale == 25 ? " (25 %)" : " (15 %)") : "");
+         text(b, rx, y, 22 * u, 0, ink, 0.9f);
+         y += 40 * u;
+         if (!race_best_loaded_) race_best_load();
+         auto it = race_best_.find(race_best_key(t.id, scale));
+         if (it != race_best_.end() && (it->second.lap > 0 || it->second.race > 0)) {
+-            std::string s2 = de ? "BESTZEIT  " : "BEST  ";
++            std::string s2 = de ? "BESTZEIT  " : fr("BEST  ");
+             char c2[64];
+-            if (it->second.lap > 0) { snprintf(c2, sizeof c2, de ? "RUNDE %.2f S" : "LAP %.2f S", it->second.lap); s2 += c2; }
+-            if (it->second.race > 0) { snprintf(c2, sizeof c2, de ? "%sRENNEN %.2f S" : "%sRACE %.2f S", it->second.lap > 0 ? "  \xC2\xB7  " : "", it->second.race); s2 += c2; }
+-            if (de) for (char& ch : s2) if (ch == '.') ch = ',';
++            if (it->second.lap > 0) { snprintf(c2, sizeof c2, de ? "RUNDE %.2f S" : fr("LAP %.2f S"), it->second.lap); s2 += c2; }
++            if (it->second.race > 0) { snprintf(c2, sizeof c2, de ? "%sRENNEN %.2f S" : fr("%sRACE %.2f S"), it->second.lap > 0 ? "  \xC2\xB7  " : "", it->second.race); s2 += c2; }
++            if (ui_lang_comma()) for (char& ch : s2) if (ch == '.') ch = ',';
+             text(s2, rx, y, 24 * u, 0, data, 1.0f);
+             if (!it->second.pilot.empty() || !it->second.when.empty())
+                 text(it->second.pilot + (it->second.when.empty() ? "" : "  " + it->second.when), rx + rw, y, 20 * u, 2, quiet, 0.9f);
+         } else {
+-            text(de ? "NOCH KEINE BESTZEIT" : "NO BEST TIME YET", rx, y, 22 * u, 0, quiet, 0.8f);
++            text(de ? "NOCH KEINE BESTZEIT" : fr("NO BEST TIME YET"), rx, y, 22 * u, 0, quiet, 0.8f);
+         }
+     }
+     // ---- how ----
+     text(de ? "SO GEHT'S: QUAD AUFS STARTPAD, NASE ZUM STARTTOR, ARMEN \xE2\x80\x93 DORT BEGINNT DIE STRECKE."
+-            : "HOW: PUT THE QUAD ON THE START PAD, NOSE TO THE START GATE, ARM - THE TRACK STARTS THERE.",
++            : fr("HOW: PUT THE QUAD ON THE START PAD, NOSE TO THE START GATE, ARM - THE TRACK STARTS THERE."),
+          x0, py + ph - 150 * u, 22 * u, 0, quiet, 0.9f);
+     text(de ? "OHNE GPS: IMU DER KAMERA, BEI LITE+ GYRO UND LAGE DES FC. AM BESTEN BEI WENIG WIND."
+-            : "NO GPS: THE CAMERA'S IMU, ON THE LITE+ THE FC'S GYRO AND ATTITUDE. BEST WITH LITTLE WIND.",
++            : fr("NO GPS: THE CAMERA'S IMU, ON THE LITE+ THE FC'S GYRO AND ATTITUDE. BEST WITH LITTLE WIND."),
+          x0, py + ph - 112 * u, 22 * u, 0, quiet, 0.9f);
+     if (race_bad_ > 0)
+-        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    %d DATEI(EN) IN PANDORAOS/TRACKS NICHT LESBAR" : "OK: PICK    BACK: CLOSE    %d FILE(S) IN PANDORAOS/TRACKS UNREADABLE", race_bad_);
++        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    %d DATEI(EN) IN PANDORAOS/TRACKS NICHT LESBAR" : fr("OK: PICK    BACK: CLOSE    %d FILE(S) IN PANDORAOS/TRACKS UNREADABLE"), race_bad_);
+     else
+-        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    EIGENE STRECKEN: PANDORAOS/TRACKS AUF DER KARTE" : "OK: PICK    BACK: CLOSE    YOUR OWN TRACKS: PANDORAOS/TRACKS ON THE CARD");
++        snprintf(b, sizeof b, de ? "OK: W\xC3\x84HLEN    BACK: SCHLIESSEN    EIGENE STRECKEN: PANDORAOS/TRACKS AUF DER KARTE" : fr("OK: PICK    BACK: CLOSE    YOUR OWN TRACKS: PANDORAOS/TRACKS ON THE CARD"));
+     text(b, x0, py + ph - 70 * u, 22 * u, 0, quiet, 0.8f);
+ }
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 48ee0cb..e5d062b 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2388,13 +2388,13 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+             k.fill({{tipx, tipy}, {hx + nx * hw, hy + ny * hw}, {hx - nx * hw, hy - ny * hw}}, cc, 0.95f);
+             k.fill({{hx + nx * sw, hy + ny * sw}, {hx - nx * sw, hy - ny * sw}, {bx - nx * sw, by - ny * sw}, {bx + nx * sw, by + ny * sw}}, cc, 0.95f);
+             const float t = std::fabs(compass_turn_);
+-            k.text(kSans, de ? "ZUR\xC3\x9C" "CK ZUM SIGNAL" : "BACK TO SIGNAL", cx, cy - R - k.S(24), 10, 1, cc);
++            k.text(kSans, de ? "ZUR\xC3\x9C" "CK ZUM SIGNAL" : fr("BACK TO SIGNAL"), cx, cy - R - k.S(24), 10, 1, cc);
+             std::string tt;
+-            if (t > 150) tt = fmt(de ? "UMDREHEN  %.0f\xC2\xB0" : "TURN ROUND  %.0f\xC2\xB0", t);
+-            else if (t < 20) tt = de ? "GERADEAUS" : "STRAIGHT ON";
+-            else tt = fmt("%.0f\xC2\xB0 %s", t, de ? (compass_turn_ > 0 ? "RECHTS" : "LINKS") : (compass_turn_ > 0 ? "RIGHT" : "LEFT"));
++            if (t > 150) tt = fmt(de ? "UMDREHEN  %.0f\xC2\xB0" : fr("TURN ROUND  %.0f\xC2\xB0"), t);
++            else if (t < 20) tt = de ? "GERADEAUS" : fr("STRAIGHT ON");
++            else tt = fmt("%.0f\xC2\xB0 %s", t, de ? (compass_turn_ > 0 ? "RECHTS" : "LINKS") : fr(compass_turn_ > 0 ? "RIGHT" : "LEFT"));
+             k.text(kSans, tt.c_str(), cx, cy - R - k.S(42), 13, 1, kWhiteC);
+-            k.text(kSans, compass_how_ == 1 ? "GPS" : (de ? "KURS" : "HEADING"), cx, cy + R + k.S(13), 8, 1, k.qu);
++            k.text(kSans, compass_how_ == 1 ? "GPS" : (de ? "KURS" : fr("HEADING")), cx, cy + R + k.S(13), 8, 1, k.qu);
+         }
+         auto call = [&](const char* msg, C3 c, float em) {
+             const float w = k.width(kSans, msg, em) + k.S(30), h = k.S(32), cy = k.yB(449);
+@@ -2408,15 +2408,15 @@ void OSD::draw_assist_marks(const CanopyIn& in, const float* mvp, float dim) {
+             k.text(kSans, msg, 0, cy - k.S(6), 16, 1, kAmberW, 1.0f, kNoShade);
+         }
+         if (banner)
+-            call(crash_report_ok_ ? (de ? "CRASH-BERICHT DA  -  OK: \xC3\x96" "FFNEN" : "CRASH REPORT READY  -  OK: OPEN")
+-                                  : (de ? "BILD WEG  -  OK: CRASH-ASSISTENT" : "PICTURE LOST  -  OK: CRASH ASSISTANT"),
++            call(crash_report_ok_ ? (de ? "CRASH-BERICHT DA  -  OK: \xC3\x96" "FFNEN" : fr("CRASH REPORT READY  -  OK: OPEN"))
++                                  : (de ? "BILD WEG  -  OK: CRASH-ASSISTENT" : fr("PICTURE LOST  -  OK: CRASH ASSISTANT")),
+                  crash_report_ok_ ? k.da : kAmberW, 11);
+         else if (replay) call(replay_msg_.c_str(), k.da, 10);
+         else if (hl_show) {
+             std::string m;
+-            if (hl >= 0) m = fmt(de ? "HIGHLIGHT-CLIP WIRD ERSTELLT  %d %%" : "MAKING THE HIGHLIGHT CLIP  %d %%", hl);
+-            else m = hl_ok ? (de ? "HIGHLIGHT-CLIP FERTIG" : "HIGHLIGHT CLIP READY")
+-                           : (de ? "KEIN HIGHLIGHT-CLIP" : "NO HIGHLIGHT CLIP");
++            if (hl >= 0) m = fmt(de ? "HIGHLIGHT-CLIP WIRD ERSTELLT  %d %%" : fr("MAKING THE HIGHLIGHT CLIP  %d %%"), hl);
++            else m = hl_ok ? (de ? "HIGHLIGHT-CLIP FERTIG" : fr("HIGHLIGHT CLIP READY"))
++                           : (de ? "KEIN HIGHLIGHT-CLIP" : fr("NO HIGHLIGHT CLIP"));
+             call(m.c_str(), hl >= 0 ? kAmberW : (hl_ok ? k.da : kAmberW), 10);
+         }
+     }
+@@ -2720,8 +2720,8 @@ void race_frame(Kit& k, const RaceLook& L, float cx, float cy, float w, float h,
+ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     const float cy = k.yT(L.top), h = k.S(36);
+     std::string big = v.started ? race_time(v.finished ? v.race_time : v.lap_time) : "--.--";
+-    std::string left = v.started ? fmt(de ? "R %d/%d" : "L %d/%d", std::max(1, v.lap), v.track.laps) : (v.armed ? (de ? "ZUM START" : "TO THE START") : (de ? "ARMEN" : "ARM"));
+-    std::string right = v.finished ? (de ? "ZIEL" : "FINISH") : fmt(de ? "TOR %s" : "GATE %s", v.next == 0 ? "S/Z" : fmt("%d", v.next + 1).c_str());
++    std::string left = v.started ? fmt(de ? "R %d/%d" : fr("L %d/%d"), std::max(1, v.lap), v.track.laps) : (v.armed ? (de ? "ZUM START" : fr("TO THE START")) : (de ? "ARMEN" : fr("ARM")));
++    std::string right = v.finished ? (de ? "ZIEL" : fr("FINISH")) : fmt(de ? "TOR %s" : fr("GATE %s"), v.next == 0 ? "S/Z" : fmt("%d", v.next + 1).c_str());
+     std::vector<Piece> p{{L.small, left, 9, k.da, 1.0f, 10}, {L.big, big, 18, k.tx, 1.0f, 10}, {L.small, right, 9, k.da}};
+     if (v.started && !v.finished && big.size() > 2) {
+         // 1.12.4: the running clock's hundredths by themselves: a hundred strings that come again, not a
+@@ -2737,8 +2737,8 @@ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     if (!v.started) {   // 1.12-t4: which track, at which size - till the start gate
+         k.text(L.small, fmt("%s%s%d %%", v.track.name.c_str(), kMid, v.scale).c_str(), 0, cy - h * 0.5f - k.S(14), 9.5f, 1, k.tx, 0.85f, kSoft);
+     } else if (v.best > 0) {
+-        std::string b = fmt(de ? "BESTE %s" : "BEST %s", race_time(v.best).c_str());
+-        if (v.theo_best > 0 && v.theo_best < v.best - 0.005) b += fmt(de ? "   THEOR. %s" : "   THEO. %s", race_time(v.theo_best).c_str());
++        std::string b = fmt(de ? "BESTE %s" : fr("BEST %s"), race_time(v.best).c_str());
++        if (v.theo_best > 0 && v.theo_best < v.best - 0.005) b += fmt(de ? "   THEOR. %s" : fr("   THEO. %s"), race_time(v.theo_best).c_str());
+         k.text(L.small, b.c_str(), 0, cy - h * 0.5f - k.S(14), 9.5f, 1, k.tx, 0.85f, kSoft);
+     }
+     // the newest split or lap, for 2.5 s (the finish for 6)
+@@ -2746,13 +2746,13 @@ void race_times(Kit& k, const race::View& v, const RaceLook& L, bool de) {
+     if (v.have_last && v.last_age >= 0 && v.last_age < show) {
+         const float a = pop_a((float)v.last_age * (2.2f / (float)show));
+         std::string what = v.last.kind == race::Event::Split ? (de ? "SPLIT" : "SPLIT")
+-                         : v.last.kind == race::Event::Lap ? fmt(de ? "RUNDE %d" : "LAP %d", v.last.lap) : (de ? "ZIEL" : "FINISH");
++                         : v.last.kind == race::Event::Lap ? fmt(de ? "RUNDE %d" : fr("LAP %d"), v.last.lap) : (de ? "ZIEL" : fr("FINISH"));
+         std::vector<Piece> q{{L.small, what, 10, k.tx, a, 10}, {L.big, race_time(v.last.time), 14, k.tx, a}};
+         if (v.last.have_delta) {
+             q.back().gap = 10;
+             q.push_back({L.big, fmt("%+.2f", v.last.delta), 14, v.last.delta <= 0 ? kFaster : kRedW, a});
+         }
+-        if (v.last.best && v.last.kind == race::Event::Lap) { q.back().gap = 10; q.push_back({L.small, de ? "BESTZEIT" : "BEST LAP", 10, kAmberW, a}); }
++        if (v.last.best && v.last.kind == race::Event::Lap) { q.back().gap = 10; q.push_back({L.small, de ? "BESTZEIT" : fr("BEST LAP"), 10, kAmberW, a}); }
+         const float by = cy - h * 0.5f - k.S(40), bw = row_width(k, q) + k.S(28);
+         race_frame(k, L, 0, by, bw, k.S(28), v.last.have_delta ? (v.last.delta <= 0 ? kFaster : kRedW) : k.da, a);
+         row(k, q, 0, by - k.S(5), 1, L.shade);
+@@ -2886,7 +2886,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+         race_times(k, v, L, de);
+         // 1.12-t9: nothing that moves the gates (a stock air unit asks the FC for no gyro)
+         if (v.nodata)
+-            k.text(kSans, de ? "RENNEN: KEINE BEWEGUNGSDATEN - PANDORAOS AIR N\xC3\x96TIG" : "RACE: NO MOTION DATA - NEEDS PANDORAOS AIR",
++            k.text(kSans, de ? "RENNEN: KEINE BEWEGUNGSDATEN - PANDORAOS AIR N\xC3\x96TIG" : fr("RACE: NO MOTION DATA - NEEDS PANDORAOS AIR"),
+                    0, k.yC(360), 15, 1, kAmberW);
+     }
+     canvas_->set_transform(mvp);
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+new file mode 100644
+index 0000000..bc6c84f
+--- /dev/null
++++ b/hud/lang_fr.inc
+@@ -0,0 +1,614 @@
++// PandoraOS: French - English (or the HUD's German) -> fr
++    {"Camera Tilt", "Inclinaison caméra"},
++    {"Bind", "Appairer"},
++    {"VRX Radio Firmware", "Firmware radio du VRX"},
++    {"Channel", "Canal"},
++    {"Antenna Check", "Test des antennes"},
++    {"Drone Finder", "Drone perdu"},
++    {"Find a downed quad: its distance, whether you are getting closer, and how strong the signal is against the best seen. Turn slowly on the spot: where it says HOT, it lies that way. The quad must still have power. Any key closes it.", "Retrouver un drone tombé : sa distance, si tu t'en rapproches, et la force du signal par rapport au meilleur mesuré. Tourne lentement sur place : là où CHAUD s'affiche, il est dans cette direction. Le drone doit encore être alimenté. Une touche ferme la page."},
++    {"The signal live: SNR and the gain of each of the VRX's two receive antennas, 15 s back. Turn the VRX or swap an antenna and watch the bars. Any key closes it.", "Le signal en direct : SNR et gain des deux antennes de réception du VRX, sur les 15 dernières s. Tourne le VRX ou change une antenne et regarde les barres. Une touche ferme la page."},
++    {"TX Power Mode", "Mode puissance"},
++    {"TX Power", "Puissance d'émission"},
++    {"Max MCS", "MCS max"},
++    {"Max Bandwidth", "Largeur de bande max"},
++    {"Link Profile", "Profil du lien"},
++    {"Auto Standby", "Veille auto"},
++    {"Pairs this VRX with an air unit. Put the air unit in its pairing mode first: hold its bind button until the LED turns red.", "Appaire ce VRX avec une air unit. Mets d'abord l'air unit en mode appairage : garde son bouton bind appuyé jusqu'à ce que la LED passe au rouge."},
++    {"Where the link sits, what is on every channel and what your country allows. With SYSTEM > Time Zone set: AUTO takes the quietest allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.", "Où se trouve le lien, ce qu'il y a sur chaque canal et ce que ton pays autorise. Avec SYSTÈME > Fuseau réglé : AUTO prend le canal autorisé le plus calme à la connexion, AUTO HOP laisse l'air unit changer de canal toute seule."},
++    {"Radio output. More reaches further and runs hotter. In AUTO, the most it may use: the air unit asks for no more than this.", "Puissance radio. Plus élevée : plus de portée, mais plus de chaleur. En AUTO, c'est le maximum : l'air unit n'en demande pas plus."},
++    {"FIXED holds the TX Power level. AUTO lets the link ask the air unit for what it needs, up to that level.", "FIXED garde la puissance réglée. AUTO laisse le lien demander à l'air unit ce qu'il lui faut, jusqu'à ce niveau."},
++    {"How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a shorter radio frame, less range. Narrower reaches further. Enter applies it, no restart.", "Largeur maximale du lien vidéo ; en dessous, le lien choisit selon le signal. 40 avec un lien fort : plus de débit, trame radio plus courte, moins de portée. Plus étroit porte plus loin. OK applique, sans redémarrage."},
++    {"How wide the video link may go. 40 widens it on a strong link: more bitrate, a shorter radio frame, less range. 20 reaches further. Enter applies it: the radio restarts, the picture is back in ~10 s.", "Largeur maximale du lien vidéo. 40 l'élargit si le lien est fort : plus de débit, trame radio plus courte, moins de portée. 20 porte plus loin. OK applique : la radio redémarre, l'image revient en ~10 s."},
++    {"This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when it is installed. The air unit's is not changed. Enter applies it: the radio restarts, the picture is back in ~10 s.", "Le firmware radio de ce VRX : STOCK, ou OPEN8030 (open source) s'il est installé. Celui de l'air unit ne change pas. OK applique : la radio redémarre, l'image revient en ~10 s."},
++    {"How this VRX's radio trades picture for steady latency.", "Le compromis de la radio du VRX entre image et latence stable."},
++    {"The radio drops its rate at the first errored frames, so few resends and steady latency; indoors the picture can get soft. Enter applies it, no restart.", "La radio baisse le débit dès les premières trames en erreur : peu de renvois et latence stable. En intérieur, l'image peut devenir floue. OK applique, sans redémarrage."},
++    {"The rate follows the signal and resends repair what is lost: the most picture, latency varies more. Enter applies it, no restart.", "Le débit suit le signal et les renvois réparent les pertes : la meilleure image, mais la latence varie plus. OK applique, sans redémarrage."},
++    {"The rate follows the signal, at most MCS 8 at 40 MHz, and resends repair what is lost: more picture than LOW LATENCY, steadier than QUALITY. The default. Enter applies it, no restart.", "Le débit suit le signal, au plus MCS 8 à 40 MHz, et les renvois réparent les pertes : meilleure image que LOW LATENCY, plus stable que QUALITÉ. Réglage par défaut. OK applique, sans redémarrage."},
++    {"Each block the air radio has to send again takes the link one MCS lower at once, and it climbs back only after 5 s without one: steadier latency, less bitrate. OFF, the default: the MCS follows the signal.", "À chaque bloc que la radio de l'air unit doit renvoyer, le lien descend aussitôt d'un MCS et ne remonte qu'après 5 s sans renvoi : latence plus stable, moins de débit. OFF, par défaut : le MCS suit le signal."},
++    {"How long the radio's frame is. SHORT gets each slice out sooner; STANDARD is stock's, with a longer, sturdier uplink, and what a stock air unit always gets. HUD > Debug Info shows the frame in use.", "Durée de la trame radio. SHORT envoie chaque bande plus tôt ; STANDARD est celle d'origine, avec une voie montante plus longue et plus robuste, et la seule pour une air unit d'origine. HUD > Infos de debug affiche la trame utilisée."},
++    {"ENTER: BIND", "OK : APPAIRER"},
++    {"ENTER: OPEN", "OK : VOIR"},
++    {"ENTER", "OK"},
++    {"ENTER: RETRY", "OK : RÉESSAYER"},
++    {"ENTER: CANCEL", "OK : ANNULER"},
++    {"NO AIR UNIT FOUND", "AUCUNE AIR UNIT TROUVÉE"},
++    {"Video Mode", "Mode vidéo"},
++    {"Max Bitrate", "Débit max"},
++    {"Breakup Style", "Image en lien faible"},
++    {"Rotate", "Pivot"},
++    {"Scene", "Scène"},
++    {"EV", "EV"},
++    {"White Balance", "Balance des blancs"},
++    {"Saturation", "Saturation"},
++    {"Contrast", "Contraste"},
++    {"Sharpness", "Netteté"},
++    {"3D DNR", "3D DNR"},
++    {"Focus Mode", "Mode de mise au point"},
++    {"Strips", "Bandes"},
++    {"Max Exposure", "Exposition max"},
++    {"This air unit lists no video mode this VRX has.", "Cette air unit ne propose aucun mode vidéo compatible avec ce VRX."},
++    {"Not on this air unit: its camera has no such setting.", "Pas sur cette air unit : sa caméra n'a pas ce réglage."},
++    {"Needs a PandoraOS air unit: this one runs the stock air app, which ignores the cap.", "Il faut une air unit PandoraOS : celle-ci a l'app d'origine, qui ignore la limite."},
++    {"Cap on the video bitrate. AUTO follows the link. A cap below it gives a steadier picture and less time on the air per frame. PandoraOS air units only.", "Limite du débit vidéo. AUTO suit le lien. Une limite plus basse donne une image plus stable et moins de temps d'émission par image. Air units PandoraOS uniquement."},
++    {"Needs a PandoraOS air unit.", "Il faut une air unit PandoraOS."},
++    {"What a weak link looks like. SOFT: the bitrate goes down early, the picture gets soft but stays clean. GLITCH (experimental): more bitrate held longer, so blocks and smears instead of mush, and after a short drop the picture is back at once, repaired within about 0.1 s. Less range before the picture goes. The air unit's 80 ms queue guard stays on in both.", "L'aspect de l'image quand le lien faiblit. SOFT : le débit baisse tôt, l'image devient floue mais reste propre. GLITCH (expérimental) : plus de débit plus longtemps, donc des blocs et des traînées plutôt que du flou, et après une courte coupure l'image revient tout de suite, réparée en 0,1 s environ. Moins de portée avant de perdre l'image. La protection de file de 80 ms de l'air unit reste active dans les deux cas."},
++    {"Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: lower latency. More strips: lower still, but less detail in each and more joins where they meet. OFF: whole pictures.", "Chaque image est envoyée en bandes, celle du haut sort plus tôt de l'encodeur de l'air unit : moins de latence. Plus de bandes : encore moins, mais moins de détail et plus de raccords visibles. OFF : images entières."},
++    {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "Temps de pose maximal de l'exposition auto. Plus court : moins de flou de mouvement et une image plus fraîche ; le gain compense la lumière, donc plus de grain quand il fait sombre. OFF : le réglage de la caméra (P1 Air : 10 ms en intérieur)."},
++    {"HUD Style", "Style du HUD"},
++    {"Which overlay is drawn over the video.", "Le HUD affiché par-dessus la vidéo."},
++    {"Betaflight OSD", "OSD Betaflight"},
++    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Affiche l'OSD de Betaflight à l'écran. OFF bloque aussi le menu et les commandes aux sticks de Betaflight (avec PandoraOS Air 1.9 et un interrupteur d'armement : STICK COMMANDS DISABLE, seulement dans la RAM du contrôleur de vol, jamais enregistré)."},
++    {"Canopy Voltage", "Tension affichée"},
++    {"The canopy's headline voltage: per cell reads the same on any pack size.", "La tension principale du HUD : par cellule, elle se lit pareil avec tous les packs."},
++    {"Clock", "Horloge"},
++    {"When the time is shown at the top of the screen, and how it is written.", "Quand l'heure s'affiche en haut de l'écran, et dans quel format."},
++    {"Dynamic HUD", "HUD mobile"},
++    {"Let the panels move with the aircraft.", "Les panneaux bougent avec le drone."},
++    {"Signal Border", "Bord de signal"},
++    {"A faint coloured border around the picture: how much link is left, in 16 steps from green over yellow and orange to red. Breathes red when the picture freezes. Replaces the amber/red edge warning while on.", "Un fin bord coloré autour de l'image : la réserve du lien en 16 niveaux, du vert au rouge en passant par le jaune et l'orange. Il pulse en rouge quand l'image se fige. Remplace l'alerte orange/rouge sur les bords."},
++    {"Debug Info", "Infos de debug"},
++    {"A line of radio details under the right panel, for field tests: the radio's frame, and the mode it means.", "Une ligne de détails radio sous le panneau droit, pour les essais en vol : la trame radio et le mode correspondant."},
++    {"Accent", "Accent"},
++    {"The colour of the border, bars and live values.", "La couleur du bord, des barres et des valeurs."},
++    {"Background Video", "Vidéo de fond"},
++    {"Play the idle scene when nothing is linked.", "Joue la scène d'attente quand rien n'est connecté."},
++    {"Picture Size", "Taille de l'image"},
++    {"Shrink the whole picture if your optics clip the edges.", "Réduit toute l'image si tes optiques coupent les bords."},
++    {"UI Scaling", "Taille du texte"},
++    {"Size of the HUD's type. The panels stay put.", "Taille du texte du HUD. Les panneaux ne bougent pas."},
++    {"Brightness", "Luminosité"},
++    {"Panel backlight. Lifts video and HUD together.", "Rétroéclairage de l'écran. Éclaircit la vidéo et le HUD."},
++    {"Night Mode", "Mode nuit"},
++    {"ADVANCED", "AVANCÉ"},
++    {"Screen Mode", "Mode d'écran"},
++    {"Refresh Sync", "Synchro écran"},
++    {"Sync Margin", "Marge de synchro"},
++    {"Refresh Sync's refresh this much later. Fewer pictures miss their refresh (a hitch each), for that much latency: 2 MS, about a third fewer.", "Retarde d'autant le rafraîchissement de Synchro écran. Moins d'images ratent leur rafraîchissement (une saccade à chaque fois), contre cette latence en plus : 2 MS, environ un tiers de moins."},
++    {"Frame Mode", "Mode d'image"},
++    {"How pictures go from the radio to the screen.", "Comment les images passent de la radio à l'écran."},
++    {"Enter tries it: the app restarts, then asks whether to keep it.", "OK l'essaie : l'app redémarre, puis demande si tu le gardes."},
++    {"Lowest latency: the top of the picture goes up before the bottom.\nMay tear in the middle on fast motion. No gain on a screen that buffers frames.", "Latence minimale : le haut de l'image s'affiche avant le bas.\nL'image peut se déchirer au milieu si ça bouge vite. Aucun gain si l'écran met les images en tampon."},
++    {"Highest latency, the most conservative: the decoder only gets\nwhole pictures.", "Latence la plus élevée, le mode le plus prudent : le décodeur\nne reçoit que des images entières."},
++    {"Low latency, whole pictures: slices are decoded as they land, and\nonly whole pictures go up. No tearing. The default.", "Faible latence, images entières : les bandes sont décodées dès leur arrivée,\nseules des images entières s'affichent. Aucune déchirure. Par défaut."},
++    {"Nudges the refresh a line at a time to just after each picture: for screens that\nblank when the timing changes. Needs a refresh in step with the camera.", "Décale le rafraîchissement ligne par ligne juste après chaque image : pour les écrans\nqui s'éteignent si le timing change. Il faut un rafraîchissement calé sur la caméra."},
++    {"The screen follows the camera, each frame as long as the camera's: for screens that\nshow their refresh change (118, 100 Hz...) without blanking. Lowest latency.", "L'écran suit la caméra, chaque image dure autant que la sienne : pour les écrans qui\nchangent de fréquence (118, 100 Hz...) sans s'éteindre. Latence minimale."},
++    {"The screen refreshes on its own timing. NUDGE or FOLLOW hold it in step with\nthe pictures - FOLLOW only for a screen that takes any frame length.", "L'écran garde son propre rythme. NUDGE ou FOLLOW le calent sur\nles images - FOLLOW seulement si l'écran accepte toutes les durées d'image."},
++    {"Warning: Before enabling, plug an external antenna to the wifi uFL connector.", "Attention : avant d'activer, branche une antenne externe sur la prise WiFi uFL."},
++    {"Source", "Source"},
++    {"What REC captures: the FPV stream, or the screen.", "Ce que REC enregistre : flux FPV ou écran."},
++    {"Folder", "Dossier"},
++    {"Where recordings are written.", "Où sont enregistrées les vidéos."},
++    {"Space Left", "Espace libre"},
++    {"Room remaining on the recordings partition.", "Place restante sur la partition des vidéos."},
++    {"Format DVR", "Formater DVR"},
++    {"Erases the recordings partition and formats it again (exFAT). The system, settings and pairing on the card are not touched. Enter, then Enter again within 5 s. The VRX restarts when it is done.", "Efface la partition des vidéos et la reformate (exFAT). Le système, les réglages et l'appairage sur la carte ne sont pas touchés. OK, puis encore OK dans les 5 s. Le VRX redémarre à la fin."},
++    {"ENTER: FORMAT", "OK : FORMATER"},
++    {"ENTER: ERASE ALL", "OK : TOUT EFFACER"},
++    {"PRESS AGAIN", "APPUIE ENCORE"},
++    {"FORMATTING", "FORMATAGE"},
++    {"Records the screen - video and HUD, as you see them - 60 times a second.\nAdds about 1 ms to the FPV feed's latency while recording.", "Enregistre l'écran - vidéo et HUD, comme tu les vois - 60 fois par seconde.\nAjoute environ 1 ms de latence au flux FPV pendant l'enregistrement."},
++    {"Records the FPV stream as the air unit sends it: full quality, no HUD.\nNo impact on the FPV feed's latency.", "Enregistre le flux FPV tel que l'air unit l'envoie : pleine qualité, sans HUD.\nAucun effet sur la latence du flux FPV."},
++    {"AIR UNIT", "AIR UNIT"},
++    {"Model", "Modèle"},
++    {"The air unit on the other end of the link, as it reports itself.", "L'air unit à l'autre bout du lien, telle qu'elle s'annonce."},
++    {"HW Version", "Version HW"},
++    {"As stock shows it: the board's version, then the RF board's.", "Comme sur le firmware d'origine : version de la carte, puis de la carte RF."},
++    {"SN", "SN"},
++    {"As stock shows it: the model, then the radio chip's ID. Caddx's air app always reports 0 there, so an Ascent reads H_Sky_000000.", "Comme sur le firmware d'origine : le modèle, puis l'ID de la puce radio. L'app de Caddx y met toujours 0, donc une Ascent affiche H_Sky_000000."},
++    {"SW Version", "Version SW"},
++    {"The Caddx firmware on the air unit, as stock shows it. With PandoraOS it is the stock firmware PandoraOS runs on.", "Le firmware Caddx de l'air unit, comme sur le firmware d'origine. Avec PandoraOS, c'est celui sur lequel PandoraOS tourne."},
++    {"PANDORAOS", "PANDORAOS"},
++    {"Air Image", "Image Air"},
++    {"The air image the unit was flashed with (PandoraOS is built on fpvOS).", "L'image flashée sur l'air unit (PandoraOS est basé sur fpvOS)."},
++    {"Air App", "App Air"},
++    {"The air app: it runs the camera and the radio in place of Caddx's.", "L'app Air : elle gère la caméra et la radio à la place de celle de Caddx."},
++    {"Radio Driver", "Driver radio"},
++    {"What drives the AR8030 radio on the air unit.", "Ce qui pilote la radio AR8030 de l'air unit."},
++    {"Radio Firmware", "Firmware radio"},
++    {"What runs on the air unit's AR8030 radio chip: the stock firmware, or Open8030, the open one (Lite and Lite+).", "Ce qui tourne sur la puce radio AR8030 de l'air unit : le firmware d'origine ou Open8030, la version libre (Lite et Lite+)."},
++    {"Kernel", "Kernel"},
++    {"The air unit's Linux kernel (the stock one).", "Le noyau Linux de l'air unit (celui d'origine)."},
++    {"Camera", "Caméra"},
++    {"The camera's image sensor.", "Le capteur d'image de la caméra."},
++    {"CAPABILITIES", "CAPACITÉS"},
++    {"FLIGHT CONTROLLER", "CONTRÔLEUR DE VOL"},
++    {"Receiving", "Réception"},
++    {"Whether MSP frames from the flight controller are coming in now.", "Indique si le contrôleur de vol envoie des trames MSP."},
++    {"Frames", "Trames"},
++    {"MSP frames received and understood, with the rate.", "Trames MSP reçues et comprises, avec la cadence."},
++    {"Data", "Débit"},
++    {"Flight controller frames arriving, in bytes a second. Measured while this tab is open.", "Trames reçues du contrôleur de vol, en octets par seconde. Mesuré tant que cet onglet est ouvert."},
++    {"Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's IMU.\nLink quality is still read off Betaflight's OSD, and with Betaflight 2026 a GPS rescue too (else it shows AUTO or FAIL): enable link quality and flight mode there.", "Batterie, mode de vol et GPS viennent du contrôleur de vol (lus par MSP), les mouvements du HUD de l'IMU de la caméra.\nLa qualité du lien est toujours lue dans l'OSD de Betaflight et, avec Betaflight 2026, le GPS Rescue aussi (sinon AUTO ou FAIL s'affiche) : actives-y la qualité du lien et le mode de vol."},
++    {"Build", "Build"},
++    {"Version", "Version"},
++    {"PandoraOS by PandorasBuechse. Based on fpvOS, free software under the GPL v3: the source goes with this firmware.", "PandoraOS par PandorasBuechse. Basé sur fpvOS, logiciel libre sous GPL v3 : le code source accompagne ce firmware."},
++    {"Decoder", "Décodeur"},
++    {"WiFi AP", "Point d'accès WiFi"},
++    {"WHERE YOU FLY", "OÙ TU VOLES"},
++    {"Amateur Licence", "Licence radioamateur"},
++    {"Whether you hold an amateur radio licence. With it, the amateur band of your country's ITU region reads OK on the channel page; your licence sets the power.", "Indique si tu as une licence radioamateur. Si oui, la bande amateur de la région UIT de ton pays est marquée OK sur la page des canaux ; ta licence fixe la puissance."},
++    {"Area", "Zone"},
++    {"Where you fly, starting with the part of the world. Sets the clock and which channels the channel page allows. Or set it from a phone, on the VRX's web page.", "Où tu voles, en commençant par la partie du monde. Règle l'horloge et les canaux autorisés sur la page des canaux. Réglable aussi au téléphone, sur la page web du VRX."},
++    {"Country", "Pays"},
++    {"The country you fly in: its rules for the radio's channels.", "Le pays où tu voles : ses règles pour les canaux radio."},
++    {"Timezone", "Fuseau"},
++    {"Which of the country's time zones the clock shows. The channel rules are the country's either way.", "Le fuseau horaire du pays affiché par l'horloge. Les règles des canaux restent celles du pays."},
++    {"1  JOIN THE WIFI", "1  REJOINS LE WIFI"},
++    {"2  WATCH", "2  VOIR"},
++    {"OFF", "OFF"},
++    {"ON", "ON"},
++    {"On", "On"},
++    {"Off", "Off"},
++    {"YES", "OUI"},
++    {"NO", "NON"},
++    {"N/A", "-"},
++    {"NOTHING", "RIEN"},
++    {"< NOT SET >", "NON RÉGLÉ"},
++    {"NOT SET", "NON RÉGLÉ"},
++    {"NOT ON THIS UNIT", "NON DISPONIBLE"},
++    {"IDLE ONLY 12H", "EN ATTENTE 12H"},
++    {"IDLE ONLY 24H", "EN ATTENTE 24H"},
++    {"ON 12H", "ON 12H"},
++    {"ON 24H", "ON 24H"},
++    {"FPVOS AIR ONLY", "PANDORA AIR SEUL"},
++    {"PANDORA AIR ONLY", "PANDORA AIR SEUL"},
++    {"PACK", "BATTERIE"},
++    {"PER CELL", "CELLULE"},
++    {"SMALL", "PETIT"},
++    {"MEDIUM", "MOYEN"},
++    {"EXTREME", "EXTRÊME"},
++    {"THICK", "ÉPAIS"},
++    {"THIN", "FIN"},
++    {"FULL", "COMPLET"},
++    {"< FULL >", "COMPLET"},
++    {"SCREEN", "ÉCRAN"},
++    {"GLASS", "VERRE"},
++    {"NORMAL", "NORMAL"},
++    {"STRONG", "FORT"},
++    {"S/W", "N/B"},
++    {"Auto", "Auto"},
++    {"Language", "Langue"},
++    {"The language of the VRX: menu, HUD, cards and the start screen.", "La langue du VRX : menu, HUD, fiches et écran de démarrage."},
++    {"Pilot Name", "Nom du pilote"},
++    {"Your name on the start screen. Up/Down: the letter, Left/Right: the place, OK: save, BACK: cancel. Or type it on a phone, on the VRX's web page.", "Ton nom sur l'écran de démarrage. Haut/Bas : la lettre, Gauche/Droite : la position, OK : enregistrer, BACK : annuler. Ou saisis-le au téléphone, sur la page web du VRX."},
++    {"ENTER: EDIT", "OK : ÉDITER"},
++    {"RACING", "COURSE"},
++    {"Active Track", "Circuit actif"},
++    {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "Le circuit que le HUD affiche quand tu armes : choisis-le dans Circuits. OFF : pas de course."},
++    {"Race Tracks", "Circuits"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "Des gates virtuelles dans le HUD, sans GPS : choisis un circuit (fourni, ou le tien dans PandoraOS/Tracks sur la carte), pose le drone au départ face à la gate de départ et arme. Temps au tour, temps intermédiaires et une ligne vers la prochaine gate. Utilise l'IMU de la caméra ou, sur la Lite+, le gyro et l'attitude du contrôleur de vol."},
++    {"Track Size", "Taille du circuit"},
++    {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "La taille du circuit en vol : 100 % comme dans son fichier, moins si tu as peu de place. Les gates rétrécissent moins (de moitié au plus, jamais sous 0,8 m). Si la gate de départ n'est pas droit devant (circuits d'Uncrashed), le circuit commence 3 m avant elle."},
++    {"Holiday Greeting", "Message festif"},
++    {"At Christmas, New Year, Easter, Halloween, the 4th of July and Thanksgiving the quads write a greeting on the start screen. The VRX has no clock of its own: it takes the date from a phone that opens its web page.", "À Noël, au Nouvel An, à Pâques, à Halloween, le 4 juillet et à Thanksgiving, les drones écrivent un message sur l'écran de démarrage. Le VRX n'a pas d'horloge : il prend la date du téléphone qui ouvre sa page web."},
++    {"Animations", "Animations"},
++    {"TURTLE MODE ON", "MODE TORTUE ACTIF"},
++    {"TURTLE SWITCH ON", "INTERRUPTEUR TORTUE ACTIF"},
++    {"Upright again: disarm, switch turtle off, arm", "De nouveau à plat : désarme, coupe tortue, arme"},
++    {"Arm now to turn the quad over", "Arme pour retourner le drone"},
++    {"ARMED", "ARMÉ"},
++    {"ACTION", "ACTION"},
++    {"IGNITION", "ALLUMAGE"},
++    {"READY!", "PRÊT !"},
++    {"POWER UP", "DÉMARRAGE"},
++    {"ONLINE", "EN LIGNE"},
++    {"START", "START"},
++    {"LET'S FLY!", "ON VOLE !"},
++    {"MISSION START", "DÉBUT DE MISSION"},
++    {"MASTER ARM", "MASTER ARM"},
++    {"READY FOR TAKE-OFF", "PRÊT AU DÉCOLLAGE"},
++    {"CELL", "CELL."},
++    {"LOGGING FLIGHT DATA", "ENREGISTREMENT DU VOL"},
++    {"How much moves in the menu, the cards and the start screen. FULL, LIGHT (no shine, no glitch) or OFF. In flight only the animation at a pack's first arm and the warnings move.", "Ce qui bouge dans le menu, les fiches et l'écran de démarrage. COMPLET, LÉGER (sans reflet ni glitch) ou OFF. En vol, seules bougent l'animation du premier armement d'un pack et les alertes."},
++    {"LIGHT", "LÉGER"},
++    {"< LIGHT >", "LÉGER"},
++    {"< OFF >", "OFF"},
++    {"< ON >", "ON"},
++    {"Up/Down: choose · OK: confirm", "Haut/Bas : choisir · OK : valider"},
++    {"PILOT NAME", "NOM DU PILOTE"},
++    {"max. 16 characters", "16 caractères max"},
++    {"PREVIEW", "APERÇU"},
++    {"Up/Down: letter · Left/Right: place · OK: save · BACK: cancel", "Haut/Bas : lettre · Gauche/Droite : position · OK : enregistrer · BACK : annuler"},
++    {"Easier on a phone: join the VRX's WiFi, open its page, SETTINGS.", "Plus simple au téléphone : rejoins le WiFi du VRX, ouvre sa page, RÉGLAGES."},
++    {"AKKU 3,6 V – BALD HEIMFLIEGEN", "BATTERIE 3,6 V – RENTRE BIENTÔT"},
++    {"AKKU NIEDRIG – LANDEN", "BATTERIE FAIBLE – ATTERRIS"},
++    {"AKKU", "BATTERIE"},
++    {"ANTENNEN-CHECK", "TEST DES ANTENNES"},
++    {"Antenne A", "Antenne A"},
++    {"Antenne B", "Antenne B"},
++    {"Bilder verloren", "Images perdues"},
++    {"Bildhänger", "Gels d'image"},
++    {"Bitrate · Latenz", "Débit · Latence"},
++    {"DROHNENFINDER", "DRONE PERDU"},
++    {"Dann losgehen - der Pfeil zeigt, ob die Entfernung kleiner wird.", "Puis marche - la flèche montre si tu te rapproches."},
++    {"Distanz max", "Distance max"},
++    {"ENTFERNT SICH", "S'ÉLOIGNE"},
++    {"ENTFERNUNG", "DISTANCE"},
++    {"FLUGBERICHT", "RAPPORT DE VOL"},
++    {"FUNK", "LIEN"},
++    {"GLEICH", "PAREIL"},
++    {"GUT", "BON"},
++    {"HEISS", "CHAUD"},
++    {"KALT", "FROID"},
++    {"VRX-AKKU NIEDRIG – BALD LANDEN", "BATTERIE VRX FAIBLE – ATTERRIS BIENTÔT"},
++    {"VRX-AKKU 3,6 V – BALD WECHSELN", "BATTERIE VRX 3,6 V – CHANGE-LA BIENTÔT"},
++    {"FUNK-WIEDERHOLUNGEN AUF 3 ZURÜCKGESETZT", "RENVOIS RADIO REMIS À 3"},
++    {"TEMPERATUR", "TEMPÉRATURE"},
++    {"TRICKS: KEINE GYRO-DATEN", "TRICKS : PAS DE DONNÉES GYRO"},
++    {"PandoraOS Air auf die Air Unit spielen", "Installe PandoraOS Air sur l'air unit"},
++    {"Der Flugcontroller sendet keine", "Le contrôleur de vol n'en envoie pas"},
++    {"KEIN BILD", "PAS D'IMAGE"},
++    {"Langsam einmal im Kreis drehen: wo HEISS steht, liegt die Drohne.", "Fais lentement un tour sur toi-même : le drone est là où c'est CHAUD."},
++    {"MITTEL", "MOYEN"},
++    {"NÄHER", "PLUS PRÈS"},
++    {"PEILUNG", "DIRECTION"},
++    {"Pakete fehlerhaft", "Paquets erronés"},
++    {"SCHLECHT", "FAIBLE"},
++    {"SEHR GUT", "TRÈS BON"},
++    {"SEHR SCHLECHT", "MAUVAIS"},
++    {"SIGNAL über den Flug", "SIGNAL pendant le vol"},
++    {"SIGNALNOTE", "NOTE SIGNAL"},
++    {"Signal min · Ø", "Signal min · Ø"},
++    {"Strom max · Ø", "Courant max · Ø"},
++    {"V/ZELLE", "V/CELL."},
++    {"WARM", "TIÈDE"},
++    {"Zahl = Verstärkung, weniger ist besser", "Chiffre = gain, moins = mieux"},
++    {"Zelle Start / Ende", "Cellule début / fin"},
++    {"Zelle minimal (Last)", "Cellule min. (charge)"},
++    {"Verbraucht", "Consommé"},
++    {"Höhe max", "Hauteur max"},
++    {"Tempo max", "Vitesse max"},
++    {"keine Daten vom FC", "aucune donnée FC"},
++    {"gehen und beobachten", "marche et observe"},
++    {"grau: Distanz", "gris : distance"},
++    {"jede Taste schließt", "une touche pour fermer"},
++    {"keine Verbindung", "pas de lien"},
++    {"umdrehen", "fais demi-tour"},
++    {"weiter so", "continue"},
++    {"beide etwa gleich (Unterschied %d)", "à peu près égales (écart %d)"},
++    {"Antenne %s empfängt stärker (%d Stufen)", "L'antenne %s reçoit mieux (%d crans)"},
++    {"kein Signal seit %u s", "pas de signal depuis %u s"},
++    {"Flugzeit %u:%02u min", "Temps de vol %u:%02u min"},
++    {"Profil %s", "Profil %s"},
++    {"SD-Karte · %.0f GB frei", "Carte SD · %.0f Go libres"},
++    {"SD-Karte · keine", "Carte SD · aucune"},
++    {"Funk · AR8030", "Radio · AR8030"},
++    {"Decoder · bereit", "Décodeur · prêt"},
++    {"Suche Air Unit …", "Recherche air unit …"},
++    {"Suche Air Unit", "Recherche air unit"},
++    {"Air Unit · verbunden", "Air unit · connectée"},
++    {"VERBUNDEN", "CONNECTÉ"},
++    {"Video", "Vidéo"},
++    {"Link", "Lien"},
++    {"HUD", "HUD"},
++    {"Display", "Écran"},
++    {"Aufnahme", "DVR"},
++    {"System", "Système"},
++    {"Info", "Info"},
++    {"Serial", "Série"},
++    {"Tricks & Rennen", "Tricks et courses"},
++    {"Bereich", "Section"},
++    {"öffnen", "ouvrir"},
++    {"schließen", "fermer"},
++    {"Zeile", "Ligne"},
++    {"ändern", "modifier"},
++    {"zurück", "retour"},
++    {"Wert", "Valeur"},
++    {"übernehmen", "valider"},
++    {"abbrechen", "annuler"},
++    {"Geändert: %s -> %s. OK übernimmt.", "Modifié : %s -> %s. OK valide."},
++    {"%.1f dB · bester Wert %.1f dB", "%.1f dB · meilleur %.1f dB"},
++    {"ON: while it sits disarmed, the air unit drops to low power, and back to full power when armed. OFF: always the set power. Kept on the air unit.", "ON : tant que le drone est désarmé, l'air unit passe en faible puissance, puis revient à pleine puissance à l'armement. OFF : toujours la puissance réglée. Enregistré sur l'air unit."},
++    {"For flying in the dark. With a PandoraOS air unit the camera does it before the encoder: brighter shadows, less noise (filtered over several pictures where the picture stands still), less sharpening and less colour. The exposure may run longer: up to 6 ms at NORMAL, 8 ms at STRONG and S/W. Frame rate and bitrate stay as they are. S/W: like STRONG with no colour at all. With another air unit the screen lifts the shadows. OFF puts the camera's own settings back. ENTER applies.", "Pour voler dans le noir. Avec une air unit PandoraOS, la caméra s'en charge avant l'encodeur : ombres plus claires, moins de bruit (filtré sur plusieurs images là où rien ne bouge), moins de netteté et moins de couleur. L'exposition peut être plus longue : jusqu'à 6 ms en NORMAL, 8 ms en FORT et N/B. La fréquence d'image et le débit ne changent pas. N/B : comme FORT, sans aucune couleur. Avec une autre air unit, c'est l'écran qui éclaircit les ombres. OFF remet les réglages de la caméra. OK applique."},
++    {"Air unit not linked: switch it on and link it first.", "Air unit non connectée : allume-la et connecte-la d'abord."},
++    {"Abbr.", "perte(s)"},
++    {"Radio Retries", "Renvois radio"},
++    {"LOW", "PEU"},
++    {"How often the air unit's radio sends a lost video packet again. NORMAL (100): the stock value, a clean picture that lags at the edge of range. LOW (2, the default): less lag at the edge, some breakup. OFF (0, experimental): no resends like HDZero, the least lag and the most breakup. Only after the air unit is powered off and on again! With OFF and no link in 2 min it goes back to LOW by itself.", "Combien de fois la radio de l'air unit renvoie un paquet vidéo perdu. NORMAL (100) : valeur d'origine, image propre mais en retard en limite de portée. PEU (2, par défaut) : moins de retard en limite, quelques perturbations. OFF (0, expérimental) : aucun renvoi, comme HDZero, le moins de retard et le plus de perturbations. Actif seulement une fois l'air unit éteinte et rallumée ! Avec OFF et sans lien pendant 2 min, elle revient seule à PEU."},
++    {"Needs PandoraOS Air 1.1.6 or newer.", "Il faut PandoraOS Air 1.1.6 ou plus."},
++    {"WARNING: takes effect only after the air unit is powered off and on again!", "ATTENTION : actif seulement une fois l'air unit éteinte et rallumée !"},
++    {"WARNING: POWER THE AIR UNIT OFF AND ON AGAIN! It still runs the old value.", "ATTENTION : ÉTEINS ET RALLUME L'AIR UNIT ! Elle utilise encore l'ancienne valeur."},
++    {"AIR UNIT NEU STARTEN!", "REDÉMARRE L'AIR UNIT !"},
++    {"Funk-Wiederholungen: %s gespeichert.", "Renvois radio : %s enregistré."},
++    {"Erst nach dem Aus- und Einschalten der Air Unit aktiv.", "Actif une fois l'air unit éteinte et rallumée."},
++    {"Bis dahin sendet sie weiter mit %d Wiederholungen.", "D'ici là, elle continue avec %d renvois."},
++    {"AIR UNIT NEU STARTEN – FUNK-WIEDERHOLUNGEN", "REDÉMARRE L'AIR UNIT – RENVOIS RADIO"},
++    {"ENCODER DER AIR UNIT SENDET GANZE BILDER", "L'ENCODEUR DE L'AIR UNIT ENVOIE DES IMAGES ENTIÈRES"},
++    {"%u Keyframes in 5 s statt ca. 1 – Air Unit neu starten", "%u images clés en 5 s au lieu d'env. 1 – redémarre l'air unit"},
++    {"%u Keyframes in 5 s – hilft ein Neustart nicht, bitte das Log melden", "%u images clés en 5 s – si redémarrer n'aide pas, envoie le log"},
++    {"FUNK-WIEDERHOLUNGEN AUF WENIG ZURÜCKGESETZT", "RENVOIS RADIO REMIS SUR PEU"},
++    {"Erst nach Aus- und Einschalten der Air Unit aktiv", "Actif une fois l'air unit éteinte et rallumée"},
++    {"Die Air Unit hatte mit AUS 2 Min. keine Verbindung", "Sur OFF, l'air unit est restée 2 min sans lien"},
++    {"RESTART AIR", "RELANCER AIR"},
++    {"Missing Slices", "Bandes perdues"},
++    {"GREY", "GRIS"},
++    {"PICTURE", "IMAGE"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. With GREY a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "L'aspect d'une bande d'image perdue par la radio. GRIS (par défaut) : la bande est couverte de gris pour cette seule image, le trou se voit donc clairement au lieu d'un vieux bout d'image. IMAGE : ce que le décodeur affiche à cet endroit, souvent un vieux bout. Avec GRIS, une air unit PandoraOS envoie de petites bandes en SOFT aussi : une perte coûte moins d'image."},
++    // PandoraOS 1.3
++    {"Auto Record", "DVR automatique"},
++    {"ON ARM", "À L'ARMEMENT"},
++    {"ON ARM: REC starts when the craft arms and stops 5 s after it disarms. A recording you started yourself is never stopped by it.", "À L'ARMEMENT : REC démarre quand le drone arme et s'arrête 5 s après le désarmement. Un REC lancé à la main n'est jamais arrêté."},
++    {"NOISE", "BRUIT"},
++    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. With GREY or NOISE a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "L'aspect d'une bande d'image perdue par la radio. GRIS (par défaut) : la bande est couverte de gris pour cette seule image, le trou se voit donc clairement au lieu d'un vieux bout d'image. IMAGE : ce que le décodeur affiche à cet endroit, souvent un vieux bout. BRUIT : comme GRIS, mais avec de la neige façon analogique. Avec GRIS ou BRUIT, une air unit PandoraOS envoie de petites bandes en SOFT aussi : une perte coûte moins d'image."},
++    {"Temporal Layers", "Couches de temps"},
++    {"EXPERIMENTAL. ON: every other picture is not used as a reference, so a strip lost there is gone with that one picture instead of staying until the repair sweep. Costs some detail for the same bitrate. Applied by a new encoder channel (a short blip). OFF: as before.", "EXPÉRIMENTAL. ON : une image sur deux ne sert pas de référence, donc une bande perdue disparaît avec cette image au lieu de rester jusqu'à la réparation. Coûte un peu de détail à débit égal. S'applique avec un nouveau canal d'encodeur (brève coupure). OFF : comme avant."},
++    {"ACHTUNG: WLAN-ANTENNE!", "ATTENTION ANTENNE WIFI !"},
++    {"Vor dem Einschalten Gehäuse öffnen und eine Antenne", "Avant de l'activer, ouvre le boîtier et branche une"},
++    {"an den uFL-Anschluss des WLAN-Moduls stecken.", "antenne sur l'uFL du module WiFi."},
++    {"Ohne Antenne kann der VRX irreparabel beschädigt werden.", "Sans antenne, le VRX peut être abîmé pour de bon."},
++    {"ENTER: WLAN einschalten", "ENTER : activer WiFi"},
++    {"jede andere Taste: abbrechen", "toute autre touche : annuler"},
++    {"vor %u s · %d Satelliten", "il y a %u s · %d sat."},
++    {"vor %u min · %d Satelliten", "il y a %u min · %d sat."},
++    {"aus der letzten Sitzung · %d Satelliten", "dernière session · %d satellites"},
++    {"mit dem Handy scannen: Karte", "scanne au téléphone : carte"},
++    {"LETZTE GPS-POSITION", "DERNIER POINT GPS"},
++    {"Warn Tones", "Bips d'alerte"},
++    {"Short tones on the HDMI audio for the goggle's headphones: battery 3.6 V and 3.5 V a cell, REC on and off. Only if the goggle plays HDMI audio. A test tone plays when switched on.", "Des bips courts sur l'audio HDMI pour le casque des lunettes : batterie à 3,6 V et 3,5 V par cellule, REC lancé et arrêté. Seulement si les lunettes sortent l'audio HDMI. Un bip de test retentit à l'activation."},
++    // PandoraOS 1.7: SYSTEM > RADIO CONTROL
++    {"RADIO CONTROL", "TÉLÉCOMMANDE"},
++    {"Night Switch", "Interrupteur nuit"},
++    {"Record Switch", "Interrupteur DVR"},
++    {"Stick Menu", "Menu aux sticks"},
++    {"A switch on your radio for Night Mode: up S/W, down OFF. Pick its AUX channel; the number beside it is the channel now. Read through the flight controller: needs PandoraOS Air 1.7 or newer, nothing to set in Betaflight.", "Un interrupteur de ta télécommande pour le mode nuit : en haut N/B, en bas OFF. Choisis son canal AUX ; le nombre à côté est la valeur actuelle du canal. Lu via le contrôleur de vol : il faut PandoraOS Air 1.7 ou plus, rien à régler dans Betaflight."},
++    {"A switch on your radio for the recording: up starts it, down stops it. Pick its AUX channel; the number beside it is the channel now. Needs PandoraOS Air 1.7 or newer.", "Un interrupteur de ta télécommande pour le DVR : en haut il démarre, en bas il s'arrête. Choisis son canal AUX ; le nombre à côté est la valeur actuelle du canal. Il faut PandoraOS Air 1.7 ou plus."},
++    {"The menu with the sticks, while disarmed. Open: throttle in the middle, yaw right and pitch up for a second. Then the sticks are the VRX's buttons: pitch up and down, roll left and right, yaw right OK, yaw left BACK. The throttle may then be anywhere but at the top. Needs PandoraOS Air 1.7 or newer.", "Le menu avec les sticks, drone désarmé. Ouvrir : gaz au milieu, yaw à droite et pitch vers le haut pendant une seconde. Ensuite, les sticks remplacent les touches du VRX : pitch haut et bas, roll gauche et droite, yaw à droite OK, yaw à gauche BACK. Les gaz peuvent alors être n'importe où sauf à fond. Il faut PandoraOS Air 1.7 ou plus."},
++    // PandoraOS 1.8: the HUD styles and the colour effects
++    {"Color Effect", "Effet couleur"},
++    {"Effect Speed", "Vitesse de l'effet"},
++    {"Effect in Flight", "Effet en vol"},
++    {"Moving colours for the HUD, in every style: the accent and the second neon change over time. White figures, the greys and the warnings' amber and red stay as they are. BATTERY LIGHT, SIGNAL PULSE, THROTTLE GLOW and TIME COLOUR follow the battery, the link, the current and the flight time. While one moves the HUD is drawn 30 times a second.", "Des couleurs animées pour le HUD, dans tous les styles : l'accent et le second néon changent avec le temps. Les chiffres blancs, les gris et l'orange et le rouge des alertes ne changent pas. COULEUR BATTERIE, POULS DU SIGNAL, LUEUR DES GAZ et COULEUR TEMPS suivent la batterie, le lien, le courant et le temps de vol. Pendant un effet, le HUD est dessiné 30 fois par seconde."},
++    {"How fast the colour effect moves.", "La vitesse de l'effet couleur."},
++    {"RUNS: the effect moves in flight too. CALM: it fades out when the craft arms and comes back at disarm.", "CONTINUE : l'effet bouge aussi en vol. CALME : il s'efface à l'armement et revient au désarmement."},
++    {"Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes from the flight controller, nothing to turn on in Betaflight's OSD.", "Couleurs : Écran > Accent ; animées : Écran > Effet couleur. L'ÉDITEUR HUD ne déplace que les blocs de VERRE. Sans GPS, vitesse et cap restent vides ; l'horizon (JET) vient du contrôleur de vol, rien à activer dans l'OSD de Betaflight."},
++    {"SLOW", "LENT"},
++    {"RUNS", "CONTINUE"},
++    {"CALM", "CALME"},
++    {"PULSE", "PULSATION"},
++    {"NEON BREATH", "SOUFFLE NÉON"},
++    {"HEARTBEAT", "POULS"},
++    {"RAINBOW", "IRISÉ"},
++    {"RAINBOW WAVE", "ONDE IRISÉE"},
++    {"GRADIENT", "DÉGRADÉ"},
++    {"SHINE", "REFLET"},
++    {"SCANLINE", "BALAYAGE"},
++    {"NEON TUBE", "TUBE NÉON"},
++    {"GLITCH", "GLITCH"},
++    {"CHASER", "CHENILLARD"},
++    {"FIRE", "FEU"},
++    {"AURORA", "AURORE"},
++    {"SYNTHWAVE", "SYNTHWAVE"},
++    {"DISCO", "DISCO"},
++    {"BATTERY LIGHT", "COULEUR BATTERIE"},
++    {"SIGNAL PULSE", "POULS DU SIGNAL"},
++    {"THROTTLE GLOW", "LUEUR DES GAZ"},
++    {"TIME COLOUR", "COULEUR TEMPS"},
++    {"ARM WAVE", "ONDE ARMEMENT"},
++    {"CINEMA", "CINÉMA"},
++    {"EDGE", "BORD"},
++    {"TACTICAL", "TACTIQUE"},
++    {"TELEMETRY", "TÉLÉMÉTRIE"},
++    {"FAST", "RAPIDE"},
++    {"FLUGZEIT", "TEMPS DE VOL"},
++    {"ZEIT", "TEMPS"},
++    {"LATENZ", "LATENCE"},
++    {"ALLE SYSTEME OK", "TOUS SYSTÈMES OK"},
++    {"WARNUNG", "ALERTE"},
++    {"ACHTUNG", "ATTENTION"},
++    {"HORIZONT: PANDORAOS AIR ODER BF-OSD PITCH + ROLL", "HORIZON : PANDORAOS AIR OU PITCH + ROLL DANS L'OSD BF"},
++    // PandoraOS 1.8.1-t3: the trick counter in the flight report
++    {"bester:", "top :"},
++    {"NEUER HIGHSCORE!", "RECORD BATTU !"},
++    {"PLATZ %d", "PLACE %d"},
++    {"PUNKTE", "POINTS"},
++    // PandoraOS 1.11: the flight's best minute is its score
++    {"BESTE MINUTE", "MEILLEURE MIN."},
++    {"gesamt", "total"},
++    {"NEU!", "NOUVEAU"},
++    // 1.12.2-t7: the crash replay, the HUD editor
++    {"CRASH REPLAY", "REPLAY DU CRASH"},
++    {"CRASH", "CRASH"},
++    {"Block: Crash Replay", "Bloc : replay du crash"},
++    {"HUD EDITOR", "ÉDITEUR HUD"},
++    {"arrows move, OK keeps", "flèches : bouger, OK : fixer"},
++    {"SHOWN", "VISIBLE"},
++    {"HIDDEN", "MASQUÉ"},
++    {"MOVE", "BOUGER"},
++    {"Reset Layout", "Position d'origine"},
++    {"Every block shown again, back at its built-in place.", "Tous les blocs à nouveau visibles, à leur place d'origine."},
++    {"ENTER: RESET", "OK : RÉTABLIR"},
++    {"Block: Mode", "Bloc : mode"},
++    {"Block: Pilot / Time", "Bloc : pilote / temps"},
++    {"Block: Temperatures", "Bloc : températures"},
++    {"Block: Battery", "Bloc : batterie"},
++    {"Block: Link", "Bloc : lien"},
++    {"Block: Warning", "Bloc : alerte"},
++    {"Block: VRX Battery", "Bloc : batterie VRX"},
++    {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "Après un crash, les 10 dernières secondes passent toutes seules en boucle dans une petite image, jusqu'à ce que tu armes. Dans tous les styles de HUD ; Assistant crash doit être sur ON. MASQUÉ : rien n'est gardé en vol non plus. BOUGER : les flèches la déplacent, OK fixe la place."},
++    {"SHOWN or HIDDEN. MOVE: OK closes the menu and the arrows nudge the block across the picture, 1% a step; OK or BACK keeps the place. Saved at once.", "VISIBLE ou MASQUÉ. BOUGER : OK ferme le menu et les flèches déplacent le bloc sur l'image, 1% par pas ; OK ou BACK fixe la place. Enregistré aussitôt."},
++    // 1.12.2-t9: the texts that were still English here
++    {"How far the camera is tilted up on the quad. JET's horizon and the race's gates sit on the real horizon with it. LEFT/RIGHT: a degree; OK: the page with the horizon drawn over the picture, to line it up with the quad on the ground.", "L'angle de la caméra vers le haut sur le drone. Il cale l'horizon de JET et les gates de course sur le vrai horizon. GAUCHE/DROITE : un degré ; OK : la page avec l'horizon dessiné sur l'image, pour l'aligner avec le drone posé au sol."},
++    {"Betaflight Warnings", "Alertes Betaflight"},
++    {"Why the flight controller won't arm (throttle not low, too tilted, arm switch on, CLI open ...) while disarmed, and FAILSAFE, RX LOSS and CRASH in flight. Read from Betaflight over MSP, no OSD element needed.", "Pourquoi le contrôleur de vol refuse d'armer (gaz pas au minimum, trop incliné, interrupteur d'armement actif, CLI ouverte ...) quand le drone est désarmé, et FAILSAFE, RX LOSS et CRASH en vol. Lu dans Betaflight par MSP, aucun élément OSD nécessaire."},
++    {"NO DATA FROM THE FLIGHT CONTROLLER", "AUCUNE DONNÉE DU FC"},
++    {"Air unit linked, FC silent for %d s – check its power and UART", "Air unit connectée, FC muet depuis %d s – vérifie son alimentation et l'UART"},
++    {"ARMING BLOCKED", "ARMEMENT BLOQUÉ"},
++    {"Voice", "Voix"},
++    {"IMPORTANT", "IMPORTANT"},
++    {"EXTENDED", "ÉTENDU"},
++    {"Spoken prompts on the HDMI audio, in German or English (the menu's language). IMPORTANT: battery low and critical, signal weak, video lost and back, recording, no data from the FC, arming blocked. EXTENDED: also armed and disarmed, each trick (a plain roll only the first time), a crash, a new high score and every minute of flight. Only if the goggle plays HDMI audio. With the SQUADDING QUADS HUD: its own voice, in English; Send it! and That's a wrap! (armed, disarmed) come with IMPORTANT too.", "Annonces vocales sur l'audio HDMI, en allemand si le menu est en allemand, sinon en anglais. IMPORTANT : batterie faible et critique, signal faible, vidéo perdue et revenue, enregistrement, aucune donnée du FC, armement bloqué. ÉTENDU : aussi armé et désarmé, chaque trick (un simple roll seulement la première fois), un crash, un nouveau record et chaque minute de vol. Seulement si les lunettes sortent l'audio HDMI. Avec le HUD SQUADDING QUADS : sa propre voix, en anglais ; Send it! et That's a wrap! (armé, désarmé) sont déjà là avec IMPORTANT."},
++    {"WHY WON'T IT ARM?", "ÇA N'ARME PAS ?"},
++    {"No gyro found \xE2\x80\x93 check the flight controller", "Aucun gyro trouvé – vérifie le contrôleur de vol"},
++    {"Failsafe \xE2\x80\x93 is the radio on and bound?", "Failsafe – télécommande allumée et appairée ?"},
++    {"No signal from the radio \xE2\x80\x93 turn it on, check the receiver", "Pas de signal de la télécommande – allume-la, vérifie le récepteur"},
++    {"After a signal loss \xE2\x80\x93 flip the arm switch off first", "Signal perdu puis revenu – coupe d'abord l'interrupteur d'arm"},
++    {"The failsafe switch is on \xE2\x80\x93 flip it off", "L'interrupteur failsafe est actif – coupe-le"},
++    {"Runaway takeoff stopped it \xE2\x80\x93 unplug the battery and plug it in again", "Arrêt par runaway takeoff – débranche la batterie et rebranche-la"},
++    {"A crash was detected \xE2\x80\x93 flip the arm switch off and on", "Crash détecté – coupe puis remets l'interrupteur d'arm"},
++    {"Throttle not all the way down \xE2\x80\x93 pull it down", "Gaz pas tout à fait en bas – baisse-les"},
++    {"Too tilted \xE2\x80\x93 put the quad down level", "Trop incliné – pose le drone à plat"},
++    {"The flight controller is still starting \xE2\x80\x93 wait a few seconds", "Le contrôleur de vol démarre encore – attends quelques secondes"},
++    {"Prearm missing \xE2\x80\x93 flip the prearm switch first", "Prearm manquant – active d'abord l'interrupteur prearm"},
++    {"Flight controller overloaded \xE2\x80\x93 lower the loop rate or features", "Contrôleur de vol surchargé – réduis la loop rate ou les fonctions"},
++    {"Gyro calibrating \xE2\x80\x93 keep the quad still", "Calibrage du gyro – ne bouge pas le drone"},
++    {"Betaflight's CLI is open \xE2\x80\x93 disconnect the configurator", "La CLI de Betaflight est ouverte – déconnecte le Configurator"},
++    {"The Betaflight configurator is connected \xE2\x80\x93 unplug USB", "Le Betaflight Configurator est connecté – débranche l'USB"},
++    {"Paralyze is on \xE2\x80\x93 unplug the battery and plug it in again", "Paralyze est actif – débranche la batterie et rebranche-la"},
++    {"No GPS fix \xE2\x80\x93 wait for enough satellites (GPS Rescue)", "Pas de fix GPS – attends assez de satellites (GPS Rescue)"},
++    {"The rescue switch is on \xE2\x80\x93 flip it off", "L'interrupteur rescue est actif – coupe-le"},
++    {"No RPM from the ESCs \xE2\x80\x93 check bidirectional DShot", "Pas de RPM des ESC – vérifie le DShot bidirectionnel"},
++    {"Reboot required \xE2\x80\x93 unplug the battery and plug it in again", "Redémarrage requis – débranche la batterie et rebranche-la"},
++    {"DShot bitbang error \xE2\x80\x93 check the motor settings", "Erreur DShot bitbang – vérifie les réglages moteur"},
++    {"Accelerometer not calibrated \xE2\x80\x93 calibrate it in Betaflight", "ACC non calibré – calibre-le dans Betaflight"},
++    {"No motor protocol \xE2\x80\x93 set it in Betaflight", "Aucun protocole moteur – règle-le dans Betaflight"},
++    {"The crashflip switch is on \xE2\x80\x93 flip it off", "L'interrupteur tortue est actif – coupe-le"},
++    {"Altitude Hold is on \xE2\x80\x93 flip it off", "Altitude Hold est actif – coupe-le"},
++    {"Position Hold is on \xE2\x80\x93 flip it off", "Position Hold est actif – coupe-le"},
++    {"The autopilot switch is on \xE2\x80\x93 flip it off", "L'interrupteur autopilote est actif – coupe-le"},
++    {"The arm switch was already on \xE2\x80\x93 flip it off and on again", "L'interrupteur d'arm était déjà actif – coupe-le puis remets-le"},
++    {"BETAFLIGHT WARNING", "ALERTE BETAFLIGHT"},
++    {"NO GYRO", "PAS DE GYRO"},
++    {"RX LOSS", "SIGNAL RC PERDU"},
++    {"DISARM FIRST", "DÉSARME D'ABORD"},
++    {"FAILSAFE SWITCH", "INTERRUPTEUR FAILSAFE"},
++    {"RUNAWAY TAKEOFF", "RUNAWAY TAKEOFF"},
++    {"CRASH DETECTED", "CRASH DÉTECTÉ"},
++    {"THROTTLE NOT LOW", "GAZ PAS EN BAS"},
++    {"TOO TILTED", "TROP INCLINÉ"},
++    {"STILL BOOTING", "DÉMARRAGE"},
++    {"PREARM", "PREARM"},
++    {"CPU LOAD", "CHARGE CPU"},
++    {"CALIBRATING", "CALIBRAGE"},
++    {"CLI OPEN", "CLI OUVERTE"},
++    {"BETAFLIGHT MENU OPEN", "MENU BETAFLIGHT OUVERT"},
++    {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU BETAFLIGHT OUVERT – ARMEMENT BLOQUÉ"},
++    {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Pour fermer : yaw à droite, puis roll à droite (EXIT). Rien n'est enregistré."},
++    {"BETAFLIGHT MENU BLOCKED", "MENU BETAFLIGHT BLOQUÉ"},
++    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "L'OSD Betaflight est désactivé dans le VRX (HUD > OSD Betaflight). Active-le pour utiliser le menu."},
++    {"CONFIGURATOR", "CONFIGURATOR"},
++    {"GPS: NO FIX", "GPS : SANS FIX"},
++    {"RESCUE SWITCH", "INTERRUPTEUR RESCUE"},
++    {"NO RPM TELEMETRY", "PAS DE TÉLÉMÉTRIE RPM"},
++    {"REBOOT REQUIRED", "REDÉMARRAGE REQUIS"},
++    {"ACC NOT CALIBRATED", "ACC NON CALIBRÉ"},
++    {"MOTOR PROTOCOL", "PROTOCOLE MOTEUR"},
++    {"CRASHFLIP", "MODE TORTUE"},
++    {"ARM SWITCH ON", "INTERRUPTEUR ARM ACTIF"},
++    {"Object Warning", "Alerte objets"},
++    {"PERSON", "HUMAIN"},
++    {"VEHICLE", "VÉHICULE"},
++    {"PERSON + VEHICLE", "HUMAIN + VÉHICULE"},
++    {"A frame round people (orange) and vehicles (yellow) the VRX's AI chip finds in the picture, and a line at the top saying what is there. PERSONS: only people. ALL: people and vehicles. Needs Rockchip's runtime, which the patcher installs with the model. The picture's latency stays the same; the frame shows about 20 ms after the picture.", "Un cadre autour des personnes (orange) et des véhicules (jaune) que la puce IA du VRX trouve dans l'image, et une ligne en haut qui dit ce qu'il y a. PERSONS : seulement les personnes. ALL : personnes et véhicules. Il faut le runtime de Rockchip, que le Patcher installe avec le modèle. La latence de l'image ne change pas ; le cadre apparaît environ 20 ms après l'image."},
++    {"Sound", "Son"},
++    {"USB Camera", "Caméra USB"},
++    {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un téléphone ou un PC sur le port USB-C du VRX voit l'écran comme une webcam : un câble USB-C data, sur Android une app comme USB Camera, sur PC OBS ou l'app caméra. 720p jusqu'à 60 ou 1080p jusqu'à 30 images par seconde, sans son. Tant qu'elle est ouverte, la latence du flux FPV augmente d'environ 1 ms, comme avec un enregistrement d'écran. Le changement coupe le réseau USB un instant."},
++    {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "ON, mais rien au bout du câble ne voit encore le VRX comme caméra. Il faut un câble USB-C data, pas un câble de charge seule. Sur le téléphone : autorise l'OTG dans les réglages, ou choisis dans la notification USB que le téléphone contrôle l'autre appareil. Toujours rien : inverse le câble, ou essaie USB-A vers USB-C sur un PC."},
++    {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Connecté. Ouvre l'app sur le téléphone ou le PC (USB Camera, OBS) et choisis PandoraOS comme caméra."},
++    {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Le téléphone ou le PC affiche l'écran. Pendant un enregistrement d'écran d'une autre taille, il ne reçoit qu'environ 5 images par seconde : l'enregistrement passe d'abord."},
++    {"The USB camera did not start. The log on the card says why. Switch it OFF and ON to try again.", "La caméra USB n'a pas démarré. Le log sur la carte dit pourquoi. Mets-la sur OFF puis ON pour réessayer."},
++    {"Screen Size", "Taille de la vidéo"},
++    {"A screen recording's size. SCREEN: as the screen shows it (1080p on most goggles). 720P: scaled to 1280 wide - the video is 720p anyway, the HUD a little softer, about half the work for the VRX and smaller files. Takes effect with the next recording.", "La taille d'un enregistrement d'écran. ÉCRAN : comme à l'écran (1080p sur la plupart des lunettes). 720P : réduit à 1280 de large - la vidéo est de toute façon en 720p, le HUD un peu moins net, environ moitié moins de travail pour le VRX et des fichiers plus petits. S'applique au prochain enregistrement."},
++    {"ON: the air unit's microphone is recorded with the picture, in step with it. Needs PandoraOS Air 1.6 or later on the air unit. Takes effect with the next recording.", "ON : le micro de l'air unit est enregistré avec l'image, en synchro. Il faut PandoraOS Air 1.6 ou plus sur l'air unit. S'applique au prochain enregistrement."},
++    {"RANGE", "PORTÉE"},
++    {"RANGE: the rate drops only after many errored frames and holds a narrow, slow link longer (MCS 6 at most) - the picture stays up further out, at less bitrate. Best with Max Bandwidth 10 MHz and Radio Frame STANDARD. Enter applies it, no restart.", "PORTÉE : le débit ne baisse qu'après beaucoup de trames en erreur et un lien étroit et lent est tenu plus longtemps (MCS 6 au plus) - l'image tient plus loin, avec moins de débit. Idéal avec Largeur de bande max 10 MHz et Radio Frame STANDARD. OK applique, sans redémarrage."},
++    {"Encoder Profile", "Profil de l'encodeur"},
++    {"How the air unit's encoder spends its bits. STANDARD: stock. DETAIL: finer block decisions and no coarse edge - more detail per bit on a good link. RANGE: the outer picture only a little coarser when the link is thin, instead of stock's flat grey edge - more picture at the edge of range. Live, nothing saved on the air unit.", "Comment l'encodeur de l'air unit dépense ses bits. STANDARD : comme d'origine. DETAIL : blocs choisis plus finement et bords non dégradés - plus de détail par bit avec un bon lien. PORTÉE : avec un lien faible, l'extérieur de l'image est juste un peu plus grossier, au lieu du bord gris uni d'origine - plus d'image en limite de portée. En direct, rien n'est enregistré sur l'air unit."},
++    {"Needs PandoraOS Air 1.4 or newer.", "Il faut PandoraOS Air 1.4 ou plus."},
++    {"Heal Speed", "Vitesse de réparation"},
++    {"FASTEST", "MAXIMUM"},
++    {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "La vitesse de réparation d'une bande perdue : l'encodeur renouvelle 4 colonnes de chaque image en NORMAL, 6 en RAPIDE, 8 en MAXIMUM. Plus vite répare plus tôt, contre un peu de débit. OK applique (une image clé)."},
++    {"Profile", "Profil"},
++    {"Smoothing", "Lissage"},
++    {"STEADY", "STABLE"},
++    {"LATENCY", "LATENCE"},
++    {"QUALITY", "QUALITÉ"},
++    {"CADDX ORIGINAL", "CADDX ORIGINAL"},
++    {"CUSTOM", "PERSONNALISÉ"},
++    {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Règle tout pour l'image d'un coup. LATENCE : le moins de retard - aucun renvoi radio, aucun lissage. BALANCED : pour tous les jours. QUALITÉ : la meilleure image de près. PORTÉE : le plus loin, moins de débit. CADDX ORIGINAL : comme le firmware d'origine - pas de réparation, renvois d'origine. PERSONNALISÉ : affiche toutes les lignes à régler à la main. OK applique (la radio redémarre pour la trame ; si les renvois changent, il faut éteindre et rallumer l'air unit)."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "Quand deux images tombent dans le même rafraîchissement (l'une est arrivée un peu tard par la radio), elles s'affichent l'une après l'autre au lieu de la plus récente seule : ni répétition ni saut, contre un rafraîchissement de latence au plus, rattrapé en un quart de seconde. Seulement si l'écran tourne à la fréquence de la caméra. STABLE : pas de rattrapage tant que Camera Sync tient, pour le moins de sauts et environ 7 ms de plus. En direct."},
++    {"ENTER: APPLY", "OK : VALIDER"},
++    {"HOT 100 mW", "CHAUD 100 mW"},
++    {"Settings Backup", "Copie des réglages"},
++    {"ON: a copy of every setting goes to the recordings card (PandoraOS/settings-backup.yaml). After a fresh flash the VRX takes its settings back from that copy at the first start. OFF: no copy, and none taken back.", "ON : une copie de tous les réglages va sur la carte des vidéos (PandoraOS/settings-backup.yaml). Après un nouveau flash, le VRX reprend ses réglages de cette copie au premier démarrage. OFF : pas de copie, et rien n'est repris."},
++    {"REPAIR", "RÉPARER"},
++    {"NO BASE LAYER", "SANS COUCHE DE BASE"},
++    {"BASE ERROR", "ERREUR BASE"},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "L'aspect d'une bande d'image perdue par la radio. GRIS : la bande est couverte de gris pour cette seule image, le trou se voit donc clairement au lieu d'un vieux bout d'image. IMAGE : ce que le décodeur affiche à cet endroit, souvent un vieux bout. BRUIT (par défaut) : comme GRIS, mais avec de la neige façon analogique. RÉPARER (1.4) : la bande est remplie avec l'image précédente et la couche de base 160x90 de l'air unit (PandoraOS Air 1.4 : la même image, minuscule, envoyée avec la vidéo) - le bon contenu grossier avec l'ancien détail, rien de dessiné par-dessus. Avec GRIS, BRUIT ou RÉPARER, une air unit PandoraOS envoie de petites bandes en SOFT aussi : une perte coûte moins d'image."},
++    {"Uplink Test", "Test uplink"},
++    {"ENTER: START", "OK : LANCER"},
++    {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "Build de test : mesure ce que la radio transporte du VRX vers l'air unit, pour une mise à jour Air par le lien. Pose le drone à côté du VRX, désarmé, et appuie sur OK. Ça dure environ une minute ; l'image peut saccader. Chaque ligne est une taille de trame : ce qui arrive à l'air unit par seconde. Les chiffres vont aussi dans le dossier des vidéos (uplink-test-....txt)."},
++    {"One frame size of the uplink test: what arrived at the air unit a second, what the VRX wrote, and the share that did not arrive.", "Une taille de trame du test uplink : ce qui est arrivé à l'air unit par seconde, ce que le VRX a écrit et la part qui n'est pas arrivée."},
++    {"EXTRAS", "EXTRAS"},
++    {"Games", "Jeux"},
++    {"VRX PRO ONLY", "VRX PRO SEUL"},
++    {"Not on the Ascent VRX: the games need the VRX Pro.", "Pas sur l'Ascent VRX : les jeux demandent le VRX Pro."},
++    {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Ouvre la liste des jeux : DOOM, le PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) et tes propres jeux NES et Game Boy - mets les fichiers .nes, .gb, .gbc ou .zip des jeux que tu possèdes dans PandoraOS/Games sur la carte ; ton propre DOOM.WAD ou DOOM2.WAD va dans PandoraOS/Doom. Son sur l'audio HDMI. Seulement désarmé : armer ferme le jeu. Garde BACK appuyé deux secondes pour quitter un jeu tout de suite."},
++    {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "La caméra suit l'écran : ses images durent une ligne du capteur de plus ou de moins jusqu'à ce que\nchacune arrive juste avant un rafraîchissement. L'écran n'est pas modifié. Il faut PandoraOS Air 1.8."},
++    {"Trick Counter", "Compteur de tricks"},
++    {"Highlight Clips", "Clips de tricks"},
++    {"After a recording with tricks in it: a short clip of just the tricks next to it on the card (..._highlights.mp4, in the gallery too) - a few seconds before each trick to just after, at most a minute. Copied, not encoded again: same picture, takes a few seconds. Needs the trick counter.", "Après un enregistrement avec des tricks : un court clip des tricks seuls, à côté sur la carte (..._highlights.mp4, aussi dans la galerie) - de quelques secondes avant chaque trick à juste après, une minute au plus. Copié, pas réencodé : même image, prêt en quelques secondes. Il faut le compteur de tricks."},
++    {"Highscores", "Records"},
++    {"Signal Compass", "Boussole signal"},
++    {"Crash Assistant", "Assistant crash"},
++    {"Crash Recording", "DVR en cas de crash"},
++    {"Crash Report", "Rapport de crash"},
++    {"UPDATE", "MISE À JOUR"},
++    {"Air Update", "Mise à jour Air"},
++    {"Previous Air", "Version Air précédente"},
++    {"ENTER: UPDATE", "OK : INSTALLER"},
++    {"ENTER: GO BACK", "OK : REVENIR"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Compte tes tricks en vol et donne des points : flips, rolls, Rubik's cube, juicy flip, power loop, split-S, yaw spins. Chaque trick s'affiche dès qu'il est réussi. Le score d'un vol est sa meilleure minute ; le même trick refait dans la minute compte moins (100, 75, 50, 25 %), les tricks enchaînés comptent plus. Les meilleurs vols vont dans la liste des records sur la carte, et chaque vol avec des tricks est gardé dans PandoraOS/Flights pour les records en ligne. Il faut le gyro du contrôleur de vol : PandoraOS Air 1.9 le lit assez souvent. Un crash n'est pas un trick."},
++    {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Les dix meilleurs vols du compteur de tricks selon leur meilleure minute, gardés sur la carte (PandoraOS/highscores.txt). Reflasher PandoraOS les conserve ; le Patcher ne les efface que si tu le coches dans ses réglages."},
++    {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Quand l'image faiblit en vol : une flèche vers l'endroit où le signal était bon en dernier, et de combien tourner. Avec le GPS, elle montre cet endroit ; sans GPS, le chemin par lequel tu es venu. Il faut PandoraOS Air 1.9 (cap du contrôleur de vol) ; avec une version plus ancienne, elle se base sur le gyro."},
++    {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quand l'image disparaît en vol : OK montre ce que le drone a fait ensuite - d'après la boîte noire de l'air unit (les 30 dernières s : sticks, impact, position au sol, rotation, GPS), dès que le lien revient - et rejoue les dernières secondes au ralenti si le vol a été enregistré (DVR > DVR automatique, REC ou DVR en cas de crash). Boîte noire : PandoraOS Air 1.9."},
++    {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ON : même avec DVR automatique sur OFF, chaque vol est enregistré pour le replay de l'assistant crash, et la vidéo est effacée 5 s après le désarmement s'il ne s'est rien passé. Après REC, l'interrupteur de la télécommande ou la page du téléphone, elle est à toi et reste. OFF : avec DVR automatique sur OFF, rien ne s'enregistre tout seul."},
++    {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La page de l'assistant crash : le dernier crash de cette session, la lecture de la boîte noire, le replay et la page Drone perdu."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installe par le lien, sur l'air unit, le programme Air fourni avec ce VRX : désarmé, sans câble. Seul le programme est envoyé et vérifié, et il n'est gardé que si le VRX en a reçu l'image ; le précédent reste, pour y revenir. Marche à partir de PandoraOS Air 1.9 (1.9 et 1.10 : Lite+ seulement) ; une version plus ancienne demande une fois le Patcher. À chaque démarrage, le VRX te demande lui-même si l'air unit n'est pas à jour. L'air unit redémarre une fois."},
++    {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Retour au programme Air d'avant la dernière mise à jour (gardé sur l'air unit). Désarmé ; l'air unit redémarre."},
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "Récepteur"},
++    {"Band", "Bande"},
++    {"Antenna", "Antenne"},
++    {"Signal", "Signal"},
++    {"VRX Battery", "Batterie VRX"},
++    {"Video Standard", "Norme vidéo"},
++    {"NO PICTURE", "PAS D'IMAGE"},
++    {"ANALOG STARTING", "DÉMARRAGE ANALOG"},
++    {"HD STARTING", "DÉMARRAGE HD"},
++    {"STOP RECORDING FIRST", "ARRÊTE D'ABORD LE DVR"},
++    {"ANALOG FAILED TWICE", "ANALOG EN ÉCHEC 2 FOIS : RETOUR EN HD"},
++    {"ANALOG DID NOT START", "ANALOG N'A PAS DÉMARRÉ"},
++    {"RADIO DID NOT COME BACK", "RADIO HD SANS RÉPONSE : ÉTEINS ET RALLUME LE VRX"},
++    {"NOT INSTALLED", "NON INSTALLÉ"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD : l'air unit numérique. ANALOG : ce VRX comme récepteur analogique 5,8 GHz (test : sur table uniquement). OK change de mode : la radio redémarre, l'image arrive après quelques secondes. Impossible armé ou pendant un enregistrement. Au démarrage, le VRX est toujours en HD."},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La bande de l'émetteur analogique. OK passe sur le canal affiché en dessous dans cette bande."},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "Le canal de l'émetteur analogique dans cette bande. OK passe dessus."},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO : le récepteur prend toujours la meilleure des deux antennes. A ou B : celle-là seulement."},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "La norme vidéo de la caméra. AUTO la détecte tout seul. PAL ou NTSC : seulement celle-là."},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC DEMANDE ENCORE LE PATCHER UNE FOIS."},
++    // Only in the P1 branch
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Quand deux images tombent dans le même rafraîchissement (l'une est arrivée un peu tard par la radio), elles s'affichent l'une après l'autre au lieu de la plus récente seule : ni répétition ni saut, contre un rafraîchissement de latence au plus, rattrapé en un quart de seconde. Seulement si l'écran tourne à la fréquence de la caméra. En direct."},
++    {"This receiver has no part for it: only on the VRX Pro.", "Ce récepteur n'a pas la pièce : VRX Pro seulement."},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "Efface toute la carte SD et la reformate (exFAT). OK, puis encore OK dans les 5 s."},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "Pas sur le BETAFPV P1 : il faut le VRX Pro."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installe par le lien, sur l'air unit, le programme Air fourni avec ce VRX : désarmé, sans câble. Seul le programme est envoyé et vérifié, et il n'est gardé que si le VRX en a reçu l'image ; le précédent reste, pour y revenir. La première fois, l'air unit doit avoir PandoraOS Air 1.12 installé par le Patcher (les versions plus anciennes le refusent). À chaque démarrage, le VRX te demande lui-même si l'air unit n'est pas à jour. L'air unit redémarre une fois."},
+diff --git a/hud/lang_fr_code.inc b/hud/lang_fr_code.inc
+new file mode 100644
+index 0000000..d978f18
+--- /dev/null
++++ b/hud/lang_fr_code.inc
+@@ -0,0 +1,145 @@
++// The French of the texts that stand in the code in German and English
++// (de ? "..." : fr("...")). UTF-8; the same %-places as the English, in the same order.
++    // hud/osd_games.cpp
++    {"DISARM FIRST", "DÉSARME D'ABORD"},
++    {"NO GAMES", "AUCUN JEU"},
++    {"GAMES", "JEUX"},
++    {"OK: PLAY    BACK: CLOSE    HOLD BACK 2 S IN A GAME: QUIT", "OK : JOUER    BACK : FERMER    BACK 2 S EN JEU : QUITTER"},
++    {"YOUR OWN GAMES: PANDORAOS/GAMES ON THE CARD", "TES PROPRES JEUX : PANDORAOS/GAMES SUR LA CARTE"},
++    // hud/osd_assist.cpp
++    {"NO READABLE RECORDING", "AUCUN ENREGISTREMENT LISIBLE"},
++    {"NO RECORDING", "AUCUN ENREGISTREMENT"},
++    {"THIS FLIGHT WAS NOT RECORDED", "CE VOL N'A PAS ÉTÉ ENREGISTRÉ"},
++    {"CLOSING THE RECORDING ...", "FERMETURE DE L'ENREGISTREMENT ..."},
++    {"TRICK COUNTER", "COMPTEUR DE TRICKS"},
++    {"BEST MINUTE", "MEILL. MINUTE"},
++    {"BEST TRICK", "MEILLEUR TRICK"},
++    {"WHEN", "QUAND"},
++    {"NONE YET: TURN THE TRICK COUNTER ON (TRICKS & RACE) AND GO FLY", "ENCORE AUCUN : ACTIVE LE COMPTEUR DE TRICKS ET VA VOLER"},
++    {"ONLINE HIGHSCORES: UPLOAD THE FOLDER PANDORAOS/FLIGHTS", "RECORDS EN LIGNE : ENVOIE LE DOSSIER PANDORAOS/FLIGHTS"},
++    {"BACK: CLOSE    KEPT ON THE CARD: PANDORAOS/HIGHSCORES.TXT", "BACK : FERMER    ENREGISTRÉ SUR LA CARTE : PANDORAOS/HIGHSCORES.TXT"},
++    {"CRASH ASSISTANT", "ASSISTANT CRASH"},
++    {"Picture gone %u s ago", "Image perdue depuis %u s"},
++    {"No picture lost in flight since the start.", "Aucune perte d'image en vol depuis le démarrage."},
++    {"FROM THE AIR UNIT'S BLACK BOX", "D'APRÈS LA BOÎTE NOIRE DE L'AIR UNIT"},
++    {"Flew on for %.1f s after the picture went", "A encore volé %.1f s après la perte d'image"},
++    {"Hit after %.1f s (%.0f g)", "Impact après %.1f s (%.0f g)"},
++    {"No hard hit found", "Aucun choc violent détecté"},
++    {"Lies upside down", "Posé sur le dos"},
++    {"Lies on its side", "Posé sur le côté"},
++    {"Lies the right way up", "Posé à l'endroit"},
++    {"After it: throttle ", "Ensuite : gaz "},
++    {"Turned %.0f\xC2\xB0 %s since the picture went", "A tourné de %.0f\xC2\xB0 vers la %s depuis la perte d'image"},
++    {"%.0f m of height lost", "%.0f m d'altitude perdus"},
++    {"Disarmed after %.1f s", "Désarmé après %.1f s"},
++    {"STILL ARMED - DISARM FIRST", "ENCORE ARMÉ - DÉSARME D'ABORD"},
++    {"sats", "sat."},
++    {"This air unit keeps no black box (needs PandoraOS Air 1.9).", "Cette air unit n'a pas de boîte noire (il faut PandoraOS Air 1.9)."},
++    {"Getting the black box from the air unit ...", "Récupération de la boîte noire de l'air unit ..."},
++    {"The black box did not come whole.", "La boîte noire est arrivée incomplète."},
++    {"The black box comes once the air unit is linked again:", "La boîte noire arrive dès que l'air unit est reconnectée :"},
++    {"walk closer with the drone finder.", "approche-toi avec le menu Drone perdu."},
++    {"No loss in flight found in the black box.", "Aucune perte d'image en vol dans la boîte noire."},
++    {"OK: REPLAY (SLOW MOTION)    RIGHT: DRONE FINDER    BACK: CLOSE", "OK : REVOIR (RALENTI)    DROITE : DRONE PERDU    BACK : FERMER"},
++    {"SENDING %u %%", "ENVOI %u %%"},
++    {"AIR CHECKS ...", "L'AIR VÉRIFIE ..."},
++    {"AIR RESTARTS ...", "L'AIR REDÉMARRE ..."},
++    {"ON TRIAL ...", "À L'ESSAI ..."},
++    {"CONFIRMING ...", "CONFIRMATION ..."},
++    {"DONE", "TERMINÉ"},
++    {"FAILED: ", "ÉCHEC : "},
++    {"GOING BACK ...", "RETOUR ..."},
++    {"NO AIR FILE IN THE VRX", "PAS DE FICHIER AIR"},
++    {"NO LINK", "PAS DE LIEN"},
++    {"NOT ON THE P1", "PAS SUR LE P1"},
++    {"UP TO DATE", "À JOUR"},
++    {"PATCHER FIRST, ONCE", "PATCHER, UNE FOIS"},
++    {"NONE", "AUCUNE"},
++    {"SWITCH THE QUAD ON FIRST", "ALLUME LE DRONE"},
++    {"ALREADY UP TO DATE", "DÉJÀ À JOUR"},
++    {"ONLY WITH THE PATCHER", "SEULEMENT VIA PATCHER"},
++    {", roll left", ", roll gauche"},
++    {", roll right", ", roll droite"},
++    {", pitch forward", ", pitch avant"},
++    {", pitch back", ", pitch arrière"},
++    {", yaw left", ", yaw gauche"},
++    {", yaw right", ", yaw droite"},
++    {"right", "droite"},
++    {"left", "gauche"},
++    // hud/osd_air_prompt.cpp
++    {"THE AIR UNIT HAS ANOTHER VERSION", "L'AIR UNIT A UNE AUTRE VERSION"},
++    {"AIR UNIT IS OUT OF DATE", "L'AIR UNIT N'EST PAS À JOUR"},
++    {"AIR UNIT WITHOUT PANDORAOS AIR", "AIR UNIT SANS PANDORAOS AIR"},
++    {"ON THE AIR UNIT", "SUR L'AIR UNIT"},
++    {"THIS VRX CARRIES", "CE VRX CONTIENT"},
++    {"THIS CANNOT GO OVER THE LINK.", "IMPOSSIBLE PAR LE LIEN RADIO."},
++    {"THIS AIR VERSION TAKES NO UPDATE OVER THE LINK.", "CETTE VERSION AIR N'ACCEPTE PAS DE MISE À JOUR PAR RADIO."},
++    {"PLEASE FLASH IT ONCE WITH THE PATCHER: ", "FLASHE-LA UNE FOIS AVEC LE PATCHER : "},
++    {"AFTER THAT, UPDATES GO OVER THE LINK.", "ENSUITE, LES MISES À JOUR PASSENT PAR RADIO."},
++    {"OK / BACK: CLOSE      RIGHT: DON'T ASK AGAIN", "OK / BACK : FERMER      DROITE : NE PLUS DEMANDER"},
++    {"UPDATE IT OVER THE LINK NOW?", "LA METTRE À JOUR PAR RADIO MAINTENANT ?"},
++    {"KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE).", "LAISSE LE DRONE DÉSARMÉ, L'AIR UNIT REDÉMARRE UNE FOIS (ENV. 1 MINUTE)."},
++    {"OK: YES, UPDATE      BACK: LATER      RIGHT: DON'T ASK AGAIN", "OK : METTRE À JOUR      BACK : PLUS TARD      DROITE : NE PLUS DEMANDER"},
++    {"DONE: THE AIR UNIT IS UP TO DATE", "TERMINÉ : L'AIR UNIT EST À JOUR"},
++    {"PLEASE FLASH IT ONCE WITH THE PATCHER.", "FLASHE-LA UNE FOIS AVEC LE PATCHER."},
++    {"TRY AGAIN, OR LATER IN INFO > AIR UPDATE.", "RÉESSAIE, OU PLUS TARD DANS LE MENU INFO."},
++    {"KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS.", "LAISSE LE DRONE DÉSARMÉ. L'IMAGE SE COUPE UN INSTANT QUAND L'AIR UNIT REDÉMARRE."},
++    {"OK: AGAIN      BACK: CLOSE", "OK : RÉESSAYER      BACK : FERMER"},
++    {"OK / BACK: CLOSE", "OK / BACK : FERMER"},
++    {"BACK: CLOSE (THE UPDATE GOES ON)", "BACK : FERMER (LA MISE À JOUR CONTINUE)"},
++    // hud/hud_race_page.cpp
++    {"RACE TRACKS", "CIRCUITS"},
++    {"VIRTUAL GATES \xC2\xB7 NO GPS", "GATES VIRTUELLES \xC2\xB7 SANS GPS"},
++    {"OFF", "OFF"},
++    {"no race", "pas de course"},
++    {"built in", "intégré"},
++    {"ACTIVE", "ACTIF"},
++    {"NO RACE", "PAS DE COURSE"},
++    {"%zu GATES  \xC2\xB7  %d LAPS  \xC2\xB7  %.0f M A LAP%s", "%zu GATES  \xC2\xB7  %d TOURS  \xC2\xB7  %.0f M PAR TOUR%s"},
++    {"BEST  ", "RECORD  "},
++    {"LAP %.2f S", "TOUR %.2f S"},
++    {"%sRACE %.2f S", "%sCOURSE %.2f S"},
++    {"NO BEST TIME YET", "PAS ENCORE DE RECORD"},
++    {"HOW: PUT THE QUAD ON THE START PAD, NOSE TO THE START GATE, ARM - THE TRACK STARTS THERE.", "DRONE SUR LE PAD DE DÉPART, NEZ VERS LA GATE DE DÉPART, ARME : LE CIRCUIT COMMENCE LÀ."},
++    {"NO GPS: THE CAMERA'S IMU, ON THE LITE+ THE FC'S GYRO AND ATTITUDE. BEST WITH LITTLE WIND.", "SANS GPS : IMU DE LA CAMÉRA, SUR LITE+ GYRO ET ATTITUDE DU FC. IDÉAL PAR VENT FAIBLE."},
++    {"OK: PICK    BACK: CLOSE    %d FILE(S) IN PANDORAOS/TRACKS UNREADABLE", "OK : CHOISIR    BACK : FERMER    %d FICHIER(S) ILLISIBLE(S) DANS PANDORAOS/TRACKS"},
++    {"OK: PICK    BACK: CLOSE    YOUR OWN TRACKS: PANDORAOS/TRACKS ON THE CARD", "OK : CHOISIR    BACK : FERMER    TES CIRCUITS : PANDORAOS/TRACKS SUR LA CARTE"},
++    // hud/osd_tilt_prompt.cpp
++    {"CAMERA TILT", "INCLINAISON CAMÉRA"},
++    {"SET THE QUAD DOWN LEVEL. USE LEFT/RIGHT TO PUT THE LINE ON THE REAL HORIZON.", "POSE LE DRONE À PLAT. AVEC GAUCHE/DROITE, METS LA LIGNE SUR LE VRAI HORIZON."},
++    {"IT IS USED FOR JET'S HORIZON AND THE RACE GATES. CHANGE IT LATER: HUD > CAMERA TILT.", "SERT À L'HORIZON DE JET ET AUX GATES DE COURSE. À MODIFIER DANS LE MENU HUD."},
++    {"AUTO: MEASURED IN FLIGHT. LEFT/RIGHT SETS A FIXED VALUE OF YOUR OWN.", "AUTO : MESURÉE EN VOL. GAUCHE/DROITE POUR FIXER TA PROPRE VALEUR."},
++    {"YOUR VALUE. MEASURED IN FLIGHT: ", "TA VALEUR. MESURÉE EN VOL : "},
++    {" (AUTO: IN THE MENU, LEFT OF 0)", " (AUTO : DANS LE MENU, À GAUCHE DE 0)"},
++    {"AUTO: AFTER A FIRST FLIGHT WITH TURNS THE VRX MEASURES THE TILT ITSELF.", "AUTO : APRÈS UN PREMIER VOL AVEC VIRAGES, LE VRX MESURE L'INCLINAISON."},
++    {"NO ATTITUDE FROM THE FLIGHT CONTROLLER: THE LINE ASSUMES A LEVEL QUAD.", "PAS D'ATTITUDE DU FC : LA LIGNE SUPPOSE UN DRONE À PLAT."},
++    {"OK: SAVE      BACK: LATER", "OK : ENREGISTRER      BACK : PLUS TARD"},
++    // hud/osd_menu_rows.cpp: the uplink test
++    {"RUNNING %d/%d", "EN COURS %d/%d"},
++    {"STOPPED: ARMED", "ARRÊTÉ : ARMÉ"},
++    {"STOPPED: LINK LOST", "ARRÊTÉ : LIEN PERDU"},
++    {"%d B, %s frame: %s kB/s arrived, written %s, %s %% lost", "%d o, trame %s : %s ko/s reçus, écrits %s, %s %% perdus"},
++    {"short", "courte"},
++    {"standard", "normale"},
++    // hud/hud_styles.cpp
++    {"BACK TO SIGNAL", "RETOUR AU SIGNAL"},
++    {"TURN ROUND  %.0f\xC2\xB0", "DEMI-TOUR  %.0f\xC2\xB0"},
++    {"STRAIGHT ON", "TOUT DROIT"},
++    {"HEADING", "CAP"},
++    {"RIGHT", "DROITE"},
++    {"LEFT", "GAUCHE"},
++    {"CRASH REPORT READY  -  OK: OPEN", "RAPPORT DE CRASH PRÊT  -  OK : OUVRIR"},
++    {"PICTURE LOST  -  OK: CRASH ASSISTANT", "IMAGE PERDUE  -  OK : ASSISTANT CRASH"},
++    {"MAKING THE HIGHLIGHT CLIP  %d %%", "CRÉATION DU CLIP DE TRICKS  %d %%"},
++    {"HIGHLIGHT CLIP READY", "CLIP DE TRICKS PRÊT"},
++    {"NO HIGHLIGHT CLIP", "PAS DE CLIP DE TRICKS"},
++    {"L %d/%d", "T %d/%d"},
++    {"TO THE START", "AU DÉPART"},
++    {"ARM", "ARME"},
++    {"FINISH", "ARRIVÉE"},
++    {"GATE %s", "GATE %s"},
++    {"BEST %s", "RECORD %s"},
++    {"   THEO. %s", "   THÉOR. %s"},
++    {"LAP %d", "TOUR %d"},
++    {"BEST LAP", "RECORD"},
++    {"RACE: NO MOTION DATA - NEEDS PANDORAOS AIR", "COURSE : PAS DE DONNÉES DE MOUVEMENT - IL FAUT PANDORAOS AIR"},
+diff --git a/hud/menu_de.cpp b/hud/menu_de.cpp
+index 774f482..7d30db8 100644
+--- a/hud/menu_de.cpp
++++ b/hud/menu_de.cpp
+@@ -26,6 +26,12 @@ const Tr kZh[] = {
+ const Tr kJa[] = {
+ #include "hud/lang_ja.inc"
+ };
++const Tr kFr[] = {
++#include "hud/lang_fr.inc"
++};
++const Tr kFrCode[] = {
++#include "hud/lang_fr_code.inc"
++};
+ const Tr kEn[] = {
+ #include "hud/lang_en.inc"
+ };
+@@ -44,8 +50,9 @@ const Map& map_for(int lang) {
+     static const Map it = [] { Map m; fill(m, kIt); return m; }();
+     static const Map zh = [] { Map m; fill(m, kZh); return m; }();
+     static const Map ja = [] { Map m; fill(m, kJa); return m; }();
++    static const Map fr = [] { Map m; fill(m, kFr); return m; }();
+     static const Map none;
+-    switch (lang) { case 0: return de; case 1: return en; case 2: return es; case 3: return it; case 4: return zh; case 5: return ja; default: return none; }
++    switch (lang) { case 0: return de; case 1: return en; case 2: return es; case 3: return it; case 4: return zh; case 5: return ja; case kUiFrench: return fr; default: return none; }
+ }
+ }  // namespace
+ 
+@@ -53,7 +60,7 @@ int ui_lang() { return g_lang.load(std::memory_order_relaxed); }
+ void ui_lang_set(int lang) { g_lang.store(lang < 0 || lang >= kUiLangs ? 0 : lang, std::memory_order_relaxed); render::text_cjk_japanese = ui_lang() == 5; }
+ bool ui_lang_cjk() { const int l = ui_lang(); return l == 4 || l == 5; }
+ const char* ui_lang_name(int lang) {
+-    static const char* k[kUiLangs] = {"Deutsch", "English", "Espa\xC3\xB1ol", "Italiano", "\xE4\xB8\xAD\xE6\x96\x87", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"};
++    static const char* k[kUiLangs] = {"Deutsch", "English", "Espa\xC3\xB1ol", "Italiano", "\xE4\xB8\xAD\xE6\x96\x87", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "Fran\xC3\xA7" "ais"};
+     return k[lang < 0 || lang >= kUiLangs ? 0 : lang];
+ }
+ 
+@@ -63,3 +70,11 @@ const char* menu_de(const char* en) {
+     auto it = m.find(en);
+     return it == m.end() ? en : it->second;
+ }
++
++const char* fr(const char* en) {
++    if (ui_lang() != kUiFrench) return en;
++    static const Map m = [] { Map t; fill(t, kFrCode); return t; }();
++    auto it = m.find(en);
++    return it == m.end() ? en : it->second;
++}
++bool ui_lang_comma() { const int l = ui_lang(); return l == 0 || l == kUiFrench; }
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 3e8aa40..a789b84 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1663,6 +1663,11 @@ class OSD : public display::VideoListener {
+         // hook reads them, glReadPixels).
+         void test_init();
+         int  test_menu_tab() const { return menu_tab; }
++        int  test_menu_index() const { return menu_index; }
++        int  test_menu_type() const {                    // of the row lit (MenuItem::type), -1 none
++            const auto rows = menu_items(menu_tab);
++            return menu_index >= 0 && menu_index < (int)rows.size() ? rows[menu_index].type : -1;
++        }
+         bool test_menu_row(const char* label) const {   // the row lit
+             const auto rows = menu_items(menu_tab);
+             return menu_index >= 0 && menu_index < (int)rows.size() && rows[menu_index].label && !strcmp(rows[menu_index].label, label);
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 2b77ba7..7f8038c 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -150,50 +150,50 @@ void OSD::render_air_prompt(int W, int H) {
+     fill(cx, cy, cw, 8 * u, mark, 1.0f);
+     const float x0 = cx + 70 * u, x1 = cx + cw - 70 * u;
+     float y = cy + 120 * u;
+-    const char* title = air_prompt_unsure_ ? (de ? "AIR UNIT HAT EINE ANDERE VERSION" : "THE AIR UNIT HAS ANOTHER VERSION")
+-                                           : (de ? "AIR UNIT IST VERALTET" : "AIR UNIT IS OUT OF DATE");
+-    if (air_prompt_kind_ == 3) title = de ? "AIR UNIT OHNE PANDORAOS AIR" : "AIR UNIT WITHOUT PANDORAOS AIR";
++    const char* title = air_prompt_unsure_ ? (de ? "AIR UNIT HAT EINE ANDERE VERSION" : fr("THE AIR UNIT HAS ANOTHER VERSION"))
++                                           : (de ? "AIR UNIT IST VERALTET" : fr("AIR UNIT IS OUT OF DATE"));
++    if (air_prompt_kind_ == 3) title = de ? "AIR UNIT OHNE PANDORAOS AIR" : fr("AIR UNIT WITHOUT PANDORAOS AIR");
+     text(title, x0, y, 52 * u, 0, ink, 1.0f);
+     y += 34 * u;
+     fill(x0, y, 120 * u, 5 * u, mark, 1.0f);
+     y += 78 * u;
+-    text(de ? "AUF DER AIR UNIT" : "ON THE AIR UNIT", x0, y, 26 * u, 0, quiet, 1.0f);
++    text(de ? "AUF DER AIR UNIT" : fr("ON THE AIR UNIT"), x0, y, 26 * u, 0, quiet, 1.0f);
+     text(short_ver(air_prompt_from_), x0 + 460 * u, y, 30 * u, 0, air_prompt_kind_ == 1 ? amber : red, 1.0f);
+     y += 52 * u;
+-    text(de ? "DIESER VRX HAT" : "THIS VRX CARRIES", x0, y, 26 * u, 0, quiet, 1.0f);
++    text(de ? "DIESER VRX HAT" : fr("THIS VRX CARRIES"), x0, y, 26 * u, 0, quiet, 1.0f);
+     text(short_ver(air_prompt_to_), x0 + 460 * u, y, 30 * u, 0, data, 1.0f);
+     y += 86 * u;
+ 
+     std::string foot;
+     if (air_prompt_kind_ != 1) {
+         // its own update check takes no program over the link (up to Air 1.12-t4), or no PandoraOS Air at all
+-        text(air_prompt_kind_ == 3 ? (de ? "ÜBER FUNK GEHT DAS NICHT." : "THIS CANNOT GO OVER THE LINK.")
++        text(air_prompt_kind_ == 3 ? (de ? "ÜBER FUNK GEHT DAS NICHT." : fr("THIS CANNOT GO OVER THE LINK."))
+                                    : (de ? "DIESE AIR-VERSION NIMMT KEIN UPDATE ÜBER FUNK AN."
+-                                         : "THIS AIR VERSION TAKES NO UPDATE OVER THE LINK."),
++                                         : fr("THIS AIR VERSION TAKES NO UPDATE OVER THE LINK.")),
+              x0, y, 30 * u, 0, ink, 1.0f);
+         y += 52 * u;
+         const std::string file = "PandoraOS-Air-" + short_ver(air_prompt_to_) + ".pandora";
+-        text((de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN: " : "PLEASE FLASH IT ONCE WITH THE PATCHER: ") + file,
++        text((de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN: " : fr("PLEASE FLASH IT ONCE WITH THE PATCHER: ")) + file,
+              x0, y, 24 * u, 0, quiet, 1.0f);
+         y += 40 * u;
+-        text(de ? "DANACH GEHEN UPDATES ÜBER FUNK." : "AFTER THAT, UPDATES GO OVER THE LINK.", x0, y, 24 * u, 0, quiet, 1.0f);
+-        foot = de ? "OK / BACK: SCHLIESSEN      RECHTS: NICHT MEHR FRAGEN" : "OK / BACK: CLOSE      RIGHT: DON'T ASK AGAIN";
++        text(de ? "DANACH GEHEN UPDATES ÜBER FUNK." : fr("AFTER THAT, UPDATES GO OVER THE LINK."), x0, y, 24 * u, 0, quiet, 1.0f);
++        foot = de ? "OK / BACK: SCHLIESSEN      RECHTS: NICHT MEHR FRAGEN" : fr("OK / BACK: CLOSE      RIGHT: DON'T ASK AGAIN");
+     } else if (!air_prompt_started_) {
+-        text(de ? "JETZT ÜBER FUNK AKTUALISIEREN?" : "UPDATE IT OVER THE LINK NOW?", x0, y, 34 * u, 0, ink, 1.0f);
++        text(de ? "JETZT ÜBER FUNK AKTUALISIEREN?" : fr("UPDATE IT OVER THE LINK NOW?"), x0, y, 34 * u, 0, ink, 1.0f);
+         y += 52 * u;
+         text(de ? "DIE DROHNE BLEIBT DISARMED, DIE AIR UNIT STARTET EINMAL NEU (CA. 1 MINUTE)."
+-                : "KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE).",
++                : fr("KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE)."),
+              x0, y, 24 * u, 0, quiet, 1.0f);
+         if (air_prompt_from_ == "pandora-1.9") {   // its radio firmware stays: no frame mode 3 (that came with 1.10.1)
+             y += 40 * u;
+             text(tr("RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE."), x0, y, 24 * u, 0, quiet, 1.0f);
+         }
+         foot = de ? "OK: JA, AKTUALISIEREN      BACK: SPÄTER      RECHTS: NICHT MEHR FRAGEN"
+-                  : "OK: YES, UPDATE      BACK: LATER      RIGHT: DON'T ASK AGAIN";
++                  : fr("OK: YES, UPDATE      BACK: LATER      RIGHT: DON'T ASK AGAIN");
+     } else {
+         const std::string st = assist_menu_status("Air Update");
+         const bool failed = phase == kg::AirOtaLink::kFailed, done = phase == kg::AirOtaLink::kDone;
+-        text(done ? (de ? "FERTIG: DIE AIR UNIT IST AKTUELL" : "DONE: THE AIR UNIT IS UP TO DATE") : st, x0, y, 34 * u, 0,
++        text(done ? (de ? "FERTIG: DIE AIR UNIT IST AKTUELL" : fr("DONE: THE AIR UNIT IS UP TO DATE")) : st, x0, y, 34 * u, 0,
+              failed ? red : done ? green : ink, 1.0f);
+         y += 40 * u;
+         if (phase == kg::AirOtaLink::kSending) {
+@@ -205,16 +205,16 @@ void OSD::render_air_prompt(int W, int H) {
+         y += 50 * u;
+         if (failed)
+             text(O.get_msg().find("NOT FOR THIS") != std::string::npos
+-                     ? (de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN." : "PLEASE FLASH IT ONCE WITH THE PATCHER.")
+-                     : (de ? "NOCHMAL VERSUCHEN ODER SPÄTER UNTER INFO > AIR-UPDATE." : "TRY AGAIN, OR LATER IN INFO > AIR UPDATE."),
++                     ? (de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN." : fr("PLEASE FLASH IT ONCE WITH THE PATCHER."))
++                     : (de ? "NOCHMAL VERSUCHEN ODER SPÄTER UNTER INFO > AIR-UPDATE." : fr("TRY AGAIN, OR LATER IN INFO > AIR UPDATE.")),
+                  x0, y, 24 * u, 0, quiet, 1.0f);
+         else if (!done)
+             text(de ? "DIE DROHNE BLEIBT DISARMED. DAS BILD IST KURZ WEG, WENN DIE AIR UNIT NEU STARTET."
+-                    : "KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS.",
++                    : fr("KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS."),
+                  x0, y, 24 * u, 0, quiet, 1.0f);
+-        foot = failed ? (de ? "OK: NOCHMAL      BACK: SCHLIESSEN" : "OK: AGAIN      BACK: CLOSE")
+-             : done   ? (de ? "OK / BACK: SCHLIESSEN" : "OK / BACK: CLOSE")
+-                      : (de ? "BACK: SCHLIESSEN (DAS UPDATE LÄUFT WEITER)" : "BACK: CLOSE (THE UPDATE GOES ON)");
++        foot = failed ? (de ? "OK: NOCHMAL      BACK: SCHLIESSEN" : fr("OK: AGAIN      BACK: CLOSE"))
++             : done   ? (de ? "OK / BACK: SCHLIESSEN" : fr("OK / BACK: CLOSE"))
++                      : (de ? "BACK: SCHLIESSEN (DAS UPDATE LÄUFT WEITER)" : fr("BACK: CLOSE (THE UPDATE GOES ON)"));
+     }
+     text(foot, x0, cy + ch - 50 * u, 24 * u, 0, quiet, 0.9f);
+ }
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index c624dcc..65f5783 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -401,7 +401,7 @@ void OSD::assist_dvr_service() {
+         }
+         if (now - replay_asked_us_ > 10000000ULL) {
+             replay_state_.store(0);
+-            replay_msg_ = ui_lang() == 0 ? "KEINE LESBARE AUFNAHME" : "NO READABLE RECORDING";
++            replay_msg_ = ui_lang() == 0 ? "KEINE LESBARE AUFNAHME" : fr("NO READABLE RECORDING");
+             printf("crash assist: no readable recording for the replay\n");
+         }
+     }
+@@ -445,9 +445,9 @@ bool OSD::assist_key(int key) {
+             const bool rec = DvrRecorder::instance().is_recording();
+             auto recs = dvr_lib::list_recordings();
+             if (!rec && recs.empty()) {
+-                replay_msg_ = ui_lang() == 0 ? "KEINE AUFNAHME DA" : "NO RECORDING";
++                replay_msg_ = ui_lang() == 0 ? "KEINE AUFNAHME DA" : fr("NO RECORDING");
+             } else if (crash_known_ && crash_rec_file_.empty()) {   // 1.12.2-t2: not some older flight
+-                replay_msg_ = ui_lang() == 0 ? "DIESER FLUG WURDE NICHT AUFGENOMMEN" : "THIS FLIGHT WAS NOT RECORDED";
++                replay_msg_ = ui_lang() == 0 ? "DIESER FLUG WURDE NICHT AUFGENOMMEN" : fr("THIS FLIGHT WAS NOT RECORDED");
+             } else {
+                 const uint64_t now = get_time_us();
+                 replay_file_ = crash_known_ ? crash_rec_file_ : std::string();
+@@ -455,7 +455,7 @@ bool OSD::assist_key(int key) {
+                 if (rec) assist_rec_req_.store(3);
+                 replay_asked_us_ = now;
+                 replay_state_.store(1);
+-                replay_msg_ = ui_lang() == 0 ? "AUFNAHME WIRD GESCHLOSSEN ..." : "CLOSING THE RECORDING ...";
++                replay_msg_ = ui_lang() == 0 ? "AUFNAHME WIRD GESCHLOSSEN ..." : fr("CLOSING THE RECORDING ...");
+                 assist_page_ = 0;
+             }
+         }
+@@ -512,12 +512,12 @@ bool OSD::render_assist_page(int W, int H) {
+         fill(0, 0, (float)W, (float)H, ground, 1.0f);
+         text("HIGHSCORES", x0, py + 140 * u, 64 * u, 0, ink, 1.0f);
+         fill(x0, py + 162 * u, 120 * u, 5 * u, accent, 1.0f);
+-        text(de ? "TRICK-Z\xC3\x84HLER" : "TRICK COUNTER", x1, py + 140 * u, 30 * u, 2, quiet, 1.0f);
++        text(de ? "TRICK-Z\xC3\x84HLER" : fr("TRICK COUNTER"), x1, py + 140 * u, 30 * u, 2, quiet, 1.0f);
+         const float top = py + 230 * u, row = 64 * u;
+-        text(de ? "BESTE MINUTE" : "BEST MINUTE", x0 + 90 * u, top, 22 * u, 0, quiet, 0.8f);   // 1.11
++        text(de ? "BESTE MINUTE" : fr("BEST MINUTE"), x0 + 90 * u, top, 22 * u, 0, quiet, 0.8f);   // 1.11
+         text("TRICKS", x0 + 330 * u, top, 22 * u, 0, quiet, 0.8f);
+-        text(de ? "BESTER TRICK" : "BEST TRICK", x0 + 520 * u, top, 22 * u, 0, quiet, 0.8f);
+-        text(de ? "WANN" : "WHEN", x0 + 1000 * u, top, 22 * u, 0, quiet, 0.8f);
++        text(de ? "BESTER TRICK" : fr("BEST TRICK"), x0 + 520 * u, top, 22 * u, 0, quiet, 0.8f);
++        text(de ? "WANN" : fr("WHEN"), x0 + 1000 * u, top, 22 * u, 0, quiet, 0.8f);
+         text("PILOT", x1, top, 22 * u, 2, quiet, 0.8f);
+         for (size_t i = 0; i < hs_view_.size() && i < 10; i++) {
+             const motion::Highscore& h = hs_view_[i];
+@@ -535,94 +535,94 @@ bool OSD::render_assist_page(int W, int H) {
+         }
+         if (hs_view_.empty())
+             text(de ? "NOCH KEINE: TRICK-Z\xC3\x84HLER ANSCHALTEN (TRICKS & RENNEN) UND LOSFLIEGEN"
+-                    : "NONE YET: TURN THE TRICK COUNTER ON (TRICKS & RACE) AND GO FLY",
++                    : fr("NONE YET: TURN THE TRICK COUNTER ON (TRICKS & RACE) AND GO FLY"),
+                  x0, top + 90 * u, 30 * u, 0, quiet, 1.0f);
+         text(de ? "ONLINE-BESTENLISTE: DEN ORDNER PANDORAOS/FLIGHTS HOCHLADEN"
+-                : "ONLINE HIGHSCORES: UPLOAD THE FOLDER PANDORAOS/FLIGHTS", x0, py + ph - 110 * u, 24 * u, 0, quiet, 0.8f);   // 1.11
++                : fr("ONLINE HIGHSCORES: UPLOAD THE FOLDER PANDORAOS/FLIGHTS"), x0, py + ph - 110 * u, 24 * u, 0, quiet, 0.8f);   // 1.11
+         text(de ? "BACK: SCHLIESSEN    GESPEICHERT AUF DER KARTE: PANDORAOS/HIGHSCORES.TXT"
+-                : "BACK: CLOSE    KEPT ON THE CARD: PANDORAOS/HIGHSCORES.TXT", x0, py + ph - 70 * u, 24 * u, 0, quiet, 0.8f);
++                : fr("BACK: CLOSE    KEPT ON THE CARD: PANDORAOS/HIGHSCORES.TXT"), x0, py + ph - 70 * u, 24 * u, 0, quiet, 0.8f);
+         return true;
+     }
+     // ---- the crash assistant ----
+     fill(0, 0, (float)W, (float)H, ground, 0.94f);
+-    text(de ? "CRASH-ASSISTENT" : "CRASH ASSISTANT", x0, py + 130 * u, 60 * u, 0, ink, 1.0f);
++    text(de ? "CRASH-ASSISTENT" : fr("CRASH ASSISTANT"), x0, py + 130 * u, 60 * u, 0, ink, 1.0f);
+     fill(x0, py + 152 * u, 120 * u, 5 * u, accent, 1.0f);
+     const uint64_t now = get_time_us();
+     float y = py + 240 * u;
+     const float lh = 56 * u;
+     auto line = [&](const char* s, const float* c, float px2 = 34) { text(s, x0, y, px2 * u, 0, c, 1.0f); y += lh; };
+     if ((crash_active_ || crash_known_) && crash_loss_us_) {
+-        snprintf(b, sizeof(b), de ? "Bild weg seit %u s" : "Picture gone %u s ago", (unsigned)((now - crash_loss_us_) / 1000000ULL));
++        snprintf(b, sizeof(b), de ? "Bild weg seit %u s" : fr("Picture gone %u s ago"), (unsigned)((now - crash_loss_us_) / 1000000ULL));
+         line(b, amber);
+     } else if (!crash_report_ok_) {
+-        line(de ? "Kein Bildverlust im Flug seit dem Start." : "No picture lost in flight since the start.", quiet);
++        line(de ? "Kein Bildverlust im Flug seit dem Start." : fr("No picture lost in flight since the start."), quiet);
+     }
+     const kg::BlackBoxLink& B = kg::blackbox_link();
+     if (crash_report_ok_ && crash_report_.valid) {
+         const kg::CrashReport& r = crash_report_;
+         y += 10 * u;
+-        text(de ? "AUS DER BLACK BOX DER AIR UNIT" : "FROM THE AIR UNIT'S BLACK BOX", x0, y, 24 * u, 0, quiet, 0.9f);
++        text(de ? "AUS DER BLACK BOX DER AIR UNIT" : fr("FROM THE AIR UNIT'S BLACK BOX"), x0, y, 24 * u, 0, quiet, 0.9f);
+         y += 50 * u;
+         if (r.flew_s >= 0) {
+-            snprintf(b, sizeof(b), de ? "Nach dem Bildverlust noch %.1f s geflogen" : "Flew on for %.1f s after the picture went", r.flew_s);
+-            for (char* c = b; de && *c; ++c) if (*c == '.') *c = ',';
++            snprintf(b, sizeof(b), de ? "Nach dem Bildverlust noch %.1f s geflogen" : fr("Flew on for %.1f s after the picture went"), r.flew_s);
++            for (char* c = b; ui_lang_comma() && *c; ++c) if (*c == '.') *c = ',';
+             line(b, ink);
+         }
+         if (r.impact) {
+-            snprintf(b, sizeof(b), de ? "Aufprall nach %.1f s (%.0f g)" : "Hit after %.1f s (%.0f g)", r.impact_after_s, r.impact_g);
+-            for (char* c = b; de && *c; ++c) if (*c == '.') *c = ',';
++            snprintf(b, sizeof(b), de ? "Aufprall nach %.1f s (%.0f g)" : fr("Hit after %.1f s (%.0f g)"), r.impact_after_s, r.impact_g);
++            for (char* c = b; ui_lang_comma() && *c; ++c) if (*c == '.') *c = ',';
+             line(b, amber);
+-        } else line(de ? "Kein harter Aufprall erkannt" : "No hard hit found", ink);
++        } else line(de ? "Kein harter Aufprall erkannt" : fr("No hard hit found"), ink);
+         if (r.lies >= 0) {
+-            const char* l = r.lies == 2 ? (de ? "Liegt auf dem Kopf" : "Lies upside down")
+-                          : r.lies == 1 ? (de ? "Liegt auf der Seite" : "Lies on its side")
+-                                        : (de ? "Liegt richtig herum" : "Lies the right way up");
++            const char* l = r.lies == 2 ? (de ? "Liegt auf dem Kopf" : fr("Lies upside down"))
++                          : r.lies == 1 ? (de ? "Liegt auf der Seite" : fr("Lies on its side"))
++                                        : (de ? "Liegt richtig herum" : fr("Lies the right way up"));
+             line(l, ink);
+         }
+         if (r.throttle >= 0) {
+-            std::string s2 = de ? "Danach: Gas " : "After it: throttle ";
++            std::string s2 = de ? "Danach: Gas " : fr("After it: throttle ");
+             snprintf(b, sizeof(b), "%d %%", (int)std::lround(r.throttle * 100)); s2 += b;
+-            if (r.roll_dir) s2 += de ? (r.roll_dir < 0 ? ", Roll links" : ", Roll rechts") : (r.roll_dir < 0 ? ", roll left" : ", roll right");
+-            if (r.pitch_dir) s2 += de ? (r.pitch_dir > 0 ? ", Nick vor" : ", Nick zur\xC3\xBC" "ck") : (r.pitch_dir > 0 ? ", pitch forward" : ", pitch back");
+-            if (r.yaw_dir) s2 += de ? (r.yaw_dir < 0 ? ", Gier links" : ", Gier rechts") : (r.yaw_dir < 0 ? ", yaw left" : ", yaw right");
++            if (r.roll_dir) s2 += de ? (r.roll_dir < 0 ? ", Roll links" : ", Roll rechts") : fr(r.roll_dir < 0 ? ", roll left" : ", roll right");
++            if (r.pitch_dir) s2 += de ? (r.pitch_dir > 0 ? ", Nick vor" : ", Nick zur\xC3\xBC" "ck") : fr(r.pitch_dir > 0 ? ", pitch forward" : ", pitch back");
++            if (r.yaw_dir) s2 += de ? (r.yaw_dir < 0 ? ", Gier links" : ", Gier rechts") : fr(r.yaw_dir < 0 ? ", yaw left" : ", yaw right");
+             line(s2.c_str(), ink);
+         }
+         if (r.have_turn && std::fabs(r.turn_deg) >= 20) {
+-            snprintf(b, sizeof(b), de ? "Seit dem Bildverlust um %.0f\xC2\xB0 nach %s gedreht" : "Turned %.0f\xC2\xB0 %s since the picture went",
+-                     std::fabs(r.turn_deg), de ? (r.turn_deg > 0 ? "rechts" : "links") : (r.turn_deg > 0 ? "right" : "left"));
++            snprintf(b, sizeof(b), de ? "Seit dem Bildverlust um %.0f\xC2\xB0 nach %s gedreht" : fr("Turned %.0f\xC2\xB0 %s since the picture went"),
++                     std::fabs(r.turn_deg), de ? (r.turn_deg > 0 ? "rechts" : "links") : fr(r.turn_deg > 0 ? "right" : "left"));
+             line(b, ink);
+         }
+         if (r.have_alt && r.alt_drop_m > 1.5f) {
+-            snprintf(b, sizeof(b), de ? "%.0f m H\xC3\xB6he verloren" : "%.0f m of height lost", r.alt_drop_m);
++            snprintf(b, sizeof(b), de ? "%.0f m H\xC3\xB6he verloren" : fr("%.0f m of height lost"), r.alt_drop_m);
+             line(b, ink);
+         }
+         if (r.disarmed) {
+-            snprintf(b, sizeof(b), de ? "Disarmt nach %.1f s" : "Disarmed after %.1f s", r.disarm_after_s);
+-            for (char* c = b; de && *c; ++c) if (*c == '.') *c = ',';
++            snprintf(b, sizeof(b), de ? "Disarmt nach %.1f s" : fr("Disarmed after %.1f s"), r.disarm_after_s);
++            for (char* c = b; ui_lang_comma() && *c; ++c) if (*c == '.') *c = ',';
+             line(b, quiet);
+-        } else if (crash_last_arm_ == 1) line(de ? "NOCH SCHARF - ERST DISARMEN" : "STILL ARMED - DISARM FIRST", red);
++        } else if (crash_last_arm_ == 1) line(de ? "NOCH SCHARF - ERST DISARMEN" : fr("STILL ARMED - DISARM FIRST"), red);
+         if (r.have_gps) {
+-            snprintf(b, sizeof(b), "GPS: %.6f, %.6f (%d %s)", r.lat, r.lon, r.sats, de ? "Sat." : "sats");
++            snprintf(b, sizeof(b), "GPS: %.6f, %.6f (%d %s)", r.lat, r.lon, r.sats, de ? "Sat." : fr("sats"));
+             line(b, data);
+         }
+     } else if (crash_active_ || crash_known_) {
+         y += 10 * u;
+         const int st = B.state.load();
+         if (!B.air_has.load() && osd_vars.radio_link.state == 2)
+-            line(de ? "Diese Air Unit hat keine Black Box (PandoraOS Air 1.9 n\xC3\xB6tig)." : "This air unit keeps no black box (needs PandoraOS Air 1.9).", quiet);
+-        else if (st == 1) line(de ? "Black Box wird von der Air Unit geholt ..." : "Getting the black box from the air unit ...", ink);
+-        else if (st == 3) line(de ? "Die Black Box kam nicht vollst\xC3\xA4ndig an." : "The black box did not come whole.", amber);
++            line(de ? "Diese Air Unit hat keine Black Box (PandoraOS Air 1.9 n\xC3\xB6tig)." : fr("This air unit keeps no black box (needs PandoraOS Air 1.9)."), quiet);
++        else if (st == 1) line(de ? "Black Box wird von der Air Unit geholt ..." : fr("Getting the black box from the air unit ..."), ink);
++        else if (st == 3) line(de ? "Die Black Box kam nicht vollst\xC3\xA4ndig an." : fr("The black box did not come whole."), amber);
+         else {
+-            line(de ? "Die Black Box kommt, sobald die Air Unit wieder verbunden ist:" : "The black box comes once the air unit is linked again:", ink);
+-            line(de ? "mit dem Drohnenfinder n\xC3\xA4her herangehen." : "walk closer with the drone finder.", quiet);
++            line(de ? "Die Black Box kommt, sobald die Air Unit wieder verbunden ist:" : fr("The black box comes once the air unit is linked again:"), ink);
++            line(de ? "mit dem Drohnenfinder n\xC3\xA4her herangehen." : fr("walk closer with the drone finder."), quiet);
+         }
+     }
+     if (crash_report_ok_ && !crash_report_.valid)
+-        line(de ? "In der Black Box ist kein Bildverlust im Flug zu finden." : "No loss in flight found in the black box.", quiet);
++        line(de ? "In der Black Box ist kein Bildverlust im Flug zu finden." : fr("No loss in flight found in the black box."), quiet);
+     const float foot = py + ph - 80 * u;
+     if (!replay_msg_.empty()) text(replay_msg_, x0, foot - 60 * u, 30 * u, 0, accent, 1.0f);
+     text(de ? "OK: WIEDERHOLUNG (ZEITLUPE)    RECHTS: DROHNENFINDER    BACK: SCHLIESSEN"
+-            : "OK: REPLAY (SLOW MOTION)    RIGHT: DRONE FINDER    BACK: CLOSE", x0, foot, 26 * u, 0, quiet, 1.0f);
++            : fr("OK: REPLAY (SLOW MOTION)    RIGHT: DRONE FINDER    BACK: CLOSE"), x0, foot, 26 * u, 0, quiet, 1.0f);
+     signal_render(prof::kWakeAnim);
+     return true;
+ }
+@@ -638,32 +638,32 @@ std::string OSD::assist_menu_status(const char* L) {
+         switch (ph) {
+             case kg::AirOtaLink::kSending: {
+                 const uint32_t sz = O.size.load(), h = O.have.load();
+-                char b[48]; snprintf(b, sizeof(b), de ? "SENDE %u %%" : "SENDING %u %%", sz ? (unsigned)(100ull * h / sz) : 0u);
++                char b[48]; snprintf(b, sizeof(b), de ? "SENDE %u %%" : fr("SENDING %u %%"), sz ? (unsigned)(100ull * h / sz) : 0u);
+                 return b;
+             }
+-            case kg::AirOtaLink::kChecking: return de ? "AIR PR\xC3\x9C" "FT ..." : "AIR CHECKS ...";
+-            case kg::AirOtaLink::kRestarting: return de ? "AIR STARTET NEU ..." : "AIR RESTARTS ...";
+-            case kg::AirOtaLink::kWaitTrial: return de ? "PROBELAUF ..." : "ON TRIAL ...";
+-            case kg::AirOtaLink::kConfirming: return de ? "BEST\xC3\x84TIGE ..." : "CONFIRMING ...";
+-            case kg::AirOtaLink::kDone: return de ? "FERTIG" : "DONE";
+-            case kg::AirOtaLink::kFailed: return (de ? "FEHLER: " : "FAILED: ") + O.get_msg();
+-            case kg::AirOtaLink::kBack: return de ? "ZUR\xC3\x9C" "CK ..." : "GOING BACK ...";
++            case kg::AirOtaLink::kChecking: return de ? "AIR PR\xC3\x9C" "FT ..." : fr("AIR CHECKS ...");
++            case kg::AirOtaLink::kRestarting: return de ? "AIR STARTET NEU ..." : fr("AIR RESTARTS ...");
++            case kg::AirOtaLink::kWaitTrial: return de ? "PROBELAUF ..." : fr("ON TRIAL ...");
++            case kg::AirOtaLink::kConfirming: return de ? "BEST\xC3\x84TIGE ..." : fr("CONFIRMING ...");
++            case kg::AirOtaLink::kDone: return de ? "FERTIG" : fr("DONE");
++            case kg::AirOtaLink::kFailed: return (de ? "FEHLER: " : fr("FAILED: ")) + O.get_msg();
++            case kg::AirOtaLink::kBack: return de ? "ZUR\xC3\x9C" "CK ..." : fr("GOING BACK ...");
+             default: break;
+         }
+         if (!air_menu_note_.empty() && get_time_us() - air_menu_note_us_ < 3000000ULL) return air_menu_note_;   // 1.12-t7
+-        if (pv.empty()) return de ? "KEINE AIR-DATEI IM VRX" : "NO AIR FILE IN THE VRX";
+-        if (osd_vars.radio_link.state != 2) return de ? "KEIN LINK" : "NO LINK";
+-        if (O.air_kind.load() == AR_AIR_P1) return de ? "NICHT BEIM P1" : "NOT ON THE P1";
+-        if (av == pv) return de ? "AKTUELL" : "UP TO DATE";
++        if (pv.empty()) return de ? "KEINE AIR-DATEI IM VRX" : fr("NO AIR FILE IN THE VRX");
++        if (osd_vars.radio_link.state != 2) return de ? "KEIN LINK" : fr("NO LINK");
++        if (O.air_kind.load() == AR_AIR_P1) return de ? "NICHT BEIM P1" : fr("NOT ON THE P1");
++        if (av == pv) return de ? "AKTUELL" : fr("UP TO DATE");
+         // 1.12-t7: up to Air 1.12-t4 its own check refused every real program: the Patcher, once
+         // (but for Air 1.9 and 1.10.1 on a Lite+: the EXEC file, base/assist.hpp)
+         if (!O.air_ota.load() ||
+-            (!av.empty() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) == kg::AirOtaFile::kNone)) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
++            (!av.empty() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) == kg::AirOtaFile::kNone)) return de ? "EINMAL PER PATCHER" : fr("PATCHER FIRST, ONCE");
+         return pv;
+     }
+     if (!strcmp(L, "Previous Air")) {
+         const std::string prev = kg::air_ota_link().get_air_prev();
+-        return prev.empty() ? (de ? "KEINE" : "NONE") : prev;
++        return prev.empty() ? (de ? "KEINE" : fr("NONE")) : prev;
+     }
+     return std::string();
+ }
+@@ -676,13 +676,13 @@ void OSD::assist_menu_enter(const char* L) {
+     const bool busy = ph == kg::AirOtaLink::kSending || ph == kg::AirOtaLink::kChecking || ph == kg::AirOtaLink::kRestarting ||
+                       ph == kg::AirOtaLink::kWaitTrial || ph == kg::AirOtaLink::kConfirming || ph == kg::AirOtaLink::kBack;
+     if (busy) return;
+-    if (arm_seen_ == 1) { O.set_msg(ui_lang() == 0 ? "ERST DISARMEN" : "DISARM FIRST"); O.phase.store(kg::AirOtaLink::kFailed); return; }
++    if (arm_seen_ == 1) { O.set_msg(ui_lang() == 0 ? "ERST DISARMEN" : fr("DISARM FIRST")); O.phase.store(kg::AirOtaLink::kFailed); return; }
+     if (!strcmp(L, "Air Update")) {
+         const std::string pv = kg::air_ota_payload_version();
+         const std::string av = O.get_air_ver();
+         const bool de = ui_lang() == 0;
+         // 1.12-t7: a word when OK does nothing - it did not look like anything happened
+-        auto note = [&](const char* d, const char* e) { air_menu_note_ = de ? d : e; air_menu_note_us_ = get_time_us(); };
++        auto note = [&](const char* d, const char* e) { air_menu_note_ = de ? d : fr(e); air_menu_note_us_ = get_time_us(); };
+         if (pv.empty()) { note("KEINE AIR-DATEI IM VRX", "NO AIR FILE IN THE VRX"); return; }
+         if (osd_vars.radio_link.state != 2) { note("ERST DROHNE EINSCHALTEN", "SWITCH THE QUAD ON FIRST"); return; }
+         if (O.air_kind.load() == AR_AIR_P1) { note("NICHT BEIM P1", "NOT ON THE P1"); return; }
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index ee1569c..d327e24 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -72,11 +72,17 @@ extern const char* const kNightLabels[4];
+ const char* menu_de(const char* en);
+ // PandoraOS 1.2: the goggle's language. menu_de() (and tr(), the same) gives
+ // the text in it; the English text stays the key everywhere.
+-constexpr int kUiLangs = 6;              // 0 Deutsch 1 English 2 Espanol 3 Italiano 4 Chinese 5 Japanese
++// A new one goes at the END: the number is what is kept in the settings.
++constexpr int kUiLangs = 7;              // 0 Deutsch 1 English 2 Espanol 3 Italiano 4 Chinese 5 Japanese 6 Francais
++constexpr int kUiFrench = 6;
+ int         ui_lang();
+ void        ui_lang_set(int lang);
+ const char* ui_lang_name(int lang);      // in its own language and script
+ inline const char* tr(const char* en) { return menu_de(en); }
++// The texts written in the code itself in German and English (de ? "..." : fr("...")):
++// the French one in French (hud/lang_fr_code.inc), as it is in any other language.
++const char* fr(const char* en);
++bool        ui_lang_comma();             // a comma for the decimal point in those: German, French
+ bool        ui_lang_cjk();               // Chinese or Japanese: no spaces to wrap at
+ 
+ inline constexpr const char* kTabNames[9] = { "VIDEO", "RADIO", "HUD", "DISPLAY", "DVR", "SYSTEM", "INFO", "SERIAL", "TRICKS & RACE" };
+diff --git a/hud/osd_games.cpp b/hud/osd_games.cpp
+index 8e560d9..72b58f5 100644
+--- a/hud/osd_games.cpp
++++ b/hud/osd_games.cpp
+@@ -41,9 +41,9 @@ bool OSD::picker_key(int key) {
+ // The game under the cursor - the one the list shows, as it was read.
+ void OSD::game_play() {
+     const bool de = ui_lang() == 0;
+-    if (arm_seen_ == 1) { game_msg_ = de ? "ERST DISARMEN" : "DISARM FIRST"; return; }
++    if (arm_seen_ == 1) { game_msg_ = de ? "ERST DISARMEN" : fr("DISARM FIRST"); return; }
+     if (game_list_.empty() || picker_sel_ < 0 || picker_sel_ >= (int)game_list_.size()) {
+-        game_msg_ = de ? "KEINE SPIELE" : "NO GAMES";
++        game_msg_ = de ? "KEINE SPIELE" : fr("NO GAMES");
+         return;
+     }
+     const kg::GameEntry g = game_list_[picker_sel_];
+@@ -107,7 +107,7 @@ bool OSD::render_picker(int W, int H) {
+     const float u = ph / 1080.0f;
+     fill(0, 0, (float)W, (float)H, ground, 1.0f);
+     const float x0 = px + pw * 0.16f, x1 = px + pw * 0.84f;
+-    text(de ? "SPIELE" : "GAMES", x0, py + 150 * u, 64 * u, 0, ink, 1.0f);
++    text(de ? "SPIELE" : fr("GAMES"), x0, py + 150 * u, 64 * u, 0, ink, 1.0f);
+     fill(x0, py + 172 * u, 120 * u, 5 * u, accent, 1.0f);
+     const int n = (int)game_list_.size();
+     char count[32];
+@@ -130,12 +130,12 @@ bool OSD::render_picker(int W, int H) {
+                          : g.binary.find("-nes") != std::string::npos ? "NES" : "GAME BOY";
+         text(kind, x1, y + 40 * u, 26 * u, 2, sel ? data : quiet, sel ? 1.0f : 0.7f);
+     }
+-    if (n == 0) text(de ? "KEINE SPIELE" : "NO GAMES", x0, top + 40 * u, 36 * u, 0, quiet, 1.0f);
++    if (n == 0) text(de ? "KEINE SPIELE" : fr("NO GAMES"), x0, top + 40 * u, 36 * u, 0, quiet, 1.0f);
+     const float foot = py + ph - 90 * u;
+     if (!game_msg_.empty()) text(game_msg_, x0, foot - 50 * u, 32 * u, 0, accent, 1.0f);
+     text(de ? "OK: STARTEN    BACK: ZUR\xC3\x9C" "CK    BACK 2 S IM SPIEL: BEENDEN"
+-            : "OK: PLAY    BACK: CLOSE    HOLD BACK 2 S IN A GAME: QUIT", x0, foot, 26 * u, 0, quiet, 1.0f);
+-    text(de ? "EIGENE SPIELE: PANDORAOS/GAMES AUF DER KARTE" : "YOUR OWN GAMES: PANDORAOS/GAMES ON THE CARD",
++            : fr("OK: PLAY    BACK: CLOSE    HOLD BACK 2 S IN A GAME: QUIT"), x0, foot, 26 * u, 0, quiet, 1.0f);
++    text(de ? "EIGENE SPIELE: PANDORAOS/GAMES AUF DER KARTE" : fr("YOUR OWN GAMES: PANDORAOS/GAMES ON THE CARD"),
+          x0, foot + 40 * u, 22 * u, 0, quiet, 0.7f);
+     return true;
+ }
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 06d217b..3b5652e 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -211,15 +211,15 @@ void OSD::menu_action_status(int tab, int i, char* hint, size_t hcap,
+         const bool de = ui_lang() == 0;
+         if (st == 1) {
+             hint[0] = '\0';
+-            snprintf(status, scap, de ? "L\xC3\x84UFT %d/%d" : "RUNNING %d/%d", P.step.load(), P.steps.load());
++            snprintf(status, scap, de ? "L\xC3\x84UFT %d/%d" : fr("RUNNING %d/%d"), P.step.load(), P.steps.load());
+         } else if (!uplink_msg_.empty()) {
+             snprintf(status, scap, "%s", uplink_msg_.c_str());
+         } else if (st == 2) {
+-            snprintf(status, scap, "%s", de ? "FERTIG" : "DONE");
++            snprintf(status, scap, "%s", de ? "FERTIG" : fr("DONE"));
+         } else if (st == 3) {
+             const int why = P.stop_reason.load();
+-            snprintf(status, scap, "%s", why == 2 ? (de ? "ABGEBROCHEN: SCHARF" : "STOPPED: ARMED")
+-                                                 : (de ? "ABGEBROCHEN: KEIN LINK" : "STOPPED: LINK LOST"));
++            snprintf(status, scap, "%s", why == 2 ? (de ? "ABGEBROCHEN: SCHARF" : fr("STOPPED: ARMED"))
++                                                 : (de ? "ABGEBROCHEN: KEIN LINK" : fr("STOPPED: LINK LOST")));
+         }
+         return;
+     }
+@@ -645,7 +645,7 @@ static std::string uplink_line(const kg::UplinkProbe::Result& r) {
+     auto num = [&](double v, int prec) {
+         char t[32];
+         snprintf(t, sizeof(t), "%.*f", prec, v);
+-        if (de) for (char* c = t; *c; c++) if (*c == '.') *c = ',';
++        if (ui_lang_comma()) for (char* c = t; *c; c++) if (*c == '.') *c = ',';
+         return std::string(t);
+     };
+     if (de)
+@@ -653,8 +653,8 @@ static std::string uplink_line(const kg::UplinkProbe::Result& r) {
+                  r.fm == 2 ? "kurzer" : "normaler", num(r.arrived_kBs, 1).c_str(), num(r.written_kBs, 1).c_str(),
+                  num(r.lost_pct, 0).c_str());
+     else
+-        snprintf(b, sizeof(b), "%d B, %s frame: %s kB/s arrived, written %s, %s %% lost", r.payload,
+-                 r.fm == 2 ? "short" : "standard", num(r.arrived_kBs, 1).c_str(), num(r.written_kBs, 1).c_str(),
++        snprintf(b, sizeof(b), fr("%d B, %s frame: %s kB/s arrived, written %s, %s %% lost"), r.payload,
++                 fr(r.fm == 2 ? "short" : "standard"), num(r.arrived_kBs, 1).c_str(), num(r.written_kBs, 1).c_str(),
+                  num(r.lost_pct, 0).c_str());
+     return b;
+ }
+diff --git a/hud/osd_tilt_prompt.cpp b/hud/osd_tilt_prompt.cpp
+index 8119d3a..bc13008 100644
+--- a/hud/osd_tilt_prompt.cpp
++++ b/hud/osd_tilt_prompt.cpp
+@@ -157,15 +157,15 @@ void OSD::render_tilt_prompt(int W, int H) {
+     fill(x0c, y0c, cw, 6 * u, accent, 1.0f);
+     const float x0 = x0c + 50 * u;
+     float y = y0c + 78 * u;
+-    text(de ? "KAMERA-NEIGUNG" : "CAMERA TILT", x0, y, 40 * u, 0, ink, 1.0f);
++    text(de ? "KAMERA-NEIGUNG" : fr("CAMERA TILT"), x0, y, 40 * u, 0, ink, 1.0f);
+     text(std::string("<  ") + std::to_string(tilt_edit_) + "\xC2\xB0  >", x0c + cw - 50 * u, y + 6 * u, 52 * u, 2, data, 1.0f);
+     y += 58 * u;
+     text(de ? "DROHNE GERADE HINSTELLEN. MIT LINKS/RECHTS DIE LINIE AUF DEN ECHTEN HORIZONT LEGEN."
+-            : "SET THE QUAD DOWN LEVEL. USE LEFT/RIGHT TO PUT THE LINE ON THE REAL HORIZON.",
++            : fr("SET THE QUAD DOWN LEVEL. USE LEFT/RIGHT TO PUT THE LINE ON THE REAL HORIZON."),
+          x0, y, 24 * u, 0, ink, 1.0f);
+     y += 40 * u;
+     text(de ? "DER WERT GILT FÜR DEN JET-HORIZONT UND DIE RENNTORE. ÄNDERN: HUD > KAMERA-NEIGUNG."
+-            : "IT IS USED FOR JET'S HORIZON AND THE RACE GATES. CHANGE IT LATER: HUD > CAMERA TILT.",
++            : fr("IT IS USED FOR JET'S HORIZON AND THE RACE GATES. CHANGE IT LATER: HUD > CAMERA TILT."),
+          x0, y, 22 * u, 0, quiet, 1.0f);
+     y += 38 * u;
+     {   // 1.12-t11: what the flights measured (the picture's turn against the gyro)
+@@ -174,13 +174,13 @@ void OSD::render_tilt_prompt(int W, int H) {
+         std::string ln;
+         if (m >= 0 && autom)
+             ln = de ? "AUTO: IM FLUG GEMESSEN. LINKS/RECHTS STELLT EINEN EIGENEN, FESTEN WERT EIN."
+-                    : "AUTO: MEASURED IN FLIGHT. LEFT/RIGHT SETS A FIXED VALUE OF YOUR OWN.";
++                    : fr("AUTO: MEASURED IN FLIGHT. LEFT/RIGHT SETS A FIXED VALUE OF YOUR OWN.");
+         else if (m >= 0)
+-            ln = (de ? "DEIN WERT. IM FLUG GEMESSEN: " : "YOUR VALUE. MEASURED IN FLIGHT: ") + std::to_string(m) + "\xC2\xB0" +
+-                 (de ? " (AUTO: IM MENÜ LINKS UNTER 0)" : " (AUTO: IN THE MENU, LEFT OF 0)");
++            ln = (de ? "DEIN WERT. IM FLUG GEMESSEN: " : fr("YOUR VALUE. MEASURED IN FLIGHT: ")) + std::to_string(m) + "\xC2\xB0" +
++                 (de ? " (AUTO: IM MENÜ LINKS UNTER 0)" : fr(" (AUTO: IN THE MENU, LEFT OF 0)"));
+         else if (autom)
+             ln = de ? "AUTO: NACH DEM ERSTEN FLUG MIT KURVEN MISST DER VRX DIE NEIGUNG SELBST."
+-                    : "AUTO: AFTER A FIRST FLIGHT WITH TURNS THE VRX MEASURES THE TILT ITSELF.";
++                    : fr("AUTO: AFTER A FIRST FLIGHT WITH TURNS THE VRX MEASURES THE TILT ITSELF.");
+         if (!ln.empty()) {
+             text(ln, x0, y, 22 * u, 0, data, 1.0f);
+             y += 34 * u;
+@@ -188,9 +188,9 @@ void OSD::render_tilt_prompt(int W, int H) {
+     }
+     if (!fv.att)
+         text(de ? "KEINE LAGE VOM FLUGCONTROLLER: DIE LINIE GILT FÜR EINE WAAGERECHTE DROHNE."
+-                : "NO ATTITUDE FROM THE FLIGHT CONTROLLER: THE LINE ASSUMES A LEVEL QUAD.",
++                : fr("NO ATTITUDE FROM THE FLIGHT CONTROLLER: THE LINE ASSUMES A LEVEL QUAD."),
+              x0, y, 22 * u, 0, amber, 1.0f);
+-    text(de ? "OK: SPEICHERN      BACK: SPÄTER" : "OK: SAVE      BACK: LATER", x0, y0c + chh - 28 * u, 24 * u, 0, quiet, 0.9f);
++    text(de ? "OK: SPEICHERN      BACK: SPÄTER" : fr("OK: SAVE      BACK: LATER"), x0, y0c + chh - 28 * u, 24 * u, 0, quiet, 0.9f);
+ }
+ 
+ void OSD::test_tilt_prompt(int deg) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 8aea956..51db729 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -117,7 +117,7 @@ inline constexpr Setting<int> rc_sticks{"rc_sticks", 1};   // 1.7: on unless set
+ inline constexpr Setting<int> settings_backup{"settings_backup", 1};
+ inline constexpr Setting<int> settings_restored{"settings_restored", 0};
+ // PandoraOS 1.2: the language (0 Deutsch, 1 English, 2 Espanol, 3 Italiano,
+-// 4 Chinese, 5 Japanese) and whether it has been picked at a first start.
++// 4 Chinese, 5 Japanese, 6 Francais) and whether it has been picked at a first start.
+ inline constexpr Setting<int> ui_lang{"ui_lang", 0};
+ inline constexpr Setting<int> ui_lang_set{"ui_lang_set", 0};
+ // The menu's background clip, the canopy's antialiased edges, 4x MSAA.
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9a1a2c9..bd50811 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1104,8 +1104,8 @@ int main(int argc, char** argv) {
+             } else if (k == "lang") {
+                 osd.test_lang_pick(true, 0);
+                 step(15);
+-                for (int i = 0; i < 5; ++i) { osd.handle_key(kDown); step(14); }
+-                for (int i = 0; i < 5; ++i) { osd.handle_key(kUp); step(6); }
++                for (int i = 0; i < kUiLangs - 1; ++i) { osd.handle_key(kDown); step(14); }
++                for (int i = 0; i < kUiLangs - 1; ++i) { osd.handle_key(kUp); step(6); }
+                 step(15);
+             }
+             g_fake_mono_us = 0;
+@@ -1222,6 +1222,39 @@ int main(int argc, char** argv) {
+     // Left/Right step it, Back leaves it, Left goes back to the rail.
+     r.key(kOk);
+     r.shot("menu_rail_system");
++    // HUD_ALL_ROWS=t0,t1,...: every row of those sections lit once with its help (for a new
++    // language: is anything cut off?); with HUD_ALL_VALUES each choice of it too.
++    if (const char* ar = getenv("HUD_ALL_ROWS")) {
++        const std::string tabs = std::string(",") + ar + ",";
++        const bool values = getenv("HUD_ALL_VALUES") != nullptr;
++        for (int t = 0; t < 9; t++) {
++            if (tabs.find("," + std::to_string(t) + ",") == std::string::npos) continue;
++            for (int i = 0; i < 12 && osd.test_menu_tab() != t; i++) r.key(kUp, 100);
++            if (osd.test_menu_tab() != t) { printf("rows: no section %d here\n", t); continue; }
++            r.key(kRight, 300);
++            const int first = osd.test_menu_index();
++            for (int n = 0; n < 80; n++) {
++                const int row = osd.test_menu_index();
++                char nm[48];
++                snprintf(nm, sizeof nm, "row_%d_%02d", t, row);
++                r.video(300);
++                r.shot(nm, false);
++                if (values && osd.test_menu_type() == 1 && !osd.test_menu_row("Language")) {
++                    r.key(kOk, 150);
++                    for (int v = 0; v < 14; v++) {
++                        r.key(kRight, 250);
++                        snprintf(nm, sizeof nm, "val_%d_%02d_%02d", t, row, v);
++                        r.shot(nm, false);
++                    }
++                    r.key(kBack, 150);
++                }
++                r.key(kDown, 100);
++                if (osd.test_menu_index() == first || osd.test_menu_index() == row) break;
++            }
++            r.key(kLeft, 100);
++        }
++        return 0;
++    }
+     if (getenv("HUD_PLAY_ROWS")) {   // 1.12-t3: TRICKS & RACE down to Track Size, then a step of it
+         for (int i = 0; i < 3; i++) r.key(kUp);
+         r.key(kRight);
+diff --git a/web/page_i18n.inc b/web/page_i18n.inc
+index 8b01a4b..88669d7 100644
+--- a/web/page_i18n.inc
++++ b/web/page_i18n.inc
+@@ -1,125 +1,125 @@
+ // PandoraOS 1.7.1: the phone pages in the VRX menu's language (/i18n.js).
+-// English is the key; each entry is [de, es, it, zh, ja] (ui_lang(): 0 de,
+-// 1 en, 2 es, 3 it, 4 zh, 5 ja). The server writes the language in force into
++// English is the key; each entry is [de, es, it, zh, ja, fr] (ui_lang(): 0 de,
++// 1 en, 2 es, 3 it, 4 zh, 5 ja, 6 fr). The server writes the language in force into
+ // the page (__LANG__); the status poll follows a change made on the VRX.
+ // {0} and {1} stand for values. A string without an entry stays English.
+ static const char kI18nJs[] = R"JS(
+ const I18N = {
+-'LIVE':['LIVE','EN VIVO','LIVE','实时','ライブ'],
+-'GALLERY':['GALERIE','GALERÍA','GALLERIA','相册','ギャラリー'],
+-'FLIGHTS':['FLÜGE','VUELOS','VOLI','飞行','フライト'],
+-'CONNECTING':['VERBINDE','CONECTANDO','CONNESSIONE','连接中','接続中'],
+-'RECONNECTING':['NEU VERBINDEN','RECONECTANDO','RICONNESSIONE','重新连接','再接続中'],
+-'STOPPED':['GESTOPPT','DETENIDO','FERMATO','已停止','停止'],
+-'PAUSED':['PAUSE','PAUSA','PAUSA','已暂停','一時停止'],
+-'CATCHING UP':['HOLT AUF','ALCANZANDO','RECUPERO','追赶中','追いつき中'],
+-'NO VIDEO':['KEIN VIDEO','SIN VÍDEO','NESSUN VIDEO','无视频','映像なし'],
+-'TAP TO PLAY':['ZUM ABSPIELEN TIPPEN','TOCA PARA REPRODUCIR','TOCCA PER RIPRODURRE','点击播放','タップして再生'],
+-'Show the numbers':['Werte zeigen','Mostrar los valores','Mostra i valori','显示数值','数値を表示'],
+-'Full screen':['Vollbild','Pantalla completa','Schermo intero','全屏','全画面'],
+-'This browser has no Media Source support (iPhone needs iOS 17.1 or later).':['Dieser Browser kann das Live-Bild nicht abspielen (iPhone braucht iOS 17.1 oder neuer).','Este navegador no puede reproducir la imagen en vivo (el iPhone necesita iOS 17.1 o posterior).','Questo browser non può riprodurre il video live (l’iPhone richiede iOS 17.1 o successivo).','此浏览器无法播放实时画面（iPhone 需要 iOS 17.1 或更新版本）。','このブラウザではライブ映像を再生できません（iPhone は iOS 17.1 以降が必要）。'],
+-'PILOT NAME':['PILOTENNAME','NOMBRE DEL PILOTO','NOME PILOTA','飞手名称','パイロット名'],
+-'SAVE':['SPEICHERN','GUARDAR','SALVA','保存','保存'],
+-'saved':['gespeichert','guardado','salvato','已保存','保存しました'],
+-'not reachable':['nicht erreichbar','sin conexión','non raggiungibile','无法连接','接続できません'],
+-'PLAY':['ABSPIELEN','REPRODUCIR','RIPRODUCI','播放','再生'],
+-'DOWNLOAD':['HERUNTERLADEN','DESCARGAR','SCARICA','下载','ダウンロード'],
+-'DELETE':['LÖSCHEN','BORRAR','ELIMINA','删除','削除'],
+-'CLOSE':['SCHLIESSEN','CERRAR','CHIUDI','关闭','閉じる'],
+-'Loading…':['Lädt …','Cargando…','Caricamento…','加载中…','読み込み中…'],
+-'Could not list the recordings.':['Die Aufnahmen konnten nicht geladen werden.','No se pudieron cargar las grabaciones.','Impossibile caricare le registrazioni.','无法加载录像。','録画を読み込めませんでした。'],
+-'No recordings yet - press REC on the VRX.':['Noch keine Aufnahmen – am VRX auf REC drücken.','Aún no hay grabaciones: pulsa REC en el VRX.','Ancora nessuna registrazione: premi REC sul VRX.','还没有录像——在 VRX 上按 REC。','録画はまだありません。VRX の REC を押してください。'],
+-'● RECORDING':['● AUFNAHME','● GRABANDO','● IN REGISTRAZIONE','● 录制中','● 録画中'],
+-'Delete the recording from {0}?\nThis cannot be undone.':['Aufnahme vom {0} löschen?\nDas lässt sich nicht rückgängig machen.','¿Borrar la grabación del {0}?\nNo se puede deshacer.','Eliminare la registrazione del {0}?\nNon si può annullare.','删除 {0} 的录像？\n此操作无法撤销。','{0} の録画を削除しますか？\n元に戻せません。'],
+-'Could not delete it.':['Löschen hat nicht geklappt.','No se pudo borrar.','Impossibile eliminare.','删除失败。','削除できませんでした。'],
+-'VRX time zone: {0}':['Zeitzone des VRX: {0}','Zona horaria del VRX: {0}','Fuso orario del VRX: {0}','VRX 时区：{0}','VRX のタイムゾーン：{0}'],
+-'not set':['nicht gesetzt','sin ajustar','non impostato','未设置','未設定'],
+-'(this phone’s, {0}, is not in the VRX’s list)':['(die des Handys, {0}, kennt der VRX nicht)','(la del teléfono, {0}, no está en la lista del VRX)','(quello del telefono, {0}, non è nell’elenco del VRX)','（手机的 {0} 不在 VRX 列表中）','（スマホの {0} は VRX の一覧にありません）'],
+-'USE THIS PHONE’S: {0}':['VOM HANDY ÜBERNEHMEN: {0}','USAR LA DEL TELÉFONO: {0}','USA QUELLO DEL TELEFONO: {0}','使用手机的：{0}','スマホに合わせる：{0}'],
+-'BATTERY':['AKKU','BATERÍA','BATTERIA','电池','バッテリー'],
+-'/cell':['/Zelle','/celda','/cella','/节','/セル'],
+-'FREE':['FREI','LIBRE','LIBERO','可用','空き'],
+-'NO LINK':['KEIN LINK','SIN ENLACE','NESSUN LINK','无连接','リンクなし'],
+-'VRX NOT REACHABLE':['VRX NICHT ERREICHBAR','VRX SIN CONEXIÓN','VRX NON RAGGIUNGIBILE','无法连接 VRX','VRX に接続できません'],
+-'SOUND':['TON','SONIDO','AUDIO','声音','サウンド'],
+-'SOUND ON THIS PHONE':['TON AUF DIESEM HANDY','SONIDO EN ESTE TELÉFONO','AUDIO SU QUESTO TELEFONO','本机声音','このスマホで音声'],
+-'IMPORTANT':['WICHTIGE','IMPORTANTES','IMPORTANTI','重要','重要のみ'],
+-'ALL':['ALLE','TODOS','TUTTI','全部','すべて'],
+-'Voice prompts and warnings':['Ansagen und Warnungen','Avisos de voz y alertas','Annunci vocali e avvisi','语音提示和警告','音声案内と警告'],
+-'TAP TO TURN THE SOUND ON':['TIPPEN: TON EIN','TOCA PARA ACTIVAR EL SONIDO','TOCCA PER ATTIVARE L’AUDIO','点击开启声音','タップして音声オン'],
+-'SOUND IS ON':['TON IST AN','SONIDO ACTIVADO','AUDIO ATTIVO','声音已开启','音声オン'],
+-'Waiting for the VRX…':['Warte auf den VRX …','Esperando al VRX…','In attesa del VRX…','正在等待 VRX…','VRX を待っています…'],
+-'Connected. Keep this page open.':['Verbunden. Lass diese Seite offen.','Conectado. Deja esta página abierta.','Connesso. Lascia aperta questa pagina.','已连接。请保持此页面打开。','接続済み。このページを開いたままにしてください。'],
+-'IMPORTANT: battery, signal, picture, recording. ALL: also arming, flight time and tricks.':['WICHTIGE: Akku, Signal, Bild, Aufnahme. ALLE: dazu Armen, Flugzeit und Tricks.','IMPORTANTES: batería, señal, imagen, grabación. TODOS: también armado, tiempo de vuelo y trucos.','IMPORTANTI: batteria, segnale, immagine, registrazione. TUTTI: anche armo, tempo di volo e trick.','重要：电池、信号、图像、录制。全部：还包括解锁、飞行时间和花式动作。','重要のみ：バッテリー、信号、映像、録画。すべて：アーム、飛行時間、トリックも。'],
+-'TEST':['TESTEN','PROBAR','PROVA','测试','テスト'],
+-'QUICK SETTINGS':['SCHNELLEINSTELLUNGEN','AJUSTES RÁPIDOS','IMPOSTAZIONI RAPIDE','快捷设置','クイック設定'],
+-'RECORDING':['AUFNAHME','GRABACIÓN','REGISTRAZIONE','录制','録画'],
+-'START':['START','INICIAR','AVVIA','开始','開始'],
+-'STOP':['STOPP','DETENER','FERMA','停止','停止'],
+-'NIGHT MODE':['NACHTMODUS','MODO NOCTURNO','MODALITÀ NOTTE','夜间模式','ナイトモード'],
+-'OFF':['AUS','NO','OFF','关','オフ'],
+-'NORMAL':['NORMAL','NORMAL','NORMALE','普通','ノーマル'],
+-'STRONG':['STARK','FUERTE','FORTE','强','強'],
+-'S/W':['S/W','B/N','B/N','黑白','白黒'],
+-'PROFILE':['PROFIL','PERFIL','PROFILO','配置','プロファイル'],
+-'BALANCED':['BALANCED','EQUILIBRADO','BILANCIATO','均衡','バランス'],
+-'LATENCY':['LATENZ','LATENCIA','LATENZA','低延迟','低遅延'],
+-'QUALITY':['QUALITÄT','CALIDAD','QUALITÀ','画质','画質'],
+-'RANGE':['REICHWEITE','ALCANCE','PORTATA','远距离','長距離'],
+-'CADDX ORIGINAL':['CADDX ORIGINAL','CADDX ORIGINAL','CADDX ORIGINALE','CADDX 原厂','CADDX 純正'],
+-'CUSTOM - set in the VRX menu':['EIGENE – im VRX-Menü eingestellt','PERSONALIZADO: ajustado en el menú del VRX','PERSONALIZZATO: impostato nel menu del VRX','自定义——在 VRX 菜单中设置','カスタム（VRX のメニューで設定）'],
+-'The time zone can only be changed while disarmed.':['Die Zeitzone lässt sich nur ändern, solange die Drohne nicht scharf ist.','La zona horaria solo se puede cambiar con el dron desarmado.','Il fuso orario si può cambiare solo con il drone disarmato.','只能在未解锁时更改时区。','タイムゾーンはディスアーム中のみ変更できます。'],
+-'The profile can only be changed while disarmed.':['Das Profil lässt sich nur ändern, solange die Drohne nicht scharf ist.','El perfil solo se puede cambiar con el dron desarmado.','Il profilo si può cambiare solo con il drone disarmato.','只能在未解锁时更改配置。','プロファイルはディスアーム中のみ変更できます。'],
+-'The VRX did not take it.':['Der VRX hat es nicht übernommen.','El VRX no lo aceptó.','Il VRX non l’ha accettato.','VRX 未接受。','VRX が受け付けませんでした。'],
+-'Flight reports':['Flugberichte','Informes de vuelo','Rapporti di volo','飞行报告','フライトレポート'],
+-'BACK':['ZURÜCK','VOLVER','INDIETRO','返回','戻る'],
+-'VIDEO':['VIDEO','VÍDEO','VIDEO','视频','動画'],
+-'VERY GOOD':['SEHR GUT','MUY BUENO','OTTIMO','很好','とても良い'],
+-'GOOD':['GUT','BUENO','BUONO','好','良い'],
+-'FAIR':['MITTEL','REGULAR','DISCRETO','一般','普通'],
+-'POOR':['SCHLECHT','MALO','SCARSO','差','悪い'],
+-'VERY POOR':['SEHR SCHLECHT','MUY MALO','PESSIMO','很差','とても悪い'],
+-'Low Latency':['Niedrige Latenz','Baja latencia','Bassa latenza','低延迟','低遅延'],
+-'Balanced':['Ausgewogen','Equilibrado','Bilanciato','均衡','バランス'],
+-'Quality':['Qualität','Calidad','Qualità','画质','画質'],
+-'unknown':['unbekannt','desconocido','sconosciuto','未知','不明'],
+-'LINK PROFILES COMPARED':['LINK-PROFILE IM VERGLEICH','PERFILES DE ENLACE COMPARADOS','PROFILI DI LINK A CONFRONTO','链路配置对比','リンクプロファイル比較'],
+-'Profile':['Profil','Perfil','Profilo','配置','プロファイル'],
+-'Flights':['Flüge','Vuelos','Voli','飞行','フライト'],
+-'Ø grade':['Ø Note','Ø nota','Ø voto','Ø 评分','Ø 評価'],
+-'Ø signal min':['Ø Signal min','Ø señal mín','Ø segnale min','Ø 最低信号','Ø 最低信号'],
+-'Ø frames lost':['Ø Bilder verloren','Ø fotogramas perdidos','Ø fotogrammi persi','Ø 丢帧','Ø 欠落フレーム'],
+-'max distance':['max. Distanz','distancia máx','distanza max','最远距离','最大距離'],
+-'Flight {0}':['Flug {0}','Vuelo {0}','Volo {0}','飞行 {0}','フライト {0}'],
+-'Packets flagged':['Pakete fehlerhaft','Paquetes con error','Pacchetti con errori','错误数据包','エラーパケット'],
+-'Frames lost':['Bilder verloren','Fotogramas perdidos','Fotogrammi persi','丢帧','欠落フレーム'],
+-'Freezes':['Bildhänger','Congelaciones','Blocchi','卡顿','フリーズ'],
+-'dropouts':['Abbrüche','cortes','interruzioni','中断','途切れ'],
+-'Signal min · Ø':['Signal min · Ø','Señal mín · Ø','Segnale min · Ø','信号 最低 · Ø','信号 最低 · Ø'],
+-'Bitrate · latency':['Bitrate · Latenz','Bitrate · latencia','Bitrate · latenza','码率 · 延迟','ビットレート · 遅延'],
+-'Distance max':['Distanz max','Distancia máx','Distanza max','最远距离','最大距離'],
+-'Cell start / end':['Zelle Start / Ende','Celda inicio / fin','Cella inizio / fine','单节 起始 / 结束','セル 開始 / 終了'],
+-'Cell min':['Zelle minimal','Celda mínima','Cella minima','单节最低','セル最低'],
+-'Current max · Ø':['Strom max · Ø','Corriente máx · Ø','Corrente max · Ø','电流 最大 · Ø','電流 最大 · Ø'],
+-'Used':['Verbraucht','Consumido','Consumati','消耗','消費'],
+-'Altitude max':['Höhe max','Altura máx','Altitudine max','最高高度','最高高度'],
+-'Speed max':['Tempo max','Velocidad máx','Velocità max','最高速度','最高速度'],
+-'green: SNR (lines at 10 and 6 dB) · grey: distance (max {0}) · red: no signal':['grün: SNR (Linien bei 10 und 6 dB) · grau: Distanz (max {0}) · rot: kein Signal','verde: SNR (líneas en 10 y 6 dB) · gris: distancia (máx {0}) · rojo: sin señal','verde: SNR (linee a 10 e 6 dB) · grigio: distanza (max {0}) · rosso: nessun segnale','绿色：SNR（10 和 6 dB 参考线）· 灰色：距离（最大 {0}）· 红色：无信号','緑：SNR（10 dB と 6 dB の線）· 灰色：距離（最大 {0}）· 赤：信号なし'],
+-'No flight reports yet. Every flight of 5 s or more is saved at disarm.':['Noch keine Flugberichte. Jeder Flug ab 5 s wird beim Disarmen gespeichert.','Aún no hay informes. Cada vuelo de 5 s o más se guarda al desarmar.','Ancora nessun rapporto. Ogni volo di almeno 5 s viene salvato al disarmo.','还没有飞行报告。每次 5 秒以上的飞行会在上锁时保存。','フライトレポートはまだありません。5 秒以上のフライトはディスアーム時に保存されます。'],
++'LIVE':['LIVE','EN VIVO','LIVE','实时','ライブ','DIRECT'],
++'GALLERY':['GALERIE','GALERÍA','GALLERIA','相册','ギャラリー','GALERIE'],
++'FLIGHTS':['FLÜGE','VUELOS','VOLI','飞行','フライト','VOLS'],
++'CONNECTING':['VERBINDE','CONECTANDO','CONNESSIONE','连接中','接続中','CONNEXION'],
++'RECONNECTING':['NEU VERBINDEN','RECONECTANDO','RICONNESSIONE','重新连接','再接続中','RECONNEXION'],
++'STOPPED':['GESTOPPT','DETENIDO','FERMATO','已停止','停止','ARRÊTÉ'],
++'PAUSED':['PAUSE','PAUSA','PAUSA','已暂停','一時停止','PAUSE'],
++'CATCHING UP':['HOLT AUF','ALCANZANDO','RECUPERO','追赶中','追いつき中','RATTRAPAGE'],
++'NO VIDEO':['KEIN VIDEO','SIN VÍDEO','NESSUN VIDEO','无视频','映像なし','PAS DE VIDÉO'],
++'TAP TO PLAY':['ZUM ABSPIELEN TIPPEN','TOCA PARA REPRODUCIR','TOCCA PER RIPRODURRE','点击播放','タップして再生','APPUIE POUR LIRE'],
++'Show the numbers':['Werte zeigen','Mostrar los valores','Mostra i valori','显示数值','数値を表示','Afficher les valeurs'],
++'Full screen':['Vollbild','Pantalla completa','Schermo intero','全屏','全画面','Plein écran'],
++'This browser has no Media Source support (iPhone needs iOS 17.1 or later).':['Dieser Browser kann das Live-Bild nicht abspielen (iPhone braucht iOS 17.1 oder neuer).','Este navegador no puede reproducir la imagen en vivo (el iPhone necesita iOS 17.1 o posterior).','Questo browser non può riprodurre il video live (l’iPhone richiede iOS 17.1 o successivo).','此浏览器无法播放实时画面（iPhone 需要 iOS 17.1 或更新版本）。','このブラウザではライブ映像を再生できません（iPhone は iOS 17.1 以降が必要）。','Ce navigateur ne peut pas lire la vidéo en direct (sur iPhone, il faut iOS 17.1 ou plus récent).'],
++'PILOT NAME':['PILOTENNAME','NOMBRE DEL PILOTO','NOME PILOTA','飞手名称','パイロット名','NOM DU PILOTE'],
++'SAVE':['SPEICHERN','GUARDAR','SALVA','保存','保存','ENREGISTRER'],
++'saved':['gespeichert','guardado','salvato','已保存','保存しました','enregistré'],
++'not reachable':['nicht erreichbar','sin conexión','non raggiungibile','无法连接','接続できません','injoignable'],
++'PLAY':['ABSPIELEN','REPRODUCIR','RIPRODUCI','播放','再生','LIRE'],
++'DOWNLOAD':['HERUNTERLADEN','DESCARGAR','SCARICA','下载','ダウンロード','TÉLÉCHARGER'],
++'DELETE':['LÖSCHEN','BORRAR','ELIMINA','删除','削除','SUPPRIMER'],
++'CLOSE':['SCHLIESSEN','CERRAR','CHIUDI','关闭','閉じる','FERMER'],
++'Loading…':['Lädt …','Cargando…','Caricamento…','加载中…','読み込み中…','Chargement…'],
++'Could not list the recordings.':['Die Aufnahmen konnten nicht geladen werden.','No se pudieron cargar las grabaciones.','Impossibile caricare le registrazioni.','无法加载录像。','録画を読み込めませんでした。','Impossible de charger les vidéos.'],
++'No recordings yet - press REC on the VRX.':['Noch keine Aufnahmen – am VRX auf REC drücken.','Aún no hay grabaciones: pulsa REC en el VRX.','Ancora nessuna registrazione: premi REC sul VRX.','还没有录像——在 VRX 上按 REC。','録画はまだありません。VRX の REC を押してください。','Pas encore de vidéo : appuie sur REC sur le VRX.'],
++'● RECORDING':['● AUFNAHME','● GRABANDO','● IN REGISTRAZIONE','● 录制中','● 録画中','● ENREGISTREMENT'],
++'Delete the recording from {0}?\nThis cannot be undone.':['Aufnahme vom {0} löschen?\nDas lässt sich nicht rückgängig machen.','¿Borrar la grabación del {0}?\nNo se puede deshacer.','Eliminare la registrazione del {0}?\nNon si può annullare.','删除 {0} 的录像？\n此操作无法撤销。','{0} の録画を削除しますか？\n元に戻せません。','Supprimer la vidéo du {0} ?\nC’est définitif.'],
++'Could not delete it.':['Löschen hat nicht geklappt.','No se pudo borrar.','Impossibile eliminare.','删除失败。','削除できませんでした。','Suppression impossible.'],
++'VRX time zone: {0}':['Zeitzone des VRX: {0}','Zona horaria del VRX: {0}','Fuso orario del VRX: {0}','VRX 时区：{0}','VRX のタイムゾーン：{0}','Fuseau horaire du VRX : {0}'],
++'not set':['nicht gesetzt','sin ajustar','non impostato','未设置','未設定','non réglé'],
++'(this phone’s, {0}, is not in the VRX’s list)':['(die des Handys, {0}, kennt der VRX nicht)','(la del teléfono, {0}, no está en la lista del VRX)','(quello del telefono, {0}, non è nell’elenco del VRX)','（手机的 {0} 不在 VRX 列表中）','（スマホの {0} は VRX の一覧にありません）','(celui du téléphone, {0}, n’est pas dans la liste du VRX)'],
++'USE THIS PHONE’S: {0}':['VOM HANDY ÜBERNEHMEN: {0}','USAR LA DEL TELÉFONO: {0}','USA QUELLO DEL TELEFONO: {0}','使用手机的：{0}','スマホに合わせる：{0}','PRENDRE CELUI DU TÉLÉPHONE : {0}'],
++'BATTERY':['AKKU','BATERÍA','BATTERIA','电池','バッテリー','BATTERIE'],
++'/cell':['/Zelle','/celda','/cella','/节','/セル','/cellule'],
++'FREE':['FREI','LIBRE','LIBERO','可用','空き','LIBRE'],
++'NO LINK':['KEIN LINK','SIN ENLACE','NESSUN LINK','无连接','リンクなし','PAS DE LIEN'],
++'VRX NOT REACHABLE':['VRX NICHT ERREICHBAR','VRX SIN CONEXIÓN','VRX NON RAGGIUNGIBILE','无法连接 VRX','VRX に接続できません','VRX INJOIGNABLE'],
++'SOUND':['TON','SONIDO','AUDIO','声音','サウンド','SON'],
++'SOUND ON THIS PHONE':['TON AUF DIESEM HANDY','SONIDO EN ESTE TELÉFONO','AUDIO SU QUESTO TELEFONO','本机声音','このスマホで音声','SON SUR CE TÉLÉPHONE'],
++'IMPORTANT':['WICHTIGE','IMPORTANTES','IMPORTANTI','重要','重要のみ','IMPORTANT'],
++'ALL':['ALLE','TODOS','TUTTI','全部','すべて','TOUT'],
++'Voice prompts and warnings':['Ansagen und Warnungen','Avisos de voz y alertas','Annunci vocali e avvisi','语音提示和警告','音声案内と警告','Annonces vocales et alertes'],
++'TAP TO TURN THE SOUND ON':['TIPPEN: TON EIN','TOCA PARA ACTIVAR EL SONIDO','TOCCA PER ATTIVARE L’AUDIO','点击开启声音','タップして音声オン','APPUIE POUR ACTIVER LE SON'],
++'SOUND IS ON':['TON IST AN','SONIDO ACTIVADO','AUDIO ATTIVO','声音已开启','音声オン','SON ACTIVÉ'],
++'Waiting for the VRX…':['Warte auf den VRX …','Esperando al VRX…','In attesa del VRX…','正在等待 VRX…','VRX を待っています…','En attente du VRX…'],
++'Connected. Keep this page open.':['Verbunden. Lass diese Seite offen.','Conectado. Deja esta página abierta.','Connesso. Lascia aperta questa pagina.','已连接。请保持此页面打开。','接続済み。このページを開いたままにしてください。','Connecté. Laisse cette page ouverte.'],
++'IMPORTANT: battery, signal, picture, recording. ALL: also arming, flight time and tricks.':['WICHTIGE: Akku, Signal, Bild, Aufnahme. ALLE: dazu Armen, Flugzeit und Tricks.','IMPORTANTES: batería, señal, imagen, grabación. TODOS: también armado, tiempo de vuelo y trucos.','IMPORTANTI: batteria, segnale, immagine, registrazione. TUTTI: anche armo, tempo di volo e trick.','重要：电池、信号、图像、录制。全部：还包括解锁、飞行时间和花式动作。','重要のみ：バッテリー、信号、映像、録画。すべて：アーム、飛行時間、トリックも。','IMPORTANT : batterie, signal, image, enregistrement. TOUT : aussi l’armement, le temps de vol et les tricks.'],
++'TEST':['TESTEN','PROBAR','PROVA','测试','テスト','TESTER'],
++'QUICK SETTINGS':['SCHNELLEINSTELLUNGEN','AJUSTES RÁPIDOS','IMPOSTAZIONI RAPIDE','快捷设置','クイック設定','RÉGLAGES RAPIDES'],
++'RECORDING':['AUFNAHME','GRABACIÓN','REGISTRAZIONE','录制','録画','ENREGISTREMENT'],
++'START':['START','INICIAR','AVVIA','开始','開始','DÉMARRER'],
++'STOP':['STOPP','DETENER','FERMA','停止','停止','ARRÊTER'],
++'NIGHT MODE':['NACHTMODUS','MODO NOCTURNO','MODALITÀ NOTTE','夜间模式','ナイトモード','MODE NUIT'],
++'OFF':['AUS','NO','OFF','关','オフ','OFF'],
++'NORMAL':['NORMAL','NORMAL','NORMALE','普通','ノーマル','NORMAL'],
++'STRONG':['STARK','FUERTE','FORTE','强','強','FORT'],
++'S/W':['S/W','B/N','B/N','黑白','白黒','N/B'],
++'PROFILE':['PROFIL','PERFIL','PROFILO','配置','プロファイル','PROFIL'],
++'BALANCED':['BALANCED','EQUILIBRADO','BILANCIATO','均衡','バランス','ÉQUILIBRÉ'],
++'LATENCY':['LATENZ','LATENCIA','LATENZA','低延迟','低遅延','LATENCE'],
++'QUALITY':['QUALITÄT','CALIDAD','QUALITÀ','画质','画質','QUALITÉ'],
++'RANGE':['REICHWEITE','ALCANCE','PORTATA','远距离','長距離','PORTÉE'],
++'CADDX ORIGINAL':['CADDX ORIGINAL','CADDX ORIGINAL','CADDX ORIGINALE','CADDX 原厂','CADDX 純正','CADDX ORIGINAL'],
++'CUSTOM - set in the VRX menu':['EIGENE – im VRX-Menü eingestellt','PERSONALIZADO: ajustado en el menú del VRX','PERSONALIZZATO: impostato nel menu del VRX','自定义——在 VRX 菜单中设置','カスタム（VRX のメニューで設定）','PERSONNALISÉ : réglé dans le menu du VRX'],
++'The time zone can only be changed while disarmed.':['Die Zeitzone lässt sich nur ändern, solange die Drohne nicht scharf ist.','La zona horaria solo se puede cambiar con el dron desarmado.','Il fuso orario si può cambiare solo con il drone disarmato.','只能在未解锁时更改时区。','タイムゾーンはディスアーム中のみ変更できます。','Le fuseau horaire ne se change que drone désarmé.'],
++'The profile can only be changed while disarmed.':['Das Profil lässt sich nur ändern, solange die Drohne nicht scharf ist.','El perfil solo se puede cambiar con el dron desarmado.','Il profilo si può cambiare solo con il drone disarmato.','只能在未解锁时更改配置。','プロファイルはディスアーム中のみ変更できます。','Le profil ne se change que drone désarmé.'],
++'The VRX did not take it.':['Der VRX hat es nicht übernommen.','El VRX no lo aceptó.','Il VRX non l’ha accettato.','VRX 未接受。','VRX が受け付けませんでした。','Le VRX ne l’a pas accepté.'],
++'Flight reports':['Flugberichte','Informes de vuelo','Rapporti di volo','飞行报告','フライトレポート','Rapports de vol'],
++'BACK':['ZURÜCK','VOLVER','INDIETRO','返回','戻る','RETOUR'],
++'VIDEO':['VIDEO','VÍDEO','VIDEO','视频','動画','VIDÉO'],
++'VERY GOOD':['SEHR GUT','MUY BUENO','OTTIMO','很好','とても良い','TRÈS BON'],
++'GOOD':['GUT','BUENO','BUONO','好','良い','BON'],
++'FAIR':['MITTEL','REGULAR','DISCRETO','一般','普通','MOYEN'],
++'POOR':['SCHLECHT','MALO','SCARSO','差','悪い','FAIBLE'],
++'VERY POOR':['SEHR SCHLECHT','MUY MALO','PESSIMO','很差','とても悪い','MAUVAIS'],
++'Low Latency':['Niedrige Latenz','Baja latencia','Bassa latenza','低延迟','低遅延','Faible latence'],
++'Balanced':['Ausgewogen','Equilibrado','Bilanciato','均衡','バランス','Équilibré'],
++'Quality':['Qualität','Calidad','Qualità','画质','画質','Qualité'],
++'unknown':['unbekannt','desconocido','sconosciuto','未知','不明','inconnu'],
++'LINK PROFILES COMPARED':['LINK-PROFILE IM VERGLEICH','PERFILES DE ENLACE COMPARADOS','PROFILI DI LINK A CONFRONTO','链路配置对比','リンクプロファイル比較','PROFILS DU LIEN COMPARÉS'],
++'Profile':['Profil','Perfil','Profilo','配置','プロファイル','Profil'],
++'Flights':['Flüge','Vuelos','Voli','飞行','フライト','Vols'],
++'Ø grade':['Ø Note','Ø nota','Ø voto','Ø 评分','Ø 評価','Ø note'],
++'Ø signal min':['Ø Signal min','Ø señal mín','Ø segnale min','Ø 最低信号','Ø 最低信号','Ø signal min'],
++'Ø frames lost':['Ø Bilder verloren','Ø fotogramas perdidos','Ø fotogrammi persi','Ø 丢帧','Ø 欠落フレーム','Ø images perdues'],
++'max distance':['max. Distanz','distancia máx','distanza max','最远距离','最大距離','distance max'],
++'Flight {0}':['Flug {0}','Vuelo {0}','Volo {0}','飞行 {0}','フライト {0}','Vol {0}'],
++'Packets flagged':['Pakete fehlerhaft','Paquetes con error','Pacchetti con errori','错误数据包','エラーパケット','Paquets erronés'],
++'Frames lost':['Bilder verloren','Fotogramas perdidos','Fotogrammi persi','丢帧','欠落フレーム','Images perdues'],
++'Freezes':['Bildhänger','Congelaciones','Blocchi','卡顿','フリーズ','Gels d’image'],
++'dropouts':['Abbrüche','cortes','interruzioni','中断','途切れ','coupures'],
++'Signal min · Ø':['Signal min · Ø','Señal mín · Ø','Segnale min · Ø','信号 最低 · Ø','信号 最低 · Ø','Signal min · Ø'],
++'Bitrate · latency':['Bitrate · Latenz','Bitrate · latencia','Bitrate · latenza','码率 · 延迟','ビットレート · 遅延','Débit · latence'],
++'Distance max':['Distanz max','Distancia máx','Distanza max','最远距离','最大距離','Distance max'],
++'Cell start / end':['Zelle Start / Ende','Celda inicio / fin','Cella inizio / fine','单节 起始 / 结束','セル 開始 / 終了','Cellule début / fin'],
++'Cell min':['Zelle minimal','Celda mínima','Cella minima','单节最低','セル最低','Cellule min'],
++'Current max · Ø':['Strom max · Ø','Corriente máx · Ø','Corrente max · Ø','电流 最大 · Ø','電流 最大 · Ø','Courant max · Ø'],
++'Used':['Verbraucht','Consumido','Consumati','消耗','消費','Consommé'],
++'Altitude max':['Höhe max','Altura máx','Altitudine max','最高高度','最高高度','Hauteur max'],
++'Speed max':['Tempo max','Velocidad máx','Velocità max','最高速度','最高速度','Vitesse max'],
++'green: SNR (lines at 10 and 6 dB) · grey: distance (max {0}) · red: no signal':['grün: SNR (Linien bei 10 und 6 dB) · grau: Distanz (max {0}) · rot: kein Signal','verde: SNR (líneas en 10 y 6 dB) · gris: distancia (máx {0}) · rojo: sin señal','verde: SNR (linee a 10 e 6 dB) · grigio: distanza (max {0}) · rosso: nessun segnale','绿色：SNR（10 和 6 dB 参考线）· 灰色：距离（最大 {0}）· 红色：无信号','緑：SNR（10 dB と 6 dB の線）· 灰色：距離（最大 {0}）· 赤：信号なし','vert : SNR (lignes à 10 et 6 dB) · gris : distance (max {0}) · rouge : pas de signal'],
++'No flight reports yet. Every flight of 5 s or more is saved at disarm.':['Noch keine Flugberichte. Jeder Flug ab 5 s wird beim Disarmen gespeichert.','Aún no hay informes. Cada vuelo de 5 s o más se guarda al desarmar.','Ancora nessun rapporto. Ogni volo di almeno 5 s viene salvato al disarmo.','还没有飞行报告。每次 5 秒以上的飞行会在上锁时保存。','フライトレポートはまだありません。5 秒以上のフライトはディスアーム時に保存されます。','Pas encore de rapport de vol. Chaque vol de 5 s ou plus est enregistré au désarmement.'],
+ };
+ let LANG = typeof LANG0 === 'number' ? LANG0 : 1;
+-const LANG_CODES = ['de', 'en', 'es', 'it', 'zh', 'ja'];
++const LANG_CODES = ['de', 'en', 'es', 'it', 'zh', 'ja', 'fr'];
+ // The text in the menu's language, {0}.. filled in.
+ function T(s, ...a) {
+-  const e = I18N[s], i = [0, -1, 1, 2, 3, 4][LANG];
++  const e = I18N[s], i = [0, -1, 1, 2, 3, 4, 5][LANG];
+   let t = e && i >= 0 && e[i] ? e[i] : s;
+   a.forEach((v, k) => { t = t.split('{' + k + '}').join(v); });
+   return t;
+ }
+-// A number with the decimal mark of the language (de, es, it: a comma).
++// A number with the decimal mark of the language (de, es, it, fr: a comma).
+ function N(x, d) {
+   const t = (+x).toFixed(d);
+-  return LANG === 0 || LANG === 2 || LANG === 3 ? t.replace('.', ',') : t;
++  return LANG === 0 || LANG === 2 || LANG === 3 || LANG === 6 ? t.replace('.', ',') : t;
+ }
+ // Every element with data-t (its text) or data-tt (its title) in the language.
+ function trDom() {
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index bf31559..9a4be03 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -789,7 +789,7 @@ static void with_lang(std::string& page) {
+     const kg::WebStatus st = kg::web_link().get();
+     const int lang = st.t_ms ? st.lang : 1;
+     const size_t p = page.find("__LANG__");
+-    if (p != std::string::npos) page.replace(p, 8, std::to_string(lang < 0 || lang > 5 ? 1 : lang));
++    if (p != std::string::npos) page.replace(p, 8, std::to_string(lang < 0 || lang > 6 ? 1 : lang));
+ }
+ 
+ // ---- server -------------------------------------------------------------------
+-- 
+2.43.0
+

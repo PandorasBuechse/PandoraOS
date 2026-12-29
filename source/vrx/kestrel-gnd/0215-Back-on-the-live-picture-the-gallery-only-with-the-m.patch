@@ -1,0 +1,327 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 17:58:52 +0100
+Subject: [PATCH 215/217] Back on the live picture: the gallery only with the
+ memory for it; ARENA with latency and temperatures on the P1
+
+The gallery holds about 40 MB; the P1 HD VRX has 14 to 16 MB left, and the
+system ended the program (a tester's logs, three times). JET, ANALOG and SQUAD
+show the hottest part too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/sys_load.cpp       | 11 ++++++++++
+ base/sys_load.hpp       |  2 ++
+ hud/hud_arena.cpp       | 45 ++++++++++++++++++++++++++++++++---------
+ hud/hud_styles.cpp      |  9 ++++++---
+ hud/lang_de.inc         |  1 +
+ hud/lang_es.inc         |  1 +
+ hud/lang_fr.inc         |  1 +
+ hud/lang_it.inc         |  1 +
+ hud/lang_ja.inc         |  1 +
+ hud/lang_zh.inc         |  1 +
+ hud/osd_frame.cpp       | 10 +++++++++
+ hud/osd_keys.cpp        | 14 +++++++++++++
+ tools/test/hud_shot.cpp |  9 ++++++++-
+ 13 files changed, 92 insertions(+), 14 deletions(-)
+
+diff --git a/base/sys_load.cpp b/base/sys_load.cpp
+index bb4323f..bf89cc7 100644
+--- a/base/sys_load.cpp
++++ b/base/sys_load.cpp
+@@ -224,6 +224,17 @@ std::string load_extras() {
+     return out;
+ }
+ 
++long mem_available_mb() {
++    FILE* f = fopen("/proc/meminfo", "r");
++    if (!f) return -1;
++    char line[128];
++    long mb = -1;
++    while (mb < 0 && fgets(line, sizeof line, f))
++        if (strncmp(line, "MemAvailable:", 13) == 0) mb = atol(line + 13) / 1024;
++    fclose(f);
++    return mb;
++}
++
+ int cpu_clock_mhz() {
+ #if defined(__aarch64__)
+     // Additions that each wait for the one before: one a clock on every ARM core.
+diff --git a/base/sys_load.hpp b/base/sys_load.hpp
+index 1582a0b..842667f 100644
+--- a/base/sys_load.hpp
++++ b/base/sys_load.hpp
+@@ -25,6 +25,8 @@ LoadSample load_sample(int self_pid);
+ std::string load_line(const LoadSample& a, const LoadSample& b, int top_ours = 8, int top_others = 5);
+ // The GPU, temperatures and memory now (each part only where the file is there).
+ std::string load_extras();
++// What the system can still give out, in MB (/proc/meminfo, MemAvailable); -1: not known.
++long mem_available_mb();
+ 
+ // The processor's clock in MHz, measured (a few ms of counting) where the kernel names
+ // none; 0: not measured on this processor.
+diff --git a/hud/hud_arena.cpp b/hud/hud_arena.cpp
+index 8a36acd..807adbb 100644
+--- a/hud/hud_arena.cpp
++++ b/hud/hud_arena.cpp
+@@ -1,6 +1,7 @@
+ // The ARENA HUD: a panel on each side, latency and the video on the left, the
+ // link on the right (HUD > HUD Style ARENA, ARENA FULL).
+ #include "hud/osd_detail.hpp"
++#include "render/software/canopy.hpp"   // the temperature limits
+ 
+ void OSD::draw_arena_left(Frame& f) {
+     auto& mvp_l = f.mvp_l;
+@@ -72,7 +73,11 @@ void OSD::draw_arena_left(Frame& f) {
+     // real values were unavailable. It rendered invented numbers in the same
+     // style as measurements, which is worse than showing nothing.
+ 
+-    float max_lat = 50.0f;
++    // 100 ms the whole bar: at 50 a link at 64 ms filled it, whatever the picture did.
++    float max_lat = 100.0f;
++    // The P1 and the Ascent VRX time the picture as one piece, without the stages.
++    const bool whole = have_latency_frame && last_latency_frame.processing_ms + last_latency_frame.net_ms +
++                                             last_latency_frame.dec_ms <= 0.0f;
+     // Zero until a real frame supplies a breakdown. These used to default to
+     // 5/21/8/10ms - a plausible-looking invented profile that summed to the
+     // invented 44ms "max" below, so the bar drew a convincing shape from
+@@ -107,7 +112,7 @@ void OSD::draw_arena_left(Frame& f) {
+                      r_proc, cyan_r * ldim, cyan_g * ldim, cyan_b * ldim,
+                      r_net, 0.012f * ldim, 0.808f * ldim, 0.643f * ldim, // Teal for RF
+                      r_dec, 0.918f * ldim, 0.769f * ldim, 0.208f * ldim, // Yellow for Dec
+-                     r_disp, 0.9f * ldim, 0.2f * ldim, 0.2f * ldim,
++                     r_disp, (whole ? cyan_r : 0.9f) * ldim, (whole ? cyan_g : 0.2f) * ldim, (whole ? cyan_b : 0.2f) * ldim,
+                      0.0f, 0.0f, 0.0f, 0.0f,                             // (a fifth and sixth part: none)
+                      0.0f, 0.0f, 0.0f, 0.0f);
+ 
+@@ -142,7 +147,11 @@ void OSD::draw_arena_left(Frame& f) {
+         // stock does not have them here either.
+         float dec_avg  = osd_vars.decoding_latency_avg;
+         float disp_avg = osd_vars.display_latency_avg;
+-        if (air_delay_valid)
++        if (whole && air_delay_valid)
++            sprintf(buf, "[air:%.1f]", air_delay_ms.load());
++        else if (whole)
++            buf[0] = 0;
++        else if (air_delay_valid)
+             // "air" is capture stamp to the first slice's arrival: camera
+             // readout, encode, the air app, the radio and the goggle's daemon.
+             sprintf(buf, "[air:%.1f, dec:%.1f, disp:%.1f]",   // dec includes the slices' arrival
+@@ -152,8 +161,10 @@ void OSD::draw_arena_left(Frame& f) {
+     } else {
+         sprintf(buf, "[dec:0.0, disp:0.0]  (ground)");
+     }
+-    canvas_->text(buf, bx + hud_margin_l, current_ly, 0.058f * s, false, ldim * 0.8f, ldim * 0.8f, ldim * 0.8f);
+-    current_ly += 0.09f * s;
++    if (buf[0]) {
++        canvas_->text(buf, bx + hud_margin_l, current_ly, 0.058f * s, false, ldim * 0.8f, ldim * 0.8f, ldim * 0.8f);
++        current_ly += 0.09f * s;
++    }
+     }   // hud_verbose
+ 
+     // Kept at MEDIUM: what the link is actually delivering. The greyed
+@@ -384,10 +395,24 @@ void OSD::draw_arena_right(Frame& f) {
+             current_ry += rs;
+         }
+ 
+-        // Distance and temperature used to sit here. They moved to the top
+-        // status row, where they stay visible at every detail level.
+-
+-
+-
++        // The temperatures, in both detail levels: the top status row they had moved to
++        // is gone, and an air unit got hot unseen. Limits and colours as the other styles'.
++        if (legacy_panels) {
++            const BfTelem bf = msp_osd.get_telem();
++            float x = outer_x;
++            bool any = false;
++            auto temp = [&](const char* label, float c, float warn, float hot) {   // from the right
++                snprintf(buf, sizeof(buf), any ? "%s %.0f\xC2\xB0  " : "%s %.0f\xC2\xB0", label, c);
++                any = true;
++                if (c >= hot)       canvas_->text(buf, x, current_ry, 0.07f * s, true, 1.0f, 0.25f, 0.25f);
++                else if (c >= warn) canvas_->text(buf, x, current_ry, 0.07f * s, true, 1.0f, 0.75f, 0.20f);
++                else                canvas_->text(buf, x, current_ry, 0.07f * s, true, dim, dim, dim);
++                x -= canvas_->text_width(buf, 0.07f * s);
++            };
++            if (connected && bf.have_fc_temp) temp("FC", bf.fc_temp_c, 70.0f, 85.0f);
++            if (vrx_temp_cached_ > 1.0f) temp("VRX", vrx_temp_cached_, canopy::kTempWarnC, canopy::kTempHotC);
++            if (connected && vtx_temp_valid && vtx_cpu_c > 1.0f) temp("AIR", vtx_cpu_c, 85.0f, 95.0f);
++            if (any) current_ry += rs;
++        }
+     }
+ }
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 2dde7d2..2af36bd 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -659,6 +659,7 @@ void style_jet(Kit& k, const Dat& d, const float* vp, const float* mvp) {
+     std::string l2 = d.lat ? fmt("%.0fMS", d.lat_ms) : std::string();
+     if (!d.freq.empty()) l2 += (l2.empty() ? "" : "  ") + d.freq;
+     k.text(kMono, l2.c_str(), k.xR(920), k.yB(510), 15, 2, da);
++    if (d.hot >= 0) k.text(kMono, fmt("%s %.0f%s", d.t[d.hot].lbl, d.t[d.hot].c, kDeg).c_str(), k.xR(920), k.yB(470), 13, 2, lvl_col(d.t[d.hot].lvl, qu));
+     if (d.gps) k.text(kMono, fmt("SAT %d", d.sats).c_str(), k.xC(150), k.yC(431), 12, 0, qu);
+     if (d.vs) k.text(kMono, fmt("VS %+.1f", d.vs_v).c_str(), k.xC(750), k.yC(431), 12, 0, qu);
+ }
+@@ -935,6 +936,7 @@ void style_analog(Kit& k, const Dat& d) {
+     T(c, 0, k.yB(497), 1);
+     if (d.snr >= 0) T(fmt("SNR %.0fDB", d.snr), k.xR(916), k.yB(469), 2, link_col(d, w));
+     if (d.lat) T(fmt("LAT %.0fMS", d.lat_ms), k.xR(916), k.yB(497), 2);
++    if (d.hot >= 0) T(fmt("%s %.0fC", d.t[d.hot].lbl, d.t[d.hot].c), k.xR(916), k.yB(441), 2, lvl_col(d.t[d.hot].lvl, w));
+ }
+ 
+ // ============================================================================
+@@ -2083,9 +2085,10 @@ void style_squad(Kit& k, const Dat& d, const SqAnim& an) {
+         }
+     }
+     // ---- too hot ---------------------------------------------------------------
+-    if (d.hot >= 0 && d.t[d.hot].lvl >= 1) {
+-        const std::string t = fmt("%s %.0f%s!", d.t[d.hot].lbl, d.t[d.hot].c, kDeg);
+-        sq_text(k, t.c_str(), k.xR(930), k.yB(392), 22, 2, lvl_col(d.t[d.hot].lvl, kWhiteC));
++    if (d.hot >= 0) {   // always: a tester looked for it; larger and with a "!" once it is too much
++        const bool bad = d.t[d.hot].lvl >= 1;
++        const std::string t = fmt("%s %.0f%s%s", d.t[d.hot].lbl, d.t[d.hot].c, kDeg, bad ? "!" : "");
++        sq_text(k, t.c_str(), k.xR(930), k.yB(392), bad ? 22 : 16, 2, lvl_col(d.t[d.hot].lvl, kWhiteC));
+     }
+     // ---- the calls -------------------------------------------------------------
+     const int kind = v;   // burst, balloon, banner
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 6c40944..03876d3 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -337,3 +337,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Vier Farben: Weiß, Grau, Schwarz und Pink. Mit diesem Stil stellt sich DISPLAY > Akzentfarbe auf EXPLODING HEART; bei einem anderen Stil kommen deine Farben zurück. Jede andere Akzentfarbe geht hier auch."},
+     {"RACE ON - TRICK COUNTER OFF", "RENNEN AN – TRICK-ZÄHLER AUS"},
+     {"TRICK COUNTER ON - RACE OFF", "TRICK-ZÄHLER AN – RENNEN AUS"},
++    {"GALLERY: NOT ENOUGH MEMORY", "GALERIE: ZU WENIG SPEICHER"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 41f2b0c..4b81624 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -644,3 +644,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Cuatro colores: blanco, gris, negro y rosa. Al elegir este estilo, Pantalla > Acento pasa a EXPLODING HEART; con otro estilo vuelven tus colores. También puedes usarlo con cualquier otro acento."},
+     {"RACE ON - TRICK COUNTER OFF", "CARRERA ENCENDIDA – CONTADOR DE TRUCOS APAGADO"},
+     {"TRICK COUNTER ON - RACE OFF", "CONTADOR DE TRUCOS ENCENDIDO – CARRERA APAGADA"},
++    {"GALLERY: NOT ENOUGH MEMORY", "GALERÍA: MEMORIA INSUFICIENTE"},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index 592745c..d4d5343 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -646,3 +646,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quatre couleurs : blanc, gris, noir et rose. Avec ce style, Écran > Accent passe sur EXPLODING HEART ; avec un autre style, tes couleurs reviennent. Tout autre accent convient aussi."},
+     {"RACE ON - TRICK COUNTER OFF", "COURSE ACTIVÉE – COMPTEUR DE TRICKS COUPÉ"},
+     {"TRICK COUNTER ON - RACE OFF", "COMPTEUR DE TRICKS ACTIVÉ – COURSE COUPÉE"},
++    {"GALLERY: NOT ENOUGH MEMORY", "GALERIE : MÉMOIRE INSUFFISANTE"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 09b2852..729a126 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -644,3 +644,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quattro colori: bianco, grigio, nero e rosa. Con questo stile Display > Accento passa a EXPLODING HEART; con un altro stile tornano i tuoi colori. Va bene anche qualsiasi altro accento."},
+     {"RACE ON - TRICK COUNTER OFF", "GARA ACCESA – CONTATORE TRICK SPENTO"},
+     {"TRICK COUNTER ON - RACE OFF", "CONTATORE TRICK ACCESO – GARA SPENTA"},
++    {"GALLERY: NOT ENOUGH MEMORY", "GALLERIA: MEMORIA INSUFFICIENTE"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index db31b50..59ca7f2 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -645,3 +645,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、グレー、黒、ピンクの4色です。このスタイルを選ぶと、ディスプレイ > アクセントが EXPLODING HEART になります。別のスタイルにすると元の色に戻ります。ほかのアクセントでも使えます。"},
+     {"RACE ON - TRICK COUNTER OFF", "レース オン – トリックカウンター オフ"},
+     {"TRICK COUNTER ON - RACE OFF", "トリックカウンター オン – レース オフ"},
++    {"GALLERY: NOT ENOUGH MEMORY", "ギャラリー：メモリ不足"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 49b5e06..62c6ad0 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -645,3 +645,4 @@
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、灰、黑、粉四种颜色。选择此样式时，显示 > 强调色会设为 EXPLODING HEART；换成其他样式后恢复原来的颜色。这里也可以使用其他强调色。"},
+     {"RACE ON - TRICK COUNTER OFF", "竞速已开 – 花式计数已关"},
+     {"TRICK COUNTER ON - RACE OFF", "花式计数已开 – 竞速已关"},
++    {"GALLERY: NOT ENOUGH MEMORY", "图库：内存不足"},
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 5306196..1b28056 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -512,6 +512,16 @@ void OSD::frame_take(Frame& f) {
+                 + osd_vars.decoding_latency_avg + osd_vars.display_latency_avg;
+         if (lat_max < lat_avg) lat_max = lat_avg;
+     }
++    // The P1 and the Ascent VRX have no figures from the renderer (pandora_ascent_main hands
++    // update_stats empty ones), only each picture's: ARENA read "--" there with the picture on.
++    if (lat_avg <= 0.0f && have_latency_median) {
++        lat_avg = lat_max = latency_median_ms;
++        const size_t n = osd_vars.latency_ring.size();
++        for (size_t i = 0; i < n && i < 120; ++i) {   // the newest second or two
++            const LatencyFrame& l = osd_vars.latency_ring.at(n - 1 - i);
++            lat_max = std::max(lat_max, l.processing_ms + l.net_ms + l.dec_ms + l.disp_ms);
++        }
++    }
+     // AIR UNIT > SERIAL counts up while it is open: redraw four times a second.
+     if (menu_open && menu_tab == kTabAirSerial) {
+         const uint64_t t = get_time_us();
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 40d7802..c8b29a0 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -10,6 +10,9 @@
+ #include "base/retx_link.hpp"
+ #include "base/frame_mode.hpp"
+ #include "display/settings.hpp"
++#include "base/sys_load.hpp"
++
++static constexpr long kGalleryNeedsMb = 60;   // its 40 MB and room for the pictures still arriving
+ 
+ 
+ void OSD::handle_key(int key) {
+@@ -210,6 +213,17 @@ void OSD::handle_key(int key) {
+                 pthread_mutex_unlock(&osd_mutex);
+                 return;
+             }
++            // It holds about 40 MB at 1080p (gallery_release). The P1 HD VRX has 14 to 16 MB
++            // left while flying: the system ended the whole program there, the picture gone.
++            if (const long mb = kg::mem_available_mb(); mb >= 0 && mb < kGalleryNeedsMb) {
++                game_note_ = "GALLERY: NOT ENOUGH MEMORY";
++                game_note_until_us_ = get_time_us() + 4000000ULL;
++                render_requested = true;
++                hud_wake_.poke();
++                pthread_mutex_unlock(&osd_mutex);
++                printf("gallery: not opened, %ld MB free of the %ld it needs\n", mb, kGalleryNeedsMb);
++                return;
++            }
+             // The next frame copies the screen, then opens the gallery on it
+             // (gallery_capture_frame).
+             gallery_capture_ = true;
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9fc59bb..8a66d54 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -281,6 +281,7 @@ struct Rig {
+             LatencyFrame lf{};
+             lf.processing_ms = 4.0f; lf.net_ms = 9.0f; lf.dec_ms = 5.0f; lf.disp_ms = 8.0f;
+             lf.pace_ms = 16.7f; lf.video_mbps = 18.0f; lf.rf_mbps = 24.0f;
++            if (getenv("HUD_WHOLE")) { lf = LatencyFrame{}; lf.disp_ms = 60.0f + n % 9; lf.air = 1; }   // as the P1 has it: one figure
+             osd->add_latency_frame(lf);
+             osd->test_frame();
+             std::this_thread::sleep_for(std::chrono::milliseconds(16));
+@@ -612,7 +613,7 @@ int main(int argc, char** argv) {
+     r.air.info.version = true;
+     r.air.info.kestrel = true;
+     r.air.vtx_temp_valid = true;
+-    r.air.vtx_cpu_c = 55.0f;
++    r.air.vtx_cpu_c = getenv("HUD_AIR_TEMP") ? (float)atof(getenv("HUD_AIR_TEMP")) : 55.0f;
+     r.st.rf_caps = gnd::RF_CAP_POWER | gnd::RF_CAP_MCS | gnd::RF_CAP_BW | gnd::RF_CAP_CHAN;
+     r.publish();
+     osd.set_video_resolution(1920, 1080);
+@@ -765,6 +766,12 @@ int main(int argc, char** argv) {
+         race::RaceMode::get().test_set(nullptr);
+         return 0;
+     }
++    if (getenv("HUD_BACK")) {   // Back on the live picture: the gallery, or why not
++        osd.handle_key(OSD::kKeyBack);
++        r.video(1500);
++        r.shot((style + "_back").c_str(), false);
++        return 0;
++    }
+     if (getenv("HUD_ONLY_LIVE")) return 0;
+     // HUD_CLIP=dir:kind - one animation as frames at 25 fps on a stepped clock,
+     // then stop. kinds: menu, report, finder, antenna, name, lang.

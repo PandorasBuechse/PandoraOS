@@ -1,0 +1,2032 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:04:54 +0100
+Subject: [PATCH 188/198] One source for the VRX Pro and the P1: merge p1-fr
+ into franzoesisch
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/input.cpp                    |  15 ++--
+ app/pandora_ascent_main.cpp      | 103 +++++++++++++++++++---
+ base/damage.hpp                  |  31 +++++++
+ base/sys_load.cpp                |  21 +++++
+ base/sys_load.hpp                |   4 +
+ bsp/board.cpp                    |  29 ++++++
+ bsp/bsp.hpp                      |   5 ++
+ cmake/pandora_soft.cmake         |   5 +-
+ display/ar9311_screen.cpp        |  41 +++++++--
+ dvr/dvr.cpp                      |  30 ++++---
+ dvr/format_card.hpp              |  20 ++++-
+ dvr/writer.hpp                   |  10 ++-
+ hal/v4l2/vdec_v4l2.cpp           |   3 +
+ hud/hud_boot.cpp                 |  37 +++++---
+ hud/hud_idle.cpp                 |  19 ++++
+ hud/hud_menu.cpp                 |  45 +++++++++-
+ hud/lang_de.inc                  |   3 +
+ hud/lang_es.inc                  |   3 +
+ hud/lang_it.inc                  |   3 +
+ hud/lang_ja.inc                  |   3 +
+ hud/lang_zh.inc                  |   3 +
+ hud/osd.cpp                      |  10 +++
+ hud/osd.hpp                      |   8 ++
+ hud/osd_detail.hpp               |   2 +
+ hud/osd_frame.cpp                |  10 ++-
+ hud/osd_menu_rows.cpp            |  38 +++++++-
+ hud/settings.hpp                 |   9 +-
+ platform/p1_panel.cpp            |  54 ++++++++----
+ platform/panel_logic.hpp         |  46 +++++++++-
+ radio/settings.hpp               |   8 +-
+ render/softgl.cpp                | 146 +++++++++++++++++++++++++------
+ render/softgl.hpp                |   6 ++
+ render/text_cache.cpp            |   9 +-
+ render/text_cache.hpp            |   4 +
+ tools/package_pandora_ascent.py  |  88 ++++++-------------
+ tools/test/ascent_panel_test.cpp |  57 ++++++++++++
+ tools/test/hud_shot.cpp          |  51 +++++++++++
+ 37 files changed, 809 insertions(+), 170 deletions(-)
+
+diff --git a/app/input.cpp b/app/input.cpp
+index 1d83a8a..edfc4f5 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -241,13 +241,14 @@ void* vrx_button_thread_func(void* arg) {
+ 		fflush(stdout);
+ 		if (osd) osd->signal_render(prof::kWakeInput);
+ 	};
+-#if KESTREL_SOFT_HUD && KESTREL_BOARD_ASCENT
+-	// PandoraOS (Ascent VRX): its keys (platform/ascent_panel), as the VRX
+-	// Pro's: the arrows w/s/a/d, OK Enter, Back the OSD's Back, REC the
+-	// recording, LINK binding; a key held repeats as the panel repeats it.
++#if KESTREL_SOFT_HUD && (KESTREL_BOARD_ASCENT || KESTREL_BOARD_P1GOGGLE)
++	// PandoraOS (Ascent VRX, BETAFPV P1): its keys (platform/ascent_panel; the
++	// P1's evdev keypad, platform/p1_panel), as the VRX Pro's: the arrows
++	// w/s/a/d, OK Enter, Back the OSD's Back, REC the recording, LINK binding;
++	// a key held repeats as the panel repeats it.
+ 	{
+ 		auto panel = platform::make_native_panel();
+-		printf("Ascent keys: %s\n", panel->sources().c_str());
++		printf("keys: %s\n", panel->sources().c_str());
+ 		while (!signal_stop) {
+ 			service_rec_signal();
+ 			rc_service(osd);
+@@ -264,14 +265,14 @@ void* vrx_button_thread_func(void* arg) {
+ 					case K::Rec:
+ 						if (!ev.repeat) {
+ 							const bool on = DvrRecorder::instance().toggle();
+-							printf("Ascent keys: rec -> %s\n", on ? "RECORDING" : "stopped");
++							printf("keys: rec -> %s\n", on ? "RECORDING" : "stopped");
+ 							panel->beep(on ? platform::PanelTone::Success : platform::PanelTone::Notice);
+ 							if (osd) osd->signal_render(prof::kWakeInput);
+ 						}
+ 						break;
+ 					case K::Link:
+ 						if (!ev.repeat && g_radio) {
+-							printf("Ascent keys: LINK -> requesting bind\n");
++							printf("keys: LINK -> requesting bind\n");
+ 							g_radio->bind();
+ 							panel->beep(platform::PanelTone::Notice);
+ 							if (osd) osd->signal_render(prof::kWakeInput);
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index f6215b8..e0ceea4 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -11,7 +11,9 @@
+ // Started by fpvOS's /usr/bin/kestrel-gnd-run with the native receiver's
+ // options; those it has no use for (--assets, --control, --preferences) are
+ // taken and ignored.
++#include <malloc.h>
+ #include <pthread.h>
++#include <signal.h>
+ #include <unistd.h>
+ 
+ #include <atomic>
+@@ -30,6 +32,7 @@
+ #include "base/restart.hpp"
+ #include "base/sd_log.hpp"
+ #include "base/settings.hpp"
++#include "base/sys_load.hpp"
+ #include "base/time_util.h"
+ #include "bsp/bsp.hpp"
+ #include "display/ascent_mode.hpp"
+@@ -38,8 +41,10 @@
+ #include "dvr/dvr.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "dvr/dvr_sink.hpp"
++#include "dvr/format_card.hpp"
+ #include "dvr/settings.hpp"
+ #include "dvr/sidecars.hpp"
++#include "dvr/writer.hpp"
+ #include "hal/artosyn/wave5_strips.hpp"
+ #include "hal/source_decoder.hpp"
+ #include "hud/osd.hpp"
+@@ -47,6 +52,7 @@
+ #include "kestrel_gnd_config.h"
+ #include "motion/imu_reader.hpp"
+ #include "motion/imu_stream.hpp"
++#include "motion/tricks.hpp"
+ #include "platform/platform.hpp"
+ #include "platform/software.hpp"
+ #include "platform/status_led.hpp"
+@@ -57,6 +63,7 @@
+ #include "radio/settings.hpp"
+ #include "region/zones.hpp"
+ #include "render/softgl.hpp"
++#include "render/text_cache.hpp"
+ 
+ namespace {
+ 
+@@ -217,7 +224,32 @@ static int run(int argc, char** argv) {
+     setenv("FONTCONFIG_FILE", (o.runtime + "/etc/fonts/fonts.conf").c_str(), 0);
+     osd_set_assets_dir(o.runtime + "/share");
+ 
++    // 148 MB for everything here, no swap: big blocks go back to the system when they
++    // are freed (without this, glibc raises its threshold and keeps them), few arenas,
++    // the texts' pictures and what waits for the card in bounds.
++    mallopt(M_MMAP_THRESHOLD, 64 * 1024);
++    mallopt(M_TRIM_THRESHOLD, 256 * 1024);
++    mallopt(M_ARENA_MAX, 2);
++    render::text_cache_max_bytes = 8u << 20;
++    g_dvr_writer_max_bytes = 8u << 20;
++    g_dvr_queue_max_bytes = 4u << 20;
++
+     g_settings.load(o.settings_file.c_str());
++    // SYSTEM > Settings Backup, as on the VRX Pro (app/main.cpp): the copy on the card
++    // taken back once on a new installation, then written with every change.
++    dvr::card_dir() = "/mnt/sd";
++    motion::TrickCounter::get().set_dir(dvr::card_dir() + "/PandoraOS");
++    if (g_settings.get(hud::setting::settings_backup)) {
++        const std::string copy = dvr::card_dir() + "/PandoraOS/settings-backup.yaml";
++        if (!g_settings.get(hud::setting::settings_restored) && Settings::on_mounted_partition(dvr::card_dir())) {
++            if (!g_settings.restore_from(copy)) printf("settings: no copy on the card to take back\n");
++            g_settings.set(hud::setting::settings_restored, 1);
++        }
++        g_settings.mirror_to(copy);
++    }
++    // What this receiver has no part for (OSD::box_lacks), as it is here.
++    g_settings.set(dvr::setting::dvr_screen, false);
++    g_settings.set(hud::setting::picture_scale, 100);
+     // The recordings: where fpvOS's start script found room (the card), or nowhere.
+     if (o.recordings.empty()) o.recordings = "/run/kestrel-gnd/no-sd/recordings";
+     g_settings.set(dvr::setting::dvr_dir, o.recordings);
+@@ -236,6 +268,8 @@ static int run(int argc, char** argv) {
+     // for the testers to send; the air unit's flight logs as HUD > Debug Info says.
+     sd_log::init("/mnt/sd");
+     sd_log::set_enabled(true);
++    printf("load: processor clock about %d MHz (measured), %ld cores\n", kg::cpu_clock_mhz(), sysconf(_SC_NPROCESSORS_ONLN));
++    kg::sys_load_start();   // cores, threads, temperatures and memory in the log every 5 s
+     o.link.air_logs = g_settings.get(hud::setting::hud_debug) || g_settings.get(hud::setting::sd_log_always);
+     o.link.max_kbps = g_settings.get(radio::setting::ar8030_max_kbps);
+     ar8030_load_policy(o.link, g_settings, bsp::board().radio.default_max_bw_mhz);
+@@ -256,17 +290,31 @@ static int run(int argc, char** argv) {
+     try {
+         receiver = platform::make_software_receiver(o.platform, codec, &signal_stop);
+     } catch (const display::ScreenError& e) {
+-        // A mode the screen would not take: 1080p60, as fpvOS falls back.
+-        if (o.platform.display_height == 1080 && o.platform.display_hz == 60) {
+-            fprintf(stderr, "screen: %s\n", e.what());
+-            return 1;   // the supervisor starts it again (a screen plugged in later)
++        // A mode the screen would not take: 1080p60, as fpvOS falls back, then 720p60
++        // (a screen without 1080p; not kept as the setting).
++        fprintf(stderr, "screen: %s\n", e.what());
++        if (std::string(e.what()).find("disconnected") != std::string::npos) {   // none there yet: not a mode's fault
++            g_settings.flush();
++            return 1;   // the supervisor starts it again, in the mode chosen
+         }
+-        fprintf(stderr, "screen: %s - trying 1080p60\n", e.what());
+-        o.platform.display_width = 1920; o.platform.display_height = 1080; o.platform.display_hz = 60;
+-        g_settings.set(display::setting::ascent_screen_height, 1080);
+-        g_settings.set(display::setting::ascent_screen_hz, 60);
+-        try { receiver = platform::make_software_receiver(o.platform, codec, &signal_stop); }
+-        catch (const display::ScreenError& e2) { fprintf(stderr, "screen: %s\n", e2.what()); g_settings.flush(); return 1; }
++        bool up = false;
++        for (const int h : {1080, 720}) {
++            if (h == o.platform.display_height && o.platform.display_hz == 60) continue;   // tried just now
++            fprintf(stderr, "screen: trying %dp60\n", h);
++            o.platform.display_width = h == 720 ? 1280 : 1920; o.platform.display_height = h; o.platform.display_hz = 60;
++            try { receiver = platform::make_software_receiver(o.platform, codec, &signal_stop); up = true; }
++            catch (const display::ScreenError& e2) { 
++                fprintf(stderr, "screen: %s\n", e2.what());
++                if (std::string(e2.what()).find("disconnected") != std::string::npos) break;
++                continue;
++            }
++            if (h == 1080) {
++                g_settings.set(display::setting::ascent_screen_height, 1080);
++                g_settings.set(display::setting::ascent_screen_hz, 60);
++            }
++            break;
++        }
++        if (!up) { g_settings.flush(); return 1; }   // the supervisor starts it again (a screen plugged in later)
+     }
+     const int sw = o.platform.display_width, sh = o.platform.display_height;
+     auto live = std::make_shared<LiveSink>(receiver.screen);
+@@ -279,6 +327,7 @@ static int run(int argc, char** argv) {
+     auto osd = std::make_shared<OSD>(parts, g_settings, dev, platform::make_canvas(),
+                                      std::unique_ptr<display::HudLayer>(new AscentHudLayer(*receiver.screen, sw, sh, dev)),
+                                      g_settings.get(hud::setting::osd_refresh), &signal_stop, false);
++    osd->set_ui_scale(g_settings.get(hud::setting::ui_scale));
+     osd->set_decoder_name("V4L2 / Wave5");
+     osd->set_screen("ascent");
+     {
+@@ -296,7 +345,8 @@ static int run(int argc, char** argv) {
+     }
+     live->set_osd(osd);
+ 
+-    // The recordings (the VRX Pro's recorder: the radio's stream into MP4).
++    // The recordings (the VRX Pro's recorder: the radio's stream into a
++    // fragmented MP4: one cut short by the power plays up to its last second).
+     DvrRecorder::instance().set_display(dev.get());
+     DvrRecorder::instance().set_screen_mode(false);
+     {
+@@ -305,8 +355,11 @@ static int run(int argc, char** argv) {
+                  KESTREL_GND_GIT_HASH);
+         DvrRecorder::instance().set_build(build);
+     }
+-    DvrRecorder::instance().configure(g_settings, codec, 60, MP4, &signal_stop, o.recordings);
++    DvrRecorder::instance().configure(g_settings, codec, 60, g_settings.get(dvr::setting::dvr_format) == "mp4" ? DvrFormat::MP4 : DvrFormat::FMP4, &signal_stop, o.recordings);
+     dvr_lib::set_dir(o.recordings);
++    // DVR > Format DVR: the log is open on the card; it is closed for that long.
++    static std::atomic<uint64_t> log_closed_us{0};
++    dvr::format_card::before_start = [] { log_closed_us = get_time_us(); sd_log::set_enabled(false); };
+ 
+     // The threads: the screen, the decoder, the HUD, the keys.
+     std::thread screen_thread([&] { receiver.screen->run(); });
+@@ -315,11 +368,35 @@ static int run(int argc, char** argv) {
+     pthread_create(&tid_osd, nullptr, OSD::run_thread, osd.get());
+     pthread_create(&tid_btn, nullptr, vrx_button_thread_func, osd.get());
+     // The status LED, from what the HUD shows.
++    std::atomic<bool> media_failed{false};
+     std::thread led_thread([&] {
+         uint64_t last_stats = 0;
++        unsigned source = 0;
+         while (!signal_stop) {
+             const auto st = radio_model.radio().state();
+             const uint64_t now = get_time_us();
++            if (const uint64_t c = log_closed_us; c && now - c > 2000000 && !dvr::format_card::running()) {
++                log_closed_us = 0;
++                sd_log::set_enabled(true);
++            }
++            // The screen's or the decoder's thread has ended for good: a new start (fpvOS's
++            // supervisor, with its backoff) - else the picture stayed black until switched off.
++            // Not without a decoder device (ar9311-media-start goes on without one): a new start
++            // brings none, and the menu, the radio and the recording would go with each.
++            const bool no_picture = source_decoder->failed() && access(o.platform.decoder_device.c_str(), F_OK) == 0;
++            if (receiver.screen->failed() || no_picture) {
++                fprintf(stderr, "%s failed - starting again\n", receiver.screen->failed() ? "screen" : "decoder");
++                media_failed = true;
++                kill(getpid(), SIGTERM);   // the ordinary stop, with its 5 s limit
++                break;
++            }
++            // Which air unit the pictures come from: the screen keeps each one's camera rate.
++            if (const unsigned peer = unsigned(g_settings.get(radio::setting::ar8030_last_peer)); peer && peer != source) {
++                source = peer;
++                char id[16];
++                snprintf(id, sizeof id, "%08X", peer);
++                receiver.screen->set_source(id);
++            }
+             const uint64_t last = source_decoder->last_frame_us();
+             // The frame rate the screen shows, once a second.
+             if (now - last_stats >= 1000000) {
+@@ -377,7 +454,7 @@ static int run(int argc, char** argv) {
+     printf("kestrel-gnd done.\n");
+     sd_log::flush();
+     fflush(nullptr);
+-    _exit(0);
++    _exit(media_failed ? 1 : 0);
+ }
+ 
+ int main(int argc, char** argv) {
+diff --git a/base/damage.hpp b/base/damage.hpp
+index f446dbc..5fc6be4 100644
+--- a/base/damage.hpp
++++ b/base/damage.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <algorithm>
++#include <cstdint>
+ #include <vector>
+ 
+ namespace base {
+@@ -24,4 +25,34 @@ private:
+     int width_;
+     std::vector<std::pair<int, int>> rows_;
+ };
++// The same per row, but each 64-pixel column on its own: a change at the left
++// edge and one at the right no longer copy everything between them.
++class DamageColumns {
++public:
++    static constexpr int kColumn = 64;   // up to 4096 pixels a row
++    DamageColumns(int width, int height) : width_(width), rows_(height, 0) {}
++    void add(Damage d) {
++        const int x1 = std::clamp(d.x, 0, width_), x2 = std::clamp(d.x + d.width, 0, width_);
++        if (x1 >= x2) return;
++        const int a = x1 / kColumn, b = (x2 - 1) / kColumn;
++        const uint64_t mask = (~0ull >> (63 - (b - a))) << a;
++        for (int y = std::max(0, d.y); y < std::min(int(rows_.size()), d.y + d.height); ++y) rows_[y] |= mask;
++    }
++    void all() { add({0, 0, width_, int(rows_.size())}); }
++    void clear() { std::fill(rows_.begin(), rows_.end(), 0); }
++    // copy(left, right) for each run of changed columns in row y.
++    template <class F> void runs(int y, F&& copy) const {
++        for (uint64_t m = rows_[y]; m;) {
++            const int a = __builtin_ctzll(m);
++            const uint64_t rest = ~(m >> a);
++            const int n = rest ? __builtin_ctzll(rest) : 64;
++            copy(a * kColumn, std::min(width_, (a + n) * kColumn));
++            if (a + n >= 64) break;
++            m &= ~0ull << (a + n);
++        }
++    }
++private:
++    int width_;
++    std::vector<uint64_t> rows_;
++};
+ } // namespace base
+diff --git a/base/sys_load.cpp b/base/sys_load.cpp
+index ce9091d..bb4323f 100644
+--- a/base/sys_load.cpp
++++ b/base/sys_load.cpp
+@@ -224,6 +224,27 @@ std::string load_extras() {
+     return out;
+ }
+ 
++int cpu_clock_mhz() {
++#if defined(__aarch64__)
++    // Additions that each wait for the one before: one a clock on every ARM core.
++    double best = 0;
++    for (int run = 0; run < 8; run++) {   // the best: the others were interrupted
++        uint64_t n = 20000, x = 0;
++        timespec a, b;
++        clock_gettime(CLOCK_MONOTONIC, &a);
++        asm volatile("1:\n"
++                     ".rept 64\n add %1, %1, #1\n .endr\n"
++                     "subs %0, %0, #1\n b.ne 1b\n" : "+r"(n), "+r"(x) : : "cc");
++        clock_gettime(CLOCK_MONOTONIC, &b);
++        const double us = (b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3;
++        if (us > 0) best = std::max(best, (double)x / us);
++    }
++    return (int)(best + 0.5);
++#else
++    return 0;
++#endif
++}
++
+ void sys_load_start() {
+     static std::atomic<bool> started{false};
+     if (started.exchange(true)) return;
+diff --git a/base/sys_load.hpp b/base/sys_load.hpp
+index 71a0072..1582a0b 100644
+--- a/base/sys_load.hpp
++++ b/base/sys_load.hpp
+@@ -26,6 +26,10 @@ std::string load_line(const LoadSample& a, const LoadSample& b, int top_ours = 8
+ // The GPU, temperatures and memory now (each part only where the file is there).
+ std::string load_extras();
+ 
++// The processor's clock in MHz, measured (a few ms of counting) where the kernel names
++// none; 0: not measured on this processor.
++int cpu_clock_mhz();
++
+ void sys_load_start();   // the 5 s log thread (once)
+ 
+ }  // namespace kg
+diff --git a/bsp/board.cpp b/bsp/board.cpp
+index bb4a40b..7ec75fc 100644
+--- a/bsp/board.cpp
++++ b/bsp/board.cpp
+@@ -2,6 +2,9 @@
+ #include "bsp/bsp.hpp"
+ #include "kestrel_gnd_features.h"
+ 
++#include <cstdio>
++#include <cstring>
++
+ namespace bsp {
+ 
+ const Board &board() {
+@@ -16,4 +19,30 @@ const Board &board() {
+ #endif
+ }
+ 
++const char *box_label() {
++#if KESTREL_BOARD_P1GOGGLE
++    // One image, three units: the device tree's compatible names it (a whole
++    // name with its NUL, so the goggles are not the Pro), as fpvOS tells them apart.
++    static const char *label = [] {
++        char buf[512] = {};
++        size_t n = 0;
++        if (FILE *f = fopen("/proc/device-tree/compatible", "rb")) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
++        auto has = [&](const char *want) {
++            const size_t l = strlen(want) + 1;   // with its NUL
++            for (size_t i = 0; i + l <= n; ++i) if (!memcmp(buf + i, want, l)) return true;
++            return false;
++        };
++        if (has("betafpv,p1-nano-vrx")) return "P1 HD VRX";
++        if (has("betafpv,p1-goggle-pro")) return "VR04 HD PRO";
++        if (has("betafpv,p1-goggle")) return "VR04 HD";
++        return "BETAFPV P1";
++    }();
++    return label;
++#elif KESTREL_BOARD_ASCENT
++    return "ASCENT VRX";
++#else
++    return "ASCENT VRX PRO";
++#endif
++}
++
+ }  // namespace bsp
+diff --git a/bsp/bsp.hpp b/bsp/bsp.hpp
+index bebf7b3..3ad297f 100644
+--- a/bsp/bsp.hpp
++++ b/bsp/bsp.hpp
+@@ -85,4 +85,9 @@ const Board &p1_goggle();
+ // The box this build is for (KESTREL_BOARD).
+ const Board &board();
+ 
++// PandoraOS: the box's name on the screen ("ASCENT VRX PRO", "ASCENT VRX",
++// and for the BETAFPV P1 ground image, which runs on three units, the unit's
++// own: "VR04 HD", "VR04 HD PRO" or "P1 HD VRX", from its device tree).
++const char *box_label();
++
+ }  // namespace bsp
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 8485386..e7c222e 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -39,7 +39,7 @@ add_library(kg_utils STATIC utils/Queue.cpp utils/Msg.cpp)
+ target_link_libraries(kg_utils PUBLIC kg_third_party)
+ add_library(kg_base STATIC base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/frame_log.cpp
+     base/ltrace.cpp base/video_pool.cpp base/restart.cpp base/settings.cpp base/shell.cpp
+-    base/frame_mode.cpp base/detect.cpp base/latency_guard.cpp base/band_repair.cpp base/crash_analysis.cpp base/assist.cpp)
++    base/frame_mode.cpp base/sys_load.cpp base/detect.cpp base/latency_guard.cpp base/band_repair.cpp base/crash_analysis.cpp base/assist.cpp)
+ target_link_libraries(kg_base PUBLIC kg_utils pthread m)
+ 
+ if(KESTREL_HAL STREQUAL "ar9311")
+@@ -108,7 +108,8 @@ if(KESTREL_HAL STREQUAL "ar9311")
+     add_executable(kestrel-gnd app/pandora_ascent_main.cpp app/input.cpp app/signals.cpp radio/bb_sdk_shim.cpp)
+     target_link_libraries(kestrel-gnd kg_hud kg_radio kg_platform kg_dvr kg_msp kg_motion kg_version pthread dl)
+     target_link_options(kestrel-gnd PRIVATE -Wl,-u,arlink_version
+-        -Wl,--dynamic-linker=/opt/kestrel/lib/ld-linux-aarch64.so.1 -Wl,-rpath,/opt/kestrel/lib
++        # DT_RPATH, not DT_RUNPATH: it holds for the libraries' own libraries too (cairo finds libz, libpng)
++        -Wl,--dynamic-linker=/opt/kestrel/lib/ld-linux-aarch64.so.1 -Wl,--disable-new-dtags -Wl,-rpath,/opt/kestrel/lib
+         -Wl,-rpath-link,${PANDORA_SYSROOT}/usr/lib -Wl,-rpath-link,${PANDORA_SYSROOT}/lib)
+     set_target_properties(kestrel-gnd PROPERTIES SKIP_BUILD_RPATH TRUE)
+     install(TARGETS kestrel-gnd RUNTIME DESTINATION bin)
+diff --git a/display/ar9311_screen.cpp b/display/ar9311_screen.cpp
+index 238b3a8..0629a82 100644
+--- a/display/ar9311_screen.cpp
++++ b/display/ar9311_screen.cpp
+@@ -6,6 +6,8 @@
+ #include "display/clock_lock.hpp"
+ #include "base/ltrace.hpp"
+ #include "base/scheduling_helper.hpp"
++#include "base/card_thread.hpp"
++#include <thread>
+ #include <array>
+ #include <cerrno>
+ #include <chrono>
+@@ -260,7 +262,7 @@ class Ar9311Screen final : public PlaneScreen {
+     }
+     std::array<Buffer, 3> ui_{};
+     std::array<Slot, 3> slots_{};
+-    std::array<base::DamageRows, 3> ui_damage_;
++    std::array<base::DamageColumns, 3> ui_damage_;
+     bool first_overlay_ = true;
+     std::vector<AscentMode> supported_modes_;
+     Properties connector_, crtc_, primary_, overlay_;
+@@ -318,6 +320,8 @@ class Ar9311Screen final : public PlaneScreen {
+     double refresh_us_ = 0;
+     uint64_t lock_next_us_ = 0, lock_log_us_ = 0, lock_saved_us_ = 0, prev_vblank_us_ = 0;
+     long long trim_written_ppb_ = LLONG_MIN;
++    long long trim_saved_ppb_ = 1LL << 40;
++    std::shared_ptr<std::atomic<bool>> saving_ = std::make_shared<std::atomic<bool>>(false);
+     std::vector<double> lock_slacks_;  // since the last log line
+     unsigned lock_late_ = 0;           // pictures that missed their deadline since then
+     // Where refreshes go without a new picture, since the last log line:
+@@ -483,7 +487,23 @@ class Ar9311Screen final : public PlaneScreen {
+             if (!source_.empty()) saved_rates_[source_] = ppb;
+             std::string text;
+             for (const auto &[key, value] : saved_rates_) text += key + " " + std::to_string(value) + "\n";
+-            write_text(kTrimSaved, text);
++            // Not on this thread, and only when it moved: the file is on the card on the
++            // Ascent VRX, and a card busy with a recording held the commits up. Beside
++            // the old one, then renamed: a power cut left it empty.
++            if (std::llabs(ppb - trim_saved_ppb_) >= 500 && !saving_->exchange(true)) {
++                trim_saved_ppb_ = ppb;
++                std::thread([text, saving = saving_] {
++                    base::ordinary_thread();
++                    const std::string tmp = std::string(kTrimSaved) + ".tmp";
++                    bool ok = false;
++                    if (FILE *f = std::fopen(tmp.c_str(), "w")) {
++                        ok = std::fputs(text.c_str(), f) >= 0 && std::fflush(f) == 0 && fsync(fileno(f)) == 0;
++                        ok = std::fclose(f) == 0 && ok;
++                    }
++                    if (!ok || std::rename(tmp.c_str(), kTrimSaved) != 0) std::remove(tmp.c_str());
++                    saving->store(false);
++                }).detach();
++            }
+         }
+     }
+     std::atomic<uint64_t> rejected_frames_{0};
+@@ -713,12 +733,16 @@ class Ar9311Screen final : public PlaneScreen {
+             // EDID alone does not prove that installed firmware can drive a
+             // mode. TEST_ONLY also checks the fixed 1080p-to-720p video path.
+             // --force-display permits this probe without a valid EDID.
+-            for(const auto mode:ascent_modes) {
++            // PandoraOS 1.12.3-p1t4: a connected screen whose EDID names none of
++            // the modes (fpvOS saw it on the P1 Nano): 1080p60 is tried all the
++            // same - ending here only started the program again and again.
++            for(const bool blind:{false,true}) for(const auto mode:ascent_modes) {
++                if(blind && (!supported_modes_.empty() || c.connection!=1 || !(mode==AscentMode{1080,60}))) continue;
+                 auto candidate=ascent_kms_mode(mode);
+                 const bool advertised=std::any_of(modes.begin(),modes.begin()+c.count_modes,[&](const auto& edid) {
+                     return same_ascent_timing(edid,candidate);
+                 });
+-                if(!force && !advertised) continue;
++                if(!force && !blind && !advertised) continue;
+                 drm_mode_create_blob probe{};
+                 probe.data=uintptr_t(&candidate); probe.length=sizeof(candidate);
+                 ctl(fd_,DRM_IOCTL_MODE_CREATEPROPBLOB,&probe,"HDMI capability probe");
+@@ -798,6 +822,7 @@ class Ar9311Screen final : public PlaneScreen {
+         std::unique_lock<std::mutex> lock(mutex_);
+         latest_.reset();
+         held_.clear();
++        in_order_ = false;   // in order, an empty queue means "keep the picture": the flush waited for its 2 s age
+         wake_.notify_all();
+         wake_.wait(lock, [this] { return done_ || !video_active_; });
+     }
+@@ -839,9 +864,9 @@ class Ar9311Screen final : public PlaneScreen {
+         auto &b = ui_[slot];
+         auto& dirty = ui_damage_[slot];
+         for (unsigned row = 0; row < height; ++row) {
+-            const auto [left, right] = dirty.rows()[row];
+-            if (left < right)
++            dirty.runs(row, [&](int left, int right) {
+                 memcpy(b.pixels + row * b.pitch + left * 4, argb + row * width + left, (right - left) * 4);
++            });
+         }
+         dirty.clear();
+         {
+@@ -910,7 +935,7 @@ class Ar9311Screen final : public PlaneScreen {
+                         std::find(slots_.begin(), slots_.end(), Slot::Ready) != slots_.end()) {
+                         const uint64_t now = clock_us(), deadline = ui_deadline(now);
+                         if (deadline > now) {
+-                            wake_.wait_for(lock, std::chrono::microseconds(std::min<uint64_t>(deadline - now, 2000)));
++                            wake_.wait_for(lock, std::chrono::microseconds(deadline - now));
+                             continue;
+                         }
+                     }
+@@ -922,7 +947,7 @@ class Ar9311Screen final : public PlaneScreen {
+                             slots_[i] = Slot::Pending;
+                         }
+                     if (frame == showing.frame && next_ui == active_ui) {
+-                        wake_.wait_for(lock, std::chrono::milliseconds(2));
++                        wake_.wait_for(lock, std::chrono::milliseconds(10));
+                         continue;
+                     }
+                     // Include the import/commit interval in flush ownership.
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 8f393e6..2119add 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -938,8 +938,7 @@ size_t DVR::queue_depth() {
+ // The pictures waiting for run_dvr, at most: a card behind (the writer's own
+ // queue full) holds that thread up, and they piled up here until the OOM
+ // killer ended the program - and a stop then wrote out the whole backlog.
+-// Past this a picture is dropped: a gap in the recording.
+-constexpr size_t kDvrQueueMaxBytes = 16u << 20;
++// Past g_dvr_queue_max_bytes (dvr/writer.hpp) a picture is dropped: a gap in the recording.
+ 
+ bool DVR::is_param_set(const uint8_t* p, size_t size) const {
+ 	return size > 4 && (codec == VideoCodec::H265
+@@ -949,7 +948,7 @@ bool DVR::is_param_set(const uint8_t* p, size_t size) const {
+ 
+ // Under mtx. Parameter sets always go in: without them nothing after plays.
+ bool DVR::queue_take(const uint8_t* p, size_t n) {
+-	if (queued_bytes + n > kDvrQueueMaxBytes && !is_param_set(p, n)) {
++	if (queued_bytes + n > g_dvr_queue_max_bytes && !is_param_set(p, n)) {
+ 		queue_dropped++;
+ 		return false;
+ 	}
+@@ -986,6 +985,7 @@ void DVR::enqueueDvrPacket(const bus::PictureRef& pic, uint64_t us) {
+ 
+ // ---------------------------------------------------------------- DvrRecorder
+ 
++#include <sys/statfs.h>
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+ #include <dirent.h>
+@@ -1053,6 +1053,18 @@ DvrRecorder& DvrRecorder::instance() {
+     return inst;
+ }
+ 
++// dir is on a card: a mounted partition itself, or a folder on one - neither the
++// system's own filesystem nor memory (kestrel-gnd-run's folder when there is no card).
++static bool on_card(const std::string& dir) {
++    struct stat st, parent, root;
++    if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
++    if (stat((dir + "/..").c_str(), &parent) != 0 || stat("/", &root) != 0) return false;
++    if (parent.st_dev != st.st_dev) return true;
++    struct statfs fs;
++    if (st.st_dev == root.st_dev || statfs(dir.c_str(), &fs) != 0) return false;
++    return (unsigned long)fs.f_type != 0x01021994ul && (unsigned long)fs.f_type != 0x858458f6ul;   // tmpfs, ramfs
++}
++
+ void DvrRecorder::configure(Settings& settings, VideoCodec codec, int framerate, DvrFormat fmt,
+                             std::atomic<bool>* stop_signal, const std::string& dir) {
+     std::lock_guard<std::mutex> lk(m_);
+@@ -1074,10 +1086,7 @@ void DvrRecorder::configure(Settings& settings, VideoCodec codec, int framerate,
+         std::thread([d] {
+             pthread_setname_np(pthread_self(), "dvr-recover");
+             setpriority(PRIO_PROCESS, 0, 19);   // this thread only, on Linux
+-            struct stat st, parent;
+-            if (stat(d.c_str(), &st) != 0 || stat((d + "/..").c_str(), &parent) != 0 ||
+-                st.st_dev == parent.st_dev)
+-                return;                          // no recordings partition mounted
++            if (!on_card(d)) return;             // no recordings partition mounted
+             dvr_recover_recordings(d, [] { return DvrRecorder::instance().current_file(); });
+             // PandoraOS 1.9.1-t2: a highlight clip the last switch-off cut short, done now.
+             ::dvr::highlights_resume(d, [](const std::string& f) { DvrRecorder::instance().web_finished(f); });
+@@ -1211,10 +1220,9 @@ bool DvrRecorder::start_recording() {
+     // with the parent directory instead: identical means dir is just a
+     // plain directory sitting on whatever filesystem holds its parent, not a
+     // separate mounted partition.
+-    struct stat st, parent_st;
+-    if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
+-        stat((dir + "/..").c_str(), &parent_st) != 0 ||
+-        parent_st.st_dev == st.st_dev) {
++    // The AR9311 receivers record into a folder on the card (/mnt/sd/fpvos/recordings),
++    // which has its parent's device: on_card() knows both.
++    if (!on_card(dir)) {
+         printf("DVR: %s is not a mounted recordings partition - not recording\n", dir.c_str());
+         return false;
+     }
+diff --git a/dvr/format_card.hpp b/dvr/format_card.hpp
+index c545c2f..6dd1154 100644
+--- a/dvr/format_card.hpp
++++ b/dvr/format_card.hpp
+@@ -7,10 +7,16 @@
+ // by reading the outcome while it keeps running (take_result, polled).
+ #include "base/shell.hpp"
+ #include <cstdio>
++#include <functional>
+ #include <string>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++namespace dvr {
++// Where the card is mounted: PandoraOS's own folder (settings' copy, highscores) is on it.
++inline std::string& card_dir() { static std::string d = "/media/dvr"; return d; }
++}
++
+ namespace dvr::format_card {
+ 
+ inline constexpr const char* kHelper = "/usr/sbin/fpvos-format-dvr";
+@@ -56,7 +62,19 @@ inline Result run(const char* verb) {
+ inline Result check() { return detail::run("check"); }
+ // Starts the format in the background; where the helper needs kestrel-gnd
+ // stopped, that happens shortly after (its text then says it restarts).
+-inline Result start() { return detail::run("start"); }
++// before_start: what this program itself keeps open on the card is let go
++// first (the P1's log), or the card stays busy.
++inline std::function<void()> before_start;
++inline Result start() { if (before_start) before_start(); return detail::run("start"); }
++// The helper is at work (its status file says so).
++inline bool running() {
++    FILE* f = fopen(kStatus, "re");
++    if (!f) return false;
++    char line[16] = {};
++    const bool r = fgets(line, sizeof(line), f) && std::string(line).rfind("running", 0) == 0;
++    fclose(f);
++    return r;
++}
+ 
+ // How the last format went, once: "" when there is nothing to say (none,
+ // or still running). The status file is removed after it has been read.
+diff --git a/dvr/writer.hpp b/dvr/writer.hpp
+index 0928c4d..78bef98 100644
+--- a/dvr/writer.hpp
++++ b/dvr/writer.hpp
+@@ -19,11 +19,17 @@
+ // back the captures in between were dropped: the recording froze for a few
+ // frames every second. Here the muxer's writes are only queued; this thread
+ // writes them, in order, and does the syncing.
++
++// What may wait in memory for a slow card: here the writer's queue, in dvr.cpp the
++// pictures before it. Set once at start (less on a receiver with little memory).
++inline size_t g_dvr_writer_max_bytes = 64u << 20;
++inline size_t g_dvr_queue_max_bytes = 16u << 20;
++
+ class DvrWriter {
+     public:
+-        explicit DvrWriter(int fd, size_t max_queued = 64u << 20);
++        explicit DvrWriter(int fd, size_t max_queued = g_dvr_writer_max_bytes);
+         DvrWriter(int fd, std::string dir, std::string name,
+-                  std::function<void(const char*)> on_fail, size_t max_queued = 64u << 20);
++                  std::function<void(const char*)> on_fail, size_t max_queued = g_dvr_writer_max_bytes);
+         ~DvrWriter();       // writes out everything queued, then syncs
+         // Queue a write; 1 once any write has failed, as minimp4 expects.
+         int write(int64_t offset, const void* buf, size_t size);
+diff --git a/hal/v4l2/vdec_v4l2.cpp b/hal/v4l2/vdec_v4l2.cpp
+index c9aa585..3943dcc 100644
+--- a/hal/v4l2/vdec_v4l2.cpp
++++ b/hal/v4l2/vdec_v4l2.cpp
+@@ -279,6 +279,9 @@ void VdecV4l2::decode() {
+                 const auto submit = now_us();
+                 queue(dev.fd, output_type, i, out[i]->size, p.bytes.size(), stamp);
+                 if (ltrace::on()) ltrace::rec(ltrace::kDecPut, submit, uint32_t(p.pts), now_us());
++                // The stall watch starts with the work: after a quiet radio the last
++                // picture is old, and the first new one was taken for a stall.
++                if (std::none_of(busy.begin(), busy.begin() + nout, [](bool b) { return b; })) last_progress = submit;
+                 busy[i] = true;
+                 if (!dev.output_on) {
+                     auto t = output_type;
+diff --git a/hud/hud_boot.cpp b/hud/hud_boot.cpp
+index 6ae6901..fec2dcb 100644
+--- a/hud/hud_boot.cpp
++++ b/hud/hud_boot.cpp
+@@ -10,6 +10,7 @@
+ // Laid out in the design's 1280 x 720 frame (D) and scaled to the HUD plane
+ // (centred, y up, frustum units), so the canvas design and this match.
+ #include "hud/osd_detail.hpp"
++#include "bsp/bsp.hpp"
+ #include "hud/osd.hpp"
+ #include "hud/hud_theme.hpp"
+ #include "dvr/dvr_library.hpp"
+@@ -422,23 +423,35 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+     if (alpha <= 0.003f) return;
+     const uint64_t now = get_time_us();
+     if (!boot_since_us_) boot_since_us_ = now;
+-    const float t = (float)(now - boot_since_us_) / 1e6f;
++    const float secs = (float)(now - boot_since_us_) / 1e6f;   // since the first frame
+     const bool anim = anim_level_ > 0;
++#if KESTREL_SOFT_HUD
++    // Drawn on the CPU: once the intro and the greeting are through (at once with
++    // Animations OFF) the scene stands still and asks for no more frames. The radar and
++    // the search go on a step a second, with the HUD's idle refresh.
++    constexpr float kStillAt = 16.0f;
++    const bool still = !anim || secs >= kStillAt;
++    const float t = still ? kStillAt : secs;
++    const float live = still ? std::floor(secs) : secs;
++#else
++    constexpr bool still = false;
++    const float t = secs, live = secs;
++#endif
+     // PandoraOS 1.9.1: how evenly the intro runs (it stuttered on the VRX Pro):
+     // the gaps between its frames, once, after 10 s.
+     if (!boot_paced_) {
+-        if (boot_prev_us_ && t > 0.5f) {
++        if (boot_prev_us_ && secs > 0.5f) {
+             const uint64_t gap = now - boot_prev_us_;
+             ++boot_frames_; boot_gap_sum_us_ += gap;
+             boot_gap_max_us_ = std::max(boot_gap_max_us_, gap);
+             if (gap > 20000) ++boot_slow_;
+         }
+         boot_prev_us_ = now;
+-        if ((t > 10.0f || alpha < 0.05f) && boot_frames_ > 10) {
++        if ((secs > 10.0f || alpha < 0.05f) && boot_frames_ > 10) {
+             boot_paced_ = true;
+             printf("boot: the intro drew %d frames from 0.5 s on (%.1f s), %.1f ms apart on average, %d gaps over 20 ms, the longest %.1f ms; "
+                    "a frame took %.1f ms to draw on average, the longest %.1f ms\n",
+-                   boot_frames_, t, boot_gap_sum_us_ / 1000.0 / boot_frames_, boot_slow_, boot_gap_max_us_ / 1000.0,
++                   boot_frames_, secs, boot_gap_sum_us_ / 1000.0 / boot_frames_, boot_slow_, boot_gap_max_us_ / 1000.0,
+                    boot_draw_n_ ? boot_draw_sum_us_ / 1000.0 / boot_draw_n_ : 0.0, boot_draw_max_us_ / 1000.0);
+         }
+     }
+@@ -904,7 +917,7 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+             else { draw_light(); draw_box(); }
+         }
+     }
+-    if (anim) {
++    if (anim && !still) {
+         // 1.9.1: in step with the screen's refreshes, as the menu's animations
+         // (a free 16.7 ms timer landed its frames on uneven refreshes)
+         phase_lock_.store(true, std::memory_order_relaxed);
+@@ -961,7 +974,7 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+         else snprintf(sd, sizeof(sd), "SD-Karte \xC2\xB7 keine");
+         struct Row { const char* tag; std::string what; float at; C3 c; };
+         const bool linked = hud_connected_;
+-        const bool dots = std::fmod(t, 1.0f) < 0.5f;
++        const bool dots = still ? ((int)live & 1) == 0 : std::fmod(t, 1.0f) < 0.5f;
+         std::vector<Row> rows = {
+             {"\x01[ OK ]", "Funk \xC2\xB7 AR8030", 7.0f, kCyan},
+             {"\x01[ OK ]", "Decoder \xC2\xB7 bereit", 7.5f, kCyan},
+@@ -989,16 +1002,16 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+             }
+         };
+         ring(R, 1.2f, 0.35f, kPink); ring(R * 0.5f, 1.2f, 0.35f, kPink);
+-        const float sw = std::fmod(t / 2.4f, 1.0f) * 2 * kPi;
++        const float sw = std::fmod(live / 2.4f, 1.0f) * 2 * kPi;
+         for (int i = 0; i < 14; ++i) {            // the sweep, fading behind
+             const float a0 = sw - i * 0.09f, a1 = sw - (i + 1) * 0.09f;
+             poly({{X(rcx), Y(rcy)}, {X(rcx + R * std::cos(a0)), Y(rcy + R * std::sin(a0))}, {X(rcx + R * std::cos(a1)), Y(rcy + R * std::sin(a1))}},
+                  0.40f * (1 - i / 14.0f), kPink);
+         }
+-        const float pp = std::fmod(t / 1.8f, 1.0f);
++        const float pp = std::fmod(live / 1.8f, 1.0f);
+         if (!hud_connected_) ring(R * (0.2f + 1.0f * pp), 2.0f, 0.9f * (1 - pp), kPink);
+         ellipse(rcx, rcy, 6, 6, 1.0f, hud_connected_ ? kCyan : kPink, 12);
+-        signal_render(prof::kWakeAnim);
++        if (!still) signal_render(prof::kWakeAnim);
+     }
+ 
+     // ---- connected ----
+@@ -1019,11 +1032,7 @@ void OSD::draw_pandora_boot(float fw, float fh, const float* mvp, float alpha) {
+     // the build's own label (KESTREL_GND_VERSION_LABEL), not a fixed text
+     const std::string ver = std::string("\x01PandoraOS v") + KESTREL_GND_VERSION;
+     text(ver.c_str(), 60, 690, 10, 0, kViolet, 1.0f);
+-#if KESTREL_BOARD_ASCENT
+-    text("\x01" "ASCENT VRX", 1220, 690, 10, 2, kViolet, 1.0f);
+-#else
+-    text("\x01" "ASCENT VRX PRO", 1220, 690, 10, 2, kViolet, 1.0f);
+-#endif
++    text((std::string("\x01") + bsp::box_label()).c_str(), 1220, 690, 10, 2, kViolet, 1.0f);
+ }
+ 
+ void OSD::test_boot_clock(float secs) { boot_since_us_ = get_time_us() - (uint64_t)(secs * 1e6f); }
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index 569f69e..e8ed265 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -2,6 +2,9 @@
+ // background (or the warp into the picture), the black and the lock while
+ // acquiring, and the wordmark.
+ #include "hud/osd_detail.hpp"
++#if KESTREL_SOFT_HUD
++#include "render/softgl.hpp"
++#endif
+ 
+ void OSD::draw_backdrop(Frame& f) {
+     auto& mvp_c = f.mvp_c;
+@@ -148,6 +151,11 @@ void OSD::draw_idle_title(Frame& f) {
+     auto& vs = f.vs;
+     auto& trans_t = f.trans_t;
+     auto& lock_screen = f.lock_screen;
++#if KESTREL_SOFT_HUD
++    const bool was_calm = boot_calm_;
++    if (vs != VideoState::BACKGROUND) softgl::drop_kept();   // the start screen does not come back
++#endif
++    boot_calm_ = false;
+     // It stays with the canopy awake: a blade unfolding up its side moves the
+     // wordmark into the part of the picture it leaves free, and back as it
+     // folds (draw_canopy_ui: an unfolded blade is 0.34 of the width).
+@@ -254,6 +262,17 @@ void OSD::draw_idle_title(Frame& f) {
+             }
+         };
+ 
++#if KESTREL_SOFT_HUD
++        if (vs == VideoState::BACKGROUND && f.is_menu_open) {
++            boot_calm_ = true;
++            if (!was_calm) softgl::keep_screen();   // the start screen as it stands, for when the menu closes
++            // Drawn on the CPU: under the menu a dark ground instead of the start
++            // screen (five screens of pixels a frame, the menu crawled on the P1).
++            canvas_->set_transform(mvp_c);
++            canvas_->panel(-frustum_w * 1.01f, -frustum_h * 1.01f, frustum_w * 2.02f, frustum_h * 2.02f,
++                           1.0f, kBootGround[0], kBootGround[1], kBootGround[2]);
++        } else
++#endif
+         if (vs == VideoState::BACKGROUND) {
+             draw_pandora_boot(frustum_w, frustum_h, mvp_c, 1.0f); (void)pandora_card;
+         } else if (vs == VideoState::TRANSITION) {
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index 60f422a..b7ee033 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -507,7 +507,7 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+ 
+     px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
+     // The picture stays the thing to look at: dimmed only a little.
+-    px_fill(px, py, pw, ph, T.ground, ui_wake_ * 0.10f + open_any * 0.06f);
++    if (!boot_calm_) px_fill(px, py, pw, ph, T.ground, ui_wake_ * 0.10f + open_any * 0.06f);
+ 
+     // PandoraOS: one cockpit panel, centred. It rises a little as it fades in.
+     {
+@@ -525,10 +525,53 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+                 const float p[12] = { a0, b0, a0 + cw - cc, b0, a0 + cw, b0 + cc, a0 + cw, b0 + ch, a0 + cc, b0 + ch, a0, b0 + ch - cc };
+                 px_poly(p, 6, col, al);
+             };
++#if KESTREL_SOFT_HUD
++            // The same four layers laid together beforehand, each pixel drawn once: as four
++            // it was most of a menu frame on the CPU. Over the dark ground opaque.
++            struct Mix { float c[3] = {0, 0, 0}, a = 0; };   // premultiplied
++            auto lay = [](Mix m, const float* col, float al) {
++                for (int i = 0; i < 3; ++i) m.c[i] = col[i] * al + m.c[i] * (1 - al);
++                m.a = al + m.a * (1 - al);
++                return m;
++            };
++            Mix glow;
++            if (boot_calm_) glow = lay(glow, kBootGround, 1.0f);
++            glow = lay(glow, T.accent2, 0.12f * fa);
++            const Mix hair = lay(glow, T.accent2, 0.55f * fa);
++            const Mix body = lay(lay(hair, T.ground, 0.93f * fa), T.accent2, 0.03f * fa);
++            auto outline = [&](float d, float cc, float* p) {   // d: out from the panel's edge
++                const float a0 = x - d, b0 = y - d, cw = w + 2 * d, ch = h + 2 * d;
++                const float q[12] = { a0, b0, a0 + cw - cc, b0, a0 + cw, b0 + cc, a0 + cw, b0 + ch, a0 + cc, b0 + ch, a0, b0 + ch - cc };
++                std::copy(q, q + 12, p);
++            };
++            float o0[12], o1[12], o2[12];
++            outline(4 * u0, c + 2 * u0, o0); outline(0, c, o1); outline(-1.8f * u0, c - 1 * u0, o2);
++            auto put = [&](const float* p, int n, const Mix& m) {
++                if (m.a <= 0.003f) return;
++                const float col[3] = { m.c[0] / m.a, m.c[1] / m.a, m.c[2] / m.a };
++                px_poly(p, n, col, m.a);
++            };
++            for (int i = 0; i < 6; ++i) {
++                const int k = (i + 1) % 6;
++                const float ga[8] = { o0[i*2], o0[i*2+1], o0[k*2], o0[k*2+1], o1[k*2], o1[k*2+1], o1[i*2], o1[i*2+1] };
++                const float ha[8] = { o1[i*2], o1[i*2+1], o1[k*2], o1[k*2+1], o2[k*2], o2[k*2+1], o2[i*2], o2[i*2+1] };
++                put(ga, 4, glow); put(ha, 4, hair);
++            }
++            // The body in three upright pieces between its cut corners, so that softgl sees
++            // what the middle one hides.
++            {
++                const float L = o2[0], To = o2[1], R = o2[4], B = o2[7], y1 = o2[5], y2 = o2[11];
++                const float top[8] = { L, To, o2[2], To, R, y1, L, y1 };
++                const float mid[8] = { L, y1, R, y1, R, y2, L, y2 };
++                const float bot[8] = { L, y2, R, y2, R, B, o2[8], B };
++                put(top, 4, body); put(mid, 4, body); put(bot, 4, body);
++            }
++#else
+             cutp(x - 4 * u0, y - 4 * u0, w + 8 * u0, h + 8 * u0, c + 2 * u0, T.accent2, 0.12f * fa);
+             cutp(x, y, w, h, c, T.accent2, 0.55f * fa);
+             cutp(x + 1.8f * u0, y + 1.8f * u0, w - 3.6f * u0, h - 3.6f * u0, c - 1 * u0, T.ground, 0.93f * fa);
+             cutp(x + 1.8f * u0, y + 1.8f * u0, w - 3.6f * u0, h - 3.6f * u0, c - 1 * u0, T.accent2, 0.03f * fa);
++#endif
+             for (int k = 0; k < 20; k++) {
+                 px_fill(x + 2 * u0 + 400 * u0 * k / 20.0f, y, 400 * u0 / 20.0f + 0.5f, 3 * u0, T.accent2, fa * (1.0f - k / 20.0f));
+                 px_fill(x + w - 2 * u0 - 400 * u0 * (k + 1) / 20.0f, y + h - 3 * u0, 400 * u0 / 20.0f + 0.5f, 3 * u0, T.accent, fa * (1.0f - k / 20.0f));
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index afcd926..07577ca 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -219,6 +219,9 @@
+     {"ENTER: OPEN", "OK: ÖFFNEN"},
+     {"VRX PRO ONLY", "NUR VRX PRO"},
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "Nicht auf dem Ascent VRX: die Spiele brauchen den VRX Pro."},
++    {"This receiver has no part for it: only on the VRX Pro.", "Dieser Empfänger hat kein Bauteil dafür: nur auf dem VRX Pro."},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "Löscht die ganze SD-Karte und formatiert sie neu (exFAT). OK, dann innerhalb von 5 s nochmal OK."},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "Nicht auf dem BETAFPV P1: die Spiele brauchen den VRX Pro."},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Öffnet die Spieleliste: DOOM, die PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) und eigene NES- und Game-Boy-Spiele - die .nes-, .gb-, .gbc- oder .zip-Dateien von Spielen, die du besitzt, in PandoraOS/Games auf die Karte legen; eine eigene DOOM.WAD oder DOOM2.WAD kommt nach PandoraOS/Doom. Ton über HDMI. Nur solange die Drohne nicht scharf ist: Armen beendet ein Spiel. BACK zwei Sekunden halten beendet ein Spiel sofort."},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "Die Kamera folgt dem Bildschirm: Ihre Bilder werden um Sensorzeilen länger oder kürzer,\nbis jedes Bild kurz vor einem Refresh ankommt. Der Bildschirm bleibt unberührt. Braucht PandoraOS Air 1.8."},
+     // PandoraOS 1.8: the HUD styles and the colour effects
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index e5a0945..e7dbdac 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -565,6 +565,9 @@
+     {"Games", "Juegos"},
+     {"VRX PRO ONLY", "SOLO VRX PRO"},
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "No disponible en el Ascent VRX: los juegos requieren el VRX Pro."},
++    {"This receiver has no part for it: only on the VRX Pro.", "Este receptor no tiene el componente: solo en el VRX Pro."},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "Borra toda la tarjeta SD y la formatea de nuevo (exFAT). OK y otra vez OK en menos de 5 s."},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "No disponible en el BETAFPV P1: los juegos requieren el VRX Pro."},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Abre la lista de juegos: DOOM, el PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) y tus propios juegos de NES y Game Boy - pon los archivos .nes, .gb, .gbc o .zip de juegos que tengas en PandoraOS/Games en la tarjeta; tu propio DOOM.WAD o DOOM2.WAD va en PandoraOS/Doom. Sonido por el audio HDMI. Solo mientras está desarmado: armar termina el juego. Mantén BACK dos segundos para salir de un juego al instante."},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "La cámara sigue a la pantalla: sus imágenes duran una línea del sensor más o menos hasta que cada\nimagen llega justo antes de un refresco. La pantalla no se toca. Requiere PandoraOS Air 1.8."},
+     {"Trick Counter", "Contador de trucos"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 213365c..ab99bd4 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -565,6 +565,9 @@
+     {"Games", "Giochi"},
+     {"VRX PRO ONLY", "SOLO VRX PRO"},
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "Non sull'Ascent VRX: i giochi richiedono il VRX Pro."},
++    {"This receiver has no part for it: only on the VRX Pro.", "Questo ricevitore non ha il componente: solo sul VRX Pro."},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "Cancella tutta la scheda SD e la formatta di nuovo (exFAT). OK, poi di nuovo OK entro 5 s."},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "Non sul BETAFPV P1: i giochi richiedono il VRX Pro."},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "Apre la lista dei giochi: DOOM, la PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) e i tuoi giochi NES e Game Boy - metti i file .nes, .gb, .gbc o .zip dei giochi che possiedi in PandoraOS/Games sulla scheda; un tuo DOOM.WAD o DOOM2.WAD va in PandoraOS/Doom. Suono sull'audio HDMI. Solo mentre è disarmato: armare chiude il gioco. Tieni premuto INDIETRO per due secondi per uscire subito da un gioco."},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "La camera segue lo schermo: i suoi frame si allungano o accorciano di una riga del sensore finché ogni\nimmagine arriva appena prima di un refresh. Lo schermo non viene toccato. Richiede PandoraOS Air 1.8."},
+     {"Trick Counter", "Contatore trick"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 8fe5950..9427e84 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -566,6 +566,9 @@
+     {"Games", "ゲーム"},
+     {"VRX PRO ONLY", "VRX PRO のみ"},
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "Ascent VRX では使えません：ゲームには VRX Pro が必要です。"},
++    {"This receiver has no part for it: only on the VRX Pro.", "この VRX では使えません：VRX Pro が必要です。"},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "SD カード全体を消去して再フォーマットします（exFAT）。OK、5 秒以内にもう一度 OK。"},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "BETAFPV P1 では使えません：ゲームには VRX Pro が必要です。"},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "ゲーム一覧を開きます：DOOM、PandoraOS Arcade（BLOCKS、SNAKE、BRICKS、PADDLE、DRONE RUN）、自分の NES と Game Boy のゲーム - 自分が所有するゲームの .nes、.gb、.gbc、.zip ファイルをカードの PandoraOS/Games に入れてください。自分の DOOM.WAD や DOOM2.WAD は PandoraOS/Doom へ。音は HDMI 音声で出ます。ディスアーム中のみ：アームするとゲームは終了します。BACK を 2 秒長押しすると、すぐにゲームを終了します。"},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "カメラが画面に追従します：各画像が更新の直前に届くまで、カメラのフレームをセンサーのライン単位で\n伸縮させます。画面側は変更しません。PandoraOS Air 1.8 が必要です。"},
+     {"Trick Counter", "トリックカウンター"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 0ff53b0..b28faba 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -565,6 +565,9 @@
+     {"Games", "游戏"},
+     {"VRX PRO ONLY", "仅限 VRX PRO"},
+     {"Not on the Ascent VRX: the games need the VRX Pro.", "Ascent VRX 不可用：游戏需要 VRX Pro。"},
++    {"This receiver has no part for it: only on the VRX Pro.", "此 VRX 不可用：需要 VRX Pro。"},
++    {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "清空整个 SD 卡并重新格式化（exFAT）。按 OK，5 秒内再按一次 OK。"},
++    {"Not on the BETAFPV P1: the games need the VRX Pro.", "BETAFPV P1 不可用：游戏需要 VRX Pro。"},
+     {"Opens the game list: DOOM, the PandoraOS Arcade (BLOCKS, SNAKE, BRICKS, PADDLE, DRONE RUN) and your own NES and Game Boy games - put the .nes, .gb, .gbc or .zip files of games you own in PandoraOS/Games on the card; your own DOOM.WAD or DOOM2.WAD goes in PandoraOS/Doom. Sound on the HDMI audio. Only while disarmed: arming ends a game. Hold BACK for two seconds to leave a game at once.", "打开游戏列表：DOOM、PandoraOS Arcade（BLOCKS、SNAKE、BRICKS、PADDLE、DRONE RUN）以及你自己的 NES 和 Game Boy 游戏 - 将你拥有的游戏的 .nes、.gb、.gbc 或 .zip 文件放入卡上的 PandoraOS/Games；你自己的 DOOM.WAD 或 DOOM2.WAD 放入 PandoraOS/Doom。声音通过 HDMI 音频播放。仅在未解锁时可用：解锁会结束游戏。按住 BACK 两秒可立即退出游戏。"},
+     {"The camera follows the screen: its frames a sensor line longer or shorter until each\npicture lands just before a refresh. The screen is not touched. Needs PandoraOS Air 1.8.", "摄像头跟随屏幕：其每帧增减传感器行数，直到每帧\n画面都恰好在刷新前到达。屏幕不受影响。需要 PandoraOS Air 1.8。"},
+     {"Trick Counter", "花式计数"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 4e55ef5..a489905 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -1,4 +1,5 @@
+ // The OSD: its construction, the HUD's thread (run) and how often it draws.
++#include <sys/resource.h>
+ #include <algorithm>
+ #include "base/card_thread.hpp"
+ #include "base/grey_slices.hpp"
+@@ -293,7 +294,16 @@ void OSD::set_ui_scale(float v) {
+ }
+ 
+ void OSD::run() {
++#if KESTREL_SOFT_HUD
++    // Drawn on the CPU, on two cores: an ordinary thread, after the decoder. At
++    // SCHED_FIFO 30 it (and softgl's worker, which inherits it) held both cores for a
++    // whole frame, before the radio's reads (20, the driver's 25) and the screen's commits (15).
++    pthread_setname_np(pthread_self(), "OSD");
++    base::ordinary_thread();
++    setpriority(PRIO_PROCESS, 0, 5);   // this thread and those it makes
++#else
+     SchedulingHelper::configure_thread(SchedulingHelper::ThreadRole::OSD);
++#endif
+ 
+     canvas_->bind_thread();
+     init_images();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index a789b84..974a7b0 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1435,6 +1435,7 @@ class OSD : public display::VideoListener {
+         uint64_t boot_prev_us_ = 0, boot_gap_max_us_ = 0, boot_gap_sum_us_ = 0;
+         int boot_frames_ = 0, boot_slow_ = 0; bool boot_paced_ = false;
+         uint64_t boot_draw_sum_us_ = 0, boot_draw_max_us_ = 0; int boot_draw_n_ = 0;   // 1.9.1: render_frame's own time
++        bool boot_calm_ = false;    // ... or the dark ground under the menu in its place (drawn on the CPU)
+         bool boot_drawn_ = false;   // this frame drew the start screen
+         bool bg_stopped_for_boot_ = false;   // 1.9.1: background.mp4 stopped under the start screen
+         float    boot_sd_free_gb_ = -1.0f;
+@@ -1564,6 +1565,8 @@ class OSD : public display::VideoListener {
+         void menu_action_status(int tab, int i, char* hint, size_t hcap,
+                                 char* status, size_t scap);
+         std::vector<MenuItem> menu_items(int tab) const;
++        // A row whose part this receiver does not have (the AR9311's: the HUD drawn on the CPU).
++        bool box_lacks(int tab, int i) const;
+         MenuItem video_mode_item() const;
+         static const char* menu_intern(const std::string& s);
+         void set_video_mode_names(const std::vector<std::string>& n, int current,
+@@ -1717,6 +1720,11 @@ class OSD : public display::VideoListener {
+         void test_name_set(int pos, char c) { if (name_buf_.size() < 16) name_buf_.resize(16, ' '); name_buf_[pos] = c; }
+         void test_lang_pick(bool on, int sel) { lang_pick_open_ = on; lang_pick_sel_ = sel; }
+         void test_language(int lang) { set_language(lang, false); }
++        bool test_menu_settled() const {   // hud_shot: nothing of the menu still opening or closing
++            const float o = menu_open && ui_stage_ == 1 ? 1.0f : 0.0f;
++            return ui_wake_ == (menu_open ? 1.0f : 0.0f) && ui_open_[0] + ui_open_[1] == o;
++        }
++        bool test_menu_open() const { return menu_open; }   // hud_shot
+         void test_boot_clock(float secs);
+         void test_race_page(int sel) { race_page_open(); race_sel_ = std::min(sel, (int)race_list_.size()); }   // 1.12
+         void test_greeting_date(int ymd) { greet_test_ymd_ = ymd; greet_kind_ = -1; }   // 1.12
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index de16783..a4db4c5 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -1,4 +1,6 @@
+ #pragma once
++// The start screen's ground (hud_boot.cpp), and the menu's over it where nothing else is drawn.
++inline constexpr float kBootGround[3] = {0.020f, 0.016f, 0.039f};
+ // What the files of the OSD (hud/osd.hpp) share and nothing else includes:
+ // their includes, and the tables the menu's rows, the keys and the radio's
+ // reports read their values from.
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 8d7c113..31d23e6 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -573,10 +573,18 @@ void OSD::frame_take(Frame& f) {
+         float dt = menu_anim_us_ ? (float)(t_us - menu_anim_us_) / 1e6f : 1.0f / 60.0f;
+         menu_anim_us_ = t_us;
+         if (dt < 0.0f) dt = 0.0f;
++#if KESTREL_SOFT_HUD
++        // Drawn on the CPU: a frame may take longer than 1/30 s, and the menu opened
++        // in slow motion. With Animations OFF it is there at once.
++        if (dt > 0.25f) dt = 0.25f;
++        const bool at_once = anim_level_ == 0;
++#else
+         if (dt > 1.0f / 30.0f) dt = 1.0f / 30.0f;   // a stall is not a leap
++        constexpr bool at_once = false;
++#endif
+         auto follow = [&](float& v, float target, float tau) {
+             v += (target - v) * (1.0f - std::exp(-dt / tau));
+-            if (std::fabs(target - v) < 0.002f) v = target;
++            if (at_once || std::fabs(target - v) < 0.002f) v = target;
+             if (v != target) menu_moving = true;
+         };
+         const bool band = menu_open && menu_scan_open;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 136f891..38f28e0 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1,5 +1,6 @@
+ // The menu's rows: what each tab lists, what each row shows and its help,
+ // the values a row walks through, and what a change to it does.
++#include "kestrel_gnd_features.h"
+ #include "base/uplink_probe.hpp"
+ #include "base/detect.hpp"
+ #include "base/tlayer_link.hpp"
+@@ -423,6 +424,22 @@ int OSD::video_row(int shown) const {
+     return !scene && row >= 2 ? row + 1 : row;
+ }
+ 
++#if !KESTREL_SOFT_HUD
++bool OSD::box_lacks(int, int) const { return false; }
++#else
++// No backlight, one screen mode, the picture always full size, no sound out and no microphone track.
++bool OSD::box_lacks(int tab, int i) const {
++    if (tab == 3) {
++        const int row = disp_row(i);
++        return row == kDispPicture || row == kDispBrightness || row == kDispScreenMode || row == kDispFrameMode;
++    }
++    if (tab == kTabDvr) return i == 5;                            // Sound
++    if (tab == kTabSystem) return i == kSysTones || i == kSysVoice;
++    if (tab == 1) { const auto rows = ar_rf_items(); return i >= 0 && i < (int)rows.size() && rows[i].second == 24; }   // Smoothing
++    return false;
++}
++#endif
++
+ int OSD::disp_row(int shown) const {
+     if (shown < kDispRefreshSync) return shown;
+     if (!platform::caps().phase_lock) return shown + (kDispFrameMode - kDispRefreshSync);
+@@ -986,9 +1003,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Source", platform::caps().screen_enc ? 1 : 0, "What REC captures: the FPV stream, or the screen."},  // see menu_help_text
+             {"Folder", 0, "Where recordings are written."},
+             {"Space Left", 0, "Room remaining on the recordings partition."},
++#if KESTREL_SOFT_HUD
++            {"Format DVR", 3, "Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "ENTER: FORMAT"},
++#else
+             {"Format DVR", 3, "Erases the recordings partition and formats it again (exFAT). The system, "
+                                "settings and pairing on the card are not touched. Enter, then Enter again "
+                                "within 5 s. The VRX restarts when it is done.", "ENTER: FORMAT"},
++#endif
+             {"Auto Record", 1, "ON ARM: REC starts when the craft arms and stops 5 s after it disarms. "
+                                "A recording you started yourself is never stopped by it."},
+             {"Sound", 1, "ON: the air unit's microphone is recorded with the picture, in step with it. "
+@@ -1145,7 +1166,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         // PandoraOS 1.7.2: none (the games come with 1.8).
+ #elif KESTREL_SOFT_HUD
+         // PandoraOS (Ascent VRX): no games here (drawn on the CPU, there is no room for them).
++#if KESTREL_BOARD_P1GOGGLE
++        items.push_back({"Games", 3, "Not on the BETAFPV P1: the games need the VRX Pro.", "VRX PRO ONLY"});
++#else
+         items.push_back({"Games", 3, "Not on the Ascent VRX: the games need the VRX Pro.", "VRX PRO ONLY"});
++#endif
+ #else
+         items.push_back({"Games", 3, kGamesHelp, "ENTER: OPEN"});
+ #endif
+@@ -1193,6 +1218,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                                 "The channel rules are the country's either way."});
+         }
+     }
++#if KESTREL_SOFT_HUD
++    for (int i = 0; i < (int)items.size(); i++)
++        if (items[i].type != 2 && box_lacks(tab, i)) {
++            items[i].type = 0; items[i].off = true; items[i].hint = nullptr;
++            items[i].help = "This receiver has no part for it: only on the VRX Pro.";
++        }
++#endif
+     // PandoraOS: without a link, what the air unit has to answer is shown
+     // greyed rather than hidden - it reads as there, just not reachable now.
+     if (osd_vars.radio_link.state != 2) {
+@@ -1524,6 +1556,7 @@ int OSD::menu_first_selectable_row(int tab) {
+ void OSD::menu_apply_change(int tab, int index, int dir) {
+     const int menu_tab = tab, menu_index = index;
+     if (menu_tab == 0 && !cam_row_ok(video_row(menu_index))) return;
++    if (box_lacks(tab, index)) return;
+             if (menu_tab == 0) {
+        switch (video_row(menu_index)) {
+            case 0: {
+@@ -1940,7 +1973,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             menu_backup_ = menu_step(menu_backup_, dir, 2);
+             if (!menu_stepping_) {
+                 settings_.set(hud::setting::settings_backup, menu_backup_);
+-                settings_.mirror_to(menu_backup_ ? "/media/dvr/PandoraOS/settings-backup.yaml" : "");
++                settings_.mirror_to(menu_backup_ ? dvr::card_dir() + "/PandoraOS/settings-backup.yaml" : std::string());
+                 printf("menu: settings backup %s\n", menu_backup_ ? "on" : "off");
+             }
+         } else if (menu_index == kSysRcNight || menu_index == kSysRcRec) {
+@@ -2012,7 +2045,8 @@ static const char* dvr_space_left(const char* dir) {
+ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+     const int menu_tab = tab;
+     val_buf[0] = '\0';
+-    
++    if (box_lacks(tab, i)) { snprintf(val_buf, cap, "VRX PRO ONLY"); return; }
++
+     if (menu_tab == 0) {
+         if (!cam_row_ok(video_row(i))) { snprintf(val_buf, cap, "NOT ON THIS UNIT"); return; }
+         switch (video_row(i)) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 73381c6..1b14853 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -2,6 +2,7 @@
+ // The HUD's settings (see Setting, base/settings.hpp).
+ 
+ #include "base/settings.hpp"
++#include "kestrel_gnd_features.h"
+ 
+ namespace hud::setting {
+ 
+@@ -81,7 +82,13 @@ inline constexpr Setting<int> night_dnr_fixed{"night_dnr_fixed", 0};
+ // The pilot's name on the idle screen, under the wordmark ("" for none).
+ inline constexpr Setting<std::string> pilot_name{"pilot_name", "PandorasBuechse"};
+ // PandoraOS 1.2: menus, start screen and cards - 0 off, 1 light, 2 full.
+-inline constexpr Setting<int> anim_level{"anim_level", 2};
++// The P1 draws on the CPU: off until the pilot picks more.
++#if KESTREL_BOARD_P1GOGGLE
++inline constexpr int kAnimDefault = 0;
++#else
++inline constexpr int kAnimDefault = 2;
++#endif
++inline constexpr Setting<int> anim_level{"anim_level", kAnimDefault};
+ // PandoraOS 1.12: the greeting the quads write on the start screen at Christmas,
+ // New Year, Easter, Halloween, the 4th of July and Thanksgiving. 1 ON.
+ inline constexpr Setting<int> season_greet{"season_greet", 1};
+diff --git a/platform/p1_panel.cpp b/platform/p1_panel.cpp
+index e5d7ccf..292d8c7 100644
+--- a/platform/p1_panel.cpp
++++ b/platform/p1_panel.cpp
+@@ -1,5 +1,6 @@
+ #include "platform/native_panel.hpp"
+ #include <chrono>
++#include <cerrno>
+ #include <cstdio>
+ #include <filesystem>
+ #include <fstream>
+@@ -7,6 +8,7 @@
+ #include <linux/input.h>
+ #include <sys/file.h>
+ #include <sys/ioctl.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ namespace platform {
+@@ -26,8 +28,10 @@ PanelKey mapped(unsigned code) {
+ }
+ class P1Panel final : public NativePanel {
+     int fd_ = -1;
+-    PanelDebouncer debounce_;
++    PanelReplay replay_;
++    bool lost_ = true;   // events lost, or none read yet: the state is asked for
+     std::string path_;
++    bool own_times_ = false;
+   public:
+     P1Panel() {
+         std::error_code ec;
+@@ -42,6 +46,10 @@ class P1Panel final : public NativePanel {
+             if (fd_ >= 0 && flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+                 close(fd_); fd_ = -1;
+             }
++            if (fd_ >= 0) {   // the events' times on the clock used here
++                int clock = CLOCK_MONOTONIC;
++                if (ioctl(fd_, EVIOCSCLOCKID, &clock) != 0) own_times_ = true;
++            }
+             break;
+         }
+         printf("panel: P1 evdev=%s\n", fd_ >= 0 ? path_.c_str() : "unavailable");
+@@ -49,24 +57,36 @@ class P1Panel final : public NativePanel {
+     ~P1Panel() override { if (fd_ >= 0) close(fd_); }
+     std::vector<PanelEvent> take() override {
+         if (fd_ < 0) return {};
+-        // Drain events, then query the current bitmap. This also recovers from
+-        // SYN_DROPPED and prevents queued repeats firing after a UI stall.
++        // The kernel's changes with their times (PanelReplay): a short press is one
++        // even when it is over before this looks.
++        const auto clock_ms = [] {
++            return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
++                std::chrono::steady_clock::now().time_since_epoch()).count();
++        };
++        std::vector<PanelReplay::Change> changes;
+         input_event event{};
+-        while (read(fd_, &event, sizeof(event)) == sizeof(event)) {}
+-        unsigned char keys[(KEY_MAX + 8) / 8]{};
+-        const bool valid = ioctl(fd_, EVIOCGKEY(sizeof(keys)), keys) >= 0;
+-        PanelKey key = PanelKey::None;
+-        for (unsigned code = 0; code <= KEY_MAX; ++code) {
+-            if (!(keys[code / 8] & (1u << (code % 8)))) continue;
+-            const auto next = mapped(code);
+-            if (next == PanelKey::None) continue;
+-            if (key != PanelKey::None) { debounce_.reset(); return {}; }
+-            key = next;
++        ssize_t n;
++        while ((n = read(fd_, &event, sizeof(event))) == (ssize_t)sizeof(event)) {
++            if (event.type == EV_SYN && event.code == SYN_DROPPED) lost_ = true;
++            if (event.type != EV_KEY || event.value > 1) continue;   // 2: the kernel's own repeat
++            const auto key = mapped(event.code);
++            if (key == PanelKey::None) continue;
++            const uint64_t ms = own_times_ ? clock_ms()
++                : (uint64_t)event.input_event_sec * 1000 + (uint64_t)event.input_event_usec / 1000;
++            changes.push_back({key, event.value == 1, ms});
++        }
++        if (n < 0 && errno != EAGAIN && errno != EINTR) { lost_ = true; return {}; }
++        if (lost_) {
++            unsigned char keys[(KEY_MAX + 8) / 8]{};
++            if (ioctl(fd_, EVIOCGKEY(sizeof(keys)), keys) < 0) return {};
++            PanelKey held = PanelKey::None;
++            for (unsigned code = 0; code <= KEY_MAX; ++code)
++                if ((keys[code / 8] & (1u << (code % 8))) && mapped(code) != PanelKey::None) held = mapped(code);
++            replay_.restart(held);
++            lost_ = false;
++            changes.clear();
+         }
+-        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+-            std::chrono::steady_clock::now().time_since_epoch()).count();
+-        if (auto e = debounce_.sample(key, valid, now)) return {*e};
+-        return {};
++        return replay_.take(changes, clock_ms());
+     }
+     void beep(PanelTone) override {} // No validated beeper on P1 goggles.
+     std::string sources() const override { return fd_ >= 0 ? ", P1 keypad" : ""; }
+diff --git a/platform/panel_logic.hpp b/platform/panel_logic.hpp
+index 8ec89b3..6e4e024 100644
+--- a/platform/panel_logic.hpp
++++ b/platform/panel_logic.hpp
+@@ -1,7 +1,9 @@
+ #pragma once
+ #include "bsp/ascent_panel.hpp"
+ #include <cstdio>
++#include <algorithm>
+ #include <optional>
++#include <vector>
+ 
+ namespace platform {
+ using PanelKey = bsp::ascent_panel::Key;
+@@ -17,6 +19,8 @@ struct PanelEvent {
+ // (bsp/ascent_panel.hpp: the SteadyDigital); every other key acts on the press.
+ class PanelDebouncer {
+   public:
++    // settle_ms: how long a reading must stand before it counts.
++    explicit PanelDebouncer(uint64_t settle_ms = 40) : settle_ms_(settle_ms) {}
+     std::optional<PanelEvent> sample(PanelKey raw, bool valid, uint64_t now) {
+         if (!valid) {
+             reset();
+@@ -43,7 +47,7 @@ class PanelDebouncer {
+             have_ = true;
+         }
+         last_sample_ = now;
+-        if (now - since_ < 40)
++        if (now - since_ < settle_ms_)
+             return {};
+         if (raw == PanelKey::None) {
+             std::optional<PanelEvent> event;
+@@ -87,6 +91,7 @@ class PanelDebouncer {
+     }
+ 
+   private:
++    uint64_t settle_ms_;
+     static constexpr uint64_t hold_ms = 500;
+     static constexpr uint64_t stuck_ms = 10000;   // 1.9.1-t2
+     PanelKey stuck_ = PanelKey::None;
+@@ -96,4 +101,43 @@ class PanelDebouncer {
+     bool have_ = false, armed_ = false;
+     uint64_t since_ = 0, pressed_ = 0, next_ = 0, last_sample_ = 0;
+ };
++
++// A key device that keeps its changes with their times (evdev; the P1's adc-keys looks
++// at the ladder every 10 ms): the changes run through the debouncer at the times they
++// happened. A press over between two looks at the device counts, and one that waited
++// behind a busy menu too; what a key held repeated meanwhile does not come in a burst.
++class PanelReplay {
++  public:
++    struct Change { PanelKey key; bool down; uint64_t ms; };   // in order of time
++    explicit PanelReplay(uint64_t settle_ms = 20) : debounce_(settle_ms) {}
++    // The key held now (at the start, or after the device lost events): begins anew.
++    void restart(PanelKey held) { held_ = held; at_ = 0; debounce_.reset(); }
++    std::vector<PanelEvent> take(const std::vector<Change>& changes, uint64_t now) {
++        std::vector<PanelEvent> out;
++        for (const Change& c : changes) {
++            run(std::min(c.ms, now), now, out);
++            if (c.down) held_ = c.key;
++            else if (held_ == c.key) held_ = PanelKey::None;
++        }
++        run(now, now, out);
++        return out;
++    }
++
++  private:
++    // The key as it stood from the last look up to `to`, a sample every 10 ms and one at `to`.
++    void run(uint64_t to, uint64_t now, std::vector<PanelEvent>& out) {
++        // A change timed just before the last look (between reading the device and the clock):
++        // taken as at that look, or the time ran backwards and the debouncer began anew.
++        to = std::max(to, at_);
++        if (!at_ || to > at_ + 12000) at_ = to;   // the first look, or a gap past the stuck key's 10 s
++        for (; at_ < to; at_ = std::min(to, at_ + 10)) step(at_, now, out);
++        step(to, now, out);
++    }
++    void step(uint64_t t, uint64_t now, std::vector<PanelEvent>& out) {
++        if (auto e = debounce_.sample(held_, true, t); e && (!e->repeat || now - t < 100)) out.push_back(*e);
++    }
++    PanelDebouncer debounce_;
++    PanelKey held_ = PanelKey::None;
++    uint64_t at_ = 0;
++};
+ } // namespace platform
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index e90ec6d..a2624c3 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -57,7 +57,13 @@ inline constexpr Setting<int> ar8030_frame_mode{"ar8030_frame_mode", 2};
+ // open8030-quality.json).
+ inline constexpr Setting<int> ar8030_link_profile{"ar8030_link_profile", 1};
+ // TX power, mW in stock's encoding (N hold, N+1 auto capped at N).
+-inline constexpr Setting<int> tx_power_mw{"tx_power_mw", 500};   // mod: 500 mW held by default (stock: 500 AUTO)
++// The P1 (AR9311): 25, as fpvOS has it, for a first flight close by.
++#if KESTREL_SOFT_HUD
++inline constexpr int kTxPowerDefault = 25;
++#else
++inline constexpr int kTxPowerDefault = 500;   // mod: 500 mW held by default (stock: 500 AUTO)
++#endif
++inline constexpr Setting<int> tx_power_mw{"tx_power_mw", kTxPowerDefault};
+ // The last air unit linked to (its radio MAC, as a number).
+ inline constexpr Setting<int> ar8030_last_peer{"ar8030_last_peer", 0};
+ // The bring-up: decode on, the baseband's slot and port, its bandwidth gear
+diff --git a/render/softgl.cpp b/render/softgl.cpp
+index baae4d9..254e6bd 100644
+--- a/render/softgl.cpp
++++ b/render/softgl.cpp
+@@ -117,6 +117,10 @@ struct Cmd {
+     Box bbox{0, 0, 0, 0};        // what its triangles cover, within clip
+     std::vector<Win> tris;       // three a triangle
+     uint64_t hash = 0;
++    // Its upright rectangles in one opaque colour (two triangles of tris from `at` on): a
++    // tile wholly inside one shows nothing of what was drawn before.
++    struct Cover { uint32_t at; Box box; };
++    std::vector<Cover> covers;
+ };
+ 
+ // ---- state -----------------------------------------------------------------------
+@@ -141,6 +145,8 @@ struct State {
+     std::vector<std::vector<uint32_t>> tile_cmds; // per tile: the draws over it, in order
+     std::vector<uint64_t> tile_hash, tile_prev;   // this frame's digest, the drawn one's
+     std::vector<uint8_t> damage;                  // drawn since take_damage()
++    std::vector<uint32_t> kept;                   // keep_screen(): its pixels and each tile's digest
++    std::vector<uint64_t> kept_hash;
+     bool immediate = false;                       // the screen was read mid-frame: draw at once
+     std::atomic<uint64_t> shaded{0};
+ };
+@@ -484,11 +490,11 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+     S().shaded.fetch_add(shaded, std::memory_order_relaxed);
+ }
+ 
+-void run(const Cmd& c, const Target& t, const Box& clip) {
++void run(const Cmd& c, const Target& t, const Box& clip, size_t from = 0) {
+     const Box b{std::max(clip.x0, c.clip.x0), std::max(clip.y0, c.clip.y0),
+                 std::min(clip.x1, c.clip.x1), std::min(clip.y1, c.clip.y1)};
+     if (b.x0 >= b.x1 || b.y0 >= b.y1) return;
+-    for (size_t i = 0; i + 2 < c.tris.size(); i += 3) fill(c, &c.tris[i], t, b);
++    for (size_t i = from; i + 2 < c.tris.size(); i += 3) fill(c, &c.tris[i], t, b);
+ }
+ 
+ // ---- the tiles' workers ---------------------------------------------------------------
+@@ -580,6 +586,37 @@ void frame_start() {
+     s.immediate = false;
+ }
+ 
++// The rectangles of a draw that hide all below them (Cmd::covers).
++void find_covers(Cmd& c) {
++    const bool flat = c.u.kind == Kind::Flat;
++    if (!flat && !(c.u.kind == Kind::Main && !c.u.is_text && !c.u.use_shading)) return;
++    for (size_t i = 0; i + 5 < c.tris.size(); i += 3) {
++        const Win* w = &c.tris[i];
++        float o[4], x0 = w[0].x, x1 = x0, y0 = w[0].y, y1 = y0;
++        if (flat) std::copy(w[0].v.col, w[0].v.col + 4, o); else shade(c.u, c.tex, w[0].v, o);
++        if (to8(o[3]) != 255) continue;
++        for (int k = 1; k < 6; ++k) {
++            x0 = std::min(x0, w[k].x); x1 = std::max(x1, w[k].x);
++            y0 = std::min(y0, w[k].y); y1 = std::max(y1, w[k].y);
++        }
++        if (x1 - x0 < softgl::kTile || y1 - y0 < softgl::kTile) continue;
++        // Three corners each, every vertex on one, the two triangles missing opposite ones.
++        int seen[2] = {0, 0};
++        bool ok = true;
++        for (int k = 0; k < 6 && ok; ++k) {
++            const bool r = w[k].x == x1, u = w[k].y == y1;
++            ok = (r || w[k].x == x0) && (u || w[k].y == y0) &&
++                 (flat ? std::equal(w[k].v.col, w[k].v.col + 4, w[0].v.col) : w[k].v.a == w[0].v.a);
++            seen[k / 3] |= 1 << (r + 2 * u);
++        }
++        auto missing = [](int s) { return s == 14 ? 0 : s == 13 ? 1 : s == 11 ? 2 : s == 7 ? 3 : -9; };
++        if (!ok || missing(seen[0]) < 0 || missing(seen[0]) + missing(seen[1]) != 3) continue;
++        const Box b{std::max(c.clip.x0, iceil(x0)), std::max(c.clip.y0, iceil(y0)),
++                    std::min(c.clip.x1, ifloor(x1)), std::min(c.clip.y1, ifloor(y1))};
++        c.covers.push_back({(uint32_t)i, b});
++    }
++}
++
+ // Each tile whose digest changed, cleared and drawn again; the frame stays
+ // recorded (a later read draws nothing more).
+ void frame_draw() {
+@@ -593,8 +630,27 @@ void frame_draw() {
+     workers().parallel((int)todo.size(), [&](int k) {
+         const int i = todo[k];
+         const Box b = tile_box(i % s.tcols, i / s.tcols);
+-        for (int y = b.y0; y < b.y1; ++y) std::fill(pixel(t, b.x0, y), pixel(t, b.x0, y) + (b.x1 - b.x0), 0u);
+-        for (uint32_t ci : s.tile_cmds[i]) run(s.cmds[ci], t, b);
++        if (!s.kept.empty() && s.kept_hash[i] == s.tile_hash[i] && s.tile_hash[i] != ~0ull) {
++            for (int y = b.y0; y < b.y1; ++y) {
++                const uint32_t* from = s.kept.data() + (pixel(t, b.x0, y) - t.px);
++                std::copy(from, from + (b.x1 - b.x0), pixel(t, b.x0, y));
++            }
++            return;
++        }
++        const std::vector<uint32_t>& cmds = s.tile_cmds[i];
++        // From the last thing that covers the whole tile on.
++        size_t first = 0, from = 0;
++        bool covered = false;
++        for (size_t k = cmds.size(); k-- > 0 && !covered;) {
++            const Cmd& c = s.cmds[cmds[k]];
++            for (size_t v = c.covers.size(); v-- > 0 && !covered;) {
++                const Box& q = c.covers[v].box;
++                if (q.x0 <= b.x0 && q.y0 <= b.y0 && q.x1 >= b.x1 && q.y1 >= b.y1) { covered = true; first = k; from = c.covers[v].at; }
++            }
++        }
++        if (!covered)
++            for (int y = b.y0; y < b.y1; ++y) std::fill(pixel(t, b.x0, y), pixel(t, b.x0, y) + (b.x1 - b.x0), 0u);
++        for (size_t k = first; k < cmds.size(); ++k) run(s.cmds[cmds[k]], t, b, k == first ? from : 0);
+     });
+     for (int i : todo) { s.tile_prev[i] = s.tile_hash[i]; s.damage[i] = 1; }
+ }
+@@ -614,36 +670,43 @@ void go_immediate() {
+ 
+ struct Vert { float x, y, z, w; Vary v; };
+ 
+-float fetch(const AttribArray& a, int i, int c) {
+-    if (!a.enabled) return a.value[c];
+-    if (c >= a.size) return c == 3 ? 1.0f : 0.0f;
+-    const char* base = a.ptr;
++// Where an attribute's values are, looked up once a draw.
++struct Source { const char* base = nullptr; const float* value = nullptr; int size = 0, stride = 0; };
++Source source(const AttribArray& a) {
++    Source r;
++    if (!a.enabled) { r.value = a.value; return r; }
++    r.size = a.size;
++    r.stride = a.stride ? a.stride : a.size * 4;
++    r.base = a.ptr;
+     if (a.buffer) {
+         auto it = S().buffers.find(a.buffer);
+-        if (it == S().buffers.end()) return 0;
+-        base = it->second.data() + (size_t)a.ptr;
++        r.base = it == S().buffers.end() ? nullptr : it->second.data() + (size_t)a.ptr;
+     }
+-    const int stride = a.stride ? a.stride : a.size * 4;
+-    float f; std::memcpy(&f, base + (size_t)i * stride + c * 4, 4);
++    return r;
++}
++inline float fetch(const Source& s, int i, int c) {
++    if (s.value) return s.value[c];
++    if (c >= s.size) return c == 3 ? 1.0f : 0.0f;
++    if (!s.base) return 0;
++    float f; std::memcpy(&f, s.base + (size_t)i * s.stride + c * 4, 4);
+     return f;
+ }
+ 
+-Vert vertex(const Uniforms& p, int i) {
+-    const State& s = S();
++Vert vertex(const Uniforms& p, const Source src[3], int i) {
+     Vert o;
+-    float pos[4] = {fetch(s.attribs[A_POS], i, 0), fetch(s.attribs[A_POS], i, 1), 0, 1};
+-    if (p.kind != Kind::Flat) pos[2] = fetch(s.attribs[A_POS], i, 2);
++    float pos[4] = {fetch(src[A_POS], i, 0), fetch(src[A_POS], i, 1), 0, 1};
++    if (p.kind != Kind::Flat) pos[2] = fetch(src[A_POS], i, 2);
+     const float* m = p.mvp;   // column-major
+     o.x = m[0] * pos[0] + m[4] * pos[1] + m[8] * pos[2] + m[12];
+     o.y = m[1] * pos[0] + m[5] * pos[1] + m[9] * pos[2] + m[13];
+     o.z = m[2] * pos[0] + m[6] * pos[1] + m[10] * pos[2] + m[14];
+     o.w = m[3] * pos[0] + m[7] * pos[1] + m[11] * pos[2] + m[15];
+     if (p.kind == Kind::Flat) {
+-        for (int c = 0; c < 4; ++c) o.v.col[c] = fetch(s.attribs[A_UV], i, c);
++        for (int c = 0; c < 4; ++c) o.v.col[c] = fetch(src[A_UV], i, c);
+     } else {
+-        o.v.u = fetch(s.attribs[A_UV], i, 0);
+-        o.v.v = fetch(s.attribs[A_UV], i, 1);
+-        o.v.a = p.kind == Kind::Main ? fetch(s.attribs[A_ALPHA], i, 0) : 1.0f;
++        o.v.u = fetch(src[A_UV], i, 0);
++        o.v.v = fetch(src[A_UV], i, 1);
++        o.v.a = p.kind == Kind::Main ? fetch(src[A_ALPHA], i, 0) : 1.0f;
+     }
+     return o;
+ }
+@@ -717,6 +780,7 @@ void bind_screen(uint32_t* argb, int w, int h) {
+     const size_t n = (size_t)s.tcols * s.trows;
+     s.tile_cmds.assign(n, {});
+     s.tile_hash.assign(n, 0);
++    s.kept.clear(); s.kept_hash.clear();
+     s.tile_prev.assign(n, 0);   // an empty tile: what a cleared screen holds
+     s.damage.assign(n, 0);
+     s.cmds.clear();
+@@ -732,6 +796,19 @@ Tiles take_damage() {
+     return t;
+ }
+ 
++void keep_screen() {
++    State& s = S();
++    if (!s.screen || s.immediate) return;
++    s.kept.assign(s.screen, s.screen + (size_t)s.sw * s.sh);
++    s.kept_hash = s.tile_prev;
++}
++void drop_kept() {
++    State& s = S();
++    if (s.kept.empty()) return;
++    std::vector<uint32_t>().swap(s.kept);
++    s.kept_hash.clear();
++}
++
+ uint64_t pixels_shaded() { return S().shaded.load(); }
+ 
+ void trace(bool on) { g_trace = on; }
+@@ -910,10 +987,26 @@ static void finish(Cmd&& c, const Target& t, int count) {
+                  std::min(c.clip.x1, iceil(x1) + 1), std::min(c.clip.y1, iceil(y1) + 1)};
+     if (c.bbox.x0 >= c.bbox.x1 || c.bbox.y0 >= c.bbox.y1) return;
+     // Its digest: everything its pixels depend on.
+-    uint64_t h = mix_bytes(0x51f7, &c.u, sizeof c.u);
+-    h = mix(h, c.tex.version);
+-    h = mix(h, ((uint64_t)c.tex.w << 32) | (uint32_t)c.tex.h);
+-    h = mix(h, (c.tex.repeat_s ? 1 : 0) | (c.tex.repeat_t ? 2 : 0) | (c.blend ? 4 : 0));
++    // Not what they do not: the transform is in the triangles already, and a program that
++    // uses no texture or colour still has the last ones set (the same picture came out as
++    // a new one after anything else was drawn).
++    Uniforms u;
++    u.kind = c.u.kind;
++    const bool plain = u.kind == Kind::Main && !c.u.is_text;
++    if (u.kind == Kind::Main) {
++        u.is_text = c.u.is_text; u.use_shading = c.u.use_shading;
++        std::copy(c.u.color, c.u.color + 4, u.color);
++        if (plain) u.color[3] = 0;   // the alpha alone counts there
++    }
++    if (u.kind == Kind::Main || u.kind == Kind::Snap) u.alpha = c.u.alpha;
++    if (u.kind == Kind::Warp) u.warp_t = c.u.warp_t;
++    uint64_t h = mix_bytes(0x51f7, &u, sizeof u);
++    if (u.kind != Kind::Flat && !plain) {
++        h = mix(h, c.tex.version);
++        h = mix(h, ((uint64_t)c.tex.w << 32) | (uint32_t)c.tex.h);
++        h = mix(h, (c.tex.repeat_s ? 1 : 0) | (c.tex.repeat_t ? 2 : 0));
++    }
++    h = mix(h, c.blend ? 4 : 0);
+     h = mix_bytes(h, &c.clip, sizeof c.clip);
+     h = mix_bytes(h, c.tris.data(), c.tris.size() * sizeof(Win));
+     c.hash = h;
+@@ -921,6 +1014,8 @@ static void finish(Cmd&& c, const Target& t, int count) {
+         const long px = (long)(c.bbox.x1 - c.bbox.x0) * (c.bbox.y1 - c.bbox.y0);
+         if (px > 20000) fprintf(stderr, "softgl draw bbox %8ld px kind=%d text=%d n=%d\n", px, (int)c.u.kind, c.u.is_text, count);
+     }
++    static const bool nocover = getenv("SOFTGL_NOCOVER") != nullptr;   // all of it drawn (a measure)
++    if (t.screen && !S().immediate && !nocover) find_covers(c);
+     submit(std::move(c), t);
+ }
+ 
+@@ -940,7 +1035,8 @@ GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count
+     c.clip = target_clip(t);
+     if (c.clip.x0 >= c.clip.x1 || c.clip.y0 >= c.clip.y1) return;
+     std::vector<Vert> v((size_t)count);
+-    for (GLsizei i = 0; i < count; ++i) v[i] = vertex(c.u, first + i);
++    const Source src[3] = {source(s.attribs[A_POS]), source(s.attribs[A_UV]), source(s.attribs[A_ALPHA])};
++    for (GLsizei i = 0; i < count; ++i) v[i] = vertex(c.u, src, first + i);
+     if (mode == GL_TRIANGLES) {
+         for (GLsizei i = 0; i + 2 < count; i += 3) add_triangle(c, v[i], v[i + 1], v[i + 2]);
+     } else if (mode == GL_TRIANGLE_STRIP) {
+diff --git a/render/softgl.hpp b/render/softgl.hpp
+index 026bef1..947c200 100644
+--- a/render/softgl.hpp
++++ b/render/softgl.hpp
+@@ -34,6 +34,12 @@ struct Tiles {
+ };
+ Tiles take_damage();
+ 
++// The screen as last drawn, kept until dropped: a tile that is to look like that again is
++// copied from it instead of drawn (the start screen, back when the menu closes). A screen's
++// size of memory while it is kept.
++void keep_screen();
++void drop_kept();
++
+ // Pixels filled since start (a measure of the work).
+ uint64_t pixels_shaded();
+ 
+diff --git a/render/text_cache.cpp b/render/text_cache.cpp
+index 699688d..baa6312 100644
+--- a/render/text_cache.cpp
++++ b/render/text_cache.cpp
+@@ -15,6 +15,7 @@ namespace render {
+ // PandoraOS 1.2: Chinese and Japanese text goes to Noto Sans SC / JP (the
+ // Pandora faces have no CJK, and cairo's toy faces do not fall back per glyph).
+ int text_cjk_japanese = 0;
++size_t text_cache_max_bytes = 0;
+ static bool has_cjk(const char* t) {
+     for (const unsigned char* p = (const unsigned char*)t; *p; ++p) if (*p >= 0xE3 && *p <= 0xEF && *p != 0xE2) {
+         // U+3000.. (CJK punctuation, kana, ideographs, full-width forms), not U+2xxx (dashes, arrows).
+@@ -135,7 +136,9 @@ void TextCache::ensure(const char* text) {
+         // also built a std::string per comparison while scanning; comparing the
+         // key against the char* directly needs no allocation.
+         // We are on the miss path here, so the O(n) scan runs rarely.
+-        if (text_cache.size() >= cap_) {
++        const size_t bytes = (size_t)pw * ph * 4;
++        while (!text_cache.empty() && (text_cache.size() >= cap_ ||
++                                       (text_cache_max_bytes && bytes_ + bytes > text_cache_max_bytes))) {
+             auto victim = text_cache.end();
+             for (auto it = text_cache.begin(); it != text_cache.end(); ++it) {
+                 if (it->first == key) continue;    // never evict what we are adding
+@@ -145,10 +148,12 @@ void TextCache::ensure(const char* text) {
+             }
+             if (victim != text_cache.end()) {
+                 glDeleteTextures(1, &victim->second.tex);
++                bytes_ -= (size_t)victim->second.w * victim->second.h * factor_ * factor_ * 4;
+                 text_cache.erase(victim);
+-            }
++            } else break;
+         }
+ 
++        bytes_ += bytes;
+         text_cache[key] = {tex, w, h, (float)extents.x_advance, std::string(key),
+                             ++text_cache_clock};
+         cairo_surface_destroy(surface);
+diff --git a/render/text_cache.hpp b/render/text_cache.hpp
+index 5dfbbcf..7f507e0 100644
+--- a/render/text_cache.hpp
++++ b/render/text_cache.hpp
+@@ -10,6 +10,9 @@
+ namespace render {
+ // PandoraOS 1.2: which CJK face (0 Noto Sans SC, 1 Noto Sans JP).
+ extern int text_cjk_japanese;
++// The pixels a cache may hold, in bytes (0: only its number of strings counts). Where textures are
++// ordinary memory and there is little of it (render/softgl on the AR9311), set before the first text.
++extern size_t text_cache_max_bytes;
+ 
+ class TextCache {
+ public:
+@@ -42,6 +45,7 @@ private:
+     size_t cap_;
+     std::map<std::string, Entry> text_cache;
+     uint64_t text_cache_clock = 0;
++    size_t bytes_ = 0;           // the textures' pixels
+ };
+ 
+ }  // namespace render
+diff --git a/tools/package_pandora_ascent.py b/tools/package_pandora_ascent.py
+index 368e654..ada7806 100644
+--- a/tools/package_pandora_ascent.py
++++ b/tools/package_pandora_ascent.py
+@@ -3,65 +3,29 @@
+ fpvOS mounts at /opt/kestrel (runtime.squashfs).
+ 
+   bin/kestrel-gnd     dynamically linked: its loader is lib/ld-linux-aarch64.so.1
+-  lib/                glibc, libstdc++, cairo and what it needs (the VRX Pro sysroot's)
++  lib/                glibc, libstdc++, cairo and what it needs: from a prepared runtime
++                      built for ARMv8.0 (the P1's, p1/rt53). Not the VRX Pro sysroot's:
++                      those are Cortex-A55 code (LSE atomics), the AR9311 is a Cortex-A53,
++                      and 1.8-avrx3 ended with SIGILL at every start.
+   fonts/, etc/fonts/  the HUD's fonts and fontconfig's file for them
+   share/              the idle screen's picture
+   NOTICE              what is in it, and under which licence
+ """
+ import argparse
++import os
+ import shutil
+ import subprocess
+ import tempfile
+ from pathlib import Path
+ 
+-LIBS = {  # name in the runtime: where in the sysroot
+-    "ld-linux-aarch64.so.1": "lib", "libc.so.6": "lib", "libm.so.6": "lib", "libgcc_s.so.1": "lib",
+-    "libstdc++.so.6": "usr/lib", "libcairo.so.2": "usr/lib", "libpixman-1.so.0": "usr/lib",
+-    "libfreetype.so.6": "usr/lib", "libfontconfig.so.1": "usr/lib", "libexpat.so.1": "usr/lib",
+-    "libpng16.so.16": "usr/lib", "libz.so.1": "usr/lib",
+-}
+-FONTS = [
+-    "usr/share/fonts/truetype/pandora/PandoraDisplay.ttf", "usr/share/fonts/truetype/pandora/PandoraSans.ttf",
+-    "usr/share/fonts/truetype/pandora/PandoraMono.ttf", "usr/share/fonts/truetype/pandora/OFL-ChakraPetch.txt",
+-    "usr/share/fonts/truetype/pandora/OFL-ShareTechMono.txt",
+-    "usr/share/fonts/truetype/chakra-petch/ChakraPetch-SemiBold.ttf",
+-    "usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+-    "usr/share/fonts/truetype/dejavu/LICENSE",
+-]
+-FONTS_CONF = """<?xml version="1.0"?>
+-<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+-<!-- PandoraOS (Ascent VRX): the HUD's fonts, in the runtime. -->
+-<fontconfig>
+-  <dir>/opt/kestrel/fonts</dir>
+-  <cachedir>/run/kestrel-gnd/fontconfig</cachedir>
+-  <config><rescan><int>0</int></rescan></config>
+-  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+-  <alias><family>monospace</family><prefer><family>Pandora Mono</family></prefer></alias>
+-</fontconfig>
+-"""
+-NOTICE = """PandoraOS for the Caddx Ascent VRX - the runtime (/opt/kestrel)
+-
+-bin/kestrel-gnd   PandoraOS (a fork of kestrel-gnd from fpvOS by gehee, GPL v3)
+-                  with the radio library ar_libre (GPL v2 or later); the
+-                  radio's firmware is Open8030 (mh1412 and contributors, MIT).
+-lib/              glibc (LGPL 2.1), libstdc++ and libgcc_s (GPL 3 with the GCC
+-                  runtime exception), cairo (LGPL 2.1 / MPL 1.1), pixman (MIT),
+-                  FreeType (FreeType licence), fontconfig (MIT), expat (MIT),
+-                  libpng (libpng licence), zlib (zlib licence) - as built by
+-                  Buildroot; their sources are those of the Buildroot release
+-                  fpvOS builds with.
+-fonts/            Pandora Display, Pandora Sans and Pandora Mono (renamed from
+-                  Chakra Petch and Share Tech Mono, SIL OFL 1.1), Chakra Petch
+-                  SemiBold (SIL OFL 1.1), DejaVu Sans (DejaVu licence).
+-"""
+-
+ 
+ def main():
+     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     ap.add_argument("binary", type=Path, help="kestrel-gnd (KESTREL_SOFT_HUD, ar9311)")
+-    ap.add_argument("sysroot", type=Path, help="the VRX Pro sysroot")
++    ap.add_argument("runtime", type=Path, help="a prepared runtime: lib/, fonts/, etc/fonts/fonts.conf, share/ (the P1's)")
+     ap.add_argument("output", type=Path)
+     ap.add_argument("--strip", default="aarch64-linux-gnu-strip")
++    ap.add_argument("--qemu", default="qemu-aarch64-static", help="starts the finished runtime as a Cortex-A53")
+     a = ap.parse_args()
+     info = subprocess.check_output(["file", "-b", str(a.binary)], text=True)
+     if "ARM aarch64" not in info or "/opt/kestrel/lib/ld-linux-aarch64.so.1" not in info:
+@@ -69,25 +33,17 @@ def main():
+     a.output.parent.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(dir=a.output.parent) as tmp:
+         root = Path(tmp) / "runtime"
+-        for d in ("bin", "lib", "fonts", "etc/fonts", "share"):
+-            (root / d).mkdir(parents=True)
++        for d in ("lib", "fonts", "etc/fonts", "share"):
++            if not (a.runtime / d).is_dir():
++                raise SystemExit(f"missing {a.runtime / d}")
++            shutil.copytree(a.runtime / d, root / d)
++        for f in ("etc/fonts/fonts.conf", "share/background.png"):
++            if not (root / f).is_file():
++                raise SystemExit(f"missing {a.runtime / f}")
++        (root / "bin").mkdir()
+         shutil.copy2(a.binary, root / "bin/kestrel-gnd")
+         subprocess.run([a.strip, str(root / "bin/kestrel-gnd")], check=True)
+-        for name, where in LIBS.items():
+-            src = (a.sysroot / where / name).resolve()
+-            if not src.is_file():
+-                raise SystemExit(f"missing {src}")
+-            shutil.copyfile(src, root / "lib" / name)
+-            (root / "lib" / name).chmod(0o755)
+-        for f in FONTS:
+-            src = a.sysroot / f
+-            if not src.is_file():
+-                raise SystemExit(f"missing {src}")
+-            name = src.name if src.name != "LICENSE" else "LICENSE-DejaVu"
+-            shutil.copyfile(src, root / "fonts" / name)
+-        (root / "etc/fonts/fonts.conf").write_text(FONTS_CONF)
+-        shutil.copyfile(a.sysroot / "etc/kestrel/background.png", root / "share/background.png")
+-        (root / "NOTICE").write_text(NOTICE)
++        (root / "NOTICE").write_text((a.runtime / "NOTICE").read_text().replace("BETAFPV P1 HD VRX", "Caddx Ascent VRX", 1))
+         # Every library the binary needs is here (else it would not start on the VRX).
+         have = set(p.name for p in (root / "lib").iterdir())
+         todo, seen = [root / "bin/kestrel-gnd"], set()
+@@ -101,8 +57,18 @@ def main():
+                         raise SystemExit(f"{f.name} needs {n}, not in lib/")
+                     if n not in seen:
+                         seen.add(n); todo.append(root / "lib" / n)
++        # It starts on the VRX's processor: every library loaded and set up, as a Cortex-A53.
++        try:
++            r = subprocess.run([a.qemu, "-cpu", "cortex-a53", str(root / "lib/ld-linux-aarch64.so.1"), "--library-path",
++                                str(root / "lib"), str(root / "bin/kestrel-gnd"), "--help"],
++                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
++                               env={**os.environ, "LD_BIND_NOW": "1"})
++        except FileNotFoundError:
++            raise SystemExit(f"{a.qemu} is needed to check that the runtime starts on a Cortex-A53")
++        if r.returncode or "--recordings DIR" not in r.stdout:
++            raise SystemExit(f"does not start on a Cortex-A53 (exit {r.returncode}): {r.stdout[-300:]}")
+         image = Path(tmp) / "runtime.squashfs"
+-        subprocess.run(["mksquashfs", str(root), str(image), "-comp", "xz", "-b", "262144", "-all-root",
++        subprocess.run(["mksquashfs", str(root), str(image), "-comp", "gzip", "-b", "131072", "-all-root",
+                         "-noappend", "-no-progress", "-processors", "2"], check=True, stdout=subprocess.DEVNULL)
+         image.replace(a.output)
+     print(f"{a.output}: {a.output.stat().st_size} bytes, libraries: {', '.join(sorted(seen))}")
+diff --git a/tools/test/ascent_panel_test.cpp b/tools/test/ascent_panel_test.cpp
+index fcef949..94f383a 100644
+--- a/tools/test/ascent_panel_test.cpp
++++ b/tools/test/ascent_panel_test.cpp
+@@ -19,7 +19,64 @@ struct Samples {
+                 events.push_back(*e);
+     }
+ };
++// The P1's keys: the kernel's changes at their times, looked at when the thread gets to it.
++static void replay_test() {
++    using K = PanelKey;
++    using C = PanelReplay::Change;
++    std::vector<PanelEvent> ev;
++    auto feed = [&](PanelReplay& r, std::vector<C> c, uint64_t now) {
++        for (auto& e : r.take(c, now)) ev.push_back(e);
++    };
++    {   // a 30 ms press, over before the next look
++        PanelReplay r; feed(r, {}, 1000); feed(r, {}, 1030);
++        feed(r, {{K::Down, true, 1040}, {K::Down, false, 1070}}, 1075);
++        check(ev.size() == 1 && ev[0].key == K::Down && !ev[0].repeat, "a short press counts");
++        feed(r, {}, 1095); feed(r, {}, 1200);
++        check(ev.size() == 1, "... once");
++        // two quick ones while the thread waited 400 ms
++        feed(r, {{K::Down, true, 1250}, {K::Down, false, 1300}, {K::Down, true, 1360}, {K::Down, false, 1410}}, 1600);
++        check(ev.size() == 3, "both presses behind a busy menu count");
++        // the ladder on its way through REC's band: one reading of 10 ms
++        feed(r, {{K::Rec, true, 1700}, {K::Rec, false, 1710}, {K::Ok, true, 1710}, {K::Ok, false, 1800}}, 1810);
++        check(ev.size() == 4 && ev[3].key == K::Ok, "a reading passed through is no key");
++        feed(r, {{K::Ok, true, 1900}, {K::Ok, false, 2000}, {K::Rec, true, 2000}, {K::Rec, false, 2010}}, 2050);
++        check(ev.size() == 5 && ev[4].key == K::Ok, "nor on the way back");
++    }
++    ev.clear();
++    for (uint64_t early : {1, 3}) {   // timed 1 ms (3 ms) before the last look: the press counts once, the letting go too
++        PanelReplay r; feed(r, {}, 1000); feed(r, {}, 1040);
++        feed(r, {{K::Ok, true, 1040 - early}}, 1060);
++        for (uint64_t t = 1080; t <= 1200; t += 20) feed(r, {}, t);
++        check(ev.size() == 1 && ev[0].key == K::Ok && !ev[0].repeat, "a press timed just before the last look counts, once");
++        feed(r, {{K::Ok, false, 1200 - early}}, 1220); feed(r, {}, 1240); feed(r, {}, 1260);
++        check(ev.size() == 1, "... nothing on letting go");
++        feed(r, {{K::Ok, true, 1259}, {K::Ok, false, 1300}}, 1310); feed(r, {}, 1400);
++        check(ev.size() == 2, "the next press counts, once");
++        ev.clear();
++    }
++    ev.clear();
++    {   // held 2 s while the thread stood still: the press, no burst of repeats
++        PanelReplay r; feed(r, {}, 1000); feed(r, {}, 1030);
++        feed(r, {{K::Up, true, 1040}}, 3040);
++        size_t repeats = 0; for (auto& e : ev) repeats += e.repeat;
++        check(!ev.empty() && !ev[0].repeat && repeats <= 1, "no burst of repeats after a stall");
++        ev.clear();
++        for (uint64_t t = 3060; t <= 4040; t += 20) feed(r, {}, t);
++        check(ev.size() >= 6 && ev.size() <= 8 && ev[0].repeat, "held on: one every 140 ms");
++        ev.clear(); feed(r, {{K::Up, false, 4050}}, 4060); feed(r, {}, 4200);
++        check(ev.empty(), "nothing after letting go");
++    }
++    ev.clear();
++    {   // held since before the start, and after lost events: no press until let go
++        PanelReplay r; r.restart(K::Ok);
++        for (uint64_t t = 1000; t < 1500; t += 20) feed(r, {}, t);
++        check(ev.empty(), "a key held at the start is no press");
++        feed(r, {{K::Ok, false, 1510}}, 1520); feed(r, {{K::Ok, true, 1560}}, 1600);
++        check(ev.size() == 1, "let go and pressed: one");
++    }
++}
+ int main() {
++    replay_test();
+     using K = PanelKey;
+     Samples s;
+     s.sample(K::Ok, 10);
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 64f42a0..d42339b 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -469,6 +469,57 @@ int main(int argc, char** argv) {
+     r.publish();
+     r.frames(500);
+     r.shot((style + "_idle").c_str());
++#if KESTREL_SOFT_HUD
++    // HUD_IDLE_MENU: the menu before any air unit was there, and the start screen once its
++    // intro is over; what their frames cost, and the frames the menu takes to open. Then stop.
++    if (getenv("HUD_IDLE_MENU")) {
++        auto cost = [&](const char* name, int n) {
++            uint64_t sum = 0, most = 0, px = 0;
++            for (int i = 0; i < n; ++i) {
++                const uint64_t p0 = softgl::pixels_shaded(), a = get_time_us();
++                osd.test_frame();
++                const uint64_t us = get_time_us() - a;
++                sum += us;
++                if (us > most) { most = us; px = softgl::pixels_shaded() - p0; }
++            }
++            printf("cost %-14s %7.2f ms a frame (%d frames), the longest %6.2f ms with %.2f M pixels\n", name, sum / 1000.0 / n, n, most / 1000.0, px / 1e6);
++        };
++        osd.test_boot_clock(20.0f);
++        osd.test_frame();
++        cost("start screen", 20);
++        // Picture by picture, 40 ms apart, as a slow HUD has them: until the menu stands.
++        auto steps = [&](const char* name) {
++            int until = 0;
++            for (int i = 1; i <= 40; ++i) {
++                usleep(40000);
++                const uint64_t p0 = softgl::pixels_shaded(), a = get_time_us();
++                osd.test_frame();
++                const double ms = (get_time_us() - a) / 1000.0;
++                if (i <= 3) printf("step %-12s picture %d: %6.2f ms, %5.2f M pixels\n", name, i, ms, (softgl::pixels_shaded() - p0) / 1e6);
++                if (!until && osd.test_menu_settled()) until = i;
++            }
++            printf("step %-12s done with picture %d\n", name, until);
++        };
++        osd.handle_key(13); steps("open");
++        osd.handle_key('s'); steps("next tab");
++        for (int i = 0; i < 4 && osd.test_menu_open(); ++i) osd.handle_key(OSD::kKeyBack);
++        steps("close");
++        osd.handle_key(13); steps("open again");
++        for (int i = 0; i < 4 && osd.test_menu_open(); ++i) osd.handle_key(OSD::kKeyBack);
++        steps("close again");
++        r.shot("start_20s", false);
++        osd.handle_key(13);
++        cost("menu opening", 10);
++        cost("menu open", 20);
++        r.shot("menu_no_video", false);
++        for (const char k : {'s', 'd', 's'}) { osd.handle_key(k); cost("menu, a key", 10); }
++        r.shot("menu_no_video_rows", false);
++        for (int i = 0; i < 4 && osd.test_menu_open(); ++i) osd.handle_key(OSD::kKeyBack);
++        cost("menu closing", 10);
++        r.shot("start_again", false);
++        return 0;
++    }
++#endif
+     // HUD_BOOT_BENCH=t0:t1:n: n frames of the start screen from t0 to t1, timed.
+     if (const char* bb = getenv("HUD_BOOT_BENCH")) {
+         float t0 = 4, t1 = 6; int n = 50;
+-- 
+2.43.0
+

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:50:16 +0100
+Subject: [PATCH 212/217] P1-Pakete: eigene Funkfirmware (PANDORA_RADIO) und
+ Lizenztexte (PANDORA_LICENSES)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/p1/pack.py     | 13 +++++++++++++
+ tools/p1/pack_gnd.sh |  1 +
+ 2 files changed, 14 insertions(+)
+
+diff --git a/tools/p1/pack.py b/tools/p1/pack.py
+index 6f685ff..2cc6e07 100644
+--- a/tools/p1/pack.py
++++ b/tools/p1/pack.py
+@@ -8,6 +8,8 @@ sp=u.spec_from_file_location('newc',os.path.join(os.path.dirname(os.path.abspath
+ what,label,base,prog,out=sys.argv[1:6]
+ kernel,updater=sys.argv[6:8] if what=='avrx' else (None,None)   # kernel_avrx.py: the same two files for every package
+ SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35','avrx':'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae'}[what]
++RADIO_OLD={'b438608fe8dc6bf83763913f1daae18fcc9979d7083c16f38439d62af2d74c39','7dbf24203b6440836dcefc9bd54008523a531d9251e39749080bbe3d65150286',
++ 'b0e242f4162b4fe296d461ae2b1b259c2538d7972b2ed3a52fe8de73330df2e1','7884d88c3306016a5795b7f90cb5f108a63b86ddeb3b8c04eee13f964899dac6'}   # Open8030 6efc12c, built again byte for byte
+ # the installer's own limits (fpvOS, backends/<board>/profile.json): each part, the whole package
+ LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216),
+      'avrx':(485,[6291456,393216,16777216],21757952)}[what]   # its flash bank: 21 MiB less two blocks of control records
+@@ -25,6 +27,17 @@ ents,tr=newc.read(gzip.decompress(secs[2][1])); d=open(prog,'rb').read()
+ same='gnd' if what=='avrx' else what
+ rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sha256':(hashlib.sha256(d).hexdigest()+'  runtime.squashfs\n').encode()},
+      'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[same]
++# PANDORA_RADIO=DIR: PandoraOS's build of the radio firmware, one file a unit (p1-goggle, p1-nano, ascent-vrx, p1-air .img) and
++# version, the commit it was built from; without it fpvOS's own stays. RADIO_OLD: the public bundles' images, nothing else is replaced.
++if os.environ.get('PANDORA_RADIO'):
++    R=os.environ['PANDORA_RADIO']; F='lib/firmware/'
++    for k,f in {'gnd':{F+'open8030.img':'p1-goggle.img',F+'open8030-nano-vrx.img':'p1-nano.img',F+'open8030.version':'version'},
++                'avrx':{F+'open8030.img':'ascent-vrx.img',F+'open8030.version':'version'},'air':{F+'open8030.img':'p1-air.img'}}[what].items():
++        rep[k]=open(os.path.join(R,f),'rb').read()
++        if f.endswith('.img'):
++            old=hashlib.sha256([e[2] for e in ents if e[0].lstrip('./')==k][0]).hexdigest()
++            assert old in RADIO_OLD and 140000<len(rep[k])<150000,(k,old)
++            print('radio',k,hashlib.sha256(rep[k]).hexdigest())
+ if updater: rep['usr/sbin/fpvos-update']=open(updater,'rb').read(); secs[0][1]=open(kernel,'rb').read()
+ done=set()
+ for e in ents:
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+index 0d88cea..4badd6e 100755
+--- a/tools/p1/pack_gnd.sh
++++ b/tools/p1/pack_gnd.sh
+@@ -15,6 +15,7 @@ esac
+ T=$(mktemp -d); trap 'rm -rf $T' EXIT
+ python3 -I "$H/fonts.py" check "$H/../.." "$RT/fonts"
+ cp -a "$RT" $T/rt; cp "$H/etc/fonts.conf" $T/rt/etc/fonts/fonts.conf; sed "1s/BETAFPV P1 HD VRX/$NAME/" "$H/NOTICE" > $T/rt/NOTICE
++[ -z "$PANDORA_LICENSES" ] || cp "$PANDORA_LICENSES" $T/rt/LICENSES.txt   # the texts of the open libraries in it
+ aarch64-linux-gnu-strip -o $T/rt/bin/kestrel-gnd "$BIN"; chmod 755 $T/rt/bin/kestrel-gnd
+ strings $T/rt/bin/kestrel-gnd | grep -qxF "$V" || { echo "the program is not version $V"; exit 1; }
+ if strings $T/rt/bin/kestrel-gnd | grep -qF "$OTHER"; then echo "the program is for the other unit"; exit 1; fi

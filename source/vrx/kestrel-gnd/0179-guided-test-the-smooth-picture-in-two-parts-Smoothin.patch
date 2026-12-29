@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:46:13 +0100
+Subject: [PATCH 179/198] guided test: the smooth picture in two parts,
+ Smoothing ON and STEADY
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 65 +++++++++++++++++++++------------
+ hud/osd.hpp                     |  3 +-
+ hud/osd_guided.cpp              | 17 ++++++++-
+ tools/test/guided_test_test.cpp | 18 ++++++---
+ 4 files changed, 70 insertions(+), 33 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 2c3d1ac..959e32b 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -43,7 +43,9 @@ public:
+         int  an_mode = 0;                       // the analog receiver (gnd::AnalogMode): 0 HD, 1 starting, 2 it runs, 3 on the way back
+         bool an_locked = false, an_can_hold = false, an_error = false, an_here = false;   // here: this VRX has it
+         int  an_mhz = 0, an_ant = 0;            // tuned to; 0 AUTO, 1 A, 2 B
+-        unsigned hitches = 0, hitch_ms = 0;     // since hitch_count went up: the picture stood for 30 ms or more, the longest (base/hitch.hpp)
++        unsigned hitches = 0, hitch_ms = 0;     // since hitch_count changed: the picture stood for 30 ms or more, the longest (base/hitch.hpp)
++        unsigned skipped = 0, shown = 0;        // ... pictures never shown, and shown
++        bool sync_held = false;                 // Camera Sync holds
+         double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
+     };
+     // What the VRX has to do for a step.
+@@ -51,7 +53,8 @@ public:
+     bool clip_off = false;                      // the flight's half without the replay's pictures
+     bool gates = false;                         // a race's gates on the screen
+     int  gate_count = 0;                        // the screen's frames counted: 1 without the gates, 2 with them
+-    bool hitch_count = false;                   // the picture's gaps counted
++    int  hitch_count = 0;                       // the picture's gaps counted: 1, 2 the step's parts
++    int  smooth_mode = -1;                      // Smoothing for now: 1 ON, 2 STEADY, -1 the pilot's own
+     int  usb_cam = -1;                          // the USB camera for now: 0 off, 1 on, -1 the pilot's own
+     int  usb_count = 0;                         // the screen's frames counted: 1 without the camera, 2 with it open
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+@@ -117,7 +120,7 @@ public:
+             if (step_ == kProps || props_) { for (int i = step_; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; props_ = false; }   // the props stay on: all that arms on the bench is left out
+             if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
+             if (step_ == kGates && sub_ == 2) { bad("Renntore sehen nicht gut aus", "The race gates do not look right", in); return; }
+-            if (step_ == kSmooth && sub_ == 2) { bad("Bild ist nicht flüssig", "The picture is not smooth", in); return; }
++            if (step_ == kSmooth && sub_ == 3) { bad("Bild ist nicht flüssig", "The picture is not smooth", in); return; }
+             if (step_ == kUsbCam && sub_ == 3) { bad("USB-Kamera sieht nicht gut aus", "The USB camera does not look right", in); return; }
+             if (step_ == kDark && sub_ == 2) { bad("Bild im Dunkeln sieht nicht gut aus", "The dark picture does not look right", in); return; }
+             if (step_ == kAnBack && !cut_) { bad("Kein HD-Bild nach dem Stromausfall in ANALOG", "No HD picture after the power cut in ANALOG", in); return; }
+@@ -154,7 +157,7 @@ private:
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+         if (r == 'f' && step_ >= kAnSwitch) { analog = 0; an_ant = 0; }         // from HD again
+-        auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = hitch_count = false;
++        auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = false; hitch_count = 0; smooth_mode = -1;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+     }
+@@ -393,32 +396,45 @@ private:
+         }
+     }
+ 
+-    // A minute of moving picture on the bench: its gaps from 30 ms on are counted, each has its line in
+-    // the log. One a pilot sees (60 ms), or more than six short ones, is not good.
++    // Moving picture on the bench, 40 s with Smoothing ON and 40 s with STEADY: the gaps from 30 ms on
++    // (each has its line in the log) and the pictures never shown, counted for each. A gap a pilot
++    // sees (60 ms), or more than six short ones, is not good.
+     void smooth(const In& in, bool armed, double s) {
+-        if (armed || !in.picture) { hitch_count = false; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
++        if (armed || !in.picture) { hitch_count = 0; smooth_mode = -1; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
++        constexpr double kSettle = 4, kCount = 40, kPart = kSettle + kCount;    // (a change of Smoothing does not count)
+         switch (sub_) {
+         case 0:
+-            hitch_count = false;
++            hitch_count = 0; smooth_mode = -1;
+             if (s < 3) { say("Bild flüssig? Kurz warten", "Smooth picture? One moment"); break; }
+             asks_ = true;
+-            say("Bild flüssig? Gleich 60 Sekunden die Hand vor der Kamera bewegen. OK drücken", "Smooth picture? Move your hand in front of the camera for 60 seconds. Press OK");
+-            if (ok_) { hitch_count = true; go(1, in); }
++            say("Bild flüssig? Gleich 90 Sekunden die Hand vor der Kamera bewegen. OK drücken", "Smooth picture? Move your hand in front of the camera for 90 seconds. Press OK");
++            if (ok_) go(1, in);
+             break;
+-        case 1:
+-            count("Hand vor der Kamera bewegen, aufs Bild achten: %d", "Move your hand in front of the camera, watch the picture: %d", 60 - s); bar = (float)(s / 60);
+-            if (s > 60) { n_ = in.hitches; long_ = in.hitch_ms; hitch_count = false; go(2, in);
+-                printf("guided test: smooth picture: %u gaps from 30 ms on in 60 s, the longest %u ms\n", n_, long_); }
+-            break;
+-        case 2: {
+-            char b[200];
+-            if (n_) snprintf(b, sizeof b, tx("%u Ruckler, längster %u ms. War es für dich flüssig? OK = ja, ZURÜCK = nein", "%u stutters, the longest %u ms. Smooth to you? OK = yes, BACK = no"), n_, long_);
+-            else snprintf(b, sizeof b, "%s", tx("Kein Ruckler gemessen. War es für dich flüssig? OK = ja, ZURÜCK = nein", "No stutter measured. Smooth to you? OK = yes, BACK = no"));
+-            asks_ = true; line = b;
++        case 1: case 2: {
++            smooth_mode = sub_;
++            sub_ == 1 ? count("Teil 1: Hand vor der Kamera bewegen, aufs Bild achten: %d", "Part 1: move your hand in front of the camera, watch the picture: %d", kPart - s)
++                      : count("Teil 2: weiter bewegen, aufs Bild achten: %d", "Part 2: keep moving it, watch the picture: %d", kPart - s);
++            bar = (float)(((sub_ - 1) * kPart + s) / (2 * kPart));
++            if (s < kSettle) { hitch_count = 0; break; }
++            if (s < kPart) { hitch_count = sub_; break; }
++            Smooth& h = smooth_[sub_ - 1];
++            h = {in.hitches, in.hitch_ms, in.skipped, in.shown};
++            printf("guided test: smooth picture: Smoothing %s: %u gaps from 30 ms on in %.0f s, the longest %u ms, %u pictures shown, %u never shown, Camera Sync %s\n",
++                   sub_ == 1 ? "ON" : "STEADY", h.n, kCount, h.ms, h.shown, h.skipped, in.sync_held ? "holding" : "NOT holding (both parts are the same then)");
++            hitch_count = 0;
++            if (sub_ == 2) smooth_mode = -1;
++            go(sub_ + 1, in);
++            break; }
++        case 3: {
++            const Smooth& a = smooth_[0]; const Smooth& b = smooth_[1];
++            char t[240];
++            snprintf(t, sizeof t, tx("Ruckler Teil 1: %u (bis %u ms), Teil 2: %u (bis %u ms). War es flüssig? OK = ja, ZURÜCK = nein",
++                                     "Stutters part 1: %u (up to %u ms), part 2: %u (up to %u ms). Smooth to you? OK = yes, BACK = no"), a.n, a.ms, b.n, b.ms);
++            asks_ = true; line = t;
+             if (!ok_) break;
+-            if (n_ <= 6 && long_ < 60) { good(in); break; }
+-            snprintf(b, sizeof b, tx("%u Ruckler gemessen, längster %u ms", "%u stutters measured, the longest %u ms"), n_, long_);
+-            end('f', b, in);
++            if (a.n <= 6 && b.n <= 6 && a.ms < 60 && b.ms < 60) { good(in); break; }
++            snprintf(t, sizeof t, tx("Ruckler gemessen: Teil 1 %u (bis %u ms), Teil 2 %u (bis %u ms)", "Stutters measured: part 1 %u (up to %u ms), part 2 %u (up to %u ms)"), a.n, a.ms, b.n, b.ms);
++            end('f', t, in);
+             break; }
+         }
+     }
+@@ -614,7 +630,8 @@ private:
+     int step_ = 0, sub_ = 0;
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+-    unsigned worst_ = 0, n_ = 0, long_ = 0;
++    unsigned worst_ = 0;
++    struct Smooth { unsigned n = 0, ms = 0, skipped = 0, shown = 0; } smooth_[2];   // Smoothing ON, STEADY
+     uint64_t light_ = 0, lost_ = 0, bad_ = 0;
+     int turns_ = 0;
+     std::string said_;
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index d5df55a..3e8aa40 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1418,7 +1418,8 @@ class OSD : public display::VideoListener {
+         struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2], guided_usb_[2];   // with the replay's pictures, without; the USB camera: without, with
+         uint64_t guided_usb_us_ = 0;
+         int guided_usb_cam_ = -1;
+-        bool guided_flying_ = false, guided_hitch_was_ = false;
++        bool guided_flying_ = false;
++        int guided_hitch_was_ = 0, guided_smooth_was_ = -1;    // the smooth picture's step; the pilot's own Smoothing meanwhile
+         bool guided_gates_ = false;                            // the race gates' step
+         uint64_t guided_gate_us_ = 0;
+         GuidedHalf guided_gate_[2];
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index c45a268..b2e45d1 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -4,6 +4,9 @@
+ #include <thread>
+ #include "hud/osd_detail.hpp"
+ #include "base/assist.hpp"
++#include "base/cam_sync.hpp"
++#include "base/frame_mode.hpp"
++#include "display/display_lock.hpp"
+ #include "base/card_thread.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "kestrel_gnd_config.h"
+@@ -57,9 +60,10 @@ void OSD::guided_step(const BfTelem& telem) {
+     in.an_mode = analog_.mode; in.an_locked = analog_.locked; in.an_can_hold = analog_.can_hold_antenna;
+     in.an_error = analog_.error[0] != 0; in.an_mhz = analog_.freq_mhz; in.an_ant = analog_.ant_mode;
+     if (analog_on_) { in.picture = false; in.arm = 0; }            // the HD link is away: its last word counts for nothing
+-    if (guided_.hitch_count && !guided_hitch_was_) hitch_.reset_window();
++    if (guided_.hitch_count != guided_hitch_was_) hitch_.reset_window();
+     guided_hitch_was_ = guided_.hitch_count;
+-    in.hitches = hitch_.hitches; in.hitch_ms = (hitch_.longest_us + 500) / 1000;
++    in.hitches = hitch_.hitches; in.hitch_ms = (hitch_.longest_us + 500) / 1000; in.skipped = hitch_.dropped; in.shown = hitch_.pictures;
++    in.sync_held = g_display_lock.load(std::memory_order_relaxed) == 3 && kg::cam_sync().held.load(std::memory_order_relaxed);
+     in.usb = (int)dvr::UsbCamera::instance().state();
+     if (guided_.usb_count) {                     // the screen's frames, without the camera and with it
+         GuidedHalf& h = guided_usb_[guided_.usb_count - 1];
+@@ -132,6 +136,15 @@ void OSD::guided_step(const BfTelem& telem) {
+         }
+     }
+ 
++    // Smoothing for the step's sake: in memory only, as well.
++    if (guided_.smooth_mode >= 0) {
++        if (guided_smooth_was_ < 0) guided_smooth_was_ = g_video_smooth.load();
++        g_video_smooth = guided_.smooth_mode;
++    } else if (guided_smooth_was_ >= 0) {
++        g_video_smooth = guided_smooth_was_;
++        guided_smooth_was_ = -1;
++    }
++
+     // Auto Record for the step's sake: in memory only, a restart brings back the pilot's own.
+     if (guided_.auto_rec >= 0) {
+         if (guided_auto_was_ < 0) { guided_auto_was_ = menu_dvr_auto; guided_rec_was_ = menu_crash_rec_; }
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 825c816..34c98ee 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -40,7 +40,7 @@ struct Bench {
+         else if (has("knock") || has("Knock")) { if (in.hit_us < arm_t) in.hit_us = t; }
+         else if (has("Arm") || has("Now arm")) arm(true);
+     }
+-    bool hc_was = false; uint64_t hc_t = 0;
++    int hc_was = 0; uint64_t hc_t = 0;
+     bool usb_dev = false; uint64_t usb_on = 0, usb_t = 0; int saw = 0, gsaw = 0, usb_ons = 0;
+     int slow = 0; uint64_t flown = 0; bool dis_only = false;
+     bool run(double max_s) {
+@@ -67,7 +67,7 @@ struct Bench {
+             in.an_ant = g.an_ant;
+             in.an_locked = in.an_mode == 2 && vtx && vtx == in.an_mhz && !(f == kAnNoB && in.an_ant == 2) && !(f == kAnFades && g.step() == GuidedTest::kAnLong && t / 1000000 % 20 == 0);
+             if (in.an_mode != 0 || (f == kAnNoHd && an_t)) { in.picture = false; in.arm = 0; }
+-            if (g.hitch_count && !hc_was) hc_t = t;
++            if (g.hitch_count && g.hitch_count != hc_was) hc_t = t;
+             hc_was = g.hitch_count; if (hc_was) { in.hitches = f == kStutters ? (unsigned)((t - hc_t) / 5000000) : f == kOneLong ? t > hc_t + 30000000 : 2; in.hitch_ms = f == kOneLong ? 84 : 33; }
+             g.run(in); g.save = false;
+             if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
+@@ -140,13 +140,19 @@ int main() {
+         go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
+         in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
+         in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
+-    // The smooth picture: counted for a minute only, disarmed only, begun again when the picture went; a few short gaps are good.
++    // The smooth picture: two parts, Smoothing ON and STEADY, each counted for 40 s, disarmed only, begun again when
++    // the picture went; a few short gaps are good. Smoothing is the pilot's own again however it ends.
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(5); CHECK(!g.hitch_count && g.line.find("Press OK") != std::string::npos); g.key(true); go(20); CHECK(g.hitch_count); in.picture = false; go(1); CHECK(!g.hitch_count);
+-      in.picture = true; go(4); g.key(true); go(30); CHECK(g.hitch_count); in.arm = 1; go(1); CHECK(!g.hitch_count); in.arm = 0; go(4); g.key(true); go(59); CHECK(g.hitch_count);
+-      in.hitches = 6; in.hitch_ms = 59; go(2); CHECK(!g.hitch_count && g.line == "6 stutters, the longest 59 ms. Smooth to you? OK = yes, BACK = no");
++      go(5); CHECK(!g.hitch_count && g.smooth_mode == -1 && g.line.find("Press OK") != std::string::npos); g.key(true); go(2); CHECK(!g.hitch_count && g.smooth_mode == 1); go(20); CHECK(g.hitch_count == 1);
++      in.picture = false; go(1); CHECK(!g.hitch_count && g.smooth_mode == -1);
++      in.picture = true; go(4); g.key(true); go(50); CHECK(g.hitch_count == 2 && g.smooth_mode == 2); in.arm = 1; go(1); CHECK(!g.hitch_count && g.smooth_mode == -1); in.arm = 0; go(4); g.key(true);
++      in.hitches = 6; in.hitch_ms = 59; go(43); CHECK(g.hitch_count == 1); go(3); CHECK(!g.hitch_count && g.smooth_mode == 2); in.hitches = 1; in.hitch_ms = 31; go(43);
++      CHECK(!g.hitch_count && g.smooth_mode == -1 && g.line == "Stutters part 1: 6 (up to 59 ms), part 2: 1 (up to 31 ms). Smooth to you? OK = yes, BACK = no");
+       g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kSmooth] == 'o'); go(7); CHECK(g.step() == GuidedTest::kGates); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(5); g.key(true); go(60); CHECK(g.smooth_mode == 2); g.key(false); go(0.1); CHECK(g.smooth_mode == -1 && !g.hitch_count && g.results()[GuidedTest::kSmooth] == 's'); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooooo-------------");
+-- 
+2.43.0
+

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 05:36:07 +0100
+Subject: [PATCH 242/245] Profil QUALITY: 6 Funk-Wiederholungen statt 2,
+ weniger verlorene Bilder
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Wer QUALITY mit LOW gespeichert hat, bekommt es beim Laden; LOW von Hand
+(CUSTOM) bleibt. Wirkt nach dem nächsten Neustart der Air Unit.
+
+Am Modell (VRX Pro, Lite+, Air 1.14, Funk 31d238f, Funkprofil 1), je 3
+Läufe, Median (kleinster-größter Wert), 2 / 6:
+  Flug   verlorene Bilder  1,30 (1,07-1,37) / 0,70 (0,67-0,73) %
+         Lücken über 30 ms 12 (11-14) / 10 (10-10)
+         Verzögerung       17,3 / 17,2 ms (Median)
+  ruhig  gleich, nichts verloren
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd_detail.hpp                | 4 ++--
+ radio/ar8030_policy.hpp           | 5 +++++
+ tools/test/ar8030_policy_test.cpp | 9 +++++++++
+ 3 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index bea323b..a185803 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -168,7 +168,7 @@ struct LinkPreset {
+     int frame;     // Radio Frame mode: 2 SHORT, 0 STANDARD
+     int enc;       // Encoder Profile: 0 STANDARD 1 DETAIL 2 RANGE
+     int heal;      // Heal Speed: 0 NORMAL 1 FAST 2 FASTEST
+-    int retx;      // Radio Retries level (base/retx_link.hpp): 0 NORMAL 1 LOW 2 OFF 3: 3 (the air unit after a power cycle)
++    int retx;      // Radio Retries level (base/retx_link.hpp): 0 NORMAL 1 LOW 2 OFF 3: 3 4: 6 5: 12 (the air unit after a power cycle)
+     int smooth;    // Smoothing: 0 OFF 1 ON
+     int slices;    // Missing Slices: 0 GREY 1 PICTURE 2 NOISE 3 REPAIR
+ };
+@@ -179,7 +179,7 @@ struct LinkPreset {
+ static const LinkPreset kLinkPresets[] = {
+     { "LATENCY",        0, 40, 2, 0, 1, 3, 0, 3 },
+     { "BALANCED",       1, 40, 2, 0, 1, 3, 1, 3 },
+-    { "QUALITY",        1, 40, 2, 1, 0, 1, 1, 3 },
++    { "QUALITY",        1, 40, 2, 1, 0, 4, 1, 3 },
+     { "RANGE",          3, 10, 0, 2, 2, 0, 1, 3 },
+     { "CADDX ORIGINAL", 1, 40, 0, 0, 0, 0, 0, 2 },
+ };
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 378ef5c..0568be0 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -67,6 +67,11 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+             r = 3;
+             settings.set(radio::setting::radio_retries, r);
+         }
++        // Profile QUALITY runs 6 (it ran LOW, 2): saved with LOW it moves along.
++        if (r == 1 && settings.get(radio::setting::link_preset) == 2) {
++            r = 4;
++            settings.set(radio::setting::radio_retries, r);
++        }
+         kg::retx_link().want = r >= 0 && r < kg::kRetxLevels ? r : kg::kRetxDefault;
+     }
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+diff --git a/tools/test/ar8030_policy_test.cpp b/tools/test/ar8030_policy_test.cpp
+index a9e4a12..038fcf9 100644
+--- a/tools/test/ar8030_policy_test.cpp
++++ b/tools/test/ar8030_policy_test.cpp
+@@ -94,5 +94,14 @@ int main() {
+         const int want = preset == 0 ? 3 : 2;
+         if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 32;
+     }
++    // QUALITY saved with LOW runs 6 retries (level 4); set by hand it stays LOW.
++    for (const int preset : {2, 5, -1}) {
++        Settings old;
++        if (preset >= 0) old.set(radio::setting::link_preset, preset);
++        old.set(radio::setting::radio_retries, 1);
++        ar8030_load_policy(cfg, old);
++        const int want = preset == 2 ? 4 : 1;
++        if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 33;
++    }
+     std::puts("Persisted radio policy restored and validated");
+ }

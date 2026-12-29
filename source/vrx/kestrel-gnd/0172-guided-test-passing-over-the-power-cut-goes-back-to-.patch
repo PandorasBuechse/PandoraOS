@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:05:51 +0100
+Subject: [PATCH 172/198] guided test: passing over the power cut goes back to
+ HD; analog: the channel keeps its name over a restart
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             |  1 +
+ hud/hud_analog.cpp              | 16 +++++++++++++++-
+ hud/osd.hpp                     |  1 +
+ hud/settings.hpp                |  1 +
+ tools/test/guided_test_test.cpp |  3 +++
+ 5 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 9b829aa..7b9425a 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -120,6 +120,7 @@ public:
+             if (step_ == kAnBack && !cut_) { bad("Kein HD-Bild nach dem Stromausfall in ANALOG", "No HD picture after the power cut in ANALOG", in); return; }
+             if (step_ == kAnPic && sub_ == 3) { bad("Analogbild sieht nicht gut aus", "The analog picture does not look right", in); return; }
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
++            cut_ = false;                                                       // "cut the power now" passed over: no start is waited for, and analog ends
+             end('s', tx("Übersprungen", "Skipped"), in); return;
+         }
+         const int was = step_;
+diff --git a/hud/hud_analog.cpp b/hud/hud_analog.cpp
+index 6371910..ce4c405 100644
+--- a/hud/hud_analog.cpp
++++ b/hud/hud_analog.cpp
+@@ -31,8 +31,17 @@ static bool analog_name(int mhz, int was_b, int was_c, int& b, int& c) {
+     return gnd::find_analog_channel(mhz, b, c);
+ }
+ 
++void OSD::analog_recall_name() {
++    if (an_band_ >= 0) return;
++    const int v = settings_.get(hud::setting::analog_channel_name) - 1;
++    const bool there = v >= 0 && v < gnd::kAnalogBandCount * 8;
++    an_band_ = there ? v / 8 : 0;
++    an_ch_ = there ? v % 8 : -1;                                     // no name kept: Raceband goes first
++}
++
+ // The rows as the receiver has them.
+ void OSD::analog_seed_menu() {
++    analog_recall_name();
+     menu_an_rx = analog_on_.load() ? 1 : 0;
+     int b = 0, c = 0;
+     if (analog_name(analog_.freq_mhz, an_band_, an_ch_, b, c)) { menu_an_band = b; menu_an_ch = c; }
+@@ -105,7 +114,11 @@ void OSD::analog_enter(int id) {
+     case kRfAnChan: {
+         const int mhz = gnd::analog_channel_mhz(menu_an_band, menu_an_ch);
+         printf("menu: analog channel %c%d, %d MHz\n", gnd::kAnalogBands[menu_an_band].letter, menu_an_ch + 1, mhz);
+-        if (mhz) { an_band_ = menu_an_band; an_ch_ = menu_an_ch; a.tune(mhz); }
++        if (mhz) {
++            an_band_ = menu_an_band; an_ch_ = menu_an_ch;
++            settings_.set(hud::setting::analog_channel_name, an_band_ * 8 + an_ch_ + 1);
++            a.tune(mhz);
++        }
+         break;
+     }
+     case kRfAnAnt:
+@@ -145,6 +158,7 @@ void OSD::analog_sync() {
+ }
+ 
+ void OSD::draw_analog(Frame& f) {
++    analog_recall_name();
+     int px, py, pw, ph;
+     dev->picture_rect(f.screen_w, f.screen_h, px, py, pw, ph);
+     const HudTheme& T = hud_theme_current();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 6039f88..6698c4b 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -655,6 +655,7 @@ class OSD : public display::VideoListener {
+         enum AnalogRow { kRfReceiver = 30, kRfAnBand, kRfAnChan, kRfAnAnt, kRfAnStd };
+         int menu_an_rx = 0, menu_an_band = 0, menu_an_ch = 0, menu_an_ant = 0, menu_an_std = 0;
+         int an_band_ = -1, an_ch_ = -1;             // what the pilot tuned by (a frequency can have several names)
++        void analog_recall_name();                  // ... read back from the settings, once
+         gnd::AnalogState analog_;                   // under osd_mutex (sync_radio)
+         std::atomic<bool> analog_on_{false};        // analog, or on the way there or back
+         uint64_t analog_armed_us_ = 0;              // the flight controller last said armed
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index bad579e..8aea956 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -91,6 +91,7 @@ inline constexpr Setting<int> season_date{"season_date", 0};
+ // PandoraOS 1.12: the race track chosen under TRICKS & RACE > Race Tracks (its
+ // id: "builtin-..." or the file name in PandoraOS/Tracks without .json), "" none.
+ inline constexpr Setting<std::string> race_track{"race_track", ""};
++inline constexpr Setting<int> analog_channel_name{"analog_channel_name", 0};   // band * 8 + channel + 1 the pilot tuned by (R7 is F8: a frequency has several names), 0 none
+ // PandoraOS 1.12-t3: TRICKS & RACE > Track Size - the track flown at this percent
+ // of its file's size (race/track.hpp fit_track): 100, 75, 50, 35, 25 or 15.
+ inline constexpr Setting<int> race_scale{"race_scale", 100};
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 236dd3e..2fa5af7 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -185,6 +185,9 @@ int main() {
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.an_here = true; g.restore(GuidedTest::kAnPic, "ooooooooooooooooooo-----");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(3); g.key(false); go(3); CHECK(g.step() == GuidedTest::kAnCut && std::string(g.results()) == "ooooooooooooooooooosss--"); CHECK(g.analog == 1); in.an_mode = 2; go(1); g.key(false); go(3); CHECK(g.analog == 0 && std::string(g.results()) == "ooooooooooooooooooosssss"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = in.an_here = true; in.arm = 0; g.restore(GuidedTest::kAnCut, "oooooooooooooooooooooo--");   // BACK at "cut the power now": to HD, and once more is no power cut
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(1); in.an_mode = 2; go(6); CHECK(g.analog == 1 && g.line.find("CUT THE VRX") != std::string::npos); g.key(false); go(3); CHECK(g.analog == 0 && g.results()[GuidedTest::kAnBack] == 's'); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAnSwitch, "oooooooooooooooooo------");   // no receiver in the build
+       for (uint64_t t = 1000000; t < 60000000; t += 16667) { in.now = t; g.run(in); CHECK(g.analog != 1); } CHECK(std::string(g.results()) == "oooooooooooooooooossssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.recording = in.an_here = true; g.restore(GuidedTest::kAnSwitch, "oooooooooooooooooo------");   // never under a recording
+-- 
+2.43.0
+

@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:40:53 +0100
+Subject: [PATCH 211/217] P1, Ascent VRX: the screen says it searches when the
+ air unit is gone after live video; the log tells a kernel stall or watchdog
+ reset, each key press and the HUD's longest gap
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/input.cpp               |  5 ++++
+ app/pandora_ascent_main.cpp | 54 ++++++++++++++++++++++++++++++++++---
+ hud/hud_idle.cpp            | 12 +++++++++
+ platform/p1_panel.cpp       |  7 ++++-
+ 4 files changed, 74 insertions(+), 4 deletions(-)
+
+diff --git a/app/input.cpp b/app/input.cpp
+index 56cad36..3a75b33 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -308,7 +308,12 @@ void* vrx_button_thread_func(void* arg) {
+ 				}
+ 				if (key && osd) {
+ 					if (!ev.repeat) panel->beep();
++					const uint64_t t0 = get_time_ms();
+ 					osd->handle_key(key);
++					// For the testers' logs: did a press arrive, how late, and did the HUD hold it up.
++					if (!ev.repeat)
++						printf("keys: key %d, seen %lld ms after the press, taken in %lld ms\n", (int)ev.key,
++						       (long long)(t0 - ev.stamp_ms), (long long)(get_time_ms() - t0));
+ 				}
+ 			}
+ 			usleep(20000);
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index 8bc173a..99983ed 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -11,12 +11,15 @@
+ // Started by fpvOS's /usr/bin/kestrel-gnd-run with the native receiver's
+ // options; those it has no use for (--assets, --control, --preferences) are
+ // taken and ignored.
++#include <fcntl.h>
+ #include <malloc.h>
+ #include <pthread.h>
+ #include <signal.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ 
+ #include <atomic>
++#include <cerrno>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -78,6 +81,8 @@ public:
+     void begin() override {}
+     void present(const display::Tile&) override {
+         const uint64_t t0 = get_time_us();
++        if (last_ && t0 - last_ > gap_us_) gap_us_ = t0 - last_;
++        last_ = t0;
+         softgl::present();
+         const softgl::Tiles t = softgl::take_damage();
+         std::vector<base::Damage> damage;
+@@ -102,11 +107,12 @@ public:
+         ++frames_; draw_us_ += t1 - t0; copy_us_ += t2 - t1; tiles_ += damage.size();
+         if (t2 - since_ > 10000000) {
+             if (frames_)
+-                printf("hud: %llu frames, draw %.1f ms, copy %.1f ms a frame, %.0f strips copied, %llu px drawn\n",
++                printf("hud: %llu frames, draw %.1f ms, copy %.1f ms a frame, %.0f strips copied, %llu px drawn, "
++                       "%.0f ms the longest without one\n",
+                        (unsigned long long)frames_, draw_us_ / 1000.0 / frames_, copy_us_ / 1000.0 / frames_,
+-                       (double)tiles_ / frames_, (unsigned long long)(softgl::pixels_shaded() - px_));
++                       (double)tiles_ / frames_, (unsigned long long)(softgl::pixels_shaded() - px_), gap_us_ / 1000.0);
+             px_ = softgl::pixels_shaded();
+-            frames_ = draw_us_ = copy_us_ = tiles_ = 0; since_ = t2;
++            frames_ = draw_us_ = copy_us_ = tiles_ = gap_us_ = 0; since_ = t2;
+         }
+     }
+ private:
+@@ -115,6 +121,7 @@ private:
+     std::shared_ptr<display::SoftDisplay> dev_;
+     std::vector<uint32_t> pixels_;
+     uint64_t frames_ = 0, draw_us_ = 0, copy_us_ = 0, tiles_ = 0, since_ = get_time_us(), px_ = 0;
++    uint64_t last_ = 0, gap_us_ = 0;   // the last frame, the longest time between two
+ };
+ 
+ // Each decoded picture on its way to the screen: the HUD told (its frame
+@@ -210,6 +217,46 @@ Options options(int argc, char** argv) {
+ 
+ Settings g_settings;
+ 
++// What the kernel has to say, into the log on the card: a tester's P1 stood still and
++// came back by itself (2026-12-25), and nothing told a reset by the hardware watchdog
++// from a new start of this program, nor why. The time since boot, the watchdog's own
++// word on the last reset, and the kernel's warnings and errors, at most 20 a minute.
++void kernel_log_start() {
++    char b[512];
++    if (FILE* f = fopen("/proc/uptime", "r")) {
++        double up = 0;
++        if (fscanf(f, "%lf", &up) == 1) printf("kernel: %.0f s since the box started\n", up);
++        fclose(f);
++    }
++    if (FILE* f = fopen("/sys/class/watchdog/watchdog0/bootstatus", "r")) {
++        if (fgets(b, sizeof b, f)) printf("kernel: watchdog boot status %s", b);   // 32: it reset the box
++        fclose(f);
++    }
++    std::thread([] {
++        setpriority(PRIO_PROCESS, 0, 10);   // this thread only, on Linux
++        const int fd = open("/dev/kmsg", O_RDONLY | O_CLOEXEC);
++        if (fd < 0) return;
++        char m[2048];
++        uint64_t minute = 0;
++        int lines = 0;
++        for (;;) {
++            const ssize_t n = read(fd, m, sizeof m - 1);
++            if (n < 0 && (errno == EPIPE || errno == EINTR)) continue;   // EPIPE: overwritten before it was read
++            if (n <= 0) break;
++            m[n] = 0;
++            unsigned level = 0;
++            unsigned long long seq = 0, us = 0;
++            const char* text = strchr(m, ';');
++            if (!text || sscanf(m, "%u,%llu,%llu", &level, &seq, &us) != 3 || (level & 7) > 4) continue;
++            const uint64_t now = get_time_us() / 60000000;
++            if (now != minute) { minute = now; lines = 0; }
++            if (++lines > 20) continue;
++            printf("kernel: [%.3f] %.*s\n", us / 1e6, (int)strcspn(text + 1, "\n"), text + 1);
++        }
++        close(fd);
++    }).detach();
++}
++
+ }  // namespace
+ 
+ static int run(int argc, char** argv) {
+@@ -272,6 +319,7 @@ static int run(int argc, char** argv) {
+     sd_log::set_enabled(true);
+     printf("load: processor clock about %d MHz (measured), %ld cores\n", kg::cpu_clock_mhz(), sysconf(_SC_NPROCESSORS_ONLN));
+     kg::sys_load_start();   // cores, threads, temperatures and memory in the log every 5 s
++    kernel_log_start();
+     o.link.air_logs = g_settings.get(hud::setting::hud_debug) || g_settings.get(hud::setting::sd_log_always);
+     o.link.max_kbps = g_settings.get(radio::setting::ar8030_max_kbps);
+     ar8030_load_policy(o.link, g_settings, bsp::board().radio.default_max_bw_mhz);
+diff --git a/hud/hud_idle.cpp b/hud/hud_idle.cpp
+index e8ed265..addab2d 100644
+--- a/hud/hud_idle.cpp
++++ b/hud/hud_idle.cpp
+@@ -296,4 +296,16 @@ void OSD::draw_idle_title(Frame& f) {
+             (void)cy; (void)cx; (void)draw_pilot_name;
+         }
+     }
++#if KESTREL_SOFT_HUD
++    // The air unit gone after live video: these screens take a picture older than 2 s
++    // down (display/ar9311_screen.cpp) and the start screen does not come back, so it
++    // was black with the pale panels and nothing said why. Not under the menu.
++    if (vs == VideoState::LIVE && !hud_connected_ && !lock_screen && !f.video_active && !f.is_menu_open &&
++        !analog_on_.load(std::memory_order_relaxed)) {
++        const float W = (float)f.screen_w, H = (float)f.screen_h, u = H / 1080.0f;
++        px_begin(f.screen_w, f.screen_h, W * 0.5f, H * 0.5f, 1.0f, 1.0f);
++        px_text(tr("Suche Air Unit \xE2\x80\xA6"), W * 0.5f, H * 0.5f, 40 * u, 1, hud_theme_current().text, 0.9f);
++        px_flush();
++    }
++#endif
+ }
+diff --git a/platform/p1_panel.cpp b/platform/p1_panel.cpp
+index 292d8c7..f4d0cdd 100644
+--- a/platform/p1_panel.cpp
++++ b/platform/p1_panel.cpp
+@@ -2,6 +2,7 @@
+ #include <chrono>
+ #include <cerrno>
+ #include <cstdio>
++#include <cstring>
+ #include <filesystem>
+ #include <fstream>
+ #include <fcntl.h>
+@@ -75,7 +76,11 @@ class P1Panel final : public NativePanel {
+                 : (uint64_t)event.input_event_sec * 1000 + (uint64_t)event.input_event_usec / 1000;
+             changes.push_back({key, event.value == 1, ms});
+         }
+-        if (n < 0 && errno != EAGAIN && errno != EINTR) { lost_ = true; return {}; }
++        if (n < 0 && errno != EAGAIN && errno != EINTR) {
++            if (!lost_) printf("panel: the keypad cannot be read (%s)\n", strerror(errno));
++            lost_ = true;
++            return {};
++        }
+         if (lost_) {
+             unsigned char keys[(KEY_MAX + 8) / 8]{};
+             if (ioctl(fd_, EVIOCGKEY(sizeof(keys)), keys) < 0) return {};

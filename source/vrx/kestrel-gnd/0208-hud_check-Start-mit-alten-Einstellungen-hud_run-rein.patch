@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 09:07:47 +0100
+Subject: [PATCH 208/217] hud_check: Start mit alten Einstellungen; hud_run:
+ reine Rechenzeit je Bild
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/test/hud_check.inc | 1 +
+ tools/test/hud_run.inc   | 6 +++---
+ tools/test/hud_shot.cpp  | 4 ++++
+ 3 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/tools/test/hud_check.inc b/tools/test/hud_check.inc
+index 5a14e0c..16bd275 100644
+--- a/tools/test/hud_check.inc
++++ b/tools/test/hud_check.inc
+@@ -73,6 +73,7 @@
+         // ---- one game at a time
+         auto tricks = [&] { return settings.get(hud::setting::trick_counter); };
+         auto race_on = [&] { return race::RaceMode::get().on(); };
++        ok(osd.test_tricks_on() && !race_on(), "started with tricks on and a track in the settings: only the trick counter runs");
+         for (int lang = 0; lang < 7; ++lang) {
+             osd.test_language(lang);
+             osd.test_play(true); step(3);
+diff --git a/tools/test/hud_run.inc b/tools/test/hud_run.inc
+index 433716a..dfac8e6 100644
+--- a/tools/test/hud_run.inc
++++ b/tools/test/hud_run.inc
+@@ -7,7 +7,7 @@
+         std::vector<int> stile; { std::string q = getenv("HUD_RUN_STYLES") ? getenv("HUD_RUN_STYLES") : "19,1,12,18"; for (const char* c = q.c_str(); *c;) { stile.push_back(atoi(c)); c = strchr(c, ','); if (!c) break; ++c; } }
+         struct timespec ts0; syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts0);
+         int64_t clk = (int64_t)ts0.tv_sec * 1000000; g_fake_mono_us = clk; int nr = 0; double T = 0; int arm = 0; float zelle = 3.5f;
+-        std::vector<double> zeit; std::string teil = "start"; int zaehl = 0;
++        std::vector<double> zeit, arbeit; std::string teil = "start"; int zaehl = 0;
+         auto rss = [] { long a = 0, b = 0; if (FILE* f = fopen("/proc/self/statm", "r")) { if (fscanf(f, "%ld %ld", &a, &b)) {} fclose(f); } return b * 4 / 1024.0; };
+         auto bild = [&](const std::string& n) { g_want = true; osd.test_frame(); g_want = false; write_png(std::string(tor) + "/" + n + ".png"); };
+         // why a frame took long: how long this program's threads stood ready without a core, and how long its cgroup was held
+@@ -32,9 +32,9 @@
+ #if KESTREL_SOFT_HUD
+             glFinish();
+ #endif
+-            syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &b); last = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; zeit.push_back(last); syscall(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &c1); getrusage(RUSAGE_SELF, &u1); if (last > 45) { auto ms = [](timespec x, timespec y) { return (y.tv_sec - x.tv_sec) * 1e3 + (y.tv_nsec - x.tv_nsec) / 1e6; }; printf("LANG nr %d wand %.1f ms, davon vor glFinish %.1f, Rechenzeit Prozess %.1f ms, freiwillig %ld unfreiwillig %ld gewechselt, Seitenfehler %ld/%ld, bereit ohne Kern %.1f ms, Gruppe angehalten %.1f ms, Teil %s\n", nr, last, ms(a, m), ms(c0, c1), u1.ru_nvcsw - u0.ru_nvcsw, u1.ru_nivcsw - u0.ru_nivcsw, u1.ru_minflt - u0.ru_minflt, u1.ru_majflt - u0.ru_majflt, waited() - w0, held() - h0, teil.c_str()); fflush(stdout); } } return last; };
++            syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &b); last = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; zeit.push_back(last); syscall(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &c1); getrusage(RUSAGE_SELF, &u1); arbeit.push_back((c1.tv_sec - c0.tv_sec) * 1e3 + (c1.tv_nsec - c0.tv_nsec) / 1e6); if (last > 45) { auto ms = [](timespec x, timespec y) { return (y.tv_sec - x.tv_sec) * 1e3 + (y.tv_nsec - x.tv_nsec) / 1e6; }; printf("LANG nr %d wand %.1f ms, davon vor glFinish %.1f, Rechenzeit Prozess %.1f ms, freiwillig %ld unfreiwillig %ld gewechselt, Seitenfehler %ld/%ld, bereit ohne Kern %.1f ms, Gruppe angehalten %.1f ms, Teil %s\n", nr, last, ms(a, m), ms(c0, c1), u1.ru_nvcsw - u0.ru_nvcsw, u1.ru_nivcsw - u0.ru_nivcsw, u1.ru_minflt - u0.ru_minflt, u1.ru_majflt - u0.ru_majflt, waited() - w0, held() - h0, teil.c_str()); fflush(stdout); } } return last; };
+         auto fertig = [&](const char* n) { std::vector<double> v = zeit; std::sort(v.begin(), v.end()); if (v.empty()) return; double s = 0; for (double x : v) s += x;
+-            printf("TEIL %-34s bilder %5zu ms mittel %6.2f p50 %6.2f p99 %6.2f max %6.2f ueber16 %d rss %.1f MB\n", n, v.size(), s / v.size(), v[v.size() / 2], v[(size_t)(v.size() * 0.99)], v.back(), (int)std::count_if(v.begin(), v.end(), [](double x) { return x > 16.67; }), rss()); fflush(stdout); zeit.clear(); };
++            printf("TEIL %-34s bilder %5zu ms mittel %6.2f p50 %6.2f p99 %6.2f max %6.2f ueber16 %d rss %.1f MB\n", n, v.size(), s / v.size(), v[v.size() / 2], v[(size_t)(v.size() * 0.99)], v.back(), (int)std::count_if(v.begin(), v.end(), [](double x) { return x > 16.67; }), rss()); std::sort(arbeit.begin(), arbeit.end()); printf("     Rechenzeit aller Faeden je Bild: p50 %.2f p99 %.2f max %.2f ms\n", arbeit[arbeit.size() / 2], arbeit[(size_t)(arbeit.size() * 0.99)], arbeit.back()); fflush(stdout); zeit.clear(); arbeit.clear(); };
+         // neuer Akku: Strecke weg, Zelle hoeher, wieder da. Danach zaehlt das naechste Armen als erstes.
+         // (der Testeingang haelt die Strecke immer oben: darum ein eigener Eingriff in arm_anim_track)
+         auto akku = [&] { arm = 0; f1(3); osd.test_new_pack(); };
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index f9ba9c6..9fc59bb 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -459,6 +459,10 @@ int main(int argc, char** argv) {
+ #if PANDORA_HDZERO
+     if (getenv("HUD_HDZERO")) { r.hdzero.s.installed = true; r.parts.hdzero = &r.hdzero; }
+ #endif
++    if (getenv("HUD_CHECK")) {   // as an older version may have left it: tricks on and a track chosen
++        settings.set(hud::setting::trick_counter, 1);
++        settings.set(hud::setting::race_track, race::builtin_tracks()[0].id);
++    }
+     OSD osd(r.parts, settings, dev, platform::make_canvas(), std::move(layer), 1000, &stop, false);
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {

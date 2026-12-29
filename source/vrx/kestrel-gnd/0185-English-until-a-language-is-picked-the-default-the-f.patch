@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:19:38 +0100
+Subject: [PATCH 185/198] English until a language is picked: the default, the
+ first start's page, an invalid value, the phone page; a picked language
+ stays, also a German one that was never written
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/web_link.hpp            |  2 +-
+ hud/menu_de.cpp              |  6 +++---
+ hud/osd_night.cpp            |  2 +-
+ hud/settings.hpp             |  6 +++++-
+ tools/test/hud_shot.cpp      |  7 +++++--
+ tools/test/settings_test.cpp | 19 +++++++++++++++++++
+ 6 files changed, 34 insertions(+), 8 deletions(-)
+
+diff --git a/base/web_link.hpp b/base/web_link.hpp
+index bc9f3da..1c65793 100644
+--- a/base/web_link.hpp
++++ b/base/web_link.hpp
+@@ -18,7 +18,7 @@
+ namespace kg {
+ 
+ struct WebStatus {
+-    int lang = 0;                         // the menu's language (ui_lang(): 0 de, 1 en, 2 es, 3 it, 4 zh, 5 ja, 6 fr)
++    int lang = 1;                         // the menu's language (ui_lang(): 0 de, 1 en, 2 es, 3 it, 4 zh, 5 ja, 6 fr)
+     bool linked = false;
+     bool have_cell = false, have_pack = false;
+     float cell_v = 0, pack_v = 0;
+diff --git a/hud/menu_de.cpp b/hud/menu_de.cpp
+index 7d30db8..3782649 100644
+--- a/hud/menu_de.cpp
++++ b/hud/menu_de.cpp
+@@ -38,7 +38,7 @@ const Tr kEn[] = {
+ const Tr kDeMore[] = {
+ #include "hud/lang_de.inc"
+ };
+-std::atomic<int> g_lang{0};
++std::atomic<int> g_lang{1};   // English until the settings are read
+ 
+ using Map = std::unordered_map<std::string, const char*>;
+ template <typename T, size_t N>
+@@ -57,11 +57,11 @@ const Map& map_for(int lang) {
+ }  // namespace
+ 
+ int ui_lang() { return g_lang.load(std::memory_order_relaxed); }
+-void ui_lang_set(int lang) { g_lang.store(lang < 0 || lang >= kUiLangs ? 0 : lang, std::memory_order_relaxed); render::text_cjk_japanese = ui_lang() == 5; }
++void ui_lang_set(int lang) { g_lang.store(lang < 0 || lang >= kUiLangs ? 1 : lang, std::memory_order_relaxed); render::text_cjk_japanese = ui_lang() == 5; }
+ bool ui_lang_cjk() { const int l = ui_lang(); return l == 4 || l == 5; }
+ const char* ui_lang_name(int lang) {
+     static const char* k[kUiLangs] = {"Deutsch", "English", "Espa\xC3\xB1ol", "Italiano", "\xE4\xB8\xAD\xE6\x96\x87", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "Fran\xC3\xA7" "ais"};
+-    return k[lang < 0 || lang >= kUiLangs ? 0 : lang];
++    return k[lang < 0 || lang >= kUiLangs ? 1 : lang];
+ }
+ 
+ const char* menu_de(const char* en) {
+diff --git a/hud/osd_night.cpp b/hud/osd_night.cpp
+index 1714408..8c8e220 100644
+--- a/hud/osd_night.cpp
++++ b/hud/osd_night.cpp
+@@ -77,7 +77,7 @@ void OSD::night_init() {
+     menu_backup_ = settings_.get(hud::setting::settings_backup) ? 1 : 0;   // PandoraOS 1.4
+     hal::beep_enable(menu_tones_ != 0);
+     // 1.2: the language; never picked yet - the very first start - and the picker comes first.
+-    ui_lang_set(settings_.get(hud::setting::ui_lang));
++    ui_lang_set(hud::setting::start_lang(settings_));
+     hal::voice_lang(ui_lang() == 0 ? "de" : "en");   // 1.9.1: German, else English
+     hal::voice_level(menu_voice_);
+     if (!settings_.get(hud::setting::ui_lang_set)) { lang_pick_open_ = true; lang_pick_sel_ = ui_lang(); }
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 51db729..73381c6 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -118,8 +118,12 @@ inline constexpr Setting<int> settings_backup{"settings_backup", 1};
+ inline constexpr Setting<int> settings_restored{"settings_restored", 0};
+ // PandoraOS 1.2: the language (0 Deutsch, 1 English, 2 Espanol, 3 Italiano,
+ // 4 Chinese, 5 Japanese, 6 Francais) and whether it has been picked at a first start.
+-inline constexpr Setting<int> ui_lang{"ui_lang", 0};
++// 1.12.4: English until one is picked (it was German). start_lang() is what a start
++// reads: a file that says picked but holds no language is from when an unset one
++// meant German, and stays German.
++inline constexpr Setting<int> ui_lang{"ui_lang", 1};
+ inline constexpr Setting<int> ui_lang_set{"ui_lang_set", 0};
++inline int start_lang(Settings& s) { return s.get(ui_lang_set) && s.text(ui_lang).empty() ? 0 : s.get(ui_lang); }
+ // The menu's background clip, the canopy's antialiased edges, 4x MSAA.
+ inline constexpr Setting<bool> bg_video_enabled{"bg_video_enabled", true};
+ inline constexpr Setting<bool> hud_feather{"hud_feather", true};
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index bd50811..f3c66f2 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -457,8 +457,11 @@ int main(int argc, char** argv) {
+         osd.set_video_mode_names(names, sky::default_fpv_mode_index(), needs);
+     }
+     osd.test_init();
+-    osd.test_lang_pick(false, 0);
+-    if (const char* l = getenv("HUD_LANG")) osd.test_language(atoi(l));
++    // HUD_FIRST_START=1: as a new installation starts - nothing saved, the language page open.
++    if (!getenv("HUD_FIRST_START")) {
++        osd.test_lang_pick(false, 0);
++        osd.test_language(getenv("HUD_LANG") ? atoi(getenv("HUD_LANG")) : 0);
++    }
+ 
+     // No air unit yet: the idle screen.
+     r.publish();
+diff --git a/tools/test/settings_test.cpp b/tools/test/settings_test.cpp
+index 6865f0d..123d25a 100644
+--- a/tools/test/settings_test.cpp
++++ b/tools/test/settings_test.cpp
+@@ -11,6 +11,7 @@
+ #include <unistd.h>
+ 
+ #include "base/settings.hpp"
++#include "hud/settings.hpp"
+ 
+ static int fails;
+ #define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+@@ -25,6 +26,14 @@ static std::string slurp(const std::string& path) {
+     return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+ }
+ 
++// The language a start reads (hud/settings.hpp), from a file that says `text`.
++static int lang_of(const std::string& path, const char* text) {
++    std::ofstream(path) << text;
++    Settings s;
++    s.load(path);
++    return hud::setting::start_lang(s);
++}
++
+ int main() {
+     char path[] = "/tmp/settings_test_XXXXXX";
+     const int fd = mkstemp(path);
+@@ -72,6 +81,16 @@ int main() {
+     CHECK(access((std::string(path) + ".tmp").c_str(), F_OK) != 0);   // none left behind
+     unlink(path);
+ 
++    // The language: English on a new installation; a picked one stays, whatever it is;
++    // "picked" without one is from when unset meant German; not a number is English.
++    CHECK(lang_of(path, "") == 1);
++    CHECK(lang_of(path, "ui_lang_set: 0\n") == 1);
++    for (int l = 0; l < 7; ++l)
++        CHECK(lang_of(path, ("ui_lang: " + std::to_string(l) + "\nui_lang_set: 1\n").c_str()) == l);
++    CHECK(lang_of(path, "ui_lang_set: 1\n") == 0);
++    CHECK(lang_of(path, "ui_lang: x\nui_lang_set: 1\n") == 1);
++    unlink(path);
++
+     char dir[] = "/tmp/settings_test_dir_XXXXXX";
+     if (!mkdtemp(dir)) { std::printf("FAIL: no temp dir\n"); return 1; }
+     const std::string d = dir;
+-- 
+2.43.0
+

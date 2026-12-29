@@ -21,7 +21,7 @@ for i, w in enumerate("One Two Three Four Five Six Seven Eight Nine Ten".split()
     P[f'min{i+1}'] = f"{w} minute{'s' if i else ''}!"
 voice, out = sys.argv[1], sys.argv[2]
 only = sys.argv[3].split(',') if len(sys.argv) > 3 else None
-model = f'/home/claude/work/voice/en_US-{voice}-medium.onnx'
+model = f'en_US-{voice}-medium.onnx'
 os.makedirs(out, exist_ok=True)
 UP = 1.06   # a touch higher and quicker: played at 6 % over its rate
 def synth(text, ls=0.80):

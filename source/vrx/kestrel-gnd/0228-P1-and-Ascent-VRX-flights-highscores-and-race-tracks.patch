@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:13:34 +0100
+Subject: [PATCH 228/228] P1 and Ascent VRX: flights, highscores and race
+ tracks in the card's PandoraOS folder
+
+The HUD was made before dvr_lib knew the recordings' folder, so the trick
+counter wrote to /media/dvr/PandoraOS, which these receivers do not have:
+nothing was kept. Race tracks were read from fpvos/recordings/PandoraOS, the
+Patcher writes them to PandoraOS in the card's root. One place now,
+dvr_lib::pandora_dir(), the card's root as on the VRX Pro (unchanged there);
+tracks and best times of the old folder move over. card_dir_test.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/game_runner.cpp          |  4 +--
+ app/pandora_ascent_main.cpp  |  9 ++++--
+ cmake/pandora_soft.cmake     |  4 +++
+ dvr/dvr_library.cpp          | 24 +++++++++++++++
+ dvr/dvr_library.hpp          |  8 +++++
+ hud/hud_race_page.cpp        |  6 ++--
+ hud/osd_air_prompt.cpp       |  2 +-
+ hud/osd_assist.cpp           |  3 +-
+ tools/test/card_dir_test.cpp | 58 ++++++++++++++++++++++++++++++++++++
+ 9 files changed, 109 insertions(+), 9 deletions(-)
+ create mode 100644 tools/test/card_dir_test.cpp
+
+diff --git a/app/game_runner.cpp b/app/game_runner.cpp
+index 9a1c7fc..cabaed6 100644
+--- a/app/game_runner.cpp
++++ b/app/game_runner.cpp
+@@ -149,8 +149,8 @@ std::string rom_title(const std::string& n) {
+ }  // namespace
+ 
+ std::string GameRunner::base_dir() {
+-    const std::string dvr = dvr_lib::dir();
+-    if (Settings::on_mounted_partition(dvr)) return dvr + "/PandoraOS";
++    const std::string p = dvr_lib::pandora_dir();
++    if (Settings::on_mounted_partition(p.substr(0, p.rfind('/')))) return p;
+     return "/tmp/pandora";   // no card: settings and saves only until the VRX is off
+ }
+ 
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index b54f6bd..293fa4a 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -288,7 +288,6 @@ static int run(int argc, char** argv) {
+     // SYSTEM > Settings Backup, as on the VRX Pro (app/main.cpp): the copy on the card
+     // taken back once on a new installation, then written with every change.
+     dvr::card_dir() = "/mnt/sd";
+-    motion::TrickCounter::get().set_dir(dvr::card_dir() + "/PandoraOS");
+     if (g_settings.get(hud::setting::settings_backup)) {
+         const std::string copy = dvr::card_dir() + "/PandoraOS/settings-backup.yaml";
+         if (!g_settings.get(hud::setting::settings_restored) && Settings::on_mounted_partition(dvr::card_dir())) {
+@@ -304,6 +303,13 @@ static int run(int argc, char** argv) {
+     // The recordings: where fpvOS's start script found room (the card), or nowhere.
+     if (o.recordings.empty()) o.recordings = "/run/kestrel-gnd/no-sd/recordings";
+     g_settings.set(dvr::setting::dvr_dir, o.recordings);
++    // Before the HUD is made, which hands these folders on (OSD::assist_init). Up to 1.12.5 Beta 3
++    // it came after: flights and highscores went to /media/dvr, which is not on the card here.
++    dvr_lib::set_dir(o.recordings);
++    if (o.recordings.rfind(dvr::card_dir() + "/", 0) == 0) {
++        dvr_lib::set_pandora_dir(dvr::card_dir() + "/PandoraOS");
++        dvr_lib::adopt_pandora_dir(o.recordings + "/PandoraOS");
++    }
+     // The screen: the mode the receiver last kept (fpvOS's), else 1080p60.
+     if (!o.platform.display_width) { o.platform.display_width = 1920; o.platform.display_height = 1080; o.platform.display_hz = 60; }
+     {
+@@ -408,7 +414,6 @@ static int run(int argc, char** argv) {
+         DvrRecorder::instance().set_build(build);
+     }
+     DvrRecorder::instance().configure(g_settings, codec, 60, g_settings.get(dvr::setting::dvr_format) == "mp4" ? DvrFormat::MP4 : DvrFormat::FMP4, &signal_stop, o.recordings);
+-    dvr_lib::set_dir(o.recordings);
+     // DVR > Format DVR: the log is open on the card; it is closed for that long.
+     static std::atomic<uint64_t> log_closed_us{0};
+     static web::UsbPage usb_page;   // the recordings at http://192.168.3.1, over the USB cable
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 0477b54..fc39042 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -97,6 +97,9 @@ target_link_libraries(kg_web PUBLIC kg_dvr)
+ if(KESTREL_TESTS)
+     add_executable(usb_page_test tools/test/usb_page_test.cpp)
+     target_link_libraries(usb_page_test kg_web pthread)
++    add_executable(card_dir_test tools/test/card_dir_test.cpp)   # 1.12.5: the card's PandoraOS folder
++    target_link_libraries(card_dir_test kg_dvr pthread)
++    target_compile_definitions(card_dir_test PRIVATE KG_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+     add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5: an ack is no report
+     add_executable(trick_core_test tools/test/trick_core_test.cpp tools/highscore/replay.cpp)   # 1.11: the scoring, flight files, replay
+     target_link_libraries(trick_core_test kg_motion pthread)
+@@ -108,6 +111,7 @@ if(KESTREL_TESTS)
+     if(KESTREL_HAL STREQUAL "pc")
+         enable_testing()
+         add_test(NAME usb_page_test COMMAND usb_page_test)
++        add_test(NAME card_dir COMMAND card_dir_test)
+         add_test(NAME hud_check COMMAND hud_shot ${CMAKE_BINARY_DIR} canopy)
+         set_tests_properties(hud_check PROPERTIES ENVIRONMENT "HUD_CHECK=1;HUD_DEMO=1;HUD_NO_EDGE=1")
+     endif()
+diff --git a/dvr/dvr_library.cpp b/dvr/dvr_library.cpp
+index 9ece376..87632cc 100644
+--- a/dvr/dvr_library.cpp
++++ b/dvr/dvr_library.cpp
+@@ -229,6 +229,30 @@ double mp4_duration(const std::string& path, uint64_t tail_max) {
+ static std::string g_dir = dvr::setting::dvr_dir.def;
+ void set_dir(const std::string& d) { g_dir = d; }
+ std::string dir() { return g_dir; }
++static std::string g_pandora;
++void set_pandora_dir(const std::string& d) { g_pandora = d; }
++std::string pandora_dir() { return g_pandora.empty() ? g_dir + "/PandoraOS" : g_pandora; }
++void adopt_pandora_dir(const std::string& from) {
++    const std::string to = pandora_dir();
++    if (from == to || access(from.c_str(), F_OK) != 0) return;
++    mkdir(to.c_str(), 0755);
++    int moved = 0;
++    auto move = [&](const std::string& name) {
++        const std::string a = from + "/" + name, b = to + "/" + name;
++        if (access(a.c_str(), F_OK) == 0 && access(b.c_str(), F_OK) != 0 && rename(a.c_str(), b.c_str()) == 0) moved++;
++    };
++    for (const char* n : {"race-best.txt", "air-prompt-off.txt"}) move(n);
++    for (const std::string d : {"Tracks", "RaceLogs"}) {
++        move(d);   // all of it at once where there is none here
++        std::vector<std::string> names;
++        if (DIR* o = opendir((from + "/" + d).c_str())) {
++            while (const dirent* e = readdir(o)) if (e->d_name[0] != '.') names.push_back(e->d_name);
++            closedir(o);
++        }
++        for (const std::string& n : names) move(d + "/" + n);
++    }
++    if (moved) printf("card: %d entries of %s are in %s now\n", moved, from.c_str(), to.c_str());
++}
+ std::string thumb_dir() { return thumb_dir(dir()); }
+ std::string thumb_path(const std::string& name) { return thumb_path(dir(), name); }
+ 
+diff --git a/dvr/dvr_library.hpp b/dvr/dvr_library.hpp
+index a3c31f5..9ebecda 100644
+--- a/dvr/dvr_library.hpp
++++ b/dvr/dvr_library.hpp
+@@ -14,6 +14,14 @@ bool ends_with(const std::string& s, const char* suffix);
+ 
+ void set_dir(const std::string& dir);                 // main(): the dvr_dir setting
+ std::string dir();                                    // it ("/media/dvr" until set)
++// The card's PandoraOS folder: flights, highscores, race tracks and times, games. Beside the
++// recordings (<dir>/PandoraOS), as on the VRX Pro, whose recordings are in the card's root, until
++// set: on the P1 and the Ascent VRX they are in fpvos/recordings, the folder is in the root too.
++void set_pandora_dir(const std::string& dir);
++std::string pandora_dir();
++// What an earlier version put into another PandoraOS folder on the card, moved into this one.
++// Nothing that is here already is written over.
++void adopt_pandora_dir(const std::string& from);
+ std::string thumb_dir();                              // <dir>/.thumbs
+ std::string thumb_path(const std::string& name);      // <dir>/.thumbs/<name>.jpg
+ // A recording's companions, by every part that makes, reads or deletes them
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index a061047..0d33f3f 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -28,8 +28,8 @@
+ bool osd_decode_picture(const std::string& path, std::vector<uint8_t>& bgra, int& w, int& h);   // osd_gallery.cpp
+ 
+ namespace {
+-std::string tracks_dir() { return dvr_lib::dir() + "/PandoraOS/Tracks"; }
+-std::string best_path() { return dvr_lib::dir() + "/PandoraOS/race-best.txt"; }
++std::string tracks_dir() { return dvr_lib::pandora_dir() + "/Tracks"; }
++std::string best_path() { return dvr_lib::pandora_dir() + "/race-best.txt"; }
+ }  // namespace
+ 
+ // ---- each track's best: id, best lap (s), best race (s), when, pilot - a line each, tabs between ----
+@@ -122,7 +122,7 @@ void OSD::race_sync() {
+     if (!race_first_try_us_) race_first_try_us_ = now;
+     race_try_us_ = now + 2000000;
+     race::RaceMode::get().set_scale(settings_.get(hud::setting::race_scale));   // 1.12-t3
+-    race::RaceMode::get().set_log_dir(dvr_lib::dir() + "/PandoraOS/RaceLogs");   // 1.12-t4
++    race::RaceMode::get().set_log_dir(dvr_lib::pandora_dir() + "/RaceLogs");   // 1.12-t4
+     // 1.12-t9: no race from the last start - always switched on by hand (the last track is
+     // only where the list's cursor stands when it is opened)
+     race_restored_ = true;
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 06660c8..7559dbb 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -24,7 +24,7 @@ namespace {
+ std::string short_ver(const std::string& v) { return v.rfind("pandora-", 0) == 0 ? v.substr(8) : v; }
+ bool de_lang() { return ui_lang() == 0; }
+ // 1.12-t9: "not again" for this air program
+-std::string off_path() { return dvr_lib::dir() + "/PandoraOS/air-prompt-off.txt"; }
++std::string off_path() { return dvr_lib::pandora_dir() + "/air-prompt-off.txt"; }
+ bool asked_not_again(const std::string& pv) {
+     std::ifstream f(off_path());
+     std::string v;
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index fd3a013..f274712 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -39,9 +39,10 @@ void OSD::assist_init() {
+     menu_compass_ = settings_.get(hud::setting::signal_compass) == 0 ? 0 : 1;
+     menu_crash_ = settings_.get(hud::setting::crash_assist) == 0 ? 0 : 1;
+     menu_crash_rec_ = settings_.get(hud::setting::crash_rec) == 1 ? 1 : 0;   // 1.12.2
+-    motion::TrickCounter::get().set_dir(dvr_lib::dir() + "/PandoraOS");
++    motion::TrickCounter::get().set_dir(dvr_lib::pandora_dir());
+     motion::TrickCounter::get().set_enabled(menu_tricks_ != 0);
+     motion::TrickCounter::get().set_fw_version(KESTREL_GND_VERSION);   // 1.11: for the flight files
++    if (menu_tricks_) printf("tricks: flights and highscores in %s\n", dvr_lib::pandora_dir().c_str());
+     if (menu_tricks_) std::thread([] { base::ordinary_thread(); motion::TrickCounter::get().preload(); }).detach();
+ }
+ 
+diff --git a/tools/test/card_dir_test.cpp b/tools/test/card_dir_test.cpp
+new file mode 100644
+index 0000000..a769807
+--- /dev/null
++++ b/tools/test/card_dir_test.cpp
+@@ -0,0 +1,58 @@
++// 1.12.5: the card's PandoraOS folder (dvr/dvr_library.hpp). On the VRX Pro it is beside the
++// recordings as ever; on the P1 and the Ascent VRX it is in the card's root, set before the HUD is
++// made; what lay in the recordings' folder moves over once and writes over nothing.
++#include "dvr/dvr_library.hpp"
++
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <sstream>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int bad = 0;
++#define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad++; } } while (0)
++
++static void put(const std::string& p, const char* t) { std::ofstream(p) << t; }
++static std::string get(const std::string& p) { std::ifstream f(p); std::stringstream s; s << f.rdbuf(); return s.str(); }
++static bool there(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
++static std::string source(const char* p) { return get(std::string(KG_SOURCE_DIR) + "/" + p); }
++
++int main() {
++    // VRX Pro: nothing set, then its dvr_dir.
++    CHECK(dvr_lib::pandora_dir() == "/media/dvr/PandoraOS");
++    dvr_lib::set_dir("/media/usb");
++    CHECK(dvr_lib::pandora_dir() == "/media/usb/PandoraOS");
++
++    char tmp[] = "/tmp/card-dir-XXXXXX";
++    const std::string card = mkdtemp(tmp), rec = card + "/fpvos/recordings", old = rec + "/PandoraOS", now = card + "/PandoraOS";
++    for (const std::string& d : {card + "/fpvos", rec, old, old + "/Tracks", old + "/RaceLogs", now, now + "/Tracks"}) mkdir(d.c_str(), 0755);
++    put(old + "/race-best.txt", "times"); put(old + "/highlights-pending.txt", "stays");
++    put(old + "/Tracks/a.json", "old a"); put(old + "/Tracks/b.json", "old b"); put(old + "/RaceLogs/1.txt", "log");
++    put(now + "/Tracks/a.json", "new a");
++    dvr_lib::set_dir(rec);
++    dvr_lib::set_pandora_dir(now);
++    CHECK(dvr_lib::pandora_dir() == now && dvr_lib::dir() == rec);
++    for (int twice = 0; twice < 2; twice++) {
++        dvr_lib::adopt_pandora_dir(old);
++        CHECK(get(now + "/race-best.txt") == "times" && get(now + "/RaceLogs/1.txt") == "log");
++        CHECK(get(now + "/Tracks/a.json") == "new a" && get(now + "/Tracks/b.json") == "old b");
++        CHECK(get(old + "/Tracks/a.json") == "old a");               // not written over, not lost
++        CHECK(get(old + "/highlights-pending.txt") == "stays");      // the recorder's own (dvr/highlights.cpp)
++    }
++    dvr_lib::adopt_pandora_dir(now);                                 // itself: nothing
++    dvr_lib::adopt_pandora_dir(card + "/none");
++    CHECK(there(now + "/race-best.txt"));
++    if (system(("rm -r " + card).c_str())) {}
++
++    // The order in the P1's and the Ascent VRX's program: the folders, then the HUD that hands them on.
++    const std::string m = source("app/pandora_ascent_main.cpp");
++    const size_t dir = m.find("dvr_lib::set_dir("), pan = m.find("dvr_lib::set_pandora_dir("), osd = m.find("make_shared<OSD>");
++    CHECK(dir != std::string::npos && pan != std::string::npos && osd != std::string::npos && dir < osd && pan < osd);
++    CHECK(m.find("dvr_lib::set_dir(", dir + 1) == std::string::npos);
++    // Nobody puts the folder together by himself.
++    for (const char* f : {"hud/osd_assist.cpp", "hud/hud_race_page.cpp", "hud/osd_air_prompt.cpp", "app/game_runner.cpp"})
++        CHECK(source(f).find("dvr_lib::dir() + \"/PandoraOS") == std::string::npos);
++    printf(bad ? "card_dir_test: %d failed\n" : "card_dir_test: ok\n", bad);
++    return bad ? 1 : 0;
++}

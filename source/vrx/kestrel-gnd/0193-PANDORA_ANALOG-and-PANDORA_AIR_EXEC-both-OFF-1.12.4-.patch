@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:51:15 +0100
+Subject: [PATCH 193/198] PANDORA_ANALOG and PANDORA_AIR_EXEC: both OFF, 1.12.4
+ goes out without them
+
+The analog receiver needs more flying before it is in anyone's box. OFF:
+kg_analog is not built, no Receiver row, no analog HUD, no analog setting
+is read, main makes no receiver, run_radio and the radio's events are
+1.12.3's again word for word, and the guided test has no analog steps.
+The wireless update for Air 1.9 and 1.10.1 was never seen on hardware.
+OFF: offered and explained as in 1.12.3, also with the second file there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt           | 18 +++++++++++++++++-
+ README.md                |  3 ++-
+ app/main.cpp             |  8 ++++++++
+ app/wiring.cpp           | 37 +++++++++++++++++++++++++++++++++++++
+ base/assist.cpp          |  3 +++
+ hud/hud_analog.cpp       | 15 +++++++++++++++
+ hud/lang_de.inc          |  1 +
+ hud/lang_es.inc          |  1 +
+ hud/lang_it.inc          |  1 +
+ hud/lang_ja.inc          |  1 +
+ hud/lang_zh.inc          |  1 +
+ hud/osd.cpp              |  2 ++
+ hud/osd.hpp              |  6 +++++-
+ hud/osd_menu_rows.cpp    |  9 +++++++--
+ radio/ar8030_link_bb.cpp | 13 +++++++++++++
+ tools/test/hud_shot.cpp  |  4 ++--
+ 16 files changed, 116 insertions(+), 7 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 212be5a..e55d8e3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,6 +23,17 @@ endif()
+ 
+ add_compile_options("-Wno-address-of-packed-member")
+ include(cmake/features.cmake)
++# What is in the tree and not in a build unless asked for (1.12.4: neither). OFF, no trace of it is left in the
++# program: no row, no setting read, the radio's start as without it.
++option(PANDORA_ANALOG "The analog receiver: RADIO > Receiver (VRX Pro, needs analogascention*.img in the image)" OFF)
++option(PANDORA_AIR_EXEC "The air update over the link for Air 1.9 and 1.10.1 (needs air-ota/kestrel-air-exec in the image)" OFF)
++foreach(_o PANDORA_ANALOG PANDORA_AIR_EXEC)
++    if(${_o})
++        add_compile_definitions(${_o}=1)
++    else()
++        add_compile_definitions(${_o}=0)
++    endif()
++endforeach()
+ option(PANDORA_GUIDED_TEST "Test builds only, never a release: the hardware test leads through itself (hud/guided_test.hpp)" OFF)
+ if(PANDORA_GUIDED_TEST)
+     add_compile_definitions(PANDORA_GUIDED_TEST)
+@@ -182,6 +193,7 @@ kestrel_module(bsp FOLDERS bsp DEPS base
+ kestrel_module(system FOLDERS system DEPS base)
+ # The analog receiver (analog/): AnalogAscention's engine, built as its Makefile builds it, and the engine's own copy
+ # of ar_libre's client under names of its own (third_party/ar_libre/README.md); the HD link's library stays as it is.
++if(PANDORA_ANALOG)
+ set(_aa third_party/analogascention)
+ set(_aa_srcs ${_aa}/aa_engine.c ${_aa}/ardsp.c ${_aa}/dma_tl.c ${_aa}/dma_tl4.c ${_aa}/aa_latdbg.c ${_aa}/aa_rxlog.c
+              ${_aa}/aa_fast.c ${_aa}/aa_fusion.c ${_aa}/aaf.c)
+@@ -197,6 +209,8 @@ endif()
+ set_source_files_properties(${_aa_srcs} PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-w;-DAA_FAST;${_aa_cpu}")
+ # (without -ffast-math: its reference arithmetic models the CPU's half-precision floats exactly)
+ set_source_files_properties(${_aa}/aaf.c PROPERTIES COMPILE_OPTIONS "-O3;-w;${_aa_cpu}")
++set(_analog analog)
++endif()
+ kestrel_module(region FOLDERS region DEPS base
+     SOURCES region/zones.cpp region/zones_data.cpp region/fpv_rules.cpp)
+ kestrel_module(render FOLDERS render DEPS base
+@@ -236,7 +250,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+     SOURCES web/webstream.cpp web/test_api.cpp)
+-kestrel_module(app FOLDERS app DEPS web radio analog)
++kestrel_module(app FOLDERS app DEPS web radio ${_analog})
+ kestrel_module(splash FOLDERS splash DEPS display)
+ 
+ # kestrel-gnd: main and the wiring, on every part.
+@@ -412,8 +426,10 @@ if(KESTREL_TESTS)
+     add_test(NAME usb_camera_test COMMAND usb_camera_test)
+     # The analog receiver: its channel table; the switch, the choice at start and the fields without an engine.
+     kestrel_test(analog_channels_test)
++    if(PANDORA_ANALOG)
+     kestrel_test(analog_receiver_test analog)
+     target_link_options(analog_receiver_test PRIVATE -Wl,--wrap=aa_field_chroma)
++    endif()
+ endif()
+ 
+ # Benchmarks: cmake -DKESTREL_BENCH=ON. bus_bench replays a recorded stream
+diff --git a/README.md b/README.md
+index 3d4f9fc..8d2d83c 100644
+--- a/README.md
++++ b/README.md
+@@ -355,7 +355,8 @@ The USB camera (`dvr/usb_gadget.*`, `dvr/usb_requests.hpp`, `dvr/usb_camera.*`)
+ `app/usbvideo.c` of [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir,
+ GPL-3.0-or-later, which found the way through the kernel's camera function on this hardware.
+ 
+-The analog receiver (RADIO > Receiver) is other people's work, fitted to this program:
++The analog receiver (RADIO > Receiver, only in a build with `-DPANDORA_ANALOG=ON`; 1.12.4 is built without it) is
++other people's work, fitted to this program:
+ 
+ - `third_party/analogascention/`: the demodulator engine and the radio's sample stream, from
+   [AnalogAscention](https://github.com/abdukir/AnalogAscention) 0.1.0-beta10 by abdukir, GPL-3.0-or-later.
+diff --git a/app/main.cpp b/app/main.cpp
+index 87df861..24d65ef 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -9,7 +9,9 @@
+ #include <string>
+ #include <vector>
+ 
++#if PANDORA_ANALOG
+ #include "analog/receiver.hpp"
++#endif
+ #include "app/input.hpp"
+ #include "app/options.hpp"
+ #include "app/signals.hpp"
+@@ -182,6 +184,7 @@ int main(int argc, char **argv)
+ 	// The radio's model, which implements the parts the radio carries, never
+ 	// freed: the HUD and the web view may call them after the radio has stopped.
+ 	radio::Model& radio_model = *new radio::Model(g_settings);
++#if PANDORA_ANALOG
+ 	// The analog receiver (analog/): only on the VRX Pro and only with its
+ 	// radio image in the rootfs. Whole fields, whatever the render mode.
+ 	// Never freed, as the model: the HUD holds it.
+@@ -190,6 +193,9 @@ int main(int argc, char **argv)
+ 	if (analog_box && dev && !g_disable_gl && analog::installed())
+ 		analog_rx = new analog::Receiver(g_settings, dev.get(), false);
+ 	printf("analog: receiver %s\n", analog_rx ? "available (RADIO > Receiver); this start is in HD" : "not installed");
++#else
++	constexpr std::nullptr_t analog_rx = nullptr;
++#endif
+ 	const hud::Parts parts{radio_model.camera(), radio_model.encoder(), radio_model.air_radio(),
+ 	                       radio_model.air_unit(), radio_model.fc(), radio_model.radio(),
+ 	                       radio_model.timing(), analog_rx};
+@@ -226,7 +232,9 @@ int main(int argc, char **argv)
+ 		renderer = platform::make_presenter(dev, render_mode, g_settings, on_frame_size, osd, &signal_stop,
+ 		                                    console_stats);
+ 		vdec = platform::make_decoder(codec, decoder_name, renderer, dev, &signal_stop);
++#if PANDORA_ANALOG
+ 		if (analog_rx) analog_rx->set_sink(renderer);
++#endif
+ 	}
+ 
+     // 2. Start Video/UI threads IMMEDIATELY
+diff --git a/app/wiring.cpp b/app/wiring.cpp
+index f6faff7..69252e9 100644
+--- a/app/wiring.cpp
++++ b/app/wiring.cpp
+@@ -1,3 +1,4 @@
++#if PANDORA_ANALOG
+ #include "app/wiring.hpp"
+ 
+ #include "analog/receiver.hpp"
+@@ -80,3 +81,39 @@ void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
+         run_hd(model, cfg, settings, codec, vdec, osd, stop, slot, port, strip_decoder, strip_joiner, analog);
+     } while (analog && !*stop);
+ }
++#else   // HD only: one session, the link with the program's own stop
++#include "app/wiring.hpp"
++
++#include "dvr/dvr_sink.hpp"
++#include "dvr/dvr.hpp"
++#include "dvr/sidecars.hpp"
++#include "motion/imu_stream.hpp"
++#include "hud/osd.hpp"
++#include "motion/imu_reader.hpp"
++#include "radio/ar8030_link.hpp"
++#include "radio/model.hpp"
++
++void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
++               const VideoCodec& codec, std::shared_ptr<Vdec> vdec,
++               std::shared_ptr<OSD> osd, std::atomic<bool>* stop, int slot, int port,
++               radio::StripVideo::MakeDecoder strip_decoder,
++               std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner, analog::Receiver*) {
++    // The radio: the AR8030, reporting to its model, writing its streams.
++    auto link = std::make_shared<Ar8030Link>(model, cfg, settings, codec, vdec, stop, "127.0.0.1", 50000,
++                                             slot, port);
++    if (strip_decoder && strip_joiner) link->set_strips(std::move(strip_decoder), std::move(strip_joiner));
++    // What reads it besides the HUD (which watched its parts when it was
++    // made): the air unit's IMU samples, and the recording, a video sink -
++    // each on a thread of its own.
++    auto imu = std::make_unique<motion::ImuReader>(model.imu());
++    // PandoraOS 1.3: the IMU also into a recording's Gyroflow file.
++    motion::ImuStream::get().set_sink([](const air::ImuBatch& b) { dvr::Sidecars::instance().imu(b); });
++    DvrSink dvr_sink(codec, DvrRecorder::instance(), [osd] { return osd && osd->is_dvr_screen_enabled(); });
++    link->add_video_sink(&dvr_sink);
++    link->run();
++    // Stopped: its threads joined (the destructor), then its readers here let go.
++    link.reset();
++    motion::ImuStream::get().set_sink(nullptr);
++    imu.reset();
++}
++#endif
+diff --git a/base/assist.cpp b/base/assist.cpp
+index 735de44..f20b321 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -90,6 +90,9 @@ bool air_ota_exec_ok(const std::string& path, const std::string& ver) {
+ }
+ 
+ bool air_ota_exec_here() {
++#if !PANDORA_AIR_EXEC
++    return false;   // not in this build: 1.9 and 1.10.1 need the Patcher once
++#endif
+     static const bool here = air_ota_exec_ok(air_ota_payload_exec(), air_ota_payload_version());
+     return here;
+ }
+diff --git a/hud/hud_analog.cpp b/hud/hud_analog.cpp
+index ce4c405..1ec05cf 100644
+--- a/hud/hud_analog.cpp
++++ b/hud/hud_analog.cpp
+@@ -5,6 +5,7 @@
+ //
+ // An analog video signal carries no telemetry: the aircraft's battery and
+ // attitude are what its own OSD draws into the picture.
++#if PANDORA_ANALOG
+ #include "base/card_thread.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "system/gnd/analog_channels.hpp"
+@@ -252,3 +253,17 @@ void OSD::draw_analog_note(Frame& f) {
+     px_text(s, px + pw * 0.5f, y + 47 * u, 34 * u, 1, amber, 1.0f);
+     px_flush();
+ }
++
++#else   // not in this build: no row, no page, nothing read or kept
++#include "hud/osd_detail.hpp"
++bool OSD::analog_box() const { return false; }
++void OSD::analog_recall_name() {}
++void OSD::analog_seed_menu() {}
++void OSD::analog_value(int, char* out, size_t cap) const { if (cap) out[0] = '\0'; }
++void OSD::analog_step(int, int) {}
++void OSD::analog_enter(int) {}
++void OSD::analog_say(const char*) {}
++void OSD::analog_sync() {}
++void OSD::draw_analog(Frame&) {}
++void OSD::draw_analog_note(Frame&) {}
++#endif
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 07577ca..0f39860 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -279,6 +279,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab, wenn der Flug aufgenommen wurde (AUFNAHME > Auto-Aufnahme, REC oder Crash-Aufnahme). Black Box: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "AN: Auch bei Auto-Aufnahme AUS wird jeder Flug für die Wiederholung des Crash-Assistenten aufgenommen und 5 s nach dem Disarmen gelöscht, wenn nichts passiert ist. Nach REC, dem Schalter an der Funke oder der Handy-Seite gehört sie dir und bleibt. AUS: Bei Auto-Aufnahme AUS nimmt nichts von selbst auf."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "Die Seite des Crash-Assistenten: der letzte Crash seit dem Start, die ausgelesene Black Box, die Wiederholung und der Drohnenfinder."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Beim ersten Mal braucht die Air Unit PandoraOS Air 1.12 aus dem Patcher (ältere nehmen es nicht an). Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Das geht ab PandoraOS Air 1.9 (1.9 und 1.10: nur Lite+); ältere brauchen einmal den Patcher. Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Zurück zum Air-Programm vor dem letzten Update (liegt auf der Air Unit). Nicht scharf; die Air Unit startet neu."},
+     // 1.12.2-t7: the crash replay, the HUD editor
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index e7dbdac..d7880f4 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -589,6 +589,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Cuando la imagen se pierde en vuelo: OK muestra lo que hizo el dron después - de la caja negra de la unidad aérea (los últimos 30 s: sticks, el golpe, cómo ha quedado, su giro, GPS), en cuanto vuelve el enlace - y repite los últimos segundos a cámara lenta, si el vuelo se grabó (GRABACIÓN > Grabación auto, REC o Grabación de choque). Caja negra: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ENCENDIDO: con Grabación auto apagada, cada vuelo se graba igualmente para la repetición del asistente de choque, y la grabación se borra 5 s después de desarmar si no pasó nada. Tras REC, el interruptor de la emisora o la página del móvil, es tuya y se queda. APAGADO: con Grabación auto apagada no se graba nada por sí solo."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La página del asistente de choque: el último choque de esta sesión, la lectura de la caja negra, la repetición y el buscador de dron."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. La primera vez, la unidad aérea necesita PandoraOS Air 1.12 del Patcher (las anteriores lo rechazan). En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. Funciona desde PandoraOS Air 1.9 (1.9 y 1.10: solo Lite+); las anteriores necesitan el Patcher una vez. En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Vuelve al programa aéreo anterior a la última actualización (guardado en la unidad aérea). Desarmado; la unidad aérea se reinicia."},
+     // The analog receiver (RADIO > Receiver)
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index ab99bd4..d6c1cfe 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -589,6 +589,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quando l'immagine sparisce in volo: OK mostra cosa ha fatto il drone dopo - dalla scatola nera dell'unità aerea (gli ultimi 30 s: stick, impatto, come è posato, rotazione, GPS), appena il link è tornato - e riproduce gli ultimi secondi al rallentatore, se il volo è stato registrato (REGISTRAZIONE > Registrazione auto, REC o Registrazione schianto). Scatola nera: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ACCESO: anche con Registrazione auto su SPENTO ogni volo viene registrato per il replay dell'assistente schianto, e la registrazione viene cancellata 5 s dopo il disarmo se non è successo nulla. Dopo REC, l'interruttore del radiocomando o la pagina sul telefono è tua e resta. SPENTO: con Registrazione auto su SPENTO nulla si registra da solo."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La pagina dell'assistente schianto: l'ultimo schianto di questa sessione, la scatola nera letta, il replay e Trova drone."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. La prima volta l'unità aerea richiede PandoraOS Air 1.12 dal Patcher (le versioni precedenti lo rifiutano). A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. Funziona da PandoraOS Air 1.9 in poi (1.9 e 1.10: solo Lite+); le versioni precedenti richiedono una volta il Patcher. A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Torna al programma Air di prima dell'ultimo aggiornamento (conservato sull'unità aerea). Disarmato; l'unità aerea si riavvia."},
+     // The analog receiver (RADIO > Receiver)
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 9427e84..2b97237 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -590,6 +590,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飛行中に映像が途切れた後：OK で、その後の機体の動きを表示します - リンクが戻り次第、エアユニットのブラックボックスから（直近 30 秒：スティック、衝撃、機体の姿勢、回転、GPS）。フライトが録画されていれば（録画 > 自動録画、REC またはクラッシュ録画）、最後の数秒をスローモーションで再生します。ブラックボックス：PandoraOS Air 1.9。"},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "オン：自動録画がオフでも、クラッシュアシスタントの再生用に各フライトを録画し、何も起きなければディスアームの 5 秒後に削除します。REC、プロポのスイッチ、スマホのページで操作した録画は自分の録画として残ります。オフ：自動録画がオフなら、自動では何も録画しません。"},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "クラッシュアシスタントのページ：今回のセッションの最後のクラッシュ、読み出したブラックボックス、再生、ドローン探索。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。初回はエアユニットに Patcher で入れた PandoraOS Air 1.12 が必要です（古いものは受け付けません）。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。PandoraOS Air 1.9 以降で使えます（1.9 と 1.10 は Lite+ のみ）。それより古いものは一度 Patcher が必要です。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "前回の更新より前のエアプログラムに戻します（エアユニットに保存済み）。ディスアーム中のみ。エアユニットは再起動します。"},
+     // The analog receiver (RADIO > Receiver)
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index b28faba..45907e9 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -589,6 +589,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飞行中画面丢失后：链路恢复后，按 OK 显示无人机随后发生了什么 - 来自天空端的黑匣子（最后 30 秒：摇杆、撞击、落地姿态、转向、GPS） - 并以慢动作回放最后几秒，前提是该次飞行已录像（录像 > 自动录像、REC 或坠机录像）。黑匣子：PandoraOS Air 1.9。"},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "开：自动录像关闭时，每次飞行仍会录像，供坠机助手回放；如果没有发生坠机，上锁 5 秒后删除该录像。按过 REC、用过遥控器开关或手机网页后，录像归你并保留。关：自动录像关闭时不会自动录制任何内容。"},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "坠机助手页面：本次运行中的最近一次坠机、读出的黑匣子数据、回放和寻找无人机。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。首次使用时，天空端需要由 Patcher 刷入的 PandoraOS Air 1.12（更旧的版本会拒绝）。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。PandoraOS Air 1.9 起即可使用（1.9 和 1.10：仅限 Lite+）；更旧的版本需要先用 Patcher 刷一次。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "恢复到上次更新前的天空端程序（保存在天空端）。需上锁；天空端会重启。"},
+     {"Tricks & Rennen", "花式与竞速"},   // 1.12: the menu section
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index a489905..14f9fb6 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -46,7 +46,9 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     parts_.air_unit.watch(&hud_wake_);
+     parts_.camera.watch(&hud_wake_);
+     parts_.fc.watch(&hud_wake_);
++#if PANDORA_ANALOG
+     if (parts_.analog) { parts_.analog->watch(&hud_wake_); analog_ = parts_.analog->state(); }
++#endif
+     // PandoraOS: a picture's missing strips (VIDEO > Missing Slices GREY).
+     kg::grey_slices().wake_ctx = this;
+     kg::grey_slices().wake_fn = [](void* c) { static_cast<OSD*>(c)->signal_render(prof::kWakeLink); };
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 974a7b0..aa24f0f 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -659,7 +659,11 @@ class OSD : public display::VideoListener {
+         int an_band_ = -1, an_ch_ = -1;             // what the pilot tuned by (a frequency can have several names)
+         void analog_recall_name();                  // ... read back from the settings, once
+         gnd::AnalogState analog_;                   // under osd_mutex (sync_radio)
++#if PANDORA_ANALOG
+         std::atomic<bool> analog_on_{false};        // analog, or on the way there or back
++#else
++        struct { constexpr bool load(std::memory_order = {}) const { return false; } constexpr operator bool() const { return false; } } analog_on_;
++#endif
+         uint64_t analog_armed_us_ = 0;              // the flight controller last said armed
+         std::string analog_msg_;                    // why a switch was refused or failed (a key of tr())
+         uint64_t analog_msg_until_us_ = 0;
+@@ -1408,7 +1412,7 @@ class OSD : public display::VideoListener {
+         bool guided_key(int key);
+         void draw_guided(Frame& f);
+         // 1.12.4-t1: only what is new in it
+-        hud::GuidedTest guided_{true, 1u << hud::GuidedTest::kConnect | 1u << hud::GuidedTest::kAirUp | 1u << hud::GuidedTest::kSmooth | 1u << hud::GuidedTest::kGates | 1u << hud::GuidedTest::kUsbCam | 1u << hud::GuidedTest::kDark | 0x3fu << hud::GuidedTest::kAnSwitch};
++        hud::GuidedTest guided_{true, 1u << hud::GuidedTest::kConnect | 1u << hud::GuidedTest::kAirUp | 1u << hud::GuidedTest::kSmooth | 1u << hud::GuidedTest::kGates | 1u << hud::GuidedTest::kUsbCam | 1u << hud::GuidedTest::kDark | (PANDORA_ANALOG ? 0x3fu << hud::GuidedTest::kAnSwitch : 0u)};
+         int guided_analog_ = -1, guided_an_mhz_ = 0, guided_an_ant_ = 0;
+         bool guided_loaded_ = false;
+         int  guided_auto_was_ = -1, guided_rec_was_ = -1;      // the pilot's own Auto Record and Crash Recording meanwhile
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 38f28e0..66b95f1 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1062,8 +1062,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             items.push_back({"Air Update", 3, "Puts the air program this VRX was built with onto the air unit, over the "
+                                               "link: disarmed, no cable. Only the program goes, checked, and is kept only "
+                                               "once the VRX has had its picture from it; the one before stays, to go back "
+-                                              "to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the "
+-                                              "Patcher once. At each start the VRX asks by itself when "
++                                              "to. "
++#if PANDORA_AIR_EXEC
++                                              "It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. "
++#else
++                                              "The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). "
++#endif
++                                              "At each start the VRX asks by itself when "
+                                               "the air unit is out of date. The air unit restarts once.", "ENTER: UPDATE"});
+             if (!kg::air_ota_link().get_air_prev().empty())
+                 items.push_back({"Previous Air", 3, "Back to the air program before the last update (kept on the air "
+diff --git a/radio/ar8030_link_bb.cpp b/radio/ar8030_link_bb.cpp
+index 696bcdf..8fda055 100644
+--- a/radio/ar8030_link_bb.cpp
++++ b/radio/ar8030_link_bb.cpp
+@@ -1,7 +1,9 @@
+ // The AR8030 link's baseband session: the bring-up and teardown through
+ // the vendor client library, its events, its control and MSP sockets, the
+ // probes.
++#if PANDORA_ANALOG
+ #include <mutex>
++#endif
+ #include "radio/ar8030_link_detail.hpp"
+ #include "base/assist.hpp"
+ 
+@@ -73,6 +75,7 @@ static void ar_event_cb(void *arg, void *user) {
+ // callback ran on freed memory and crashed the app (SIGSEGV in AR8030_RX, on
+ // the VRX Pro). The live link is set when it subscribes and cleared before it
+ // lets go of the radio, under the same lock a callback holds while it runs.
++#if PANDORA_ANALOG   // else the link lives as long as the program: straight through
+ static std::mutex g_ev_mu;
+ static Ar8030Link* g_ev_link = nullptr;
+ template <typename F>
+@@ -81,6 +84,12 @@ static void with_live_link(void *arg, void *user, F f) {
+     std::lock_guard<std::mutex> lk(g_ev_mu);
+     if (user == g_ev_link) f(static_cast<Ar8030Link*>(user), (const uint8_t*)arg);
+ }
++#else
++template <typename F>
++static void with_live_link(void *arg, void *user, F f) {
++    if (arg && user) f(static_cast<Ar8030Link*>(user), (const uint8_t*)arg);
++}
++#endif
+ static void ar_event_link_cb(void *arg, void *user) {
+     with_live_link(arg, user, [](Ar8030Link* l, const uint8_t* p) { l->on_link_event(p); });
+ }
+@@ -188,10 +197,12 @@ void Ar8030Link::on_logged_event(int ev, const uint8_t* p) {
+ void Ar8030Link::subscribe_events() {
+     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
+     if (!dev) return;
++#if PANDORA_ANALOG
+     {
+         std::lock_guard<std::mutex> lk(g_ev_mu);
+         g_ev_link = this;   // its events from here on (see with_live_link)
+     }
++#endif
+     static const int evts[] = { 1, 0, 2, 8, 12 };   // stock's order
+     for (size_t i = 0; i < sizeof(evts) / sizeof(evts[0]); i++) {
+         bb_set_event_callback_t ev;
+@@ -744,12 +755,14 @@ bool Ar8030Link::connect_bb() {
+ }
+ 
+ void Ar8030Link::disconnect_bb() {
++#if PANDORA_ANALOG
+     {
+         // No more events for this link: the radio is let go below, and the
+         // link may be destroyed after (see with_live_link).
+         std::lock_guard<std::mutex> lk(g_ev_mu);
+         if (g_ev_link == this) g_ev_link = nullptr;
+     }
++#endif
+     stop_stats();                        // before the handles it uses go
+     drop_pictures();
+     // --debug-bb-dump's file was opened lazily and never closed; on a forced exit the
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index d42339b..2689a80 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -435,7 +435,7 @@ int main(int argc, char** argv) {
+     std::unique_ptr<display::HudLayer> layer = surfaceless ? std::unique_ptr<display::HudLayer>(new PbufferLayer(1920, 1080))
+                                                            : platform::make_hud_layer(*dev);
+ #endif
+-    if (getenv("HUD_ANALOG")) { r.analog.s.installed = true; r.analog.s.freq_mhz = 5658; r.parts.analog = &r.analog; }
++    if (PANDORA_ANALOG && getenv("HUD_ANALOG")) { r.analog.s.installed = true; r.analog.s.freq_mhz = 5658; r.parts.analog = &r.analog; }
+     OSD osd(r.parts, settings, dev, platform::make_canvas(), std::move(layer), 1000, &stop, false);
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {
+@@ -1322,7 +1322,7 @@ int main(int argc, char** argv) {
+         r.shot("menu_play_size_75_50");
+         return 0;
+     }
+-    if (getenv("HUD_ANALOG")) {   // RADIO > Receiver: refused, over to ANALOG, its HUD and rows, and back after a failure
++    if (PANDORA_ANALOG && getenv("HUD_ANALOG")) {   // RADIO > Receiver: refused, over to ANALOG, its HUD and rows, and back after a failure
+         for (int i = 0; i < 12 && osd.test_menu_tab() != 1; i++) r.key(kUp);
+         r.key(kRight);
+         for (int i = 0; i < 24 && !osd.test_menu_row("Receiver"); i++) r.key(kDown);
+-- 
+2.43.0
+

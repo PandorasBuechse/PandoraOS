@@ -1,0 +1,2257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 22:13:34 +0100
+Subject: [PATCH 202/217] Menu tab "Videosystem": ASCENT, ANALOG, and room for
+ HDZERO
+
+One tab first in the rail instead of RADIO > Receiver, only where the image
+holds more than ASCENT. It shows the active system, switches after a question
+that names the time (about 15 s), shows the progress, and holds the channel of
+the active system. Refused while armed, recording or updating the air unit.
+
+The choice is kept once the system has run for 10 s. Two starts that did not
+get that far, a crash in it, a missing image or BACK held at the start lead back
+to ASCENT; BACK held for 5 s does so at any time, also without a picture.
+
+Fixed on the way: gone while the analog firmware was still loading, the next
+start left the radio on it (recover() believed fw_name). Leaving ANALOG is on
+disk before the way back begins. The 50 Hz camera period counted 501 fields for
+500 (as fpvOS' camera_period.hpp); digital cameras are counted as before.
+
+HDZERO: interface only (system/gnd/hdzero.hpp), PANDORA_HDZERO is off.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                      |  12 +-
+ README.md                           |   4 +-
+ analog/analog_system.cpp            |   5 +-
+ analog/receiver.cpp                 |  66 +++++-
+ analog/receiver.hpp                 |  10 +
+ analog/settings.hpp                 |   5 +-
+ app/input.cpp                       |  29 +++
+ app/input.hpp                       |   2 +
+ app/main.cpp                        |   7 +-
+ cmake/pandora_soft.cmake            |   2 +-
+ display/display_lock.cpp            |   9 +-
+ hud/guided_test.hpp                 |  39 ++--
+ hud/hud_analog.cpp                  |  77 +++----
+ hud/hud_menu.cpp                    |   6 +-
+ hud/hud_system.cpp                  | 317 ++++++++++++++++++++++++++++
+ hud/lang_de.inc                     |  35 ++-
+ hud/lang_en.inc                     |   9 +-
+ hud/lang_es.inc                     |  36 +++-
+ hud/lang_fr.inc                     |  36 +++-
+ hud/lang_it.inc                     |  36 +++-
+ hud/lang_ja.inc                     |  36 +++-
+ hud/lang_zh.inc                     |  36 +++-
+ hud/osd.cpp                         |   2 +-
+ hud/osd.hpp                         |  40 +++-
+ hud/osd_air_prompt.cpp              |   2 +-
+ hud/osd_detail.hpp                  |   2 +-
+ hud/osd_frame.cpp                   |   1 +
+ hud/osd_keys.cpp                    |  15 +-
+ hud/osd_menu_rows.cpp               |  39 +---
+ hud/parts.hpp                       |   2 +
+ system/gnd/analog.hpp               |   4 +
+ system/gnd/hdzero.hpp               |  37 ++++
+ system/gnd/video_system.hpp         |  85 ++++++++
+ tools/test/analog_receiver_test.cpp |  60 +++++-
+ tools/test/guided_test_test.cpp     |  15 +-
+ tools/test/hud_shot.cpp             | 121 ++++++++---
+ 36 files changed, 1031 insertions(+), 208 deletions(-)
+ create mode 100644 hud/hud_system.cpp
+ create mode 100644 system/gnd/hdzero.hpp
+ create mode 100644 system/gnd/video_system.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index df1d190..b6f0365 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,11 +23,15 @@ endif()
+ 
+ add_compile_options("-Wno-address-of-packed-member")
+ include(cmake/features.cmake)
+-# What is in the tree and not in a build unless asked for (1.12.4: neither). OFF, no trace of it is left in the
++# What is in the tree and not in a build unless asked for (1.12.4: none). OFF, no trace of it is left in the
+ # program: no row, no setting read, the radio's start as without it.
+-option(PANDORA_ANALOG "The analog receiver: RADIO > Receiver (VRX Pro, needs analogascention*.img in the image)" OFF)
++option(PANDORA_ANALOG "The analog receiver: VIDEO SYSTEM (VRX Pro, needs analogascention*.img in the image)" OFF)
++option(PANDORA_HDZERO "HDZero as a video system: the menu's side only, no receiver in this tree yet (system/gnd/hdzero.hpp)" OFF)
+ option(PANDORA_AIR_EXEC "The air update over the link for Air 1.9 and 1.10.1 (needs air-ota/kestrel-air-exec in the image)" OFF)
+-foreach(_o PANDORA_ANALOG PANDORA_AIR_EXEC)
++if(PANDORA_HDZERO AND NOT PANDORA_ANALOG)
++    message(FATAL_ERROR "PANDORA_HDZERO needs PANDORA_ANALOG: the two share the switch (hud/hud_system.cpp)")
++endif()
++foreach(_o PANDORA_ANALOG PANDORA_HDZERO PANDORA_AIR_EXEC)
+     if(${_o})
+         add_compile_definitions(${_o}=1)
+     else()
+@@ -246,7 +250,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+-            hud/hud_menu.cpp hud/hud_analog.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
++            hud/hud_menu.cpp hud/hud_analog.cpp hud/hud_system.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+     SOURCES web/webstream.cpp web/test_api.cpp)
+diff --git a/README.md b/README.md
+index 8d2d83c..1c5b568 100644
+--- a/README.md
++++ b/README.md
+@@ -355,7 +355,7 @@ The USB camera (`dvr/usb_gadget.*`, `dvr/usb_requests.hpp`, `dvr/usb_camera.*`)
+ `app/usbvideo.c` of [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir,
+ GPL-3.0-or-later, which found the way through the kernel's camera function on this hardware.
+ 
+-The analog receiver (RADIO > Receiver, only in a build with `-DPANDORA_ANALOG=ON`; 1.12.4 is built without it) is
++The analog receiver (menu tab "Videosystem", only in a build with `-DPANDORA_ANALOG=ON`; 1.12.4 is built without it) is
+ other people's work, fitted to this program:
+ 
+ - `third_party/analogascention/`: the demodulator engine and the radio's sample stream, from
+@@ -366,7 +366,7 @@ other people's work, fitted to this program:
+ - `third_party/ar_libre/`: the radio client library, a second copy with its own names (`analog_*`) for the
+   analog receiver only; the HD link keeps the library it has. Its README there names source and licence.
+ - The radio's analog firmware is no part of this tree. It is built from Open8030 with AnalogAscention's patch
+-  and goes to `/lib/firmware`; without it the menu has no Receiver row.
++  and goes to `/lib/firmware`; without it the menu has no such tab.
+ 
+ ## Software HUD development
+ 
+diff --git a/analog/analog_system.cpp b/analog/analog_system.cpp
+index 06156fe..a0de4ab 100644
+--- a/analog/analog_system.cpp
++++ b/analog/analog_system.cpp
+@@ -256,8 +256,9 @@ bool recover(bool reload_radio, const SystemPaths& p) {
+     restore_fwpath(st, p);
+     unlink((p.state_dir + "/" + p.config_name).c_str());
+     unlink(saved_path(p).c_str());
+-    const std::string fw = trim(read_file(p.fw_name));
+-    if (reload_radio && (fw == p.image || fw == p.image_dma)) {
++    // Whatever fw_name says now: gone while the analog image was still being loaded, that bring-up runs on by
++    // itself and fw_name names the normal one until it is done. bb_only.sh takes its lock: ours comes after it.
++    if (reload_radio) {
+         const std::string cmd = p.bringup + " < /dev/null > " + p.radio_log + " 2>&1";
+         if (run_shell(cmd.c_str()) != 0)
+             fprintf(stderr, "analog: the radio did not come back with its normal firmware (see %s)\n",
+diff --git a/analog/receiver.cpp b/analog/receiver.cpp
+index b4d8883..35475de 100644
+--- a/analog/receiver.cpp
++++ b/analog/receiver.cpp
+@@ -160,11 +160,21 @@ Receiver::Receiver(Settings& settings, const hal::Scanout* scanout, bool lowest_
+         if (settings_.get(setting::analog_preset_saved(n))) st_.presets_saved |= (uint8_t)(1u << (n - 1));
+     flip_ = st_.opt[gnd::kOptFlip] != 0;
+     low_delay_ = st_.opt[gnd::kOptDisplay] != 0;
+-    // Always HD at the start (PandoraOS): the choice is not kept, so an analog
+-    // session that takes the program or the box down ends in HD, not in a loop.
+     // A kestrel-gnd before this one gone in ANALOG (a crash, a kill -9): the
+-    // box put back now, the radio on its normal firmware again.
+-    recover(true, paths_);
++    // box put back now, the radio on its normal firmware again. PandoraOS: and
++    // this start is in ASCENT then (system_start), so a crash never comes back
++    // at every start.
++    found_crash_ = recover(true, paths_);
++}
++
++void Receiver::start(bool in_analog, const char* why) {
++    if (in_analog && st_.installed) {
++        asked_us_ = get_time_us();
++        want_ = true;
++        publish([&](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.step = gnd::kStepFirmware; s.attempt = 1; s.since_us = asked_us_; });
++    } else if (why && why[0]) {
++        publish([&](gnd::AnalogState& s) { snprintf(s.error, sizeof s.error, "%s", why); });
++    }
+ }
+ 
+ Receiver::~Receiver() {
+@@ -172,6 +182,22 @@ Receiver::~Receiver() {
+     free_buffers();
+ }
+ 
++gnd::SystemStart start_system(Settings& s, Receiver* r, bool back_held) {
++    const int saved = s.get(gnd::setting::video_system);
++    const bool crashed = r && r->found_crash();
++    gnd::SystemStart st;
++    if (saved != gnd::kSystemAscent) {
++        st = gnd::system_start_take(s, saved == gnd::kSystemAnalog && r && r->state().installed, crashed, back_held);
++        printf("video system: saved %s, start in %s%s%s (try %d)%s%s\n", gnd::video_system_name(saved), gnd::video_system_name(st.system),
++               back_held ? ", BACK held down" : "", crashed ? ", the last run ended in it" : "", st.tries, st.why[0] ? ": " : "", st.why);
++    } else if (crashed) {
++        st.why = "SYSTEM BROKE OFF";   // it ended before it had proved good
++        printf("video system: the last run ended in ANALOG, start in ASCENT\n");
++    }
++    if (r) r->start(st.system == gnd::kSystemAnalog, st.why);
++    return st;
++}
++
+ gnd::AnalogState Receiver::state() const {
+     std::lock_guard<std::mutex> l(m_);
+     return st_;
+@@ -192,12 +218,18 @@ void Receiver::set_analog(bool on) {
+         return;
+     }
+     if (on == want_) return;
+-    if (on) asked_us_ = get_time_us();
++    const uint64_t now = get_time_us();
++    if (on) asked_us_ = now;
+     want_ = on;
++    // Back to ASCENT by the pilot's wish: the VRX starts there from now on, whatever becomes of this switch.
++    if (!on) gnd::system_forget(settings_, false);
+     // Said at once: the HD link takes a moment to let go of the radio, the
+     // session (run) publishes only after that. Asked back before the session
+     // began: it never was.
+     publish([&](gnd::AnalogState& s) {
++        s.since_us = now;
++        s.step = gnd::kStepRadioFree;
++        s.attempt = 1;
+         if (on) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; }
+         else s.mode = in_run_ ? gnd::ANALOG_LEAVING : gnd::ANALOG_OFF;
+     });
+@@ -823,6 +855,7 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+     const std::string why = enter(sys_, settings_.get(setting::analog_freq_mhz) * 1000, paths_, standard);
+     if (!why.empty()) { radio_back = sys_.radio_back; return why; }   // (enter() has put HD's firmware back)
+     const double radio_s = since(t0);
++    publish([](gnd::AnalogState& s) { s.step = gnd::kStepReceiver; });
+     const bool dma = dma_stream(paths_, standard);
+     aa_config_t cfg;
+     aa_config_default(&cfg);
+@@ -854,7 +887,7 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+         const uint64_t up = get_time_us();
+         SessionWatch watch(up);
+         bench_ = Bench();
+-        bool first = true;
++        bool first = true, proved = false;
+         while (want_ && !stop) {
+             usleep(50000);
+             poll_engine();
+@@ -866,12 +899,22 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+                        st.pal ? "PAL" : "NTSC", (aa_tuned_khz() + 500) / 1000);
+             }
+             bench_line(now);
++            if (!proved && now - up >= gnd::SystemStart::kGoodUs && st.frames > 0) {
++                proved = true;
++                gnd::system_proved(settings_, gnd::kSystemAnalog);
++                if (!want_) gnd::system_forget(settings_);   // left in this very moment
++                else printf("analog: runs well - the VRX starts in ANALOG from now on\n");
++            }
+             if (const char* dead = watch.check(now, aa_running() != 0, st.frames)) { failed = dead; break; }
+         }
+         ran_us = get_time_us() - up;
+     }
++    if (!want_) settings_.flush();   // left by the pilot: ASCENT is on disk before the seconds the way back takes
+     const uint64_t t2 = get_time_us();
+-    publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_LEAVING; s.locked = false; s.quality = 0; });
++    publish([&](gnd::AnalogState& s) {
++        s.mode = gnd::ANALOG_LEAVING; s.step = gnd::kStepRadioFree; s.locked = false; s.quality = 0;
++        if (!failed.empty()) s.since_us = t2;
++    });
+     printf("analog: leaving analog mode%s%s\n", failed.empty() ? "" : ": ", failed.c_str());
+     hal::g_analog_aspect = -1;   // the HD picture has the whole rectangle
+     engine_down();
+@@ -886,6 +929,7 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+     // finish on its own - the rest of the shutdown (the recording closed, the
+     // settings written) must not wait for it.
+     const bool stopping = stop;
++    publish([](gnd::AnalogState& s) { s.step = gnd::kStepFirmware; });
+     const std::string back = leave(sys_, paths_, !stopping);
+     if (!back.empty()) fprintf(stderr, "analog: %s\n", back.c_str());
+     else if (stopping) printf("analog: stopping - the radio is reloaded with its normal firmware in the background\n");
+@@ -902,7 +946,7 @@ void Receiver::run(const std::atomic<bool>& stop) {
+     in_run_ = true;
+     struct Out { std::atomic<bool>& b; ~Out() { b = false; } } out{in_run_};
+     const uint64_t asked_us = asked_us_ ? asked_us_.load() : get_time_us();
+-    publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; });
++    publish([=](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.step = gnd::kStepFirmware; s.attempt = 1; s.since_us = asked_us; s.error[0] = 0; });
+     printf("analog: entering analog mode (%d MHz)\n", settings_.get(setting::analog_freq_mhz));
+     // What the screen says when it is over ("" = it was asked for).
+     const char* error = "";
+@@ -920,13 +964,13 @@ void Receiver::run(const std::atomic<bool>& stop) {
+             if (why.empty()) break;
+             const bool again = retry.again(ran_us);
+             fprintf(stderr, "analog: failed %d of %d: %s: %s\n", retry.fails(), Retry::kTries, why.c_str(),
+-                    again ? "trying once more" : "back to HD");
++                    again ? "trying once more" : "back to ASCENT");
+             if (!again) { error = "ANALOG FAILED TWICE"; break; }
+-            if (want_ && !stop) publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; });
++            if (want_ && !stop) publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.step = gnd::kStepFirmware; s.attempt = 2; s.since_us = get_time_us(); });
+         }
+     }
+     // (Asked for once more while it was on its way back: run_radio starts it again.)
+-    if (error[0]) want_ = false;
++    if (error[0]) { want_ = false; gnd::system_forget(settings_); }
+     publish([&](gnd::AnalogState& s) {
+         s.mode = want_ && !stop ? gnd::ANALOG_ENTERING : gnd::ANALOG_OFF;
+         s.search_active = false;
+diff --git a/analog/receiver.hpp b/analog/receiver.hpp
+index fb15fc8..f4db0a9 100644
+--- a/analog/receiver.hpp
++++ b/analog/receiver.hpp
+@@ -60,6 +60,11 @@ public:
+     // asked for again or stop. Called on a thread with normal scheduling
+     // (the engine's threads take theirs from it, then set their own).
+     bool wants_analog() const { return want_.load(); }
++    // PandoraOS: a kestrel-gnd before this one ended in ANALOG without leaving it (seen, and the box put
++    // back, as this was made). And the start in ANALOG, before run_radio: why ("" none) is what the screen
++    // says when the saved choice was not followed (system_start).
++    bool found_crash() const { return found_crash_; }
++    void start(bool in_analog, const char* why);
+     void run(const std::atomic<bool>& stop);
+     // PandoraOS: what the display still holds of the other receiver's pictures
+     // let go, and one black picture up. leaving: numbered 0, below any of the
+@@ -132,6 +137,7 @@ private:
+     gnd::AnalogState st_;
+     std::atomic<uint32_t> version_{0};
+     std::atomic<bool> want_{false};
++    bool found_crash_ = false;
+     std::atomic<bool> in_run_{false};    // the radio thread is in run()
+     std::atomic<bool> running_{false};   // the engine is up: its setters may be called (engine())
+     std::recursive_mutex engine_m_;
+@@ -183,4 +189,8 @@ private:
+     void diag_run();
+ };
+ 
++// The program's start, once the HUD is there to say why: ANALOG when it was chosen and proved good, not after a
++// crash in it nor with BACK held down (gnd::system_start). r: null where the image has no analog receiver.
++gnd::SystemStart start_system(Settings& s, Receiver* r, bool back_held);
++
+ }  // namespace analog
+diff --git a/analog/settings.hpp b/analog/settings.hpp
+index 9d628a3..110afd3 100644
+--- a/analog/settings.hpp
++++ b/analog/settings.hpp
+@@ -1,8 +1,7 @@
+ #pragma once
+ // The analog receiver's settings (see Setting, base/settings.hpp): RADIO's
+-// rows while the receiver is ANALOG. RADIO > Receiver itself is not kept
+-// (PandoraOS): the box always starts in HD, so a start that fails in ANALOG
+-// cannot come back at every start.
++// rows while the receiver is ANALOG (PandoraOS: VIDEO SYSTEM's). Whether the
++// VRX starts in ANALOG is kept apart (system/gnd/video_system.hpp).
+ #include <string>
+ 
+ #include "base/settings.hpp"
+diff --git a/app/input.cpp b/app/input.cpp
+index edfc4f5..56cad36 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -36,6 +36,32 @@ static gnd::Radio* g_radio = nullptr;
+ 
+ void input_set_radio(gnd::Radio* r) { g_radio = r; }
+ 
++bool input_back_held() {
++	VrxButtons b(bsp::board().buttons);
++	if (!b.available()) return false;
++	for (int i = 0; i < 5; i++) { b.poll(get_time_ms()); usleep(20000); }
++	return b.held() == VrxButtons::VB_ESC;
++}
++
++#if PANDORA_ANALOG || PANDORA_HDZERO
++// PandoraOS: BACK held for 5 s in a system beside ASCENT goes back to ASCENT, whatever is on the screen or
++// not on it. The press has to begin while this runs: a button down since the start counts at the start only.
++static void system_back_service(OSD* osd, VrxButtons& b) {
++	static uint64_t since = 0;
++	static bool seen_up = false, done = false;
++	const uint64_t now = get_time_ms();
++	if (b.held() != VrxButtons::VB_ESC) {
++		if (b.held() == VrxButtons::VB_NONE) seen_up = true;
++		if (since && osd) osd->system_back_held(0);
++		since = 0; done = false;
++		return;
++	}
++	if (!seen_up || done || !osd) return;
++	if (!since) since = now;
++	done = osd->system_back_held(now - since + 1);
++}
++#endif
++
+ // PandoraOS 1.7: the pilot's radio as a remote (base/rc_control.hpp): its
+ // channels as the flight controller reports them through the air unit, every
+ // pass of the button thread (25 ms). The switches set Night Mode and start and
+@@ -324,6 +350,9 @@ void* vrx_button_thread_func(void* arg) {
+ 			if (osd) osd->signal_render(prof::kWakeInput);
+ 		}
+ 		VrxButtons::Key b = buttons.poll(get_time_ms());
++#if PANDORA_ANALOG || PANDORA_HDZERO
++		system_back_service(osd, buttons);
++#endif
+ 		// PandoraOS 1.8: while a game runs the buttons are its held keys.
+ 		const bool doom = kg::games().running();
+ 		game_service(&buttons);
+diff --git a/app/input.hpp b/app/input.hpp
+index 62dc8d5..04ce659 100644
+--- a/app/input.hpp
++++ b/app/input.hpp
+@@ -10,5 +10,7 @@ namespace gnd { class Radio; }
+ 
+ // What BIND opens the pairing window of; before the threads start.
+ void input_set_radio(gnd::Radio* r);
++// BACK held down on the front panel right now (about 0.1 s of looking), before the button thread runs or beside it.
++bool input_back_held();
+ void* vrx_button_thread_func(void* osd);
+ void* kb_thread_func(void* osd);
+diff --git a/app/main.cpp b/app/main.cpp
+index 24d65ef..6c1dccf 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -192,7 +192,7 @@ int main(int argc, char **argv)
+ 	const bool analog_box = KESTREL_BOARD_VRXPRO != 0;
+ 	if (analog_box && dev && !g_disable_gl && analog::installed())
+ 		analog_rx = new analog::Receiver(g_settings, dev.get(), false);
+-	printf("analog: receiver %s\n", analog_rx ? "available (RADIO > Receiver); this start is in HD" : "not installed");
++	printf("analog: receiver %s\n", analog_rx ? "available (VIDEO SYSTEM)" : "not installed");
+ #else
+ 	constexpr std::nullptr_t analog_rx = nullptr;
+ #endif
+@@ -370,6 +370,11 @@ int main(int argc, char **argv)
+ 		};
+ 		strip_joiner = [renderer, dev] { return platform::make_strip_joiner(renderer, dev); };
+ 	}
++#if PANDORA_ANALOG
++	// The video system chosen last time (system/gnd/video_system.hpp): ANALOG only when it proved good, and
++	// not after a crash in it or with BACK held down. Now that the HUD is there to say so.
++	analog::start_system(g_settings, analog_rx, g_settings.get(gnd::setting::video_system) != gnd::kSystemAscent && input_back_held());
++#endif
+ 	run_radio(radio_model, ar_cfg, g_settings, codec, vdec, osd, &signal_stop, o.ar8030_slot, o.ar8030_port,
+ 	          std::move(strip_decoder), std::move(strip_joiner), analog_rx);
+ 
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 4b6c7b9..04a91f6 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -85,7 +85,7 @@ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+     hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+-    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp hud/hud_analog.cpp
++    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp hud/hud_analog.cpp hud/hud_system.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_display kg_platform kg_dvr kg_region
+     ${CAIRO_LIBRARIES})
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index 234bfff..fd0fb7c 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -103,7 +103,14 @@ double DisplayLock::camera_period_us() {
+     const double med = (double)g[g.size() / 2];
+     if (med <= 0) return 0;
+     const double span = (double)(c.back() - c.front());
+-    const double n = std::round(span / med);
++    double n = std::round(span / med);
++    // The analog receiver's fields come 312 and 313 lines apart in turn: the median is one of the two, and 10 s of
++    // 50 Hz fields counted as 501 of them, 0.2% fast. There each gap counts by itself (as kestrel-gnd of fpvOS,
++    // display/camera_period.hpp). The digital cameras' pictures, 480 lines and more, are counted as ever.
++    if (g_camera_lines.load(std::memory_order_relaxed) < 480) {
++        n = 0;
++        for (const uint64_t x : g) n += std::round((double)x / med);
++    }
+     return n > 0 ? span / n : 0;
+ }
+ 
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 63552b6..864cee8 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -40,7 +40,7 @@ public:
+         bool usb_slow = false;                  // the screen lost frames while the camera ran (the caller counts)
+         int  air_up = 0;                        // the air program: -1 not to be had here, 0 the VRX carries a newer one, 1 it is up to date, 2 being updated
+         unsigned exp_us = 0, exp_cap = 0;       // the camera's exposure now and the longest set, us (0: not said / none)
+-        int  an_mode = 0;                       // the analog receiver (gnd::AnalogMode): 0 HD, 1 starting, 2 it runs, 3 on the way back
++        int  an_mode = 0;                       // the analog receiver (gnd::AnalogMode): 0 ASCENT, 1 starting, 2 it runs, 3 on the way back
+         bool an_locked = false, an_can_hold = false, an_error = false, an_here = false;   // here: this VRX has it
+         int  an_mhz = 0, an_ant = 0;            // tuned to; 0 AUTO, 1 A, 2 B
+         unsigned hitches = 0, hitch_ms = 0;     // since hitch_count changed: the picture stood for 30 ms or more, the longest (base/hitch.hpp)
+@@ -58,7 +58,7 @@ public:
+     int  usb_cam = -1;                          // the USB camera for now: 0 off, 1 on, -1 the pilot's own
+     int  usb_count = 0;                         // the screen's frames counted: 1 without the camera, 2 with it open
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+-    int  analog = -1;                           // the receiver for now: 0 HD, 1 analog, -1 the pilot's own
++    int  analog = -1;                           // the receiver for now: 0 ASCENT, 1 analog, -1 the pilot's own
+     int  an_mhz = 0, an_ant = 0;                // what it is to be tuned to (0: as it is), its antenna
+     bool save = false;                          // step, results: keep them (taken by the caller)
+ 
+@@ -82,7 +82,7 @@ public:
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "air update", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+                                   "auto record off", "auto record on", "phone sound", "smooth picture", "race gates", "USB camera", "dark picture", "power cut", "file after power cut", "flight", "new pack",
+-                                  "HD and analog by turns", "analog picture", "analog channel and antennas", "analog for ten minutes", "power cut in analog", "HD after the power cut"};
++                                  "ASCENT and analog by turns", "analog picture", "analog channel and antennas", "analog for ten minutes", "power cut in analog", "analog after the power cut, and back"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+     // Kept from before a restart. The step under way begins again.
+@@ -123,7 +123,8 @@ public:
+             if (step_ == kSmooth && sub_ == 3) { bad("Bild ist nicht flüssig", "The picture is not smooth", in); return; }
+             if (step_ == kUsbCam && sub_ == 3) { bad("USB-Kamera sieht nicht gut aus", "The USB camera does not look right", in); return; }
+             if (step_ == kDark && sub_ == 2) { bad("Bild im Dunkeln sieht nicht gut aus", "The dark picture does not look right", in); return; }
+-            if (step_ == kAnBack && !cut_) { bad("Kein HD-Bild nach dem Stromausfall in ANALOG", "No HD picture after the power cut in ANALOG", in); return; }
++            if (step_ == kAnBack && !cut_ && sub_ == 1) { no_ = false; an_back(in, in_sub(in)); title(); shown_ = visible(in); if (!shown_) line.clear(); return; }   // the press itself: BACK is being held
++            if (step_ == kAnBack && !cut_) { bad("Kein Bild nach dem Wechsel zurück zu ASCENT", "No picture after going back to ASCENT", in); return; }
+             if (step_ == kAnPic && sub_ == 3) { bad("Analogbild sieht nicht gut aus", "The analog picture does not look right", in); return; }
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
+             cut_ = false;                                                       // "cut the power now" passed over: no start is waited for, and analog ends
+@@ -156,7 +157,7 @@ private:
+     void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)std::max(0.0, left + 0.99)); line = b; }
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+-        if (r == 'f' && step_ >= kAnSwitch) { analog = 0; an_ant = 0; }         // from HD again
++        if (r == 'f' && step_ >= kAnSwitch) { analog = 0; an_ant = 0; }         // from ASCENT again
+         auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = false; hitch_count = 0; smooth_mode = -1;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+@@ -509,7 +510,7 @@ private:
+         if (sub_ == 0) {
+             analog = 0; turns_ = 0; an_ant = 0;
+             if (!in.picture) { say("Akku der Drohne anstecken", "Plug in the drone's battery"); at_ = in.now; return; }
+-            say("Gleich wechselt der VRX fünfmal zwischen HD und Analog, nichts tun", "The VRX is about to go to analog and back five times, just watch");
++            say("Gleich wechselt der VRX fünfmal zwischen ASCENT und Analog, nichts tun", "The VRX is about to go to analog and back five times, just watch");
+             if (s > 5) go(1, in);
+         } else if (sub_ == 1) {
+             analog = 1;
+@@ -521,9 +522,9 @@ private:
+             if (in.an_mode != 2) bad("Analog ist abgebrochen", "Analog broke off", in); else if (s > 4) go(3, in);
+         } else {
+             analog = 0;
+-            snprintf(b, sizeof b, tx("Wechsel %d von 5: zurück zu HD", "Turn %d of 5: back to HD"), turns_ + 1); line = b;
+-            if (in.an_mode == 0 && in.picture && s > 1) { printf("guided test: HD picture back in %.1f s\n", s); if (++turns_ == 5) good(in); else go(1, in); }
+-            else if (s > 60) bad("HD-Bild kommt nicht zurück. VRX aus- und einschalten", "The HD picture does not come back. Switch the VRX off and on", in);
++            snprintf(b, sizeof b, tx("Wechsel %d von 5: zurück zu ASCENT", "Turn %d of 5: back to ASCENT"), turns_ + 1); line = b;
++            if (in.an_mode == 0 && in.picture && s > 1) { printf("guided test: ASCENT picture back in %.1f s\n", s); if (++turns_ == 5) good(in); else go(1, in); }
++            else if (s > 60) bad("ASCENT-Bild kommt nicht zurück. VRX aus- und einschalten", "The ASCENT picture does not come back. Switch the VRX off and on", in);
+         }
+     }
+     // With an analog transmitter. Both channels are inside 5725 to 5875 MHz.
+@@ -576,7 +577,7 @@ private:
+             if (!in.an_locked) bad_ += d;
+             count("Zehn Minuten laufen lassen, noch %d Sekunden (ZURÜCK = auslassen)", "Ten minutes as it is, %d seconds to go (BACK = leave out)", 600 - s); bar = (float)(s / 600);
+             if (s > 600) { printf("guided test: ten minutes of analog, %.1f s without a picture\n", bad_ / 1e6); bad_ > 10 * kS ? bad("Analogbild war zu oft weg", "The analog picture was away too often", in) : good(in); }
+-        } else if (s < 4) say("Kurz warten", "One moment");
++        } else if (s < 15) say("Kurz warten, der VRX merkt sich ANALOG", "One moment, the VRX is keeping ANALOG");   // kept after 10 s (gnd::SystemStart)
+         else {                                  // kAnCut: from here on the next start goes on with kAnBack
+             res_[kAnCut] = 'o'; step_ = kAnBack; sub_ = 0; at_ = in.now; save = true; cut_ = true;
+             printf("guided test: %d %s: the power goes now\n", kAnCut + 1, name(kAnCut));
+@@ -585,9 +586,21 @@ private:
+     }
+     void an_back(const In& in, double s) {
+         if (cut_) { mood = 2; analog = 1; say("JETZT dem VRX den Strom nehmen, dann wieder einschalten", "CUT THE VRX's POWER NOW, then switch it on again"); return; }
+-        if (in.an_mode != 0) { bad("VRX startete in ANALOG statt in HD", "The VRX started in ANALOG, not in HD", in); return; }
+-        in.picture ? say("HD-Bild ist da, kurz warten", "HD picture is there, one moment") : say("Akku der Drohne anstecken, das HD-Bild muss kommen (ZURÜCK = kommt nicht)", "Plug in the drone's battery, the HD picture has to come (BACK = it does not)");
+-        if (!in.picture) at_ = in.now;
++        if (sub_ == 0) {                        // after the cut it starts in ANALOG, as it was
++            say("Der VRX startet in ANALOG, kurz warten", "The VRX starts in ANALOG, one moment");
++            if (in.an_mode == 2) { printf("guided test: started in ANALOG by itself\n"); go(1, in); }
++            else if ((in.an_mode == 0 && s > 20) || s > 60) bad("VRX startete nicht wieder in ANALOG", "The VRX did not start in ANALOG again", in);
++            return;
++        }
++        if (sub_ == 1) {                        // the way back that needs no picture
++            say("ZURÜCK 5 Sekunden gedrückt halten, bis der VRX zu ASCENT wechselt", "Hold BACK for 5 seconds until the VRX goes to ASCENT");
++            if (in.an_mode == 0 || in.an_mode == 3) go(2, in);
++            else if (s > 120) bad("ZURÜCK halten wechselt nicht zu ASCENT", "Holding BACK does not go to ASCENT", in);
++            return;
++        }
++        if (in.an_mode != 0) { say("ASCENT startet", "ASCENT is starting"); if (s > 60) bad("ASCENT startet nicht. VRX aus- und einschalten", "ASCENT does not start. Switch the VRX off and on", in); return; }
++        in.picture ? say("Bild ist da, kurz warten", "Picture is there, one moment") : say("Akku der Drohne anstecken, das Bild muss kommen (ZURÜCK = kommt nicht)", "Plug in the drone's battery, the picture has to come (BACK = it does not)");
++        if (!in.picture) { at_ = in.now; return; }
+         if (s > 4) good(in);
+     }
+ 
+diff --git a/hud/hud_analog.cpp b/hud/hud_analog.cpp
+index 1ec05cf..5bd65f7 100644
+--- a/hud/hud_analog.cpp
++++ b/hud/hud_analog.cpp
+@@ -1,4 +1,4 @@
+-// The HUD while the receiver is ANALOG (RADIO > Receiver): the channel, the
++// The HUD while the receiver is ANALOG (VIDEO SYSTEM, hud_system.cpp): the channel, the
+ // signal, the antenna, the standard and the VRX's own battery, beside the 4:3
+ // picture. Nothing from the HD link or the air unit: neither is there, and
+ // what they said last is old.
+@@ -6,14 +6,12 @@
+ // An analog video signal carries no telemetry: the aircraft's battery and
+ // attitude are what its own OSD draws into the picture.
+ #if PANDORA_ANALOG
+-#include "base/card_thread.hpp"
+ #include "hud/osd_detail.hpp"
+ #include "system/gnd/analog_channels.hpp"
+ 
+ #include <algorithm>
+ #include <cstdio>
+ #include <cstring>
+-#include <thread>
+ 
+ namespace {
+ constexpr int kStandards[3] = {0, 2, 1};                             // the row's order in the part's values
+@@ -43,7 +41,6 @@ void OSD::analog_recall_name() {
+ // The rows as the receiver has them.
+ void OSD::analog_seed_menu() {
+     analog_recall_name();
+-    menu_an_rx = analog_on_.load() ? 1 : 0;
+     int b = 0, c = 0;
+     if (analog_name(analog_.freq_mhz, an_band_, an_ch_, b, c)) { menu_an_band = b; menu_an_ch = c; }
+     menu_an_ant = std::clamp(analog_.ant_mode, 0, 2);
+@@ -53,22 +50,20 @@ void OSD::analog_seed_menu() {
+ void OSD::analog_value(int id, char* out, size_t cap) const {
+     const gnd::AnalogBand& b = gnd::kAnalogBands[std::clamp(menu_an_band, 0, gnd::kAnalogBandCount - 1)];
+     switch (id) {
+-    case kRfReceiver: snprintf(out, cap, "< %s >", menu_an_rx ? "ANALOG" : "HD"); break;
+-    case kRfAnBand:   snprintf(out, cap, "< %c  %s >", b.letter, b.name); break;
+-    case kRfAnChan:   snprintf(out, cap, "< %c%d  %d MHz >", b.letter, menu_an_ch + 1, b.mhz[menu_an_ch & 7]); break;
+-    case kRfAnAnt:    snprintf(out, cap, "< %s >", kAntennaNames[std::clamp(menu_an_ant, 0, 2)]); break;
+-    case kRfAnStd:    snprintf(out, cap, "< %s >", kStandardNames[std::clamp(menu_an_std, 0, 2)]); break;
++    case kVsAnBand:   snprintf(out, cap, "< %c  %s >", b.letter, b.name); break;
++    case kVsAnChan:   snprintf(out, cap, "< %c%d  %d MHz >", b.letter, menu_an_ch + 1, b.mhz[menu_an_ch & 7]); break;
++    case kVsAnAnt:    snprintf(out, cap, "< %s >", kAntennaNames[std::clamp(menu_an_ant, 0, 2)]); break;
++    case kVsAnStd:    snprintf(out, cap, "< %s >", kStandardNames[std::clamp(menu_an_std, 0, 2)]); break;
+     default: break;
+     }
+ }
+ 
+ void OSD::analog_step(int id, int dir) {
+     switch (id) {
+-    case kRfReceiver: menu_an_rx = menu_step(menu_an_rx ? 1 : 0, dir, 2); break;
+-    case kRfAnBand:   menu_an_band = menu_step(menu_an_band, dir, gnd::kAnalogBandCount); break;
+-    case kRfAnChan:   menu_an_ch = menu_step(menu_an_ch, dir, 8); break;
+-    case kRfAnAnt:    menu_an_ant = menu_step(menu_an_ant, dir, 3); break;
+-    case kRfAnStd:    menu_an_std = menu_step(menu_an_std, dir, 3); break;
++    case kVsAnBand:   menu_an_band = menu_step(menu_an_band, dir, gnd::kAnalogBandCount); break;
++    case kVsAnChan:   menu_an_ch = menu_step(menu_an_ch, dir, 8); break;
++    case kVsAnAnt:    menu_an_ant = menu_step(menu_an_ant, dir, 3); break;
++    case kVsAnStd:    menu_an_std = menu_step(menu_an_std, dir, 3); break;
+     default: break;
+     }
+ }
+@@ -84,35 +79,8 @@ void OSD::analog_enter(int id) {
+     if (!parts_.analog) return;
+     gnd::Analog& a = *parts_.analog;
+     switch (id) {
+-    case kRfReceiver:
+-        if (menu_an_rx == (analog_on_.load() ? 1 : 0)) break;
+-        if (menu_an_rx) {
+-            // Not in flight, and not under a recording. Armed as the flight
+-            // controller said it last: a craft gone quiet armed counts for 30 s.
+-            const bool armed = arm_seen_ == 1 && analog_armed_us_ && get_time_us() - analog_armed_us_ < 30000000ULL;
+-            const char* no = armed ? "DISARM FIRST" : DvrRecorder::instance().is_recording() ? "STOP RECORDING FIRST" : nullptr;
+-            if (no) {
+-                menu_an_rx = 0;
+-                analog_say(no);
+-                printf("menu: analog receiver refused: %s\n", no);
+-                break;
+-            }
+-            printf("menu: receiver ANALOG\n");
+-            a.set_analog(true);
+-        } else {
+-            // Always possible. A recording ends first, on a thread of its own:
+-            // it writes the file out, and the way back must not wait for that.
+-            printf("menu: receiver HD\n");
+-            if (DvrRecorder::instance().is_recording())
+-                std::thread([] { base::ordinary_thread(); DvrRecorder::instance().stop_if_recording(); }).detach();
+-            a.set_analog(false);
+-        }
+-        menu_open = false;
+-        menu_focus = 0;
+-        ui_stage_ = 0;
+-        break;
+-    case kRfAnBand:
+-    case kRfAnChan: {
++    case kVsAnBand:
++    case kVsAnChan: {
+         const int mhz = gnd::analog_channel_mhz(menu_an_band, menu_an_ch);
+         printf("menu: analog channel %c%d, %d MHz\n", gnd::kAnalogBands[menu_an_band].letter, menu_an_ch + 1, mhz);
+         if (mhz) {
+@@ -122,11 +90,11 @@ void OSD::analog_enter(int id) {
+         }
+         break;
+     }
+-    case kRfAnAnt:
++    case kVsAnAnt:
+         printf("menu: analog antenna %s\n", kAntennaNames[menu_an_ant]);
+         a.set_antenna(menu_an_ant);
+         break;
+-    case kRfAnStd:
++    case kVsAnStd:
+         printf("menu: analog standard %s\n", kStandardNames[menu_an_std]);
+         a.set_standard(kStandards[menu_an_std]);
+         break;
+@@ -137,6 +105,9 @@ void OSD::analog_enter(int id) {
+ // Under osd_mutex, from sync_radio: the receiver's state, and what a switch
+ // from one to the other changes in the HUD.
+ void OSD::analog_sync() {
++#if PANDORA_HDZERO
++    if (parts_.hdzero) { hdzero_ = parts_.hdzero->state(); if (!menu_open) menu_hdz_ch_ = hdzero_.channel; }
++#endif
+     if (!parts_.analog) return;
+     const std::string error = analog_.error;
+     analog_ = parts_.analog->state();
+@@ -151,8 +122,8 @@ void OSD::analog_sync() {
+     memset(menu_dirty, 0, sizeof menu_dirty);
+     analog_seed_menu();
+     const std::vector<int> tabs = ui_side_tabs(0);
+-    if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) ui_side_tab_[0] = menu_tab = 1;
+-    if (menu_tab == 1) menu_index = 0;
++    if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) { ui_side_tab_[0] = menu_tab = on ? kTabVideoSys : 1; menu_index = 0; }
++    if (menu_tab == 1 || menu_tab == kTabVideoSys) menu_index = menu_first_selectable_row(menu_tab);
+     if (menu_focus == 2) menu_focus = 1;
+     if (menu_open) menu_refresh_options();
+     render_requested = true;
+@@ -171,10 +142,8 @@ void OSD::draw_analog(Frame& f) {
+     px_begin(f.screen_w, f.screen_h, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
+ 
+     if (a.mode != gnd::ANALOG_ON) {
+-        const char* what = tr(a.mode == gnd::ANALOG_LEAVING ? "HD STARTING" : "ANALOG STARTING");
+-        const float cx = px + pw * 0.5f, cy = py + ph * 0.5f, w = px_text_w(what, 44 * u) + 120 * u;
+-        px_fill(cx - w * 0.5f, cy - 60 * u, w, 120 * u, T.ground, 0.85f);
+-        px_text(what, cx, cy + 15 * u, 44 * u, 1, T.text, 1.0f);
++        draw_system_progress(px, py, pw, ph, a.mode == gnd::ANALOG_LEAVING ? "ASCENT STARTING" : "ANALOG STARTING", a.step,
++                             a.mode == gnd::ANALOG_ENTERING ? a.attempt : 1, a.since_us);
+         px_flush();
+         return;
+     }
+@@ -235,17 +204,19 @@ void OSD::draw_analog(Frame& f) {
+     px_flush();
+ }
+ 
+-// A refused or failed switch, whichever receiver runs: along the top, 8 s.
++// A refused or failed switch, whichever receiver runs: along the top, 8 s. And BACK being held.
+ void OSD::draw_analog_note(Frame& f) {
+     pthread_mutex_lock(&osd_mutex);
+     const std::string msg = analog_msg_until_us_ > get_time_us() ? analog_msg_ : std::string();
+     pthread_mutex_unlock(&osd_mutex);
+-    if (msg.empty()) return;
++    if (msg.empty() && !system_back_ms_.load()) return;
+     int px, py, pw, ph;
+     dev->picture_rect(f.screen_w, f.screen_h, px, py, pw, ph);
+     const HudTheme& T = hud_theme_current();
+     const float u = ph / 1080.0f, amber[3] = {1.0f, 0.72f, 0.15f};
+     px_begin(f.screen_w, f.screen_h, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++    draw_system_back(px, py, pw, ph);
++    if (msg.empty()) { px_flush(); return; }
+     const char* s = tr(msg.c_str());
+     const float w = std::min((float)pw, px_text_w(s, 34 * u) + 80 * u), x = px + (pw - w) * 0.5f, y = py + 26 * u;
+     px_fill(x, y, w, 70 * u, T.ground, 0.95f);
+diff --git a/hud/hud_menu.cpp b/hud/hud_menu.cpp
+index b7ee033..129c0c3 100644
+--- a/hud/hud_menu.cpp
++++ b/hud/hud_menu.cpp
+@@ -122,14 +122,14 @@ void OSD::draw_side_panel(int /*side*/, float x, float y, float w, float h, floa
+ 
+     // ---- the rail ----
+     const std::vector<int> tabs = ui_side_tabs(0);
+-    static constexpr const char* kRailDe[9] = { "Video", "Link", "HUD", "Display", "Aufnahme", "System", "Info", "Serial", "Tricks & Rennen" };
++    static constexpr const char* kRailDe[10] = { "Video", "Link", "HUD", "Display", "Aufnahme", "System", "Info", "Serial", "Tricks & Rennen", "Videosystem" };
+     const float rail_w = 360 * u;
+     px_text("\x02PANDORA", x + 44 * u, y + 66 * u, 24 * u, 0, T.text, 1.0f);
+     px_text("\x02//OS", x + 44 * u + px_text_w("\x02PANDORA", 24 * u), y + 66 * u, 24 * u, 0, T.accent2, 1.0f);
+     const bool rail_focus = (menu_focus == 0);
+     const bool linked = (osd_vars.radio_link.state == 2);
+     float ty = y + 108 * u;
+-    const float tab_h = 78 * u;
++    const float tab_h = (tabs.size() > 9 ? 70 : 78) * u;   // ten: VIDEO SYSTEM too
+     int nr = 1;
+     for (int t : tabs) {
+         const bool on = (t == menu_tab);
+@@ -657,6 +657,8 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
+         signal_render(prof::kWakeAnim);
+     }
+ 
++    if (ui_open_[0] > 0.3f) draw_system_card((float)px, (float)py, (float)pw, (float)ph);   // VIDEO SYSTEM's question
++
+     // The right blade unfolded along the bottom, into the channel band.
+     if (ui_band_ > 0.003f) {
+         const float t = ui_band_, e = ease(t);
+diff --git a/hud/hud_system.cpp b/hud/hud_system.cpp
+new file mode 100644
+index 0000000..a5c8d73
+--- /dev/null
++++ b/hud/hud_system.cpp
+@@ -0,0 +1,317 @@
++// The menu's VIDEO SYSTEM section (system/gnd/video_system.hpp): which system the VRX receives, the switch
++// with its question and what forbids it, the channel rows of the one that runs, and BACK held for 5 s, the
++// way back to ASCENT without a picture. Listed only where the image has more than ASCENT.
++#if PANDORA_ANALOG
++#include "base/assist.hpp"
++#include "base/card_thread.hpp"
++#include "hud/osd_detail.hpp"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++
++bool OSD::system_here(int s) const {
++    if (s == gnd::kSystemAscent) return true;
++    if (s == gnd::kSystemAnalog) return analog_box();
++#if PANDORA_HDZERO
++    if (s == gnd::kSystemHdzero) return parts_.hdzero && hdzero_.installed;
++#endif
++    return false;
++}
++
++bool OSD::system_choice() const {
++    for (int s = 1; s < gnd::kSystemCount; s++) if (system_here(s)) return true;
++    return false;
++}
++
++int OSD::system_now() const {
++    if (analog_on_.load()) return gnd::kSystemAnalog;
++#if PANDORA_HDZERO
++    if (hdzero_.mode != 0) return gnd::kSystemHdzero;
++#endif
++    return gnd::kSystemAscent;
++}
++
++// On the way there or back.
++bool OSD::system_moving() const {
++#if PANDORA_HDZERO
++    if (hdzero_.mode == 1 || hdzero_.mode == 3) return true;
++#endif
++    return analog_.mode == gnd::ANALOG_ENTERING || analog_.mode == gnd::ANALOG_LEAVING;
++}
++
++std::vector<std::pair<const char*, int>> OSD::system_items() const {
++    std::vector<std::pair<const char*, int>> v;
++    for (int s = 0; s < gnd::kSystemCount; s++)
++        if (system_here(s)) v.push_back({gnd::video_system_name(s), kVsSystem + s});
++    v.push_back({"CHANNEL", kVsHeader});
++    switch (system_now()) {
++    case gnd::kSystemAnalog:
++        for (const auto& r : {std::pair<const char*, int>{"Band", kVsAnBand}, {"Channel", kVsAnChan},
++                              {"Antenna", kVsAnAnt}, {"Video Standard", kVsAnStd}}) v.push_back(r);
++        break;
++    case gnd::kSystemHdzero: v.push_back({"Channel", kVsHdzChan}); break;
++    default: v.push_back({"Channel", kVsAscentChan}); break;
++    }
++    return v;
++}
++
++int OSD::system_row(int i) const {
++    const auto v = system_items();
++    return i >= 0 && i < (int)v.size() ? v[i].second : 0;
++}
++
++void OSD::system_menu(std::vector<MenuItem>& items) const {
++    for (const auto& r : system_items()) {
++        const int id = r.second;
++        const char* on = id - kVsSystem == system_now() ? "ACTIVE" : "ENTER: SWITCH";
++        switch (id) {
++        case kVsHeader: items.push_back({r.first, 2}); break;
++        case kVsSystem + gnd::kSystemAscent: items.push_back({r.first, 3,
++            "The digital air unit (Artlynk).", on}); break;
++        case kVsSystem + gnd::kSystemAnalog: items.push_back({r.first, 3,
++            "Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about "
++            "15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", on}); break;
++        case kVsSystem + gnd::kSystemHdzero: items.push_back({r.first, 3,
++            "HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about "
++            "15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", on}); break;
++        case kVsAscentChan:
++            if (osd_vars.radio_link.state == 2) items.push_back({r.first, 3, "The air unit's channel, as under Link.", "ENTER: OPEN"});
++            else items.push_back({r.first, 0, "Air unit not linked: switch it on and link it first.", nullptr, true});
++            break;
++        case kVsAnBand: items.push_back({r.first, 1,
++            "The analog transmitter's band. Enter tunes to the channel shown below in this band."}); break;
++        case kVsAnChan: items.push_back({r.first, 1,
++            "The analog transmitter's channel in this band. Enter tunes to it."}); break;
++        case kVsAnAnt: items.push_back({r.first, 1,
++            "AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one."}); break;
++        case kVsAnStd: items.push_back({r.first, 1,
++            "The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one."}); break;
++        case kVsHdzChan: items.push_back({r.first, 1, "The HDZero transmitter's channel. Enter tunes to it."}); break;
++        default: items.push_back({r.first, 0}); break;
++        }
++    }
++}
++
++void OSD::system_value(int i, char* out, size_t cap) {
++    const int id = system_row(i);
++    if (id >= kVsSystem && id < kVsSystem + gnd::kSystemCount) {
++        if (id - kVsSystem == system_now()) snprintf(out, cap, "ACTIVE");
++    } else if (id == kVsAscentChan) {
++        // As RADIO > Channel says it.
++        const auto rf = ar_rf_items();
++        for (int k = 0; k < (int)rf.size(); k++) if (rf[k].second == 5) { menu_value_text(1, k, out, cap); return; }
++    } else if (id == kVsHdzChan) {
++        const auto& c = gnd::kHdzeroChannels[std::clamp(menu_hdz_ch_, 0, gnd::kHdzeroChannelCount - 1)];
++        snprintf(out, cap, "< %s  %d MHz >", c.name, c.mhz);
++    } else analog_value(id, out, cap);
++}
++
++void OSD::system_step(int i, int dir) {
++    const int id = system_row(i);
++    if (id == kVsHdzChan) menu_hdz_ch_ = menu_step(menu_hdz_ch_, dir, gnd::kHdzeroChannelCount);
++    else analog_step(id, dir);
++}
++
++// What stands against leaving the running system now ("" nothing), a key of tr(). In analog nothing says
++// whether the craft is armed: the question's text tells the pilot (draw_system_card).
++const char* OSD::system_blocked() const {
++    // Armed as the flight controller said it last: a craft gone quiet armed counts for 30 s.
++    if (system_now() == gnd::kSystemAscent && arm_seen_ == 1 && analog_armed_us_ && get_time_us() - analog_armed_us_ < 30000000ULL)
++        return "DISARM FIRST";
++    if (DvrRecorder::instance().is_recording()) return "STOP RECORDING FIRST";
++    const int ph = kg::air_ota_link().phase.load();
++    using O = kg::AirOtaLink;
++    if ((ph != O::kIdle && ph != O::kDone && ph != O::kFailed && ph != O::kBack) || kg::air_ota_link().request.load() != 0 ||
++        kg::air_ota_link().note.say() != 0)
++        return "AIR UPDATE RUNNING";
++    if (system_moving()) return "PLEASE WAIT";
++    return "";
++}
++
++// Enter on a row of the section. Under osd_mutex.
++void OSD::system_enter(int i) {
++    const int id = system_row(i);
++    if (id >= kVsSystem && id < kVsSystem + gnd::kSystemCount) {
++        const int to = id - kVsSystem;
++        if (to == system_now() && !(system_moving() && to != gnd::kSystemAscent)) return;
++        // The way back while the other one still starts: always, it may never get there.
++        const bool cancel = to == gnd::kSystemAscent && analog_.mode == gnd::ANALOG_ENTERING;
++        const char* no = cancel ? "" : system_blocked();
++        if (no[0]) {
++            analog_say(no);
++            printf("menu: video system %s refused: %s\n", gnd::video_system_name(to), no);
++            return;
++        }
++        system_card_to_ = to;
++        system_card_until_us_ = get_time_us() + 20000000ULL;
++    } else if (id == kVsAscentChan) {
++        if (osd_vars.radio_link.state == 2) chan_open();
++    } else if (id == kVsHdzChan) {
++#if PANDORA_HDZERO
++        if (parts_.hdzero) parts_.hdzero->tune(menu_hdz_ch_);
++#endif
++    } else analog_enter(id);
++}
++
++// A key while the question is up: Enter switches, anything else takes it back.
++void OSD::system_card_key(bool ok) {
++    const int to = system_card_to_;
++    system_card_until_us_ = 0;
++    if (!ok) { printf("menu: video system %s not taken\n", gnd::video_system_name(to)); return; }
++    const char* no = to == gnd::kSystemAscent && analog_.mode == gnd::ANALOG_ENTERING ? "" : system_blocked();   // it may have changed since
++    if (no[0]) {
++        analog_say(no);
++        printf("menu: video system %s refused: %s\n", gnd::video_system_name(to), no);
++        return;
++    }
++    system_go(to);
++}
++
++void OSD::system_go(int to) {
++    printf("video system: %s asked for\n", gnd::video_system_name(to));
++    if (parts_.analog && (to == gnd::kSystemAnalog || system_now() == gnd::kSystemAnalog)) parts_.analog->set_analog(to == gnd::kSystemAnalog);
++#if PANDORA_HDZERO
++    if (parts_.hdzero && (to == gnd::kSystemHdzero || system_now() == gnd::kSystemHdzero)) parts_.hdzero->set_on(to == gnd::kSystemHdzero);
++#endif
++    system_card_until_us_ = 0;
++    menu_open = false;
++    menu_scan_open = false;
++    menu_focus = 0;
++    ui_stage_ = 0;
++    render_requested = true;
++}
++
++// From the button thread: BACK held for ms so far, 0 let go. True: done, back to ASCENT.
++bool OSD::system_back_held(uint64_t ms) {
++    pthread_mutex_lock(&osd_mutex);
++    bool done = false;
++    const uint32_t was = system_back_ms_;
++    const bool other = system_now() != gnd::kSystemAscent && analog_.mode != gnd::ANALOG_LEAVING;
++    system_back_ms_ = other ? (uint32_t)std::min<uint64_t>(ms, kSystemBackMs) : 0;
++    if (other && ms >= kSystemBackMs) {
++        printf("video system: BACK held for %d s\n", (int)(kSystemBackMs / 1000));
++        // A recording ends first, on a thread of its own: it writes the file out, and the way back must not wait for that.
++        if (DvrRecorder::instance().is_recording())
++            std::thread([] { base::ordinary_thread(); DvrRecorder::instance().stop_if_recording(); }).detach();
++        system_go(gnd::kSystemAscent);
++        system_back_ms_ = 0;
++        done = true;
++    }
++    if (was != system_back_ms_) { render_requested = true; hud_wake_.poke(); }
++    pthread_mutex_unlock(&osd_mutex);
++    return done;
++}
++
++// Under osd_mutex, once a frame.
++void OSD::system_frame() {
++    if (system_card_until_us_ && (get_time_us() >= system_card_until_us_ || !menu_open)) {
++        system_card_until_us_ = 0;
++        render_requested = true;
++    }
++}
++
++// The question before a switch, over the menu.
++void OSD::draw_system_card(float px, float py, float pw, float ph) {
++    pthread_mutex_lock(&osd_mutex);
++    const bool up = system_card_until_us_ != 0;
++    const int to = system_card_to_, from = system_now();
++    pthread_mutex_unlock(&osd_mutex);
++    if (!up) return;
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f, white[3] = {1, 1, 1}, amber[3] = {1.0f, 0.72f, 0.15f};
++    const float quiet[3] = {T.text[0] * 0.62f, T.text[1] * 0.62f, T.text[2] * 0.62f};
++    const bool blind = from != gnd::kSystemAscent;   // no flight controller data here
++    const struct { float x, y, w, h; } b{px + (pw - 1240 * u) * 0.5f, py + (ph - 500 * u) * 0.5f, 1240 * u, 500 * u};
++    auto plate = [&](float e, float c, const float* col, float a) {
++        const float x = b.x - e, y = b.y - e, w = b.w + 2 * e, h = b.h + 2 * e;
++        const float p[12] = {x, y, x + w - c, y, x + w, y + c, x + w, y + h, x + c, y + h, x, y + h - c};
++        px_poly(p, 6, col, a);
++    };
++    px_fill(px, py, pw, ph, T.ground, 0.60f);
++    plate(6 * u, 44 * u, T.accent, 0.18f);
++    plate(0, 40 * u, T.accent, 0.95f);
++    plate(-3 * u, 38 * u, T.ground, 0.98f);
++    const float cx = b.x + b.w * 0.5f, room = b.w - 80 * u;
++    auto text = [&](const char* s, float y, float size, const float* col) {
++        if (const float w = px_text_w(s, size); w > room) size *= room / w;
++        px_text(s, cx, b.y + y, size, 1, col, 1.0f);
++    };
++    char t[160];
++    snprintf(t, sizeof t, tr("Switch to %s?"), gnd::video_system_name(to));
++    text(t, 92 * u, 56 * u, T.accent);
++    text(tr("The radio firmware is loaded again."), 166 * u, 30 * u, white);
++    snprintf(t, sizeof t, tr("This takes about %d seconds. There is no picture meanwhile."), gnd::kSystemSwitchS);
++    text(t, 210 * u, 30 * u, white);
++    if (blind) {
++        text(tr("Only on the ground: the VRX cannot see here whether the drone is armed."), 274 * u, 28 * u, amber);
++    } else {
++        text(tr("Only on the ground. In flight the picture would be gone."), 274 * u, 28 * u, amber);
++        text(tr("Back at any time: hold BACK for 5 seconds."), 318 * u, 28 * u, quiet);
++    }
++    text(tr("ENTER: switch"), 396 * u, 34 * u, white);
++    text(tr("jede andere Taste: abbrechen"), 456 * u, 24 * u, quiet);
++}
++
++// The way there or back: what it does now, the seconds and a bar to the usual time.
++void OSD::draw_system_progress(float px, float py, float pw, float ph, const char* what, int step, int attempt, uint64_t since_us) {
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f, amber[3] = {1.0f, 0.72f, 0.15f};
++    const uint64_t now = get_time_us();
++    const float s = since_us && now > since_us ? (float)((now - since_us) / 1e6) : 0;
++    static const char* const steps[3] = {"Letting go of the radio", "Loading the radio firmware", "Starting the receiver"};
++    const float w = 900 * u, h = 250 * u, x = px + (pw - w) * 0.5f, y = py + (ph - h) * 0.5f, cx = x + w * 0.5f, room = w - 80 * u;
++    px_fill(x, y, w, h, T.ground, 0.90f);
++    px_fill(x, y, w, 3 * u, T.accent, 0.9f);
++    auto text = [&](const char* t, float ty, float size, const float* col, float a) {
++        if (const float tw = px_text_w(t, size); tw > room) size *= room / tw;
++        px_text(t, cx, y + ty, size, 1, col, a);
++    };
++    char t[128];
++    text(tr(what), 66 * u, 44 * u, T.text, 1.0f);
++    text(tr(steps[std::clamp(step, 0, 2)]), 116 * u, 28 * u, T.text, 0.85f);
++    const float bw = w - 120 * u, part = std::min(s / (float)gnd::kSystemSwitchS, 1.0f);
++    px_fill(x + 60 * u, y + 146 * u, bw, 12 * u, T.quiet, 0.35f);
++    px_fill(x + 60 * u, y + 146 * u, bw * part, 12 * u, T.accent, 1.0f);
++    snprintf(t, sizeof t, tr("%d s of about %d s"), (int)s, gnd::kSystemSwitchS);
++    text(t, 200 * u, 26 * u, T.text, 0.85f);
++    if (attempt > 1) text(tr("Second try"), 234 * u, 22 * u, amber, 1.0f);
++}
++
++// BACK held: how long still, over everything (draw_analog_note).
++void OSD::draw_system_back(float px, float py, float pw, float ph) {
++    const uint32_t ms = system_back_ms_.load();
++    if (ms < 700) return;
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f;
++    char t[96];
++    snprintf(t, sizeof t, tr("Keep holding: back to ASCENT in %d s"), (int)((kSystemBackMs - ms + 999) / 1000));
++    float size = 34 * u;
++    const float w = std::min(pw, std::max(560 * u, px_text_w(t, size) + 80 * u)), x = px + (pw - w) * 0.5f, y = py + ph - 220 * u;
++    px_fill(x, y, w, 90 * u, T.ground, 0.92f);
++    px_text(t, px + pw * 0.5f, y + 50 * u, size, 1, T.text, 1.0f);
++    px_fill(x, y + 80 * u, w * (float)ms / (float)kSystemBackMs, 10 * u, T.accent, 1.0f);
++}
++
++#else   // ASCENT only: no section
++#include "hud/osd_detail.hpp"
++bool OSD::system_here(int s) const { return s == 0; }
++bool OSD::system_choice() const { return false; }
++int  OSD::system_now() const { return 0; }
++bool OSD::system_moving() const { return false; }
++std::vector<std::pair<const char*, int>> OSD::system_items() const { return {}; }
++int  OSD::system_row(int) const { return 0; }
++void OSD::system_menu(std::vector<MenuItem>&) const {}
++void OSD::system_value(int, char*, size_t) {}
++void OSD::system_step(int, int) {}
++const char* OSD::system_blocked() const { return ""; }
++void OSD::system_enter(int) {}
++void OSD::system_card_key(bool) {}
++void OSD::system_go(int) {}
++bool OSD::system_back_held(uint64_t) { return false; }
++void OSD::system_frame() {}
++void OSD::draw_system_card(float, float, float, float) {}
++void OSD::draw_system_progress(float, float, float, float, const char*, int, int, uint64_t) {}
++void OSD::draw_system_back(float, float, float, float) {}
++#endif
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index e10baaa..f96ceb9 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -287,8 +287,33 @@
+     {"CRASH", "CRASH"},
+     {"Block: Crash Replay", "Block: Crash-Video"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "Nach einem Crash laufen die letzten 10 Sekunden von selbst in einem kleinen Bild, immer wieder, bis du armst. In jedem HUD-Stil; der Crash-Assistent muss AN sein. AUS: Es wird auch im Flug nichts mitgeschnitten. VERSCHIEBEN: Die Pfeile bewegen es, OK behält den Platz."},
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "Empfänger"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"CHANNEL", "KANAL"},
++    {"ACTIVE", "AKTIV"},
++    {"ENTER: SWITCH", "ENTER: UMSCHALTEN"},
++    {"The digital air unit (Artlynk).", "Die digitale Air Unit (Artlynk)."},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Analoge Sender auf 5,8 GHz, PAL und NTSC. Beim Umschalten wird eine andere Funk-Firmware geladen, das dauert etwa 15 Sekunden ohne Bild. Der VRX startet dann auch beim nächsten Mal in diesem System. BACK 5 Sekunden halten führt zurück zu ASCENT."},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "HDZero-Sender auf 5,8 GHz. Beim Umschalten wird eine andere Funk-Firmware geladen, das dauert etwa 15 Sekunden ohne Bild. Der VRX startet dann auch beim nächsten Mal in diesem System. BACK 5 Sekunden halten führt zurück zu ASCENT."},
++    {"The air unit's channel, as under Link.", "Der Kanal der Air Unit, wie unter Link."},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "Der Kanal des HDZero-Senders. Enter stellt ihn ein."},
++    {"AIR UPDATE RUNNING", "AIR-UPDATE LÄUFT"},
++    {"PLEASE WAIT", "BITTE WARTEN"},
++    {"SYSTEM BROKE OFF", "VIDEOSYSTEM ABGEBROCHEN - WIEDER ASCENT"},
++    {"SYSTEM DID NOT START", "VIDEOSYSTEM ZWEIMAL NICHT GESTARTET - WIEDER ASCENT"},
++    {"ASCENT STARTING", "ASCENT STARTET"},
++    {"Switch to %s?", "Auf %s umschalten?"},
++    {"The radio firmware is loaded again.", "Die Funk-Firmware wird neu geladen."},
++    {"This takes about %d seconds. There is no picture meanwhile.", "Das dauert etwa %d Sekunden. So lange gibt es kein Bild."},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "Nur am Boden: Der VRX sieht hier nicht, ob die Drohne scharf ist."},
++    {"Only on the ground. In flight the picture would be gone.", "Nur am Boden. Im Flug wäre das Bild weg."},
++    {"Back at any time: hold BACK for 5 seconds.", "Zurück geht immer: BACK 5 Sekunden halten."},
++    {"ENTER: switch", "ENTER: umschalten"},
++    {"Letting go of the radio", "Funk wird freigegeben"},
++    {"Loading the radio firmware", "Funk-Firmware wird geladen"},
++    {"Starting the receiver", "Empfänger startet"},
++    {"%d s of about %d s", "%d s von etwa %d s"},
++    {"Second try", "Zweiter Versuch"},
++    {"Keep holding: back to ASCENT in %d s", "Weiter halten: zurück zu ASCENT in %d s"},
+     {"Band", "Band"},
+     {"Antenna", "Antenne"},
+     {"Signal", "Signal"},
+@@ -296,13 +321,11 @@
+     {"Video Standard", "Videonorm"},
+     {"NO PICTURE", "KEIN BILD"},
+     {"ANALOG STARTING", "ANALOG STARTET"},
+-    {"HD STARTING", "HD STARTET"},
+     {"STOP RECORDING FIRST", "ERST AUFNAHME BEENDEN"},
+-    {"ANALOG FAILED TWICE", "ANALOG ZWEIMAL FEHLGESCHLAGEN - ZURÜCK ZU HD"},
++    {"ANALOG FAILED TWICE", "ANALOG ZWEIMAL FEHLGESCHLAGEN - WIEDER ASCENT"},
+     {"ANALOG DID NOT START", "ANALOG STARTET NICHT"},
+-    {"RADIO DID NOT COME BACK", "HD-FUNK KOMMT NICHT ZURÜCK - VRX AUS- UND EINSCHALTEN"},
++    {"RADIO DID NOT COME BACK", "FUNK KOMMT NICHT ZURÜCK - VRX AUS- UND EINSCHALTEN"},
+     {"NOT INSTALLED", "NICHT INSTALLIERT"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: die digitale Air Unit. ANALOG: dieser VRX als analoger 5,8-GHz-Empfänger (Test: nur auf der Werkbank). Enter schaltet um: Der Funk startet neu, das Bild ist nach einigen Sekunden da. Nicht im gearmten Zustand und nicht während einer Aufnahme. Nach dem Einschalten ist der VRX immer in HD."},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "Das Band des analogen Senders. Enter stellt den unten gezeigten Kanal in diesem Band ein."},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "Der Kanal des analogen Senders in diesem Band. Enter stellt ihn ein."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: Der Empfänger nimmt laufend die bessere der beiden Antennen. A oder B: nur diese."},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index f23e5e5..8f3724d 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -123,6 +123,9 @@
+     {"ERSTE RUNDE", "FIRST LAP"},
+     {"ACHT", "FIGURE EIGHT"},
+     {"WHOOP-KREIS", "WHOOP CIRCLE"},
+-    // The analog receiver (RADIO > Receiver)
+-    {"ANALOG FAILED TWICE", "ANALOG FAILED TWICE - BACK TO HD"},
+-    {"RADIO DID NOT COME BACK", "HD RADIO DID NOT COME BACK - SWITCH THE VRX OFF AND ON"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "Video System"},
++    {"SYSTEM BROKE OFF", "VIDEO SYSTEM BROKE OFF - BACK TO ASCENT"},
++    {"SYSTEM DID NOT START", "VIDEO SYSTEM FAILED TO START TWICE - BACK TO ASCENT"},
++    {"ANALOG FAILED TWICE", "ANALOG FAILED TWICE - BACK TO ASCENT"},
++    {"RADIO DID NOT COME BACK", "RADIO DID NOT COME BACK - SWITCH THE VRX OFF AND ON"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 9a4209f..1985635 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -592,8 +592,34 @@
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. La primera vez, la unidad aérea necesita PandoraOS Air 1.12 del Patcher (las anteriores lo rechazan). En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. Funciona desde PandoraOS Air 1.9 (1.9 y 1.10: solo Lite+); las anteriores necesitan el Patcher una vez. En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Vuelve al programa aéreo anterior a la última actualización (guardado en la unidad aérea). Desarmado; la unidad aérea se reinicia."},
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "Receptor"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "Sistema de vídeo"},
++    {"CHANNEL", "CANAL"},
++    {"ACTIVE", "ACTIVO"},
++    {"ENTER: SWITCH", "ENTER: CAMBIAR"},
++    {"The digital air unit (Artlynk).", "La unidad aérea digital (Artlynk)."},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Transmisores analógicos en 5,8 GHz, PAL y NTSC. Al cambiar se carga otro firmware de radio: unos 15 segundos sin imagen. El VRX arrancará en este sistema la próxima vez. Mantén BACK 5 segundos para volver a ASCENT."},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Transmisores HDZero en 5,8 GHz. Al cambiar se carga otro firmware de radio: unos 15 segundos sin imagen. El VRX arrancará en este sistema la próxima vez. Mantén BACK 5 segundos para volver a ASCENT."},
++    {"The air unit's channel, as under Link.", "El canal de la unidad aérea, como en Enlace."},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "El canal del transmisor HDZero. Enter lo sintoniza."},
++    {"AIR UPDATE RUNNING", "ACTUALIZACIÓN DE LA AIR UNIT EN CURSO"},
++    {"PLEASE WAIT", "ESPERA"},
++    {"SYSTEM BROKE OFF", "EL SISTEMA DE VÍDEO SE CORTÓ: DE NUEVO ASCENT"},
++    {"SYSTEM DID NOT START", "EL SISTEMA DE VÍDEO NO ARRANCÓ DOS VECES: DE NUEVO ASCENT"},
++    {"ASCENT STARTING", "INICIANDO ASCENT"},
++    {"Switch to %s?", "¿Cambiar a %s?"},
++    {"The radio firmware is loaded again.", "Se vuelve a cargar el firmware de radio."},
++    {"This takes about %d seconds. There is no picture meanwhile.", "Tarda unos %d segundos. Mientras tanto no hay imagen."},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "Solo en tierra: aquí el VRX no ve si el dron está armado."},
++    {"Only on the ground. In flight the picture would be gone.", "Solo en tierra. En vuelo te quedarías sin imagen."},
++    {"Back at any time: hold BACK for 5 seconds.", "Para volver en cualquier momento: mantén BACK 5 segundos."},
++    {"ENTER: switch", "ENTER: cambiar"},
++    {"Letting go of the radio", "Liberando la radio"},
++    {"Loading the radio firmware", "Cargando el firmware de radio"},
++    {"Starting the receiver", "Iniciando el receptor"},
++    {"%d s of about %d s", "%d s de unos %d s"},
++    {"Second try", "Segundo intento"},
++    {"Keep holding: back to ASCENT in %d s", "Sigue pulsando: vuelta a ASCENT en %d s"},
+     {"Band", "Banda"},
+     {"Antenna", "Antena"},
+     {"Signal", "Señal"},
+@@ -601,13 +627,11 @@
+     {"Video Standard", "Norma de vídeo"},
+     {"NO PICTURE", "SIN IMAGEN"},
+     {"ANALOG STARTING", "INICIANDO ANALÓGICO"},
+-    {"HD STARTING", "INICIANDO HD"},
+     {"STOP RECORDING FIRST", "DETÉN PRIMERO LA GRABACIÓN"},
+-    {"ANALOG FAILED TWICE", "ANALÓGICO FALLÓ DOS VECES: VUELTA A HD"},
++    {"ANALOG FAILED TWICE", "ANALÓGICO FALLÓ DOS VECES: DE NUEVO ASCENT"},
+     {"ANALOG DID NOT START", "EL ANALÓGICO NO ARRANCÓ"},
+-    {"RADIO DID NOT COME BACK", "LA RADIO HD NO VOLVIÓ: APAGA Y ENCIENDE EL VRX"},
++    {"RADIO DID NOT COME BACK", "LA RADIO NO VOLVIÓ: APAGA Y ENCIENDE EL VRX"},
+     {"NOT INSTALLED", "NO INSTALADO"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: la unidad aérea digital. ANALOG: este VRX como receptor analógico de 5,8 GHz (prueba: solo en el banco). Enter cambia: la radio se reinicia y la imagen llega en unos segundos. No con el dron armado ni durante una grabación. Al encender, el VRX siempre está en HD."},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La banda del transmisor analógico. Enter sintoniza el canal de abajo en esta banda."},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "El canal del transmisor analógico en esta banda. Enter lo sintoniza."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: el receptor toma en todo momento la mejor de las dos antenas. A o B: solo esa."},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index d50338c..36acddd 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -588,8 +588,34 @@
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La page de l'assistant crash : le dernier crash de cette session, la lecture de la boîte noire, le replay et la page Drone perdu."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installe par le lien, sur l'air unit, le programme Air fourni avec ce VRX : désarmé, sans câble. Seul le programme est envoyé et vérifié, et il n'est gardé que si le VRX en a reçu l'image ; le précédent reste, pour y revenir. Marche à partir de PandoraOS Air 1.9 (1.9 et 1.10 : Lite+ seulement) ; une version plus ancienne demande une fois le Patcher. À chaque démarrage, le VRX te demande lui-même si l'air unit n'est pas à jour. L'air unit redémarre une fois."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Retour au programme Air d'avant la dernière mise à jour (gardé sur l'air unit). Désarmé ; l'air unit redémarre."},
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "Récepteur"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "Système vidéo"},
++    {"CHANNEL", "CANAL"},
++    {"ACTIVE", "ACTIF"},
++    {"ENTER: SWITCH", "OK : CHANGER"},
++    {"The digital air unit (Artlynk).", "L'air unit numérique (Artlynk)."},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Émetteurs analogiques en 5,8 GHz, PAL et NTSC. Le changement charge un autre firmware radio : environ 15 secondes sans image. Le VRX démarrera dans ce système la prochaine fois. Garde BACK appuyé 5 secondes pour revenir à ASCENT."},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Émetteurs HDZero en 5,8 GHz. Le changement charge un autre firmware radio : environ 15 secondes sans image. Le VRX démarrera dans ce système la prochaine fois. Garde BACK appuyé 5 secondes pour revenir à ASCENT."},
++    {"The air unit's channel, as under Link.", "Le canal de l'air unit, comme dans Lien."},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "Le canal de l'émetteur HDZero. OK passe dessus."},
++    {"AIR UPDATE RUNNING", "MISE À JOUR DE L'AIR UNIT EN COURS"},
++    {"PLEASE WAIT", "PATIENTE"},
++    {"SYSTEM BROKE OFF", "SYSTÈME VIDÉO INTERROMPU : RETOUR À ASCENT"},
++    {"SYSTEM DID NOT START", "SYSTÈME VIDÉO NON DÉMARRÉ 2 FOIS : RETOUR À ASCENT"},
++    {"ASCENT STARTING", "DÉMARRAGE ASCENT"},
++    {"Switch to %s?", "Passer à %s ?"},
++    {"The radio firmware is loaded again.", "Le firmware radio est rechargé."},
++    {"This takes about %d seconds. There is no picture meanwhile.", "Cela prend environ %d secondes, sans image."},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "Au sol seulement : ici le VRX ne voit pas si le drone est armé."},
++    {"Only on the ground. In flight the picture would be gone.", "Au sol seulement. En vol, tu n'aurais plus d'image."},
++    {"Back at any time: hold BACK for 5 seconds.", "Pour revenir à tout moment : garde BACK appuyé 5 secondes."},
++    {"ENTER: switch", "OK : changer"},
++    {"Letting go of the radio", "Libération de la radio"},
++    {"Loading the radio firmware", "Chargement du firmware radio"},
++    {"Starting the receiver", "Démarrage du récepteur"},
++    {"%d s of about %d s", "%d s sur environ %d s"},
++    {"Second try", "Deuxième essai"},
++    {"Keep holding: back to ASCENT in %d s", "Garde appuyé : retour à ASCENT dans %d s"},
+     {"Band", "Bande"},
+     {"Antenna", "Antenne"},
+     {"Signal", "Signal"},
+@@ -597,13 +623,11 @@
+     {"Video Standard", "Norme vidéo"},
+     {"NO PICTURE", "PAS D'IMAGE"},
+     {"ANALOG STARTING", "DÉMARRAGE ANALOG"},
+-    {"HD STARTING", "DÉMARRAGE HD"},
+     {"STOP RECORDING FIRST", "ARRÊTE D'ABORD LE DVR"},
+-    {"ANALOG FAILED TWICE", "ANALOG EN ÉCHEC 2 FOIS : RETOUR EN HD"},
++    {"ANALOG FAILED TWICE", "ANALOG EN ÉCHEC 2 FOIS : RETOUR À ASCENT"},
+     {"ANALOG DID NOT START", "ANALOG N'A PAS DÉMARRÉ"},
+-    {"RADIO DID NOT COME BACK", "RADIO HD SANS RÉPONSE : ÉTEINS ET RALLUME LE VRX"},
++    {"RADIO DID NOT COME BACK", "RADIO SANS RÉPONSE : ÉTEINS ET RALLUME LE VRX"},
+     {"NOT INSTALLED", "NON INSTALLÉ"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD : l'air unit numérique. ANALOG : ce VRX comme récepteur analogique 5,8 GHz (test : sur table uniquement). OK change de mode : la radio redémarre, l'image arrive après quelques secondes. Impossible armé ou pendant un enregistrement. Au démarrage, le VRX est toujours en HD."},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La bande de l'émetteur analogique. OK passe sur le canal affiché en dessous dans cette bande."},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "Le canal de l'émetteur analogique dans cette bande. OK passe dessus."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO : le récepteur prend toujours la meilleure des deux antennes. A ou B : celle-là seulement."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 3fb5499..cacab36 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -592,8 +592,34 @@
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. La prima volta l'unità aerea richiede PandoraOS Air 1.12 dal Patcher (le versioni precedenti lo rifiutano). A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. Funziona da PandoraOS Air 1.9 in poi (1.9 e 1.10: solo Lite+); le versioni precedenti richiedono una volta il Patcher. A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Torna al programma Air di prima dell'ultimo aggiornamento (conservato sull'unità aerea). Disarmato; l'unità aerea si riavvia."},
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "Ricevitore"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "Sistema video"},
++    {"CHANNEL", "CANALE"},
++    {"ACTIVE", "ATTIVO"},
++    {"ENTER: SWITCH", "ENTER: CAMBIA"},
++    {"The digital air unit (Artlynk).", "L'unità aerea digitale (Artlynk)."},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Trasmettitori analogici a 5,8 GHz, PAL e NTSC. Al cambio si carica un altro firmware radio: circa 15 secondi senza immagine. La prossima volta il VRX parte in questo sistema. Tieni premuto BACK per 5 secondi per tornare ad ASCENT."},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "Trasmettitori HDZero a 5,8 GHz. Al cambio si carica un altro firmware radio: circa 15 secondi senza immagine. La prossima volta il VRX parte in questo sistema. Tieni premuto BACK per 5 secondi per tornare ad ASCENT."},
++    {"The air unit's channel, as under Link.", "Il canale dell'unità aerea, come in Link."},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "Il canale del trasmettitore HDZero. Enter lo sintonizza."},
++    {"AIR UPDATE RUNNING", "AGGIORNAMENTO AIR IN CORSO"},
++    {"PLEASE WAIT", "ATTENDI"},
++    {"SYSTEM BROKE OFF", "SISTEMA VIDEO INTERROTTO: DI NUOVO ASCENT"},
++    {"SYSTEM DID NOT START", "SISTEMA VIDEO NON AVVIATO DUE VOLTE: DI NUOVO ASCENT"},
++    {"ASCENT STARTING", "AVVIO ASCENT"},
++    {"Switch to %s?", "Passare a %s?"},
++    {"The radio firmware is loaded again.", "Il firmware radio viene ricaricato."},
++    {"This takes about %d seconds. There is no picture meanwhile.", "Ci vogliono circa %d secondi. Nel frattempo non c'è immagine."},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "Solo a terra: qui il VRX non vede se il drone è armato."},
++    {"Only on the ground. In flight the picture would be gone.", "Solo a terra. In volo resteresti senza immagine."},
++    {"Back at any time: hold BACK for 5 seconds.", "Per tornare in ogni momento: tieni premuto BACK 5 secondi."},
++    {"ENTER: switch", "ENTER: cambia"},
++    {"Letting go of the radio", "Rilascio della radio"},
++    {"Loading the radio firmware", "Caricamento del firmware radio"},
++    {"Starting the receiver", "Avvio del ricevitore"},
++    {"%d s of about %d s", "%d s di circa %d s"},
++    {"Second try", "Secondo tentativo"},
++    {"Keep holding: back to ASCENT in %d s", "Continua a tenere premuto: ritorno ad ASCENT tra %d s"},
+     {"Band", "Banda"},
+     {"Antenna", "Antenna"},
+     {"Signal", "Segnale"},
+@@ -601,13 +627,11 @@
+     {"Video Standard", "Standard video"},
+     {"NO PICTURE", "NESSUNA IMMAGINE"},
+     {"ANALOG STARTING", "AVVIO ANALOGICO"},
+-    {"HD STARTING", "AVVIO HD"},
+     {"STOP RECORDING FIRST", "PRIMA FERMA LA REGISTRAZIONE"},
+-    {"ANALOG FAILED TWICE", "ANALOGICO FALLITO DUE VOLTE: RITORNO A HD"},
++    {"ANALOG FAILED TWICE", "ANALOGICO FALLITO DUE VOLTE: DI NUOVO ASCENT"},
+     {"ANALOG DID NOT START", "ANALOGICO NON AVVIATO"},
+-    {"RADIO DID NOT COME BACK", "LA RADIO HD NON È TORNATA: SPEGNI E RIACCENDI IL VRX"},
++    {"RADIO DID NOT COME BACK", "LA RADIO NON È TORNATA: SPEGNI E RIACCENDI IL VRX"},
+     {"NOT INSTALLED", "NON INSTALLATO"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: l'unità aerea digitale. ANALOG: questo VRX come ricevitore analogico a 5,8 GHz (prova: solo sul banco). Enter cambia: la radio si riavvia e l'immagine arriva dopo qualche secondo. Non da armato né durante una registrazione. All'accensione il VRX è sempre in HD."},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La banda del trasmettitore analogico. Enter sintonizza il canale mostrato sotto in questa banda."},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "Il canale del trasmettitore analogico in questa banda. Enter lo sintonizza."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: il ricevitore prende sempre la migliore delle due antenne. A o B: solo quella."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index bba5005..42f2352 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -593,8 +593,34 @@
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。初回はエアユニットに Patcher で入れた PandoraOS Air 1.12 が必要です（古いものは受け付けません）。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。PandoraOS Air 1.9 以降で使えます（1.9 と 1.10 は Lite+ のみ）。それより古いものは一度 Patcher が必要です。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "前回の更新より前のエアプログラムに戻します（エアユニットに保存済み）。ディスアーム中のみ。エアユニットは再起動します。"},
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "受信機"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "映像システム"},
++    {"CHANNEL", "チャンネル"},
++    {"ACTIVE", "使用中"},
++    {"ENTER: SWITCH", "ENTER：切り替え"},
++    {"The digital air unit (Artlynk).", "デジタルのエアユニット（Artlynk）。"},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "5.8 GHz のアナログ送信機（PAL と NTSC）。切り替えると別の無線ファームウェアを読み込み、約 15 秒間映像がありません。次回の起動もこの方式になります。BACK を 5 秒長押しすると ASCENT に戻ります。"},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "5.8 GHz の HDZero 送信機。切り替えると別の無線ファームウェアを読み込み、約 15 秒間映像がありません。次回の起動もこの方式になります。BACK を 5 秒長押しすると ASCENT に戻ります。"},
++    {"The air unit's channel, as under Link.", "エアユニットのチャンネル。「リンク」と同じです。"},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "HDZero 送信機のチャンネル。Enter で受信します。"},
++    {"AIR UPDATE RUNNING", "エアユニットを更新中"},
++    {"PLEASE WAIT", "お待ちください"},
++    {"SYSTEM BROKE OFF", "映像システムが中断 - ASCENT に戻りました"},
++    {"SYSTEM DID NOT START", "映像システムが2回起動せず - ASCENT に戻りました"},
++    {"ASCENT STARTING", "ASCENT 起動中"},
++    {"Switch to %s?", "%s に切り替えますか？"},
++    {"The radio firmware is loaded again.", "無線ファームウェアを読み込み直します。"},
++    {"This takes about %d seconds. There is no picture meanwhile.", "約 %d 秒かかります。その間は映像がありません。"},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "地上でのみ：ここでは VRX はドローンがアーム中か分かりません。"},
++    {"Only on the ground. In flight the picture would be gone.", "地上でのみ。飛行中は映像が消えます。"},
++    {"Back at any time: hold BACK for 5 seconds.", "いつでも戻れます：BACK を 5 秒長押し。"},
++    {"ENTER: switch", "ENTER：切り替え"},
++    {"Letting go of the radio", "無線を解放中"},
++    {"Loading the radio firmware", "無線ファームウェアを読み込み中"},
++    {"Starting the receiver", "受信機を起動中"},
++    {"%d s of about %d s", "%d 秒 / 約 %d 秒"},
++    {"Second try", "2 回目の試行"},
++    {"Keep holding: back to ASCENT in %d s", "そのまま長押し：あと %d 秒で ASCENT に戻ります"},
+     {"Band", "バンド"},
+     {"Antenna", "アンテナ"},
+     {"Signal", "信号"},
+@@ -602,13 +628,11 @@
+     {"Video Standard", "映像方式"},
+     {"NO PICTURE", "映像なし"},
+     {"ANALOG STARTING", "アナログ起動中"},
+-    {"HD STARTING", "HD 起動中"},
+     {"STOP RECORDING FIRST", "先に録画を停止"},
+-    {"ANALOG FAILED TWICE", "アナログが2回失敗 - HD に戻ります"},
++    {"ANALOG FAILED TWICE", "アナログが2回失敗 - ASCENT に戻りました"},
+     {"ANALOG DID NOT START", "アナログを起動できません"},
+-    {"RADIO DID NOT COME BACK", "HD 無線が復帰しません - VRX の電源を入れ直してください"},
++    {"RADIO DID NOT COME BACK", "無線が復帰しません - VRX の電源を入れ直してください"},
+     {"NOT INSTALLED", "未インストール"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD：デジタルのエアユニット。ANALOG：この VRX を 5.8 GHz アナログ受信機として使います（テスト：机上のみ）。Enter で切り替え：無線が再起動し、数秒後に映像が出ます。アーム中と録画中は切り替えできません。電源を入れた直後は常に HD です。"},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "アナログ送信機のバンド。Enter で、下のチャンネルをこのバンドで受信します。"},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "このバンドでのアナログ送信機のチャンネル。Enter で受信します。"},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：2 本のアンテナのうち良い方を常に使います。A または B：その 1 本だけ。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 5407780..16eb3a1 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -593,8 +593,34 @@
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。PandoraOS Air 1.9 起即可使用（1.9 和 1.10：仅限 Lite+）；更旧的版本需要先用 Patcher 刷一次。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "恢复到上次更新前的天空端程序（保存在天空端）。需上锁；天空端会重启。"},
+     {"Tricks & Rennen", "花式与竞速"},   // 1.12: the menu section
+-    // The analog receiver (RADIO > Receiver)
+-    {"Receiver", "接收机"},
++    // VIDEO SYSTEM (hud_system.cpp) and the analog receiver
++    {"Videosystem", "视频系统"},
++    {"CHANNEL", "频道"},
++    {"ACTIVE", "使用中"},
++    {"ENTER: SWITCH", "ENTER：切换"},
++    {"The digital air unit (Artlynk).", "数字天空端（Artlynk）。"},
++    {"Analog transmitters on 5.8 GHz, PAL and NTSC. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "5.8 GHz 模拟图传，PAL 和 NTSC。切换时会加载另一个无线固件，约 15 秒没有图像。下次开机 VRX 也会进入该系统。按住 BACK 5 秒可返回 ASCENT。"},
++    {"HDZero transmitters on 5.8 GHz. Switching loads another radio firmware and takes about 15 seconds without a picture. The VRX starts in this system next time. BACK held for 5 seconds goes back to ASCENT.", "5.8 GHz HDZero 图传。切换时会加载另一个无线固件，约 15 秒没有图像。下次开机 VRX 也会进入该系统。按住 BACK 5 秒可返回 ASCENT。"},
++    {"The air unit's channel, as under Link.", "天空端的频道，与“链路”中相同。"},
++    {"The HDZero transmitter's channel. Enter tunes to it.", "HDZero 图传的频道。按 Enter 调到该频道。"},
++    {"AIR UPDATE RUNNING", "天空端正在更新"},
++    {"PLEASE WAIT", "请稍候"},
++    {"SYSTEM BROKE OFF", "视频系统中断 - 已返回 ASCENT"},
++    {"SYSTEM DID NOT START", "视频系统两次未能启动 - 已返回 ASCENT"},
++    {"ASCENT STARTING", "正在启动 ASCENT"},
++    {"Switch to %s?", "切换到 %s？"},
++    {"The radio firmware is loaded again.", "将重新加载无线固件。"},
++    {"This takes about %d seconds. There is no picture meanwhile.", "大约需要 %d 秒，期间没有图像。"},
++    {"Only on the ground: the VRX cannot see here whether the drone is armed.", "仅限在地面操作：此时 VRX 无法得知无人机是否已解锁。"},
++    {"Only on the ground. In flight the picture would be gone.", "仅限在地面操作。飞行中会失去图像。"},
++    {"Back at any time: hold BACK for 5 seconds.", "随时可返回：按住 BACK 5 秒。"},
++    {"ENTER: switch", "ENTER：切换"},
++    {"Letting go of the radio", "正在释放无线"},
++    {"Loading the radio firmware", "正在加载无线固件"},
++    {"Starting the receiver", "正在启动接收机"},
++    {"%d s of about %d s", "%d 秒 / 约 %d 秒"},
++    {"Second try", "第二次尝试"},
++    {"Keep holding: back to ASCENT in %d s", "继续按住：%d 秒后返回 ASCENT"},
+     {"Band", "频段"},
+     {"Antenna", "天线"},
+     {"Signal", "信号"},
+@@ -602,13 +628,11 @@
+     {"Video Standard", "视频制式"},
+     {"NO PICTURE", "无图像"},
+     {"ANALOG STARTING", "正在启动模拟接收"},
+-    {"HD STARTING", "正在启动 HD"},
+     {"STOP RECORDING FIRST", "请先停止录制"},
+-    {"ANALOG FAILED TWICE", "模拟接收两次失败 - 返回 HD"},
++    {"ANALOG FAILED TWICE", "模拟接收两次失败 - 已返回 ASCENT"},
+     {"ANALOG DID NOT START", "模拟接收未能启动"},
+-    {"RADIO DID NOT COME BACK", "HD 无线未恢复 - 请将 VRX 关机再开机"},
++    {"RADIO DID NOT COME BACK", "无线未恢复 - 请将 VRX 关机再开机"},
+     {"NOT INSTALLED", "未安装"},
+-    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD：数字天空端。ANALOG：将此 VRX 用作 5.8 GHz 模拟接收机（测试：仅限台架）。按 Enter 切换：无线重新启动，几秒后出现图像。解锁或录制时不能切换。开机后 VRX 始终处于 HD。"},
+     {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "模拟图传的频段。按 Enter 调到该频段中下方显示的频道。"},
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "模拟图传在该频段中的频道。按 Enter 调到该频道。"},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：接收机始终选用两根天线中较好的一根。A 或 B：只用该天线。"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index b4b7645..a2f9591 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -451,7 +451,7 @@ uint64_t OSD::next_render_interval_us() {
+     if (clip_wants_frame_.load(std::memory_order_relaxed)) return 50000;   // 1.12.2-t7: the crash replay's pictures
+ 
+     uint64_t us = (uint64_t)refresh_frequency_ms * 1000;    // idle: 1 s
+-    if (analog_on_.load()) us = std::min<uint64_t>(us, 500000);   // the signal, as often as it is published
++    if (analog_on_.load()) us = std::min<uint64_t>(us, 250000);   // the signal, as often as it is published
+     // (The HUD moving with the craft asks for frames itself while its spring
+     // is settling - see render_frame.)
+     // Connected: figures, freshness and stall detection (the red rails come
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 9cf65bf..a2d2354 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -654,11 +654,36 @@ class OSD : public display::VideoListener {
+         int menu_ar_preset = 1;    // PandoraOS 1.4: RADIO > Profile, kArPresetLabels (applied on Enter)
+         int menu_preset_applied_ = 1;   // the profile in force (kArPresetCustom: the rows are shown)
+         int menu_smooth = 1;       // PandoraOS 1.4: RADIO > Smoothing (display::setting::video_smooth)
+-        // The analog receiver (hud_analog.cpp): RADIO > Receiver and, while it
+-        // is ANALOG, its rows - the only ones RADIO has then. The values are
++        // VIDEO SYSTEM (hud_system.cpp): a row for each system in the image, and under them
++        // the running one's channel. Row ids, not row numbers.
++        enum SystemRow { kVsHeader = 1, kVsSystem = 10, kVsAscentChan = 20, kVsAnBand = 30, kVsAnChan, kVsAnAnt, kVsAnStd, kVsHdzChan = 40 };
++        static constexpr uint32_t kSystemBackMs = 5000;   // BACK held this long: back to ASCENT
++        int      system_card_to_ = 0;                  // the question before a switch: to which
++        uint64_t system_card_until_us_ = 0;            // ... and until when, 0 none
++        std::atomic<uint32_t> system_back_ms_{0};                  // BACK held so far
++        int      menu_hdz_ch_ = 0;
++#if PANDORA_HDZERO
++        gnd::HdzeroState hdzero_;                      // under osd_mutex (analog_sync)
++#endif
++        bool system_here(int s) const;                 // that system is in this image
++        bool system_choice() const;                    // more than ASCENT is
++        int  system_now() const;                       // gnd::VideoSystem, on the way there and back too
++        bool system_moving() const;
++        std::vector<std::pair<const char*, int>> system_items() const;
++        int  system_row(int i) const;
++        void system_value(int i, char* out, size_t cap);
++        void system_step(int i, int dir);
++        const char* system_blocked() const;
++        void system_enter(int i);
++        void system_card_key(bool ok);
++        void system_go(int to);
++        void system_frame();
++        void draw_system_card(float px, float py, float pw, float ph);
++        void draw_system_progress(float px, float py, float pw, float ph, const char* what, int step, int attempt, uint64_t since_us);
++        void draw_system_back(float px, float py, float pw, float ph);
++        // The analog receiver (hud_analog.cpp): its rows there. The values are
+         // the menu's, told to the receiver on Enter.
+-        enum AnalogRow { kRfReceiver = 30, kRfAnBand, kRfAnChan, kRfAnAnt, kRfAnStd };
+-        int menu_an_rx = 0, menu_an_band = 0, menu_an_ch = 0, menu_an_ant = 0, menu_an_std = 0;
++        int menu_an_band = 0, menu_an_ch = 0, menu_an_ant = 0, menu_an_std = 0;
+         int an_band_ = -1, an_ch_ = -1;             // what the pilot tuned by (a frequency can have several names)
+         void analog_recall_name();                  // ... read back from the settings, once
+         gnd::AnalogState analog_;                   // under osd_mutex (sync_radio)
+@@ -780,8 +805,9 @@ class OSD : public display::VideoListener {
+         // blade (ui_side_tabs: SERIAL, then INFO), and numbered last so no other tab moves.
+         // TRICKS & RACE (8, PandoraOS 1.12): the trick counter and the virtual race, a
+         // section of their own (they were under SYSTEM > EXTRAS); listed after HUD.
+-        static const int kMenuTabs = 9, kMenuRows = 24;
+-        static const int kTabDvr = 4, kTabSystem = 5, kTabAirInfo = 6, kTabAirSerial = 7, kTabPlay = 8;
++        // VIDEO SYSTEM (9): which system the VRX receives; first in the rail, and only where there is a choice.
++        static const int kMenuTabs = 10, kMenuRows = 24;
++        static const int kTabDvr = 4, kTabSystem = 5, kTabAirInfo = 6, kTabAirSerial = 7, kTabPlay = 8, kTabVideoSys = 9;
+         // TRICKS & RACE rows, headers included, in the order they are listed.
+         enum PlayRow { kPlayHdrTricks = 0, kPlayTricks, kPlayHighlights, kPlayScores, kPlayHdrRace, kPlayRace, kPlayRaceNow, kPlayRaceSize };
+         static constexpr int kRaceScale[] = {100, 75, 50, 35, 25, 15};   // 1.12-t3: Track Size, percent
+@@ -1594,6 +1620,7 @@ class OSD : public display::VideoListener {
+         void menu_action_status(int tab, int i, char* hint, size_t hcap,
+                                 char* status, size_t scap);
+         std::vector<MenuItem> menu_items(int tab) const;
++        void system_menu(std::vector<MenuItem>& items) const;   // hud_system.cpp
+         // A row whose part this receiver does not have (the AR9311's: the HUD drawn on the CPU).
+         bool box_lacks(int tab, int i) const;
+         MenuItem video_mode_item() const;
+@@ -1681,6 +1708,7 @@ class OSD : public display::VideoListener {
+         bool is_dvr_screen_enabled() { return dvr_screen; }
+ 
+         void stop();
++        bool system_back_held(uint64_t ms);   // the button thread, in a system beside ASCENT (hud_system.cpp)
+         // Called by renderer thread every time a FPV frame is successfully flipped.
+         void notify_video_frame(bool is_keyframe = false) override;
+ 
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index fa62518..06660c8 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -83,7 +83,7 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     if (air_prompt_again_ && O.phase.load() != kg::AirOtaLink::kFailed) air_prompt_again_ = false;
+     // 1.12.4: whatever else is open, or would take the next OK for itself, comes first.
+     const bool may_open = air_prompt_gate_.open(menu_open || gallery_.active() || picker_open_ || (assist_page_ && assist_page_ != 4) || finder_open_ ||
+-        kg::games().running() || lang_pick_open_ || name_open_ || ant_open_ || hud_edit_el_ >= 0 || wifi_card_until_us_ || retx_card_until_us_ ||
++        kg::games().running() || lang_pick_open_ || name_open_ || ant_open_ || hud_edit_el_ >= 0 || wifi_card_until_us_ || system_card_until_us_ || retx_card_until_us_ ||
+         screen_confirm_ || sync_confirm_ || (crash_active_ && !crash_prompted_), now, key_us_.load());
+     if (air_prompt_again_ && in.link_up && in.bf.arm != 1 && arm_seen_ != 1 && may_open) {
+         air_prompt_again_ = false;
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index a4db4c5..7201837 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -88,7 +88,7 @@ bool        ui_lang_comma();             // a comma for the decimal point in tho
+ std::string track_label(const std::string& id, const std::string& name);   // a built-in track's name in the menu's language, for the screen only
+ bool        ui_lang_cjk();               // Chinese or Japanese: no spaces to wrap at
+ 
+-inline constexpr const char* kTabNames[9] = { "VIDEO", "RADIO", "HUD", "DISPLAY", "DVR", "SYSTEM", "INFO", "SERIAL", "TRICKS & RACE" };
++inline constexpr const char* kTabNames[10] = { "VIDEO", "RADIO", "HUD", "DISPLAY", "DVR", "SYSTEM", "INFO", "SERIAL", "TRICKS & RACE", "VIDEO SYSTEM" };
+ 
+ // AR8030 RF menu. The rows are Channel (the channel page, where AUTO is the
+ // old Channel Hop), TX Power and Standby Mode; MCS, Bandwidth and LNA Mode were
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index a114912..66ad730 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -377,6 +377,7 @@ void OSD::frame_timers() {
+         printf("menu: Radio Retries back to the default - the air unit had no link with OFF\n");
+     }
+     if (retx_card_until_us_ && get_time_us() >= retx_card_until_us_) { retx_card_until_us_ = 0; render_requested = true; }
++    system_frame();
+     if (wifi_card_until_us_ && get_time_us() >= wifi_card_until_us_) {
+         wifi_card_until_us_ = 0; menu_wifi_ap = wifi_ap_on() ? 1 : 0; render_requested = true;
+         printf("menu: wifi left off (antenna card timed out)\n");
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index fd0029f..40d7802 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -79,6 +79,14 @@ void OSD::handle_key(int key) {
+         pthread_mutex_unlock(&osd_mutex);
+         return;
+     }
++    // VIDEO SYSTEM's question before a switch: the same.
++    if (system_card_until_us_) {
++        system_card_key(key == 13 || key == '\n');
++        render_requested = true;
++        hud_wake_.poke();
++        pthread_mutex_unlock(&osd_mutex);
++        return;
++    }
+     // PandoraOS: the Radio Retries card ("power the air unit up again") goes
+     // with the next key, which does nothing else.
+     if (retx_card_until_us_) {
+@@ -332,7 +340,7 @@ void OSD::handle_key(int key) {
+              analog_seed_menu();
+              if (analog_on_) {
+                  const std::vector<int> tabs = ui_side_tabs(0);
+-                 if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) { ui_side_tab_[0] = menu_tab = 1; menu_index = 0; }
++                 if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) { ui_side_tab_[0] = menu_tab = kTabVideoSys; menu_index = 0; }
+              }
+              menu_refresh_options();      // seeded: work out what row 0 shows
+         }
+@@ -593,9 +601,6 @@ void OSD::handle_key(int key) {
+                         case 5:
+                             chan_open();
+                             break;
+-                        case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+-                            analog_enter(rfi[menu_index].second);
+-                            break;
+                         case 18:     // 1.1.5: Antenna Check, over the video with the menu closed
+                             ant_open_ = true;
+                             ant_snr_.clear(); ant_a_.clear(); ant_b_.clear();
+@@ -786,6 +791,8 @@ void OSD::handle_key(int key) {
+                     settings_.set(dvr::setting::dvr_screen, dvr_screen);
+                     DvrRecorder::instance().set_screen_mode(dvr_screen || analog_on_);   // (analog has only the screen)
+                 }
++            } else if (menu_tab == kTabVideoSys) {
++                system_enter(menu_index);
+             } else if (menu_tab == kTabPlay) {   // 1.12: TRICKS & RACE
+                 if (menu_index == kPlayScores) assist_menu_enter("Highscores");
+                 else if (menu_index == kPlayRace) race_page_open();
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index ce7ffe7..44e40b1 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -19,11 +19,6 @@
+ 
+ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+     std::vector<std::pair<const char*, int>> v;
+-    // ANALOG: the receiver's own rows. HD: the way there comes last in both
+-    // lists below, where it moves no other row.
+-    if (analog_on_)
+-        return {{"Receiver", kRfReceiver}, {"Band", kRfAnBand}, {"Channel", kRfAnChan},
+-                {"Antenna", kRfAnAnt}, {"Video Standard", kRfAnStd}};
+     // Unlinked: binding is the only thing this tab can do, and the only time
+     // it makes sense - it is how an air unit becomes associated in the first
+     // place. Linked: an air unit is already associated, so Bind is hidden and
+@@ -39,7 +34,6 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+         v.push_back({"TX Power Mode", 16});
+         v.push_back({"TX Power", 1});
+         v.push_back({"Radio Retries", 20});   // PandoraOS: greyed until linked
+-        if (analog_box()) v.push_back({"Receiver", kRfReceiver});
+         return v;
+     }
+     // Channel opens the channel page. Channel Hop (id 7) was the other half of
+@@ -98,7 +92,6 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+         v.push_back({"Smoothing", 24});
+     }
+     v.push_back({"Auto Standby", 8});
+-    if (analog_box()) v.push_back({"Receiver", kRfReceiver});
+     return v;
+ }
+ 
+@@ -920,18 +913,6 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "Each block the air radio has to send again takes the link one MCS "
+                     "lower at once, and it climbs back only after 5 s without one: steadier "
+                     "latency, less bitrate. OFF, the default: the MCS follows the signal."}); break;
+-                case kRfReceiver: items.push_back({it.first, 1,
+-                    "HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). "
+-                    "Enter switches: the radio starts anew, the picture is there after a few seconds. "
+-                    "Not while armed or recording. After switching on, the VRX is always in HD."}); break;
+-                case kRfAnBand: items.push_back({it.first, 1,
+-                    "The analog transmitter's band. Enter tunes to the channel shown below in this band."}); break;
+-                case kRfAnChan: items.push_back({it.first, 1,
+-                    "The analog transmitter's channel in this band. Enter tunes to it."}); break;
+-                case kRfAnAnt: items.push_back({it.first, 1,
+-                    "AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one."}); break;
+-                case kRfAnStd: items.push_back({it.first, 1,
+-                    "The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one."}); break;
+                 default: items.push_back({it.first, 1}); break;
+             }
+         }
+@@ -1114,6 +1095,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             {"Frames", 0, "MSP frames received and understood, with the rate."},
+             {"Data", 0, "Flight controller frames arriving, in bytes a second. Measured while this tab is open."},
+         };
++    } else if (tab == kTabVideoSys) {
++        system_menu(items);
+     } else if (tab == kTabPlay) { // TRICKS & RACE (1.12) - order matches PlayRow in osd.hpp
+         items.push_back({"TRICKS", 2});
+         items.push_back({"Trick Counter", 1, "Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, "
+@@ -1259,7 +1242,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         for (auto& it : items) {
+             if (it.type == 2) continue;
+             const bool air_row = air_tab ||
+-                (tab == 1 && !analog_on_ && it.label && (!strcmp(it.label, "Channel") || !strcmp(it.label, "TX Power Mode") ||
++                (tab == 1 && it.label && (!strcmp(it.label, "Channel") || !strcmp(it.label, "TX Power Mode") ||
+                                           !strcmp(it.label, "TX Power") || !strcmp(it.label, "Radio Retries")));
+             if (!air_row) continue;
+             it.type = 0;
+@@ -1687,9 +1670,6 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                case 22: if (kg::encprof_link().air.load()) menu_ar_heal = menu_step(menu_ar_heal, dir, kArHealCount); break;
+                case 23: menu_ar_preset = menu_step(menu_ar_preset, dir, kArPresetCount); break;
+                case 24: menu_smooth = menu_step(menu_smooth, dir, 3); break;   // applied on Enter
+-               case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+-                   analog_step(rfi[menu_index].second, dir);           // applied on Enter
+-                   break;
+                default: break;
+            }
+        }
+@@ -1919,6 +1899,8 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 dvr::UsbCamera::instance().set(menu_usb_cam_ != 0);
+             }
+         }
++    } else if (menu_tab == kTabVideoSys) {
++        system_step(menu_index, dir);   // applied on Enter
+     } else if (menu_tab == kTabPlay) {   // 1.12: TRICKS & RACE
+         if (menu_index == kPlayHighlights) {   // PandoraOS 1.9.1
+             menu_highlights_ = menu_step(menu_highlights_, dir, 2);
+@@ -2233,9 +2215,6 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 case 24:    // PandoraOS 1.4: Smoothing
+                     snprintf(val_buf, cap, "< %s >", menu_de(menu_smooth == 2 ? "STEADY" : menu_smooth ? "ON" : "OFF"));
+                     break;
+-                case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+-                    analog_value(rfi[i].second, val_buf, cap);
+-                    break;
+                 default: break;
+             }
+         }
+@@ -2411,6 +2390,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             } else if (!strcmp(L, "Frames")) {
+                 if (linked) snprintf(val_buf, cap, "%u  (%.0f/s)", (unsigned)g.frames, serial_rate_);
+             }
++        } else if (menu_tab == kTabVideoSys) {
++            system_value(i, val_buf, cap);
+         } else if (menu_tab == kTabPlay) {   // 1.12: TRICKS & RACE
+             if (i == kPlayHighlights) {
+                 snprintf(val_buf, cap, "< %s >", menu_highlights_ ? "ON" : "OFF");
+@@ -2518,11 +2499,13 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+ std::vector<int> OSD::ui_side_tabs(int) const {
+     // Analog: the air unit's sections, the HUD's (styles made of HD's figures)
+     // and TRICKS & RACE have nothing to show.
+-    if (analog_on_) return { 1, 3, +kTabDvr, +kTabSystem };
++    if (analog_on_) return { +kTabVideoSys, 3, +kTabDvr, +kTabSystem };
+     // PandoraOS: one menu, every section in the rail. Air unit sections stay
+     // listed without a link; their rows are greyed (menu_items).
+     // 1.12: TRICKS & RACE right after HUD - what PandoraOS has that nothing else has.
+-    return { 0, 1, 2, +kTabPlay, 3, kTabDvr, kTabSystem, +kTabAirInfo, +kTabAirSerial };
++    std::vector<int> v = { 0, 1, 2, +kTabPlay, 3, kTabDvr, kTabSystem, +kTabAirInfo, +kTabAirSerial };
++    if (system_choice()) v.insert(v.begin(), +kTabVideoSys);   // PandoraOS: which system, before all else
++    return v;
+ }
+ 
+ // Where a folded blade is, in pixels from the top left: its side of the
+diff --git a/hud/parts.hpp b/hud/parts.hpp
+index 0654d66..11a19a8 100644
+--- a/hud/parts.hpp
++++ b/hud/parts.hpp
+@@ -8,6 +8,7 @@
+ #include "system/air/radio.hpp"
+ #include "system/air/unit.hpp"
+ #include "system/gnd/analog.hpp"
++#include "system/gnd/hdzero.hpp"
+ #include "system/gnd/radio.hpp"
+ #include "system/gnd/timing.hpp"
+ 
+@@ -22,6 +23,7 @@ struct Parts {
+     gnd::Radio& radio;
+     gnd::Timing& timing;
+     gnd::Analog* analog = nullptr;   // the analog receiver; null where the box cannot have one
++    gnd::Hdzero* hdzero = nullptr;   // HDZero (PANDORA_HDZERO); null while there is no receiver for it
+ };
+ 
+ }  // namespace hud
+diff --git a/system/gnd/analog.hpp b/system/gnd/analog.hpp
+index 440c6ae..f8b80ee 100644
+--- a/system/gnd/analog.hpp
++++ b/system/gnd/analog.hpp
+@@ -6,6 +6,7 @@
+ #include <cstdint>
+ 
+ #include "system/gnd/analog_options.hpp"
++#include "system/gnd/video_system.hpp"
+ #include "system/part.hpp"
+ 
+ namespace gnd {
+@@ -23,6 +24,9 @@ inline constexpr const char* kAnalogEngineVersion = "0.1.0-beta10";
+ struct AnalogState {
+     bool installed = false;     // the analog radio image is on the box
+     int mode = ANALOG_OFF;      // AnalogMode
++    int step = 0;               // while it starts or is left: SystemStep, for the card on the screen
++    int attempt = 1;            // while it starts: the first or the second try
++    uint64_t since_us = 0;      // when this switch was asked for
+     int freq_mhz = 0;           // tuned
+     bool locked = false;        // a picture is locked
+     bool pal = false;           // its standard
+diff --git a/system/gnd/hdzero.hpp b/system/gnd/hdzero.hpp
+new file mode 100644
+index 0000000..2f6b9d1
+--- /dev/null
++++ b/system/gnd/hdzero.hpp
+@@ -0,0 +1,37 @@
++#pragma once
++// PandoraOS: HDZero as a video system (system/gnd/video_system.hpp) - the part only, no receiver in this tree
++// yet. With PANDORA_HDZERO=ON the menu lists HDZERO where hud::Parts::hdzero is given and its state says
++// installed. To put one in: implement this class, make it in app/main.cpp beside the analog receiver, run it
++// in app/wiring.cpp's loop as analog::Receiver::run() is, and draw its HUD where analog's is (hud/hud_analog.cpp).
++#include <cstdint>
++
++#include "system/part.hpp"
++
++namespace gnd {
++
++struct HdzeroChannel { const char* name; int16_t mhz; };
++// The channels an HDZero transmitter offers in the 5.8 GHz band, at the frequencies these names always have
++// (gnd::kAnalogBands). Its low band is left out until a receiver for it is there.
++inline constexpr HdzeroChannel kHdzeroChannels[] = {
++    {"R1", 5658}, {"R2", 5695}, {"R3", 5732}, {"R4", 5769}, {"R5", 5806}, {"R6", 5843}, {"R7", 5880}, {"R8", 5917},
++    {"E1", 5705}, {"F1", 5740}, {"F2", 5760}, {"F4", 5800},
++};
++inline constexpr int kHdzeroChannelCount = (int)(sizeof kHdzeroChannels / sizeof kHdzeroChannels[0]);
++
++struct HdzeroState {
++    bool installed = false;     // its radio firmware and its receiver are in the image
++    int mode = 0;               // AnalogMode's values: 0 off, 1 on the way there, 2 on, 3 on the way back
++    int step = 0;               // SystemStep
++    uint64_t since_us = 0;      // when the switch was asked for
++    int channel = 0;            // of kHdzeroChannels, kept under a setting of its own
++    bool locked = false;        // a picture is there
++    char error[64] = {0};       // why the last switch failed ("" = it did not)
++};
++
++class Hdzero : public Part<HdzeroState> {
++public:
++    virtual void set_on(bool on) = 0;      // as Analog::set_analog
++    virtual void tune(int channel) = 0;    // of kHdzeroChannels; saved. Receiving only.
++};
++
++}  // namespace gnd
+diff --git a/system/gnd/video_system.hpp b/system/gnd/video_system.hpp
+new file mode 100644
+index 0000000..1a5a8c9
+--- /dev/null
++++ b/system/gnd/video_system.hpp
+@@ -0,0 +1,85 @@
++#pragma once
++// PandoraOS: the video systems a VRX can receive, one at a time (the menu's VIDEO SYSTEM section).
++// ASCENT is the digital link with the radio's own firmware (Artlynk); the others load another radio
++// firmware and have the radio to themselves until they are left. Which of them are listed is decided
++// by what is in the image (state().installed), never by this file.
++//
++// A system beside ASCENT is a part with three things for the switch: set_on/set_analog, a state with
++// installed, mode and error, and a run() on the radio thread (app/wiring.cpp) that takes the radio
++// and gives it back on its normal firmware.
++#include <algorithm>
++#include <cstdint>
++
++#include "base/settings.hpp"
++
++namespace gnd {
++
++enum VideoSystem { kSystemAscent = 0, kSystemAnalog, kSystemHdzero, kSystemCount };
++
++// Names, the same in every language.
++inline const char* video_system_name(int s) {
++    static const char* const n[kSystemCount] = {"ASCENT", "ANALOG", "HDZERO"};
++    return n[s < 0 || s >= kSystemCount ? 0 : s];
++}
++
++// How long a switch takes, as AnalogAscention measured it (14 to 16 s): what the menu says and the
++// progress bar runs to. Not measured on our own VRX yet.
++inline constexpr int kSystemSwitchS = 15;
++
++// Where a switch stands (AnalogState::step, HdzeroState::step), for the card on the screen.
++enum SystemStep { kStepRadioFree = 0, kStepFirmware, kStepReceiver };
++
++namespace setting {
++inline constexpr Setting<int> video_system{"video_system", 0};               // VideoSystem to start with
++inline constexpr Setting<int> video_system_tries{"video_system_tries", 0};   // starts in it that have not proved good
++}  // namespace setting
++
++// What to start with. A system other than ASCENT is kept only once it has run for kGoodUs, and each
++// start in it is counted before it begins: two in a row that did not get that far (the power went, the
++// box hung) and the VRX is back in ASCENT for good. So no fault in it can come back at every start.
++struct SystemStart {
++    static constexpr uint64_t kGoodUs = 10000000;
++    static constexpr int kTries = 2;
++    int system = kSystemAscent;
++    bool forget = false;        // the saved choice goes: ASCENT from now on
++    int tries = 0;              // to be saved before it starts
++    const char* why = "";       // for the screen (a key of tr()), "" nothing to say
++};
++// here: that system is in the image. crashed: this program ended in it without leaving it, the box still
++// up. back_held: BACK held down as the program starts.
++inline SystemStart system_start(int saved, int tries, bool here, bool crashed, bool back_held) {
++    SystemStart r;
++    if (saved <= kSystemAscent || saved >= kSystemCount) { r.forget = saved != 0; return r; }
++    r.forget = true;
++    if (!here) return r;
++    if (back_held) return r;
++    if (crashed) { r.why = "SYSTEM BROKE OFF"; return r; }
++    if (tries >= SystemStart::kTries) { r.why = "SYSTEM DID NOT START"; return r; }
++    r.system = saved; r.forget = false; r.tries = std::max(0, tries) + 1;
++    return r;
++}
++
++// The choice as the settings hold it. On disk at once: the power may go at any moment.
++inline SystemStart system_start_take(Settings& s, bool here, bool crashed, bool back_held) {
++    const int saved = s.get(setting::video_system), tries = s.get(setting::video_system_tries);
++    const SystemStart r = system_start(saved, tries, here, crashed, back_held);
++    if (r.forget) { s.set(setting::video_system, 0); s.set(setting::video_system_tries, 0); }
++    else if (r.tries != tries) s.set(setting::video_system_tries, r.tries);
++    if (r.forget || r.tries != tries) s.flush();
++    return r;
++}
++// It has run well: from now on the VRX starts in it.
++inline void system_proved(Settings& s, int system) {
++    if (s.get(setting::video_system) != system) s.set(setting::video_system, system);
++    if (s.get(setting::video_system_tries) != 0) s.set(setting::video_system_tries, 0);
++    s.flush();
++}
++// It was left, or it failed. wait: until it is on disk (not on the HUD's threads).
++inline void system_forget(Settings& s, bool wait = true) {
++    if (s.get(setting::video_system) == 0 && s.get(setting::video_system_tries) == 0) return;
++    s.set(setting::video_system, 0);
++    s.set(setting::video_system_tries, 0);
++    if (wait) s.flush();
++}
++
++}  // namespace gnd
+diff --git a/tools/test/analog_receiver_test.cpp b/tools/test/analog_receiver_test.cpp
+index 05bc7ad..731e05d 100644
+--- a/tools/test/analog_receiver_test.cpp
++++ b/tools/test/analog_receiver_test.cpp
+@@ -319,7 +319,7 @@ int main() {
+             Settings s;
+             s.load(file);
+             analog::Receiver r(s, nullptr, false, p);
+-            CHECK(!r.wants_analog());
++            CHECK(!r.wants_analog() && r.found_crash());
+         }
+         CHECK(as_before());
+         CHECK(slurp(calls) == "fw= cfg= path=\n");
+@@ -443,7 +443,7 @@ int main() {
+         CHECK(!l.again(5 * s));
+     }
+ 
+-    // ---- a whole switch on a box without a radio: two tries, then HD with
++    // ---- a whole switch on a box without a radio: two tries, then ASCENT with
+     // a message, and the box as it was
+     {
+         analog::SystemPaths u = p;
+@@ -476,7 +476,61 @@ int main() {
+         unsetenv("ARLINK_DEV");
+     }
+ 
+-    // ---- RADIO > Receiver is not kept: every start is in HD
++    // ---- the choice at the start (system/gnd/video_system.hpp): kept once it has proved good, never a loop
++    {
++        using namespace gnd;
++        namespace vs = gnd::setting;
++        const std::string file = d + "/system.yaml";
++        put(file, "");
++        auto start = [&](bool here, bool crashed, bool back) {
++            Settings s; s.load(file);
++            return system_start_take(s, here, crashed, back);
++        };
++        auto on_disk = [&](int sys, int tries) {
++            Settings s; s.load(file);
++            return s.get(vs::video_system) == sys && s.get(vs::video_system_tries) == tries;
++        };
++        auto choose = [&] { Settings s; s.load(file); system_proved(s, kSystemAnalog); };
++        CHECK(start(true, false, false).system == kSystemAscent && slurp(file).find("video_system") == std::string::npos);   // never chosen: nothing written
++        choose();
++        CHECK(on_disk(kSystemAnalog, 0));
++        // The power goes in the start, twice: the third is in ASCENT, with a word why, and so is every one after it.
++        CHECK(start(true, false, false).system == kSystemAnalog && on_disk(kSystemAnalog, 1));
++        CHECK(start(true, false, false).system == kSystemAnalog && on_disk(kSystemAnalog, 2));
++        { const SystemStart r = start(true, false, false); CHECK(r.system == kSystemAscent && std::string(r.why) == "SYSTEM DID NOT START"); }
++        CHECK(on_disk(0, 0) && start(true, false, false).system == kSystemAscent);
++        // One start that proves good clears the count: a hundred power cuts in ANALOG stay in ANALOG.
++        choose();
++        for (int i = 0; i < 100; i++) { CHECK(start(true, false, false).system == kSystemAnalog); choose(); }
++        // A crash in it: ASCENT at once. BACK held: ASCENT, nothing to say. Taken out of the image: ASCENT.
++        { const SystemStart r = start(true, true, false); CHECK(r.system == kSystemAscent && std::string(r.why) == "SYSTEM BROKE OFF" && on_disk(0, 0)); }
++        choose(); { const SystemStart r = start(true, false, true); CHECK(r.system == kSystemAscent && !r.why[0] && on_disk(0, 0)); }
++        choose(); CHECK(start(false, false, false).system == kSystemAscent && on_disk(0, 0));
++        // Nonsense in the file.
++        for (int v : {-1, 3, 77}) { { Settings s; s.load(file); s.set(vs::video_system, v); s.flush(); } CHECK(start(true, false, false).system == kSystemAscent && on_disk(0, 0)); }
++        choose(); { Settings s; s.load(file); s.set(vs::video_system_tries, -5); s.flush(); } CHECK(start(true, false, false).tries == 1);
++        // The receiver takes the start, and leaving it (or failing twice, above) forgets the choice.
++        choose();
++        {
++            Settings s; s.load(file);
++            analog::Receiver r(s, nullptr, false, p);
++            CHECK(!r.found_crash() && !r.wants_analog());
++            r.start(true, "");
++            CHECK(r.wants_analog() && r.state().mode == ANALOG_ENTERING && r.state().since_us > 0);
++            r.set_analog(false);
++            CHECK(!r.wants_analog());
++            s.flush();
++        }
++        CHECK(on_disk(0, 0));
++        {
++            Settings s; s.load(file);
++            analog::Receiver r(s, nullptr, false, p);
++            r.start(false, "SYSTEM BROKE OFF");
++            CHECK(!r.wants_analog() && r.state().mode == ANALOG_OFF && std::string(r.state().error) == "SYSTEM BROKE OFF");
++        }
++    }
++
++    // ---- asked for and not run yet: not kept, the next start is in ASCENT
+     {
+         const std::string file = d + "/kestrel-gnd.yaml";
+         put(file, "analog_receiver: true\n");             // (a file from kestrel-gnd itself)
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index e6992d1..42224e3 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,12 +7,12 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kStutters, kOneLong, kUnsmooth, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbNoReturn, kGatesSlow, kUsbUgly, kDarkLong, kDarkUgly, kAnDead, kAnNoHd, kAnUgly, kAnNoB, kAnFades, kAnBoots };
++enum Fault { kNone, kStutters, kOneLong, kUnsmooth, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbNoReturn, kGatesSlow, kUsbUgly, kDarkLong, kDarkUgly, kAnDead, kAnNoHd, kAnUgly, kAnNoB, kAnFades, kAnBoots, kAnBackDead };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+     std::string prev, log; int shown_fly = 0; uint64_t fly_dark = 0;
+-    uint64_t an_t = 0; bool an_was = false; int vtx = 0;
++    uint64_t an_t = 0, held = 0; bool an_was = false, an_kept = false; int vtx = 0;
+     explicit Bench(Fault x) : f(x) { in.an_here = in.an_can_hold = true; in.air_up = 1; in.exp_cap = 4000; in.exp_us = 900; }
+     void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim || f == kNoAnimPack) anim_from = 0; used = true;
+             if ((g.auto_rec == 1 || (g.auto_rec < 0 && own_auto)) && f != kNoRec && !rec) { rec = rec_auto = true; }
+@@ -29,6 +29,7 @@ struct Bench {
+         if (t < act) return;
+         if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUnsmooth && has("Smooth to you")) && !(f == kUsbUgly && has("Smooth")) && !(f == kDarkUgly && has("Still dark")) && !(f == kAnUgly && has("Analog picture good")));
+         else if (has("Lights off")) { in.exp_us = f == kDarkLong ? 8888 : 6000; g.key(true); }
++        else if (has("Hold BACK for 5")) { if (!held) { held = t; g.key(false); } else if (t > held + 5000000 && f != kAnBackDead) an_kept = false; }   // the press is a key too
+         else if (has("then OK")) { vtx = has("5769") ? 5769 : 5843; g.key(true); }
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+         else if (has("by USB-C")) { if (!usb_dev) usb_t = t; usb_dev = true; }
+@@ -61,7 +62,7 @@ struct Bench {
+             if (g.usb_cam != 1) { in.usb = f == kUsbStays && in.usb ? 2 : 0; usb_on = 0; }      // the camera: a second to come up, the app open 3 s after the cable
+             else { if (!usb_on) { usb_on = t; usb_ons++; } in.usb = f == kUsbFails || (f == kUsbNoReturn && usb_ons > 1) ? -1 : t < usb_on + 1000000 ? 1 : !usb_dev ? 2 : t < usb_t + 3000000 ? 3 : 4; }
+             saw |= g.usb_count; in.usb_slow = f == kUsbSlow && saw == 3; gsaw |= g.gate_count; in.gates_slow = f == kGatesSlow && gsaw == 3;
+-            if ((g.analog == 1) != an_was) { an_was = g.analog == 1; an_t = t; }       // the receiver: 5 s to analog, 8 s back
++            if (const bool want = g.analog >= 0 ? g.analog == 1 : an_kept; want != an_was) { an_was = want; an_t = t; }       // the receiver: 5 s to analog, 8 s back
+             in.an_mode = an_was ? (t < an_t + 5000000 ? 1 : f == kAnDead ? 0 : 2) : (an_t && t < an_t + 8000000 ? 3 : 0); in.an_error = f == kAnDead && an_was && t > an_t + 5000000;
+             if (g.an_mhz) in.an_mhz = g.an_mhz;
+             in.an_ant = g.an_ant;
+@@ -82,7 +83,7 @@ struct Bench {
+             const int at = g.step();
+             if (at != GuidedTest::kCheck && at != GuidedTest::kAnBack) { printf("stuck at %d: %s\n", at + 1, g.line.c_str()); break; }
+             GuidedTest n(false); n.restore(at, g.results()); g = n; cut = true; in.file_s = f == kFileBad ? -1 : 15;
+-            an_was = false; an_t = at == GuidedTest::kAnBack && f == kAnBoots ? t : 0;
++            an_was = false; an_t = 0; an_kept = at == GuidedTest::kAnBack && f != kAnBoots;   // it starts in the system it was in
+         }
+         return g.results();
+     }
+@@ -97,7 +98,7 @@ int main() {
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+         {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates}, {kStutters, GuidedTest::kSmooth}, {kOneLong, GuidedTest::kSmooth}, {kUnsmooth, GuidedTest::kSmooth},
+         {kUsbFails, GuidedTest::kUsbCam}, {kUsbSlow, GuidedTest::kUsbCam}, {kUsbStays, GuidedTest::kUsbCam}, {kUsbUgly, GuidedTest::kUsbCam}, {kUsbNoReturn, GuidedTest::kUsbCam}, {kGatesSlow, GuidedTest::kGates}, {kDarkLong, GuidedTest::kDark}, {kDarkUgly, GuidedTest::kDark}, {kAnDead, GuidedTest::kAnSwitch}, {kAnNoHd, GuidedTest::kAnSwitch}, {kAnUgly, GuidedTest::kAnPic},
+-        {kAnNoB, GuidedTest::kAnChan}, {kAnFades, GuidedTest::kAnLong}, {kAnBoots, GuidedTest::kAnBack}};
++        {kAnNoB, GuidedTest::kAnChan}, {kAnFades, GuidedTest::kAnLong}, {kAnBoots, GuidedTest::kAnBack}, {kAnBackDead, GuidedTest::kAnBack}};
+     for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+@@ -205,13 +206,13 @@ int main() {
+         CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(1); CHECK(g.line.find("Still too light") != std::string::npos); in.exp_us = 4000; go(10); CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(5); CHECK(g.line.find("Keep it that dark") != std::string::npos); in.exp_us = 900; go(1); CHECK(g.line.find("Lights off") != std::string::npos);
+         in.exp_us = how == 3 ? 8888 : 6000; go(1); g.key(true); go(19); if (how == 3) { CHECK(g.results()[GuidedTest::kDark] == 'f'); continue; }
+         CHECK(g.line.find("picture usable") != std::string::npos); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kDark] == 'o'); }
+-    // Analog left out whichever way: the receiver is asked back to HD, and what needs the transmitter goes with its first step.
++    // Analog left out whichever way: the receiver is asked back to ASCENT, and what needs the transmitter goes with its first step.
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.an_here = true; g.restore(GuidedTest::kAnPic, "oooooooooooooooooooo-----");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(3); g.key(false); go(3); CHECK(g.step() == GuidedTest::kAnCut && std::string(g.results()) == "oooooooooooooooooooosss--"); CHECK(g.analog == 1); in.an_mode = 2; go(1); g.key(false); go(3); CHECK(g.analog == 0 && std::string(g.results()) == "oooooooooooooooooooosssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = in.an_here = true; in.arm = 0; g.restore(GuidedTest::kAnCut, "ooooooooooooooooooooooo--");   // BACK at "cut the power now": to HD, and once more is no power cut
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(1); in.an_mode = 2; go(6); CHECK(g.analog == 1 && g.line.find("CUT THE VRX") != std::string::npos); g.key(false); go(3); CHECK(g.analog == 0 && g.results()[GuidedTest::kAnBack] == 's'); }
++      go(1); in.an_mode = 2; go(17); CHECK(g.analog == 1 && g.line.find("CUT THE VRX") != std::string::npos); g.key(false); go(3); CHECK(g.analog == 0 && g.results()[GuidedTest::kAnBack] == 's'); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAnSwitch, "ooooooooooooooooooo------");   // no receiver in the build
+       for (uint64_t t = 1000000; t < 60000000; t += 16667) { in.now = t; g.run(in); CHECK(g.analog != 1); } CHECK(std::string(g.results()) == "ooooooooooooooooooossssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.recording = in.an_here = true; g.restore(GuidedTest::kAnSwitch, "ooooooooooooooooooo------");   // never under a recording
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 998f8e8..50f44c5 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -75,6 +75,7 @@ const char kestrel_gnd_git_hash[]   = "0000000";
+ // PandoraOS 1.2: a clock the clips step by hand (HUD_CLIP), so animations
+ // are captured frame by frame however slow the software renderer is.
+ #include <sys/syscall.h>
++#include "base/assist.hpp"
+ #include "base/lat_test.hpp"
+ #include "base/detect.hpp"
+ #include "hal/hdmi_beep.hpp"
+@@ -220,7 +221,9 @@ struct FakeTiming : Fake<gnd::Timing> {};
+ 
+ // The analog receiver of a box that has one (HUD_ANALOG).
+ struct FakeAnalog : Fake<gnd::Analog> {
+-    void set_analog(bool on) override { s.mode = on ? gnd::ANALOG_ENTERING : gnd::ANALOG_LEAVING; publish(); }
++    void set_analog(bool on) override {
++        s.mode = on ? gnd::ANALOG_ENTERING : gnd::ANALOG_LEAVING; s.step = on ? 1 : 0; s.attempt = 1; s.since_us = get_time_us(); s.error[0] = 0; publish();
++    }
+     void tune(int mhz) override { s.freq_mhz = mhz; publish(); }
+     void set_antenna(int m) override { s.ant_mode = m; publish(); }
+     void set_standard(int m) override { s.standard = m; publish(); }
+@@ -232,7 +235,17 @@ struct FakeAnalog : Fake<gnd::Analog> {
+     void search_cancel() override {}
+ };
+ 
++#if PANDORA_HDZERO
++struct FakeHdzero : Fake<gnd::Hdzero> {
++    void set_on(bool on) override { s.mode = on ? 1 : 3; publish(); }
++    void tune(int c) override { s.channel = c; publish(); }
++};
++#endif
++
+ struct Rig {
++#if PANDORA_HDZERO
++    FakeHdzero hdzero;
++#endif
+     FakeAnalog analog;
+     FakeCamera camera;
+     FakeEncoder encoder;
+@@ -440,6 +453,9 @@ int main(int argc, char** argv) {
+                                                            : platform::make_hud_layer(*dev);
+ #endif
+     if (PANDORA_ANALOG && getenv("HUD_ANALOG")) { r.analog.s.installed = true; r.analog.s.freq_mhz = 5658; r.parts.analog = &r.analog; }
++#if PANDORA_HDZERO
++    if (getenv("HUD_HDZERO")) { r.hdzero.s.installed = true; r.parts.hdzero = &r.hdzero; }
++#endif
+     OSD osd(r.parts, settings, dev, platform::make_canvas(), std::move(layer), 1000, &stop, false);
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {
+@@ -471,6 +487,7 @@ int main(int argc, char** argv) {
+         osd.test_language(getenv("HUD_LANG") ? atoi(getenv("HUD_LANG")) : 0);
+     }
+ 
++    if (const char* u = getenv("HUD_UI_SCALE")) osd.set_ui_scale((float)atof(u));   // DISPLAY > UI Scale, 0.5 to 2.0
+     // No air unit yet: the idle screen.
+     r.publish();
+     r.frames(500);
+@@ -1299,7 +1316,7 @@ int main(int argc, char** argv) {
+     if (const char* ar = getenv("HUD_ALL_ROWS")) {
+         const std::string tabs = std::string(",") + ar + ",";
+         const bool values = getenv("HUD_ALL_VALUES") != nullptr;
+-        for (int t = 0; t < 9; t++) {
++        for (int t = 0; t < 10; t++) {
+             if (tabs.find("," + std::to_string(t) + ",") == std::string::npos) continue;
+             for (int i = 0; i < 12 && osd.test_menu_tab() != t; i++) r.key(kUp, 100);
+             if (osd.test_menu_tab() != t) { printf("rows: no section %d here\n", t); continue; }
+@@ -1338,17 +1355,33 @@ int main(int argc, char** argv) {
+         r.shot("menu_play_size_75_50");
+         return 0;
+     }
+-    if (PANDORA_ANALOG && getenv("HUD_ANALOG")) {   // RADIO > Receiver: refused, over to ANALOG, its HUD and rows, and back after a failure
+-        for (int i = 0; i < 12 && osd.test_menu_tab() != 1; i++) r.key(kUp);
++    if (PANDORA_ANALOG && getenv("HUD_ANALOG")) {   // VIDEO SYSTEM: the rows, the question, the way there, ANALOG's own HUD and rows, back, and what refuses it
++        const int kVs = 9;
++        int wrong = 0;
++        auto must = [&](bool ok, const char* what) { printf("video system: %s: %s\n", what, ok ? "ok" : "WRONG"); if (!ok) wrong++; };
++        auto open_at = [&](const char* row) {
++            if (osd.test_menu_index() < 0) return;
++            for (int i = 0; i < 12 && osd.test_menu_tab() != kVs; i++) r.key(kUp);
++            r.key(kRight);
++            for (int i = 0; i < 12 && !osd.test_menu_row(row); i++) r.key(kDown);
++        };
++        for (int i = 0; i < 12 && osd.test_menu_tab() != kVs; i++) r.key(kUp);
++        r.shot("system_rail");
+         r.key(kRight);
+-        for (int i = 0; i < 24 && !osd.test_menu_row("Receiver"); i++) r.key(kDown);
+-        r.shot("analog_menu_hd");
+-        r.key(kOk); r.key(kRight); r.key(kOk);
+-        r.shot("analog_after_enter", false);
+-        r.key(kBack); r.key(kBack);
+-        r.analog.set_analog(true);
+-        r.shot("analog_starting");
+-        r.analog.s.mode = gnd::ANALOG_ON;
++        r.shot("system_row_ascent");
++        for (int i = 0; i < 8 && !osd.test_menu_row("ANALOG"); i++) r.key(kDown);
++        r.shot("system_row_analog");
++        r.key(kOk);
++        r.shot("system_question");
++        r.key(kDown);                                  // any other key: not taken
++        must(r.analog.s.mode == gnd::ANALOG_OFF, "another key takes it back");
++        r.key(kOk); r.key(kOk, 100);
++        must(r.analog.s.mode == gnd::ANALOG_ENTERING, "ENTER twice switches");
++        r.frames(3000);
++        r.shot("system_starting");
++        r.analog.s.attempt = 2; r.analog.s.step = 2; r.analog.publish();
++        r.shot("system_starting_2");
++        r.analog.s.mode = gnd::ANALOG_ON; r.analog.s.attempt = 1;
+         r.analog.s.locked = true; r.analog.s.pal = true; r.analog.s.quality = 72; r.analog.s.cn_db = 24;
+         r.analog.publish();
+         r.shot("analog_hud");
+@@ -1356,31 +1389,69 @@ int main(int argc, char** argv) {
+         r.shot("analog_hud_weak");
+         r.analog.s.locked = false; r.analog.publish();
+         r.shot("analog_hud_none");
++        must(!osd.system_back_held(2000), "BACK held for 2 s changes nothing");
++        r.shot("system_back_held");
++        osd.system_back_held(0);
++        must(r.analog.s.mode == gnd::ANALOG_ON, "and let go: still ANALOG");
+         r.key(kOk);
+         r.shot("analog_menu_rail");
+         r.key(kRight);
+         r.shot("analog_menu_rows");
+-        for (int row = 0; row < 5; row++) { r.shot("analog_menu_row", false); r.key(kDown); }
+-        r.key(kBack); r.key(kBack);
+-        r.analog.set_analog(false);
+-        r.shot("analog_leaving");
++        for (int row = 0; row < 7; row++) { r.shot("analog_menu_row", false); r.key(kDown); }
++        for (int i = 0; i < 12 && !osd.test_menu_row("Channel"); i++) r.key(kDown);
++        const int mhz = r.analog.s.freq_mhz;
++        r.key(kOk); r.key(kRight); r.key(kOk);
++        must(r.analog.s.freq_mhz != mhz, "the channel row tunes");
++        for (int i = 0; i < 12 && !osd.test_menu_row("ASCENT"); i++) r.key(kDown);
++        r.key(kOk);
++        r.shot("system_question_back");
++        r.key(kBack);
++        must(r.analog.s.mode == gnd::ANALOG_ON, "BACK at the question keeps ANALOG");
++        must(osd.system_back_held(5000), "BACK held for 5 s, the menu open: back to ASCENT");
++        must(r.analog.s.mode == gnd::ANALOG_LEAVING, "ANALOG is being left");
++        r.shot("system_leaving");
+         r.analog.s.mode = gnd::ANALOG_OFF;
+         snprintf(r.analog.s.error, sizeof r.analog.s.error, "ANALOG FAILED TWICE");
+         r.analog.publish();
+-        r.shot("analog_failed_hd");
+-        r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:51"}});   // armed: refused, and the row back on HD
++        r.shot("system_failed");
++        must(!osd.system_back_held(5000), "in ASCENT BACK held does nothing");
++        osd.system_back_held(0);
++        for (const char* e : {"ANALOG DID NOT START", "RADIO DID NOT COME BACK", "SYSTEM BROKE OFF", "SYSTEM DID NOT START"}) {
++            r.analog.s.error[0] = 0; r.analog.publish(); r.frames(100);
++            snprintf(r.analog.s.error, sizeof r.analog.s.error, "%s", e); r.analog.publish();
++            r.shot("system_note", false);
++        }
++        // Refused: an air update running, then armed; armed with the question up, it goes.
++        r.key(kOk); open_at("ANALOG");
++        kg::air_ota_link().phase = kg::AirOtaLink::kSending;
++        r.key(kOk); r.key(kOk);
++        must(r.analog.s.mode == gnd::ANALOG_OFF, "refused in an air update");
++        r.shot("system_refused_update", false);
++        kg::air_ota_link().phase = kg::AirOtaLink::kIdle;
++        r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:51"}});
+         r.video(600);
+         r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:52"}});
+         r.video(600);
+-        r.key(kOk);
+-        for (int i = 0; i < 12 && osd.test_menu_tab() != 1; i++) r.key(kUp);
++        r.key(kOk); open_at("ANALOG");
++        r.key(kOk); r.key(kOk);
++        must(r.analog.s.mode == gnd::ANALOG_OFF, "refused while armed");
++        r.shot("system_refused_armed", false);
++        return wrong != 0;
++    }
++#if PANDORA_HDZERO
++    if (getenv("HUD_HDZERO")) {
++        for (int i = 0; i < 12 && osd.test_menu_tab() != 9; i++) r.key(kUp);
+         r.key(kRight);
+-        for (int i = 0; i < 24 && !osd.test_menu_row("Receiver"); i++) r.key(kDown);
+-        r.key(kOk); r.key(kRight); r.key(kOk);
+-        r.shot("analog_refused", false);
+-        printf("analog: armed, asked for ANALOG: %s\n", r.analog.s.mode == gnd::ANALOG_OFF ? "refused, ok" : "SWITCHED - WRONG");
+-        return 0;
++        for (int i = 0; i < 8 && !osd.test_menu_row("HDZERO"); i++) r.key(kDown);
++        r.shot("system_hdzero");
++        r.key(kOk); r.shot("system_question_hdzero"); r.key(kOk);
++        printf("video system: HDZERO asked for: %s\n", r.hdzero.s.mode == 1 ? "ok" : "WRONG");
++        r.hdzero.s.mode = 2; r.hdzero.publish(); r.frames(200);
++        r.key(kOk); r.key(kRight);
++        r.shot("system_hdzero_rows");
++        return r.hdzero.s.mode != 2;
+     }
++#endif
+     if (const char* ud = getenv("HUD_USB_ROWS")) {   // 1.12.3-t5: RECORDING down to USB Camera, off and on
+         const_cast<platform::Caps&>(platform::caps()).screen_enc = true;   // as on the VRX Pro
+         r.key(kOk);                             // the OK before closed the page left open

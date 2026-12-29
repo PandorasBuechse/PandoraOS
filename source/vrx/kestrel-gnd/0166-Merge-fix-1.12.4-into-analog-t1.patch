@@ -1,0 +1,1667 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:25:02 +0100
+Subject: [PATCH 166/198] Merge fix-1.12.4 into analog-t1
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |   3 +
+ base/assist.cpp                 |  27 +++++++++
+ base/assist.hpp                 |  15 +++++
+ dvr/dvr.cpp                     |   5 ++
+ dvr/highlights.cpp              |  46 +++++++++++---
+ dvr/writer.cpp                  |   2 +
+ hud/guided_test.hpp             |  91 +++++++++++++++++++++++-----
+ hud/lang_de.inc                 |   5 +-
+ hud/lang_es.inc                 |   5 +-
+ hud/lang_it.inc                 |   5 +-
+ hud/lang_ja.inc                 |   5 +-
+ hud/lang_zh.inc                 |   5 +-
+ hud/osd.hpp                     |  10 ++--
+ hud/osd_air_prompt.cpp          |  16 +++--
+ hud/osd_assist.cpp              |   8 ++-
+ hud/osd_gallery.cpp             |   1 +
+ hud/osd_guided.cpp              |  26 +++++++-
+ hud/osd_keys.cpp                |   6 +-
+ hud/osd_menu_rows.cpp           |  69 +++++++++++++++------
+ motion/flight_file.cpp          |   1 +
+ motion/tricks.cpp               |  37 +++++++++---
+ motion/tricks.hpp               |   4 +-
+ race/race_mode.cpp              |   2 +
+ radio/ar8030_link_air.cpp       |   7 ++-
+ radio/ar8030_link_assist.cpp    |  10 +++-
+ third_party/minimp4.h           | 103 ++++++++++++++++++++++++++------
+ tools/test/air_ver_test.cpp     |  38 ++++++++++++
+ tools/test/guided_test_test.cpp |  81 ++++++++++++++++---------
+ tools/test/hud_shot.cpp         |   1 +
+ 29 files changed, 505 insertions(+), 129 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5e4a604..7bd0a6f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -397,6 +397,9 @@ if(KESTREL_TESTS)
+     add_executable(crash_clip_test tools/test/crash_clip_test.cpp)   # 1.12.2-t7: the crash replay
+     target_include_directories(crash_clip_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME crash_clip_test COMMAND crash_clip_test)
++    add_executable(air_ver_test tools/test/air_ver_test.cpp base/assist.cpp)   # the air unit's version, and which air program it takes
++    target_include_directories(air_ver_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME air_ver_test COMMAND air_ver_test)
+     add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
+     target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME guided_test_test COMMAND guided_test_test)
+diff --git a/base/assist.cpp b/base/assist.cpp
+index 4464322..735de44 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -75,4 +75,31 @@ bool air_ota_takes_ours(const std::string& air_ver) {
+     if (key != 11200) return key > 11200;
+     return v.test == -1 || v.test >= 5;   // 1.12, or its test build 5 on (Air 1.12-t5 has the fix)
+ }
++
++bool air_ota_exec_ok(const std::string& path, const std::string& ver) {
++    std::ifstream vf(path + ".version");
++    std::string v;
++    std::getline(vf, v);
++    while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
++    if (ver.empty() || v != ver) return false;
++    std::ifstream f(path, std::ios::binary);
++    unsigned char h[20] = {0};
++    if (!f.read(reinterpret_cast<char*>(h), sizeof(h))) return false;
++    return h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 1 && h[5] == 1 &&   // 32 bit, little-endian
++           h[16] == 2 && h[17] == 0 && h[18] == 40 && h[19] == 0;                                   // EXEC, ARM
++}
++
++bool air_ota_exec_here() {
++    static const bool here = air_ota_exec_ok(air_ota_payload_exec(), air_ota_payload_version());
++    return here;
++}
++
++AirOtaFile air_ota_file(int air_kind, const std::string& air_ver, bool exec_here) {
++    if (air_kind == AR_AIR_P1) return AirOtaFile::kNone;
++    if (air_ota_takes_ours(air_ver)) return AirOtaFile::kUsual;
++    // The two releases by name: their test builds had other radio firmware beside them.
++    if (exec_here && air_kind == AR_AIR_LITE_PLUS && (air_ver == "pandora-1.9" || air_ver == "pandora-1.10.1"))
++        return AirOtaFile::kExec;
++    return AirOtaFile::kNone;
++}
+ }  // namespace kg
+diff --git a/base/assist.hpp b/base/assist.hpp
+index 5b0a53f..f674653 100644
+--- a/base/assist.hpp
++++ b/base/assist.hpp
+@@ -35,6 +35,7 @@ struct AirOtaLink {
+     // what the air unit says in its info: ota=1, otatrial=1, otaprev=, ver=
+     std::atomic<bool> air_ota{false}, air_trial{false};
+     std::atomic<int> air_kind{0};      // what it is (AR_AIR_*, system/air/power.hpp), 0 not said
++    std::atomic<unsigned> exposure_us{0}, exposure_cap{0};   // the camera's now, and the longest asked for (0: not said / none)
+     std::atomic<bool> armed{false};    // HUD: the craft is armed (the update stops)
+     std::mutex mu;
+     std::string msg;                   // a short line for the menu ("", an error)
+@@ -66,4 +67,18 @@ int air_prompt_kind(int air_kind, bool ours, bool takes_it);
+ // it took only the older kind) - those need the Patcher once.
+ bool air_ota_takes_ours(const std::string& air_ver);
+ 
++// Air 1.9 and 1.10.1 take only a program linked at a fixed address (ELF type EXEC)
++// over the link and refuse the usual position-independent one. For those two releases,
++// on a Lite+ alone, the VRX carries the same air program a second time, linked that way
++// (kestrel-air-exec and .version beside the usual one).
++inline const char* air_ota_payload_exec() { return "/usr/share/pandora/air-ota/kestrel-air-exec"; }
++// Whether that file is there to send: a 32-bit ARM EXEC program of the version ver.
++bool air_ota_exec_ok(const std::string& path, const std::string& ver);
++// The same for this VRX's own two files; looked up once, they never change while it runs.
++bool air_ota_exec_here();
++// Which file goes to an air unit: its kind (AR_AIR_*, 0 not said), its version, and
++// whether the EXEC file is there. kNone: not over the link, the Patcher.
++enum class AirOtaFile { kNone, kUsual, kExec };
++AirOtaFile air_ota_file(int air_kind, const std::string& air_ver, bool exec_here);
++
+ }  // namespace kg
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 1686106..8f393e6 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -17,6 +17,7 @@
+ #include <cstring>
+ #include <pthread.h>
+ #include <algorithm>
++#include "base/card_thread.hpp"
+ #include "base/time_util.h"
+ #include "display/display.hpp"
+ #include "display/screen_tap.hpp"
+@@ -817,6 +818,10 @@ void DVR::run_dvr() {
+ 		return;
+ 	}
+ 
++	// As Auto Record's start already has it. From the REC key it inherited the keys' real-time
++	// priority: on the AR9311's two cores the muxer then came before the decoder.
++	base::ordinary_thread();
++
+ 	// A sample's duration is the time from its picture to the next, which is
+ 	// the stream's real frame rate - not the configured one. A fixed 1/fps
+ 	// played a 14 fps stream back four times too fast. The times are the
+diff --git a/dvr/highlights.cpp b/dvr/highlights.cpp
+index 8b170ff..579b4a8 100644
+--- a/dvr/highlights.cpp
++++ b/dvr/highlights.cpp
+@@ -2,6 +2,7 @@
+ #include "dvr/highlights.hpp"
+ 
+ #include "dvr/mp4_api.hpp"
++#include "base/card_thread.hpp"
+ #include "base/time_util.h"
+ 
+ #include <algorithm>
+@@ -134,6 +135,22 @@ bool to_annexb(const uint8_t* s, size_t n, unsigned lb, bool hevc, std::vector<u
+     return at == n;
+ }
+ 
++// Where each of a track's samples is in the file, in one pass.
++// MP4D_frame_offset() counts from the first chunk for every sample - and a
++// recording has a chunk for every picture. 0 past a damaged index's end, as there.
++std::vector<uint64_t> sample_offsets(const MP4D_track_t& t) {
++    std::vector<uint64_t> v(t.sample_count, 0);
++    if (!t.entry_size || !t.chunk_count || (t.chunk_count > 1 && !t.sample_to_chunk_count)) return v;
++    unsigned s = 0, group = 0;
++    for (unsigned c = 0; c < t.chunk_count && s < t.sample_count; c++) {
++        if (group + 1 < t.sample_to_chunk_count && c + 1 == t.sample_to_chunk[group + 1].first_chunk) group++;
++        const unsigned n = t.chunk_count == 1 ? t.sample_count : t.sample_to_chunk[group].samples_per_chunk;
++        uint64_t off = t.chunk_offset[c];
++        for (unsigned k = 0; k < n && s < t.sample_count; k++, s++) { v[s] = off; off += t.entry_size[s]; }
++    }
++    return v;
++}
++
+ }  // namespace
+ 
+ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<double> t_s,
+@@ -171,16 +188,25 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+     struct VS { uint64_t off; unsigned bytes; double t; double dur; unsigned dur_ts; bool key; };
+     std::vector<VS> vs(V.sample_count);
+     {
++        const std::vector<uint64_t> offs = sample_offsets(V);
++        // The keyframes from the file's own table (ours always have it): a read
++        // for each picture went over the whole recording on the card.
++        const bool table = V.has_sync && V.sync_count;
+         for (unsigned i = 0; i < V.sample_count; i++) {
+-            unsigned bytes = 0, ts = 0, dur = 0;
+-            const uint64_t off = MP4D_frame_offset(&mp4, vt, i, &bytes, &ts, &dur);
++            const uint64_t off = offs[i];
++            const unsigned bytes = off && V.entry_size ? V.entry_size[i] : 0;
++            const unsigned ts = i < V.timestamp_count ? V.timestamp[i] : 0, dur = i < V.timestamp_count ? V.duration[i] : 0;
++            if (off + bytes > (uint64_t)st.st_size || bytes > 16u * 1024 * 1024) return fail("the recording's index is damaged");
+             vs[i] = VS{off, bytes, (double)ts / V.timescale, (double)dur / V.timescale, dur, false};
+-            // the keyframes: the first NAL's type (the screen recording: every 2 s)
+-            if (bytes >= lb + 2) {
++            // else the first NAL's type
++            if (!table && bytes >= lb + 2) {
+                 uint8_t h[8];
+                 if (read_cb((int64_t)off, h, lb + 2, &in.fd) == 0) vs[i].key = is_key_nal(h + lb, hevc);
+             }
+         }
++        if (table)
++            for (unsigned i = 0; i < V.sync_count; i++)
++                if (V.sync_sample[i] >= 1 && V.sync_sample[i] <= vs.size()) vs[V.sync_sample[i] - 1].key = true;
+     }
+     // The pieces: [trick - pre, trick + post], started at the keyframe at or
+     // before, merged where they meet; the clip at most max_s long.
+@@ -279,6 +305,7 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+     double out_v = 0, out_a = 0;   // the clip's picture and sound so far, seconds
+     unsigned ai = 0;               // the next sound sample
+     uint64_t done_bytes = 0;
++    const std::vector<uint64_t> aoffs = atrack >= 0 ? sample_offsets(mp4.track[at]) : std::vector<uint64_t>();
+     for (const Piece& p : pieces) {
+         while (busy && busy()) usleep(200000);   // a recording: the card is its
+         for (unsigned i = p.a; i < p.b && ok; i++) {
+@@ -301,13 +328,14 @@ bool cut_highlights(const std::string& src, const std::string& dst, std::vector<
+             const MP4D_track_t& A = mp4.track[at];
+             const double t0 = vs[p.a].t;
+             for (; ai < A.sample_count; ai++) {   // to the piece (the pieces go forward)
+-                unsigned b = 0, ts = 0, d = 0;
+-                MP4D_frame_offset(&mp4, at, ai, &b, &ts, &d);
++                const unsigned ts = ai < A.timestamp_count ? A.timestamp[ai] : 0;
+                 if ((double)ts / A.timescale >= t0) break;
+             }
+             for (; ai < A.sample_count; ai++) {
+-                unsigned b = 0, ts = 0, d = 0;
+-                const uint64_t off = MP4D_frame_offset(&mp4, at, ai, &b, &ts, &d);
++                const uint64_t off = aoffs[ai];
++                const unsigned b = off && A.entry_size ? A.entry_size[ai] : 0;
++                unsigned d = ai < A.timestamp_count ? A.duration[ai] : 0;
++                if (off + b > (uint64_t)st.st_size || b > 1024 * 1024) break;
+                 if (!d) d = 1024;
+                 if (out_a + 0.5 * d / A.timescale > out_v) break;
+                 raw.resize(b);
+@@ -447,7 +475,7 @@ void highlight_mark(const std::string& dir, const std::string& file, double t_s)
+         marks = g_marks;
+     }
+     // a few dozen bytes, once a trick - not on the HUD's thread (the card can be slow)
+-    std::thread([dir, file, marks]() { pending_add(dir, file, marks); }).detach();
++    std::thread([dir, file, marks]() { base::ordinary_thread(); pending_add(dir, file, marks); }).detach();
+ }
+ 
+ void highlights_set_busy(std::function<bool()> busy) {
+diff --git a/dvr/writer.cpp b/dvr/writer.cpp
+index 0f8d3ab..dab675e 100644
+--- a/dvr/writer.cpp
++++ b/dvr/writer.cpp
+@@ -1,6 +1,7 @@
+ #include "writer.hpp"
+ #include "dvr_library.hpp"
+ #include "sidecars.hpp"
++#include "base/card_thread.hpp"
+ #include "base/time_util.h"
+ #include <algorithm>
+ #include <cerrno>
+@@ -130,6 +131,7 @@ int DvrWriter::write(int64_t offset, const void* buf, size_t size) {
+ 
+ void DvrWriter::run() {
+ 	pthread_setname_np(pthread_self(), "dvr-writer");
++	base::ordinary_thread();   // REC pressed: made from the keys' real-time thread
+ 	uint64_t last_sync_us = get_time_us();
+ 	int64_t end = 0;             // the furthest byte written
+ 	for (;;) {
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 3fcc3ef..dda8e4f 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -19,7 +19,7 @@ namespace hud {
+ 
+ class GuidedTest {
+ public:
+-    enum Step { kProps, kConnect, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kUsbCam, kPower, kCheck, kFly, kPack, kSteps };
++    enum Step { kProps, kConnect, kAirUp, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kUsbCam, kDark, kPower, kCheck, kFly, kPack, kSteps };
+     static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
+ 
+     struct In {
+@@ -34,13 +34,17 @@ public:
+         bool recording = false;
+         bool shows_gates = true;                // the HUD style draws a race (ARENA and HUD OFF do not)
+         int  usb = 0;                           // dvr::UsbCamera's state: -1 failed, 0 off, 2 no host, 3 a host, 4 it shows the picture
++        bool gates_slow = false;                // the screen lost frames with the race gates on it (the caller counts)
+         bool usb_slow = false;                  // the screen lost frames while the camera ran (the caller counts)
++        int  air_up = 0;                        // the air program: -1 not to be had here, 0 the VRX carries a newer one, 1 it is up to date, 2 being updated
++        unsigned exp_us = 0, exp_cap = 0;       // the camera's exposure now and the longest set, us (0: not said / none)
+         double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
+     };
+     // What the VRX has to do for a step.
+     int  auto_rec = -1;                         // Auto Record for now: 0 off, 1 on, -1 the pilot's own
+     bool clip_off = false;                      // the flight's half without the replay's pictures
+     bool gates = false;                         // a race's gates on the screen
++    int  gate_count = 0;                        // the screen's frames counted: 1 without the gates, 2 with them
+     int  usb_cam = -1;                          // the USB camera for now: 0 off, 1 on, -1 the pilot's own
+     int  usb_count = 0;                         // the screen's frames counted: 1 without the camera, 2 with it open
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+@@ -50,7 +54,9 @@ public:
+     int  mood = 0;                              // 0 an instruction, 1 went well, 2 did not
+     float bar = -1;                             // 0..1, -1 none
+ 
+-    explicit GuidedTest(bool german = true) : de_(german) { for (char& c : res_) c = '-'; res_[kSteps] = 0; }
++    // steps: a build's own choice of them (bits), kAll the whole test
++    static constexpr unsigned kAll = (1u << kSteps) - 1;
++    explicit GuidedTest(bool german = true, unsigned steps = kAll) : de_(german), steps_(steps) { for (char& c : res_) c = '-'; res_[kSteps] = 0; }
+     void german(bool d) { de_ = d; }
+     int  step() const { return step_; }
+     bool first_arm_next() const { return step_ == kArm && sub_ == 0; }         // the caller: this pack counts as not armed yet
+@@ -62,8 +68,8 @@ public:
+     bool wants_keys() const { return shown_ && (step_ < kSteps || asks_); }
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+-        static const char* n[] = {"props", "connect", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+-                                  "auto record off", "auto record on", "phone sound", "race gates", "USB camera", "power cut", "file after power cut", "flight", "new pack"};
++        static const char* n[] = {"props", "connect", "air update", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
++                                  "auto record off", "auto record on", "phone sound", "race gates", "USB camera", "dark picture", "power cut", "file after power cut", "flight", "new pack"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+     // Kept from before a restart. The step under way begins again.
+@@ -72,6 +78,7 @@ public:
+         for (int i = 0; i < kSteps; ++i) res_[i] = res[i];
+         step_ = step; sub_ = 0;
+         if (step_ == kRearm) { step_ = kArm; res_[kArm] = '-'; }                // a VRX just started takes the next arming for the first
++        leave_out();
+         if (step_ == kSteps) { end_us_ = 0; offer_ = true; }                   // done before this start: once more?
+         props_ = step_ >= kArm && step_ <= kPhone;                              // arms on the bench: who knows what was done meanwhile
+     }
+@@ -82,7 +89,7 @@ public:
+     }
+ 
+     void run(const In& in) {
+-        if (!t0_) { t0_ = at_ = in.now; }
++        if (!t0_) { t0_ = at_ = in.now; leave_out(); }
+         const bool armed = in.arm == 1;
+         if (!armed) armed_us_ = 0; else if (!armed_us_) armed_us_ = in.now;
+         if (in.picture) { if (!pic_us_) pic_us_ = in.now; dark_us_ = 0; } else { pic_us_ = 0; if (!dark_us_) dark_us_ = in.now; }
+@@ -100,6 +107,7 @@ public:
+             if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
+             if (step_ == kGates && sub_ == 2) { bad("Renntore sehen nicht gut aus", "The race gates do not look right", in); return; }
+             if (step_ == kUsbCam && sub_ == 3) { bad("USB-Kamera sieht nicht gut aus", "The USB camera does not look right", in); return; }
++            if (step_ == kDark && sub_ == 2) { bad("Bild im Dunkeln sieht nicht gut aus", "The dark picture does not look right", in); return; }
+             if (step_ == kPower && sub_ > 0) rec_req = 2;                       // the recording it started
+             end('s', tx("Übersprungen", "Skipped"), in); return;
+         }
+@@ -121,30 +129,32 @@ public:
+ private:
+     const char* tx(const char* d, const char* e) const { return de_ ? d : e; }
+     bool visible(const In& in) const { return ((!flying() && step_ != kPack) || !armed_us_) && (!armed_us_ || in.now < armed_us_ + kHideUs || (dark_us_ && in.now > dark_us_ + kS)); }
+-    void title() { char b[48]; snprintf(b, sizeof b, "TEST %d/%d", std::min(step_ + 1, (int)kSteps), (int)kSteps); head = b; }
++    void leave_out() { while (step_ < kSteps && !(steps_ >> step_ & 1)) res_[step_++] = 's'; }
++    int  number(int s) const { int n = 0; for (int i = 0; i <= s && i < kSteps; ++i) n += steps_ >> i & 1; return n; }   // of the steps this build has
++    void title() { char b[48]; snprintf(b, sizeof b, "TEST %d/%d", number(step_), number(kSteps)); head = b; }
+     void go(int s, const In& in) { sub_ = s; at_ = in.now; }
+     double in_sub(const In& in) const { return (double)(in.now - at_) / 1e6; }
+     void say(const char* d, const char* e) { line = tx(d, e); }
+     void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)(left + 0.99)); line = b; }
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+-        auto_rec = usb_cam = -1; usb_count = 0; clip_off = gates = false;
++        auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = false;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+     }
+     void good(const In& in) { end('o', tx("Passt", "Good"), in); }
+     void bad(const char* d, const char* e, const In& in) { end('f', tx(d, e), in); }
+-    void next(const In& in) { step_++; if (step_ == kCheck && res_[kPower] != 'o') { res_[kCheck] = 's'; step_++; }
++    void next(const In& in) { step_++; leave_out(); if (step_ == kCheck && res_[kPower] != 'o') { res_[kCheck] = 's'; step_++; }
+         sub_ = 0; at_ = in.now; seen_ = false; save = true; if (step_ >= kSteps) end_us_ = in.now; }
+     void ending(const In& in) {
+         const bool again = ok_, away = no_;
+         ok_ = no_ = false;
+         if (!end_us_ && !offer_) return;
+-        if (again) { const bool d = de_; printf("guided test: the result until now %s\n", res_); *this = GuidedTest(d); save = true; printf("guided test: once more, from the start\n"); return; }
++        if (again) { const bool d = de_; printf("guided test: the result until now %s\n", res_); *this = GuidedTest(d, steps_); save = true; printf("guided test: once more, from the start\n"); return; }
+         if (away) { end_us_ = 0; offer_ = false; return; }
+         const double t = (double)(in.now - (end_us_ ? end_us_ : t0_)) / 1e6;
+         int f = 0; std::string which;
+-        for (int i = 0; i < kSteps; ++i) if (res_[i] == 'f') { f++; which += (which.empty() ? "" : ", ") + std::to_string(i + 1); }
++        for (int i = 0; i < kSteps; ++i) if (res_[i] == 'f') { f++; which += (which.empty() ? "" : ", ") + std::to_string(number(i)); }
+         head = f ? std::string(tx("FERTIG, NICHT OK: ", "DONE, NOT OK: ")) + which : tx("FERTIG, ALLES OK", "DONE, ALL GOOD");
+         mood = f ? 2 : 1;
+         if (offer_) {
+@@ -235,12 +245,24 @@ private:
+             break;
+         case kGates:                            // on the ground, disarmed: the start gate stands 3 m ahead
+             if (!in.shows_gates) { end('s', tx("Dieses HUD zeigt keine Renntore, Schritt ausgelassen", "This HUD shows no race gates, step left out"), in); break; }
+-            gates = !armed && in.picture;
+-            if (!gates) { sub_ = 0; at_ = in.now; armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
+-            else if (sub_ == 0) { count("Renntore ansehen: %d", "Look at the race gates: %d", 12 - s); bar = (float)(s / 12); if (s > 12) go(2, in); }
+-            else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) good(in); }
++            gate_count = 0;
++            gates = !armed && in.picture && sub_ > 0;
++            if (armed || !in.picture) { sub_ = 0; at_ = in.now; armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
++            else if (sub_ == 0) { gate_count = s > 1; say("Kurz warten, das HUD wird ohne Tore gemessen", "One moment, the HUD is measured without gates"); bar = (float)(s / 9); if (s > 9) go(1, in); }
++            else if (sub_ == 1) { gate_count = s > 1 ? 2 : 0; count("Renntore ansehen: %d", "Look at the race gates: %d", 14 - s); bar = (float)(s / 14); if (s > 14) { slow_ = in.gates_slow; go(2, in); } }
++            else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) slow_ ? bad("Renntore kosten Bilder im HUD", "The race gates cost the HUD frames", in) : good(in); }
+             break;
+         case kUsbCam: usb(in, armed, s); break;
++        case kAirUp:                            // the page that asks comes by itself; OK there is its own
++            if (in.air_up == 1 && in.picture) { if (pic_us_ && in.now > pic_us_ + 3 * kS) good(in); else say("Kurz warten", "One moment"); }
++            else if (in.air_up == 2) { say("Air Unit wird aktualisiert, Akku anlassen", "The air unit is being updated, leave the battery on"); at_ = in.now; }
++            else if (armed) say("Disarmen", "Disarm");
++            else if (!in.picture) { say("Akku der Drohne anstecken", "Plug in the drone's battery"); at_ = in.now; }
++            else if (in.air_up == -1 && s > 15) end('s', tx("Diese Air Unit braucht einmal den Patcher, Schritt ausgelassen", "This air unit needs the Patcher once, step left out"), in);
++            else if (s > 15) say("Menü INFO > Air Update: OK drücken (ZURÜCK = auslassen)", "Menu INFO > Air Update: press OK (BACK = leave out)");
++            else say("Kurz warten, die Frage nach dem Air-Update kommt gleich", "One moment, the air update is about to be asked for");
++            break;
++        case kDark: dark(in, armed, s); break;
+         case kFly: fly(in, armed); break;
+         case kPack:
+             // The next flight, as always: a full battery, arm, fly. The verdict after it.
+@@ -315,6 +337,35 @@ private:
+         }
+     }
+ 
++    // The lens covered: the exposure goes up to its limit and has to stay there. Past ISO 12800 the
++    // air unit lets it run to 1.5 times the cap (kestrel-air, camera/aeroute.c).
++    void dark(const In& in, bool armed, double s) {
++        if (armed || !in.picture) { go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
++        if (!in.exp_cap) { end('s', tx("Max Exposure ist aus, Schritt ausgelassen", "Max Exposure is off, step left out"), in); return; }
++        const unsigned lim = in.exp_cap + in.exp_cap / 2;
++        switch (sub_) {
++        case 0:
++            worst_ = 0;
++            if (!in.exp_us && s > 20) { end('s', tx("Die Air Unit meldet keine Belichtung, Schritt ausgelassen", "The air unit does not say its exposure, step left out"), in); break; }
++            say("Licht aus oder Kamera mit der Hand abdecken, nicht ganz dicht (ZURÜCK = auslassen)", "Lights off, or cover the camera with your hand, not quite tight (BACK = leave out)");
++            if (in.exp_us >= in.exp_cap - in.exp_cap / 10) go(1, in);
++            break;
++        case 1:
++            if (in.exp_us && in.exp_us < in.exp_cap / 2) { go(0, in); break; }       // light again
++            if (s > 3) worst_ = std::max(worst_, in.exp_us);                         // (the change itself does not count)
++            count("So dunkel lassen: %d", "Keep it that dark: %d", 18 - s); bar = (float)(s / 18);
++            if (s > 18) {
++                printf("guided test: dark picture: longest exposure %u us, cap %u\n", worst_, in.exp_cap);
++                if (worst_ > lim + lim / 50) bad("Belichtung ist im Dunkeln zu lang", "The exposure is too long in the dark", in); else go(2, in);
++            }
++            break;
++        case 2:
++            asks_ = true; say("Noch dunkel: Bild brauchbar? OK = ja, ZURÜCK = zu dunkel oder zu körnig", "Still dark: picture usable? OK = yes, BACK = too dark or too grainy");
++            if (ok_) good(in);
++            break;
++        }
++    }
++
+     // Nothing armed, props on or off. Counted without the camera first, then with it open.
+     void usb(const In& in, bool armed, double s) {
+         usb_count = 0;
+@@ -348,7 +399,15 @@ private:
+             say("Bild am Gerät flüssig, Farben richtig? OK = ja, ZURÜCK = nein", "Smooth there, colours right? OK = yes, BACK = no");
+             if (ok_) go(4, in);
+             break;
+-        case 4:                                 // off again: the USB network comes back (its log line says whether)
++        case 4:                                 // OFF and ON at once: it has to come up again
++            usb_cam = s > 0.3;
++            say("USB-Kamera schnell aus und wieder an", "USB camera off and on again quickly");
++            if (s < 2) break;
++            if (in.usb == -1) bad("USB-Kamera startet nach schnellem Aus und An nicht", "The USB camera does not come back after OFF and ON", in);
++            else if (in.usb >= 2 && s > 6) go(5, in);
++            else if (s > 25) bad("USB-Kamera startet nach schnellem Aus und An nicht", "The USB camera does not come back after OFF and ON", in);
++            break;
++        case 5:                                 // off again: the USB network comes back (its log line says whether)
+             usb_cam = 0;
+             say("USB-Kamera wird ausgeschaltet", "The USB camera is being switched off");
+             if (in.usb == 0) slow_ ? bad("USB-Kamera kostet Bilder in der Brille", "The USB camera costs frames in the goggle", in) : good(in);
+@@ -398,10 +457,12 @@ public:
+     bool cost_bad = false;                      // the caller's verdict, kept up to date in flight
+ private:
+     bool de_;
++    unsigned steps_ = kAll;
+     char res_[kSteps + 1];
+     int step_ = 0, sub_ = 0;
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
++    unsigned worst_ = 0;
+     std::string said_;
+     bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false, offer_ = false, props_ = false;
+ };
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 531f2c6..ef1250a 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -198,7 +198,7 @@
+     {"REPAIR", "REPARIEREN"},
+     {"NO BASE LAYER", "KEINE BASIS-SCHICHT"},
+     {"BASE ERROR", "BASIS-FEHLER"},
+-    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU (Standard): Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. NOISE: wie GRAU, aber der Streifen zeigt analoges Rauschen. REPARIEREN (1.4): Der Streifen wird aus dem vorigen Bild und der 160x90-Basis-Schicht der Air Unit gefüllt (PandoraOS Air 1.4: dasselbe Bild, winzig, neben dem Video gesendet) - der richtige grobe Inhalt mit dem alten Detail, nichts wird überdeckt. Mit GRAU, NOISE oder REPARIEREN sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Wie ein Bildstreifen aussieht, den der Funk verloren hat. GRAU: Der Streifen wird für genau dieses eine Bild grau überdeckt, ein Loch ist also deutlich zu sehen, statt dass ein altes Bildstück dort steht. BILD: was der Decoder dort zeigt, oft ein altes Stück. RAUSCHEN (Standard): wie GRAU, aber der Streifen zeigt analoges Rauschen. REPARIEREN (1.4): Der Streifen wird aus dem vorigen Bild und der 160x90-Basis-Schicht der Air Unit gefüllt (PandoraOS Air 1.4: dasselbe Bild, winzig, neben dem Video gesendet) - der richtige grobe Inhalt mit dem alten Detail, nichts wird überdeckt. Mit GRAU, RAUSCHEN oder REPARIEREN sendet eine PandoraOS Air Unit auch bei SOFT kleine Streifen, ein Verlust kostet so weniger Bild."},
+     // PandoraOS 1.7: SYSTEM > RADIO CONTROL
+     {"RADIO CONTROL", "FUNKE"},
+     {"Night Switch", "Nachtmodus-Schalter"},
+@@ -275,7 +275,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab, wenn der Flug aufgenommen wurde (AUFNAHME > Auto-Aufnahme, REC oder Crash-Aufnahme). Black Box: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "AN: Auch bei Auto-Aufnahme AUS wird jeder Flug für die Wiederholung des Crash-Assistenten aufgenommen und 5 s nach dem Disarmen gelöscht, wenn nichts passiert ist. Nach REC, dem Schalter an der Funke oder der Handy-Seite gehört sie dir und bleibt. AUS: Bei Auto-Aufnahme AUS nimmt nichts von selbst auf."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "Die Seite des Crash-Assistenten: der letzte Crash seit dem Start, die ausgelesene Black Box, die Wiederholung und der Drohnenfinder."},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Beim ersten Mal braucht die Air Unit PandoraOS Air 1.12 aus dem Patcher (ältere nehmen es nicht an). Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Spielt das Air-Programm, mit dem dieser VRX gebaut wurde, über Funk auf die Air Unit: nicht scharf, ohne Kabel. Nur das Programm wird übertragen, geprüft, und erst behalten, wenn der VRX damit Bild bekommen hat; das vorherige bleibt, um zurückzugehen. Das geht ab PandoraOS Air 1.9 (1.9 und 1.10: nur Lite+); ältere brauchen einmal den Patcher. Bei jedem Start fragt der VRX von selbst, wenn die Air Unit veraltet ist. Die Air Unit startet einmal neu."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Zurück zum Air-Programm vor dem letzten Update (liegt auf der Air Unit). Nicht scharf; die Air Unit startet neu."},
+     // 1.12.2-t7: the crash replay, the HUD editor
+     {"CRASH REPLAY", "CRASH-WIEDERHOLUNG"},
+@@ -302,3 +302,4 @@
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "Der Kanal des analogen Senders in diesem Band. Enter stellt ihn ein."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: Der Empfänger nimmt laufend die bessere der beiden Antennen. A oder B: nur diese."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Die Videonorm der Kamera. AUTO erkennt sie selbst. PAL oder NTSC: nur diese."},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC BRAUCHT WEITERHIN EINMAL DEN PATCHER."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 6df9ac4..ac414bf 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -552,7 +552,7 @@
+     {"REPAIR", "REPARAR"},
+     {"NO BASE LAYER", "SIN CAPA BASE"},
+     {"BASE ERROR", "ERROR DE BASE"},
+-    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Cómo se ve una franja de imagen que la radio perdió. GRIS (por defecto): esa franja se cubre de gris solo en esa imagen, así un hueco se ve claro en vez de un trozo de imagen viejo. IMAGEN: lo que muestra el decodificador, a menudo un trozo viejo. RUIDO: como GRIS, pero la franja muestra ruido de estilo analógico. REPARAR (1.4): la franja se rellena con la imagen anterior y la capa base de 160x90 de la unidad aérea (PandoraOS Air 1.4: la misma imagen, diminuta, enviada junto al vídeo) - el contenido general correcto con el detalle anterior, sin nada dibujado encima. Con GRIS, RUIDO o REPARAR una unidad aérea PandoraOS también envía franjas pequeñas en SOFT, así una pérdida cuesta menos imagen."},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Cómo se ve una franja de imagen que la radio perdió. GRIS: esa franja se cubre de gris solo en esa imagen, así un hueco se ve claro en vez de un trozo de imagen viejo. IMAGEN: lo que muestra el decodificador, a menudo un trozo viejo. RUIDO (por defecto): como GRIS, pero la franja muestra ruido de estilo analógico. REPARAR (1.4): la franja se rellena con la imagen anterior y la capa base de 160x90 de la unidad aérea (PandoraOS Air 1.4: la misma imagen, diminuta, enviada junto al vídeo) - el contenido general correcto con el detalle anterior, sin nada dibujado encima. Con GRIS, RUIDO o REPARAR una unidad aérea PandoraOS también envía franjas pequeñas en SOFT, así una pérdida cuesta menos imagen."},
+     {"Uplink Test", "Prueba de subida"},
+     {"ENTER: START", "OK: INICIAR"},
+     {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "Versión de prueba: mide cuánto transporta la radio del VRX a la unidad aérea, para una actualización de la unidad aérea por el enlace. Pon el dron junto al VRX, desarmado, y pulsa OK. Tarda alrededor de un minuto; mientras tanto la imagen puede ir a tirones. Cada línea es un tamaño de trama: lo que llegó a la unidad aérea por segundo. Los datos también van a la carpeta de grabaciones (uplink-test-....txt)."},
+@@ -582,7 +582,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Cuando la imagen se pierde en vuelo: OK muestra lo que hizo el dron después - de la caja negra de la unidad aérea (los últimos 30 s: sticks, el golpe, cómo ha quedado, su giro, GPS), en cuanto vuelve el enlace - y repite los últimos segundos a cámara lenta, si el vuelo se grabó (GRABACIÓN > Grabación auto, REC o Grabación de choque). Caja negra: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ENCENDIDO: con Grabación auto apagada, cada vuelo se graba igualmente para la repetición del asistente de choque, y la grabación se borra 5 s después de desarmar si no pasó nada. Tras REC, el interruptor de la emisora o la página del móvil, es tuya y se queda. APAGADO: con Grabación auto apagada no se graba nada por sí solo."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La página del asistente de choque: el último choque de esta sesión, la lectura de la caja negra, la repetición y el buscador de dron."},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. La primera vez, la unidad aérea necesita PandoraOS Air 1.12 del Patcher (las anteriores lo rechazan). En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. Funciona desde PandoraOS Air 1.9 (1.9 y 1.10: solo Lite+); las anteriores necesitan el Patcher una vez. En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Vuelve al programa aéreo anterior a la última actualización (guardado en la unidad aérea). Desarmado; la unidad aérea se reinicia."},
+     // The analog receiver (RADIO > Receiver)
+     {"Receiver", "Receptor"},
+@@ -604,3 +604,4 @@
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "El canal del transmisor analógico en esta banda. Enter lo sintoniza."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: el receptor toma en todo momento la mejor de las dos antenas. A o B: solo esa."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "La norma de vídeo de la cámara. AUTO la detecta sola. PAL o NTSC: solo esa."},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC SIGUE NECESITANDO EL PATCHER UNA VEZ."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index febee11..944da82 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -552,7 +552,7 @@
+     {"REPAIR", "RIPARA"},
+     {"NO BASE LAYER", "NESSUN LIVELLO BASE"},
+     {"BASE ERROR", "ERRORE BASE"},
+-    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Come appare una striscia d'immagine persa dalla radio. GRIGIO (predefinito): quella striscia viene coperta di grigio solo per quell'immagine, così un buco si vede chiaramente invece di un vecchio pezzo d'immagine. IMMAGINE: ciò che mostra il decoder, spesso un pezzo vecchio. RUMORE: come GRIGIO, ma la striscia mostra rumore in stile analogico. RIPARA (1.4): la striscia viene riempita con l'immagine precedente e il livello base 160x90 dell'unità aerea (PandoraOS Air 1.4: la stessa immagine, minuscola, inviata accanto al video) - il contenuto giusto, grossolano, con il vecchio dettaglio, senza coprire nulla. Con GRIGIO, RUMORE o RIPARA un'unità aerea PandoraOS invia strisce piccole anche in SOFT, così una perdita costa meno immagine."},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "Come appare una striscia d'immagine persa dalla radio. GRIGIO: quella striscia viene coperta di grigio solo per quell'immagine, così un buco si vede chiaramente invece di un vecchio pezzo d'immagine. IMMAGINE: ciò che mostra il decoder, spesso un pezzo vecchio. RUMORE (predefinito): come GRIGIO, ma la striscia mostra rumore in stile analogico. RIPARA (1.4): la striscia viene riempita con l'immagine precedente e il livello base 160x90 dell'unità aerea (PandoraOS Air 1.4: la stessa immagine, minuscola, inviata accanto al video) - il contenuto giusto, grossolano, con il vecchio dettaglio, senza coprire nulla. Con GRIGIO, RUMORE o RIPARA un'unità aerea PandoraOS invia strisce piccole anche in SOFT, così una perdita costa meno immagine."},
+     {"Uplink Test", "Test uplink"},
+     {"ENTER: START", "OK: AVVIA"},
+     {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "Versione di prova: misura quanto riesce a trasportare la radio dal VRX all'unità aerea, per un aggiornamento Air via radio. Metti il drone accanto al VRX, disarmato, e premi OK. Dura circa un minuto; nel frattempo l'immagine può andare a scatti. Ogni riga è una dimensione di frame: quanto è arrivato all'unità aerea al secondo. I valori vanno anche nella cartella delle registrazioni (uplink-test-....txt)."},
+@@ -582,7 +582,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quando l'immagine sparisce in volo: OK mostra cosa ha fatto il drone dopo - dalla scatola nera dell'unità aerea (gli ultimi 30 s: stick, impatto, come è posato, rotazione, GPS), appena il link è tornato - e riproduce gli ultimi secondi al rallentatore, se il volo è stato registrato (REGISTRAZIONE > Registrazione auto, REC o Registrazione schianto). Scatola nera: PandoraOS Air 1.9."},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "ACCESO: anche con Registrazione auto su SPENTO ogni volo viene registrato per il replay dell'assistente schianto, e la registrazione viene cancellata 5 s dopo il disarmo se non è successo nulla. Dopo REC, l'interruttore del radiocomando o la pagina sul telefono è tua e resta. SPENTO: con Registrazione auto su SPENTO nulla si registra da solo."},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La pagina dell'assistente schianto: l'ultimo schianto di questa sessione, la scatola nera letta, il replay e Trova drone."},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. La prima volta l'unità aerea richiede PandoraOS Air 1.12 dal Patcher (le versioni precedenti lo rifiutano). A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. Funziona da PandoraOS Air 1.9 in poi (1.9 e 1.10: solo Lite+); le versioni precedenti richiedono una volta il Patcher. A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Torna al programma Air di prima dell'ultimo aggiornamento (conservato sull'unità aerea). Disarmato; l'unità aerea si riavvia."},
+     // The analog receiver (RADIO > Receiver)
+     {"Receiver", "Ricevitore"},
+@@ -604,3 +604,4 @@
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "Il canale del trasmettitore analogico in questa banda. Enter lo sintonizza."},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: il ricevitore prende sempre la migliore delle due antenne. A o B: solo quella."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Lo standard video della telecamera. AUTO lo riconosce da solo. PAL o NTSC: solo quello."},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC RICHIEDE ANCORA UNA VOLTA IL PATCHER."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index e1790df..e3f14fa 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -553,7 +553,7 @@
+     {"REPAIR", "修復"},
+     {"NO BASE LAYER", "ベースレイヤーなし"},
+     {"BASE ERROR", "ベースエラー"},
+-    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "無線で失われた映像の帯の見え方。グレー（既定）：その帯をその1枚だけグレーで覆うので、古い映像片ではなく欠けがはっきり見えます。映像：デコーダーの表示、多くは古い映像片。ノイズ：グレーと同じですが、帯にアナログ風ノイズを表示。修復（1.4）：直前の映像とエアユニットの 160x90 ベースレイヤー（PandoraOS Air 1.4：同じ映像の極小版を映像と並行して送信）で帯を埋めます - 大まかな内容は正しく、細部は前の映像のもので、上から何も覆いません。グレー、ノイズ、修復では PandoraOS エアユニットが SOFT でも小さな帯を送り、欠けによる損失が減ります。"},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "無線で失われた映像の帯の見え方。グレー：その帯をその1枚だけグレーで覆うので、古い映像片ではなく欠けがはっきり見えます。映像：デコーダーの表示、多くは古い映像片。ノイズ（既定）：グレーと同じですが、帯にアナログ風ノイズを表示。修復（1.4）：直前の映像とエアユニットの 160x90 ベースレイヤー（PandoraOS Air 1.4：同じ映像の極小版を映像と並行して送信）で帯を埋めます - 大まかな内容は正しく、細部は前の映像のもので、上から何も覆いません。グレー、ノイズ、修復では PandoraOS エアユニットが SOFT でも小さな帯を送り、欠けによる損失が減ります。"},
+     {"Uplink Test", "アップリンクテスト"},
+     {"ENTER: START", "OK：開始"},
+     {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "テスト版：無線が VRX からエアユニットへどれだけ送れるかを測定します（リンク経由のエア更新のため）。機体を VRX の隣に置き、ディスアームした状態で OK を押してください。約 1 分かかり、その間映像がカクつくことがあります。各行は 1 つのフレームサイズで、エアユニットに届いた 1 秒あたりの量です。数値は録画フォルダにも保存されます（uplink-test-....txt）。"},
+@@ -583,7 +583,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飛行中に映像が途切れた後：OK で、その後の機体の動きを表示します - リンクが戻り次第、エアユニットのブラックボックスから（直近 30 秒：スティック、衝撃、機体の姿勢、回転、GPS）。フライトが録画されていれば（録画 > 自動録画、REC またはクラッシュ録画）、最後の数秒をスローモーションで再生します。ブラックボックス：PandoraOS Air 1.9。"},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "オン：自動録画がオフでも、クラッシュアシスタントの再生用に各フライトを録画し、何も起きなければディスアームの 5 秒後に削除します。REC、プロポのスイッチ、スマホのページで操作した録画は自分の録画として残ります。オフ：自動録画がオフなら、自動では何も録画しません。"},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "クラッシュアシスタントのページ：今回のセッションの最後のクラッシュ、読み出したブラックボックス、再生、ドローン探索。"},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。初回はエアユニットに Patcher で入れた PandoraOS Air 1.12 が必要です（古いものは受け付けません）。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。PandoraOS Air 1.9 以降で使えます（1.9 と 1.10 は Lite+ のみ）。それより古いものは一度 Patcher が必要です。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "前回の更新より前のエアプログラムに戻します（エアユニットに保存済み）。ディスアーム中のみ。エアユニットは再起動します。"},
+     // The analog receiver (RADIO > Receiver)
+     {"Receiver", "受信機"},
+@@ -605,3 +605,4 @@
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "このバンドでのアナログ送信機のチャンネル。Enter で受信します。"},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：2 本のアンテナのうち良い方を常に使います。A または B：その 1 本だけ。"},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "カメラの映像方式。AUTO は自動で判別します。PAL または NTSC：その方式だけ。"},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC には引き続き一度 PATCHER が必要です。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 2473992..2da25af 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -552,7 +552,7 @@
+     {"REPAIR", "修复"},
+     {"NO BASE LAYER", "无基础层"},
+     {"BASE ERROR", "基础层错误"},
+-    {"What a strip of the picture the radio lost looks like. GREY (default): that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE: like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "无线丢失的画面条带如何显示。灰色（默认）：该条带仅在这一帧覆盖为灰色，空洞一目了然，而不是留下旧的画面碎片。画面：解码器显示的内容，常是旧碎片。噪点：同灰色，但条带显示模拟风格噪点。修复（1.4）：用上一帧画面和天空端的 160x90 基础层（PandoraOS Air 1.4：同一画面的极小版本，随视频一起发送）填充该条带 - 大致内容正确，并保留旧的细节，不覆盖任何东西。选灰色、噪点或修复时，PandoraOS 天空端在 SOFT 下也发送小条带，丢失损失更少画面。"},
++    {"What a strip of the picture the radio lost looks like. GREY: that strip is covered in grey for that one picture, so a hole is plain to see instead of an old piece of picture standing in. PICTURE: what the decoder shows there, often an old piece. NOISE (default): like GREY, but the strip shows analog-style noise. REPAIR (1.4): the strip is filled from the previous picture and the air unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, sent beside the video) - the right coarse content with the old detail, nothing drawn over it. With GREY, NOISE or REPAIR a PandoraOS air unit sends small strips in SOFT too, so a loss costs less of the picture.", "无线丢失的画面条带如何显示。灰色：该条带仅在这一帧覆盖为灰色，空洞一目了然，而不是留下旧的画面碎片。画面：解码器显示的内容，常是旧碎片。噪点（默认）：同灰色，但条带显示模拟风格噪点。修复（1.4）：用上一帧画面和天空端的 160x90 基础层（PandoraOS Air 1.4：同一画面的极小版本，随视频一起发送）填充该条带 - 大致内容正确，并保留旧的细节，不覆盖任何东西。选灰色、噪点或修复时，PandoraOS 天空端在 SOFT 下也发送小条带，丢失损失更少画面。"},
+     {"Uplink Test", "上行测试"},
+     {"ENTER: START", "OK：开始"},
+     {"Test build: measures how much the radio carries from the VRX to the air unit, for an air update over the link. Lay the quad next to the VRX, disarmed, and press Enter. It takes about a minute; the picture may stutter meanwhile. Each line is one frame size: what arrived at the air unit a second. The figures also go to the recordings folder (uplink-test-....txt).", "测试版本：测量无线从 VRX 到天空端能传输多少数据，用于通过链路更新天空端。将无人机放在 VRX 旁边，保持上锁，然后按 OK。约需一分钟；期间画面可能卡顿。每行为一种帧大小：天空端每秒收到的数据量。数据也会保存到录像文件夹（uplink-test-....txt）。"},
+@@ -582,7 +582,7 @@
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飞行中画面丢失后：链路恢复后，按 OK 显示无人机随后发生了什么 - 来自天空端的黑匣子（最后 30 秒：摇杆、撞击、落地姿态、转向、GPS） - 并以慢动作回放最后几秒，前提是该次飞行已录像（录像 > 自动录像、REC 或坠机录像）。黑匣子：PandoraOS Air 1.9。"},
+     {"ON: with Auto Record off, each flight is still recorded for the crash assistant's replay, and the recording deleted 5 s after disarming when nothing happened. After REC, the radio's switch or the phone page it is yours and stays. OFF: with Auto Record off nothing records by itself.", "开：自动录像关闭时，每次飞行仍会录像，供坠机助手回放；如果没有发生坠机，上锁 5 秒后删除该录像。按过 REC、用过遥控器开关或手机网页后，录像归你并保留。关：自动录像关闭时不会自动录制任何内容。"},
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "坠机助手页面：本次运行中的最近一次坠机、读出的黑匣子数据、回放和寻找无人机。"},
+-    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。首次使用时，天空端需要由 Patcher 刷入的 PandoraOS Air 1.12（更旧的版本会拒绝）。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
++    {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the Patcher once. At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。PandoraOS Air 1.9 起即可使用（1.9 和 1.10：仅限 Lite+）；更旧的版本需要先用 Patcher 刷一次。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "恢复到上次更新前的天空端程序（保存在天空端）。需上锁；天空端会重启。"},
+     {"Tricks & Rennen", "花式与竞速"},   // 1.12: the menu section
+     // The analog receiver (RADIO > Receiver)
+@@ -605,3 +605,4 @@
+     {"The analog transmitter's channel in this band. Enter tunes to it.", "模拟图传在该频段中的频道。按 Enter 调到该频道。"},
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：接收机始终选用两根天线中较好的一根。A 或 B：只用该天线。"},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "摄像头的视频制式。AUTO 自动识别。PAL 或 NTSC：只用该制式。"},
++    {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC 仍需用 PATCHER 刷一次。"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 4e7bc66..c35355b 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -879,7 +879,7 @@ class OSD : public display::VideoListener {
+         bool air_prompt_unsure_ = false;     // the versions do not tell which is newer
+         bool air_prompt_started_ = false;
+         uint64_t air_prompt_end_us_ = 0;     // done: the page closes a little later
+-        std::string air_prompt_from_, air_prompt_to_;
++        std::string air_prompt_from_, air_prompt_to_, air_prompt_off_;
+         std::string air_menu_note_;          // the menu's row: a short word after OK (ALREADY UP TO DATE)
+         uint64_t air_menu_note_us_ = 0;
+         // 1.12: the race tracks page (hud/hud_race_page.cpp)
+@@ -1022,7 +1022,7 @@ class OSD : public display::VideoListener {
+         // and reading the value back; one that does not cycle inside the cap
+         // (a number with a range, say) reports 0 and is shown as a bare value.
+         static constexpr int kMenuOptMax = 12;
+-        static constexpr int kMenuOptLen = 28;
++        static constexpr int kMenuOptLen = 64;
+         int  menu_options(int tab, int index, char out[kMenuOptMax][kMenuOptLen], int* cur);
+         // The values either side of the current one, for a row that is a range
+         // rather than a set. Fills 2*span+1 entries with the centre at [span];
+@@ -1403,7 +1403,8 @@ class OSD : public display::VideoListener {
+         void guided_step(const BfTelem& telem);
+         bool guided_key(int key);
+         void draw_guided(Frame& f);
+-        hud::GuidedTest guided_;
++        // 1.12.4-t1: only what is new in it
++        hud::GuidedTest guided_{true, 1u << hud::GuidedTest::kConnect | 1u << hud::GuidedTest::kAirUp | 1u << hud::GuidedTest::kGates | 1u << hud::GuidedTest::kUsbCam | 1u << hud::GuidedTest::kDark};
+         bool guided_loaded_ = false;
+         int  guided_auto_was_ = -1, guided_rec_was_ = -1;      // the pilot's own Auto Record and Crash Recording meanwhile
+         std::string guided_file_;
+@@ -1414,7 +1415,8 @@ class OSD : public display::VideoListener {
+         int guided_usb_cam_ = -1;
+         bool guided_flying_ = false;
+         bool guided_gates_ = false;                            // the race gates' step
+-        uint64_t guided_gate_n_ = 0, guided_gate_us_ = 0;
++        uint64_t guided_gate_us_ = 0;
++        GuidedHalf guided_gate_[2];
+     public:
+         void test_guided(int step, bool german) { guided_loaded_ = true; guided_ = hud::GuidedTest(german); guided_.restore(step, std::string(hud::GuidedTest::kSteps, 'o')); }
+     private:
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 93e61eb..2b77ba7 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -4,7 +4,7 @@
+ // start, a few seconds after the air unit's info has come, the two versions are
+ // compared; is the air unit's older, a page asks: update it over the link now
+ // (the same update as INFO > Air Update), or - where its own update check is too
+-// old to take it - flash it once with the Patcher. BACK: later (the next start
++// old to take it (before Air 1.9) - flash it once with the Patcher. BACK: later (the next start
+ // asks again). Never while armed; it waits for the menu, a game, the gallery.
+ // 1.12-t9: a stock air unit (the Caddx app, no PandoraOS Air) is asked about too,
+ // and RIGHT says "not again" for this VRX build's air program (PandoraOS/
+@@ -53,17 +53,21 @@ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+     air_prompt_done_ = true;
+     const std::string pv = kg::air_ota_payload_version();
+     if (pv.empty() || av == pv) return;
+-    if (asked_not_again(pv)) { printf("air prompt: not again for %s (PandoraOS/air-prompt-off.txt)\n", pv.c_str()); return; }
+     const bool ours = av.rfind("pandora-", 0) == 0;
+     const int c = ours ? kg::air_ver_cmp(av, pv) : -1;
+     if (c == 0 || c == 1) {
+         printf("air prompt: the air unit has %s, this VRX carries %s - nothing to do\n", av.c_str(), pv.c_str());
+         return;
+     }
+-    const int kind = kg::air_prompt_kind(O.air_kind.load(), ours, O.air_ota.load() && kg::air_ota_takes_ours(av));
++    const kg::AirOtaFile file = O.air_ota.load() ? kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) : kg::AirOtaFile::kNone;
++    const int kind = kg::air_prompt_kind(O.air_kind.load(), ours, file != kg::AirOtaFile::kNone);
++    // "Not again" was said to the Patcher; that the same program now goes over the link (1.9, 1.10.1) is a new question.
++    const std::string off = file == kg::AirOtaFile::kExec ? pv + " link" : pv;
++    if (asked_not_again(off)) { printf("air prompt: not again for %s (PandoraOS/air-prompt-off.txt)\n", off.c_str()); return; }
+     if (!kind) { printf("air prompt: %s on an air unit of kind %d - nothing here for it\n", av.c_str(), O.air_kind.load()); return; }
+     air_prompt_from_ = stock ? std::string("Caddx") : av;
+     air_prompt_to_ = pv;
++    air_prompt_off_ = off;
+     air_prompt_unsure_ = c == 2;
+     air_prompt_kind_ = kind;
+     air_prompt_started_ = false;
+@@ -87,7 +91,7 @@ void OSD::air_prompt_key(int key) {
+     }
+     const bool right = key == 'd' || key == 'D' || key == KEY_RIGHT || key == 0x103;
+     if (right && !air_prompt_started_) {   // 1.12-t9: RIGHT - not again for this air program
+-        not_again(air_prompt_to_);
++        not_again(air_prompt_off_);
+         assist_page_ = 0;
+         printf("air prompt: not again for %s\n", air_prompt_to_.c_str());
+         return;
+@@ -180,6 +184,10 @@ void OSD::render_air_prompt(int W, int H) {
+         text(de ? "DIE DROHNE BLEIBT DISARMED, DIE AIR UNIT STARTET EINMAL NEU (CA. 1 MINUTE)."
+                 : "KEEP THE QUAD DISARMED; THE AIR UNIT RESTARTS ONCE (ABOUT A MINUTE).",
+              x0, y, 24 * u, 0, quiet, 1.0f);
++        if (air_prompt_from_ == "pandora-1.9") {   // its radio firmware stays: no frame mode 3 (that came with 1.10.1)
++            y += 40 * u;
++            text(tr("RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE."), x0, y, 24 * u, 0, quiet, 1.0f);
++        }
+         foot = de ? "OK: JA, AKTUALISIEREN      BACK: SPÄTER      RECHTS: NICHT MEHR FRAGEN"
+                   : "OK: YES, UPDATE      BACK: LATER      RIGHT: DON'T ASK AGAIN";
+     } else {
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 15f651e..c624dcc 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -41,6 +41,7 @@ void OSD::assist_init() {
+     motion::TrickCounter::get().set_dir(dvr_lib::dir() + "/PandoraOS");
+     motion::TrickCounter::get().set_enabled(menu_tricks_ != 0);
+     motion::TrickCounter::get().set_fw_version(KESTREL_GND_VERSION);   // 1.11: for the flight files
++    if (menu_tricks_) std::thread([] { base::ordinary_thread(); motion::TrickCounter::get().preload(); }).detach();
+ }
+ 
+ // Every frame, from flight_report_track (the real figures, not the editor's).
+@@ -655,7 +656,9 @@ std::string OSD::assist_menu_status(const char* L) {
+         if (O.air_kind.load() == AR_AIR_P1) return de ? "NICHT BEIM P1" : "NOT ON THE P1";
+         if (av == pv) return de ? "AKTUELL" : "UP TO DATE";
+         // 1.12-t7: up to Air 1.12-t4 its own check refused every real program: the Patcher, once
+-        if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
++        // (but for Air 1.9 and 1.10.1 on a Lite+: the EXEC file, base/assist.hpp)
++        if (!O.air_ota.load() ||
++            (!av.empty() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) == kg::AirOtaFile::kNone)) return de ? "EINMAL PER PATCHER" : "PATCHER FIRST, ONCE";
+         return pv;
+     }
+     if (!strcmp(L, "Previous Air")) {
+@@ -684,7 +687,8 @@ void OSD::assist_menu_enter(const char* L) {
+         if (osd_vars.radio_link.state != 2) { note("ERST DROHNE EINSCHALTEN", "SWITCH THE QUAD ON FIRST"); return; }
+         if (O.air_kind.load() == AR_AIR_P1) { note("NICHT BEIM P1", "NOT ON THE P1"); return; }
+         if (av == pv && ph != kg::AirOtaLink::kFailed) { note("SCHON AKTUELL", "ALREADY UP TO DATE"); return; }
+-        if (!O.air_ota.load() || (!av.empty() && !kg::air_ota_takes_ours(av))) {
++        if (!O.air_ota.load() ||
++            (!av.empty() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) == kg::AirOtaFile::kNone)) {
+             note("GEHT NUR PER PATCHER", "ONLY WITH THE PATCHER");
+             return;
+         }
+diff --git a/hud/osd_gallery.cpp b/hud/osd_gallery.cpp
+index e2a089f..00d210c 100644
+--- a/hud/osd_gallery.cpp
++++ b/hud/osd_gallery.cpp
+@@ -35,6 +35,7 @@ extern "C" {
+ #define STB_IMAGE_IMPLEMENTATION
+ #define STBI_ONLY_JPEG
+ #define STBI_NO_STDIO_WARNINGS
++#define STBI_MAX_DIMENSIONS 2048   // as dvr/thumbnails.cpp: a damaged JPEG's size is not believed
+ #include "third_party/stb/stb_image.h"
+ #endif
+ 
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index 5585318..bac0b1c 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -3,6 +3,7 @@
+ #ifdef PANDORA_GUIDED_TEST
+ #include <thread>
+ #include "hud/osd_detail.hpp"
++#include "base/assist.hpp"
+ #include "base/card_thread.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "kestrel_gnd_config.h"
+@@ -42,6 +43,15 @@ void OSD::guided_step(const BfTelem& telem) {
+         guided_file_s_ = guided_file_.empty() ? -1 : dvr_lib::mp4_duration(dvr_lib::dir() + "/" + guided_file_);
+     }
+     in.file_s = guided_file_s_;
++    if (guided_.step() == G::kAirUp || guided_.step() == G::kDark) {
++        kg::AirOtaLink& O = kg::air_ota_link();
++        const std::string av = O.get_air_ver(), pv = kg::air_ota_payload_version();
++        const int ph = O.phase.load(), c = av.rfind("pandora-", 0) == 0 && !pv.empty() ? kg::air_ver_cmp(av, pv) : -1;
++        if (ph != kg::AirOtaLink::kIdle && ph != kg::AirOtaLink::kFailed && ph != kg::AirOtaLink::kDone) in.air_up = 2;
++        else if (av == pv || c == 0 || c == 1) in.air_up = 1;
++        else in.air_up = O.air_ota.load() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) != kg::AirOtaFile::kNone ? 0 : -1;
++        in.exp_us = O.exposure_us.load(); in.exp_cap = O.exposure_cap.load();
++    }
+     in.usb = (int)dvr::UsbCamera::instance().state();
+     if (guided_.usb_count) {                     // the screen's frames, without the camera and with it
+         GuidedHalf& h = guided_usb_[guided_.usb_count - 1];
+@@ -50,6 +60,13 @@ void OSD::guided_step(const BfTelem& telem) {
+         const GuidedHalf& o = guided_usb_[0]; const GuidedHalf& w = guided_usb_[1];
+         in.usb_slow = o.us > 4000000 && w.us > 4000000 && w.n * 1e6 / w.us < o.n * 1e6 / o.us * 0.97;
+     } else guided_usb_us_ = 0;
++    if (guided_.gate_count) {                    // ... without the race gates and with them
++        GuidedHalf& h = guided_gate_[guided_.gate_count - 1];
++        if (guided_gate_us_) { const uint64_t d = now - guided_gate_us_; h.n++; h.us += d; h.late += d > 30000; h.max = std::max(h.max, d); }
++        guided_gate_us_ = now;
++        const GuidedHalf& o = guided_gate_[0]; const GuidedHalf& w = guided_gate_[1];
++        in.gates_slow = o.us > 4000000 && w.us > 4000000 && w.n * 1e6 / w.us < o.n * 1e6 / o.us * 0.97;
++    } else guided_gate_us_ = 0;
+ 
+     // The flight: the time from one frame to the next, with the replay's pictures and without.
+     const bool fly = guided_.flying() && in.arm == 1 && in.picture;
+@@ -78,6 +95,12 @@ void OSD::guided_step(const BfTelem& telem) {
+                    h.us / 1e6, h.us ? h.n * 1e6 / h.us : 0.0, (unsigned long long)h.late, h.max / 1000.0); }
+         guided_usb_[0] = guided_usb_[1] = GuidedHalf{};
+     }
++    if (was == G::kGates && guided_.step() != was) {
++        for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_gate_[i];
++            printf("guided test: %s the race gates: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "with" : "without",
++                   h.us / 1e6, h.us ? h.n * 1e6 / h.us : 0.0, (unsigned long long)h.late, h.max / 1000.0); }
++        guided_gate_[0] = guided_gate_[1] = GuidedHalf{};
++    }
+     if (was == G::kFly && guided_.step() != was)
+         for (int i = 0; i < 2; ++i) { const GuidedHalf& h = guided_half_[i];
+             printf("guided test: flight %s the replay's pictures: %.0f s, %.1f frames a second, %llu over 30 ms, longest %.1f ms\n", i ? "without" : "with",
+@@ -90,14 +113,11 @@ void OSD::guided_step(const BfTelem& telem) {
+         if (guided_gates_) {
+             guided_gates_own_ = !rm.on();
+             if (guided_gates_own_) { const race::Track t = race::builtin_tracks()[0]; rm.set_track(&t); }
+-            guided_gate_n_ = 0; guided_gate_us_ = now;
+         } else {
+             if (guided_gates_own_) rm.set_track(nullptr);
+             guided_gates_own_ = false;
+-            if (now > guided_gate_us_) printf("guided test: race gates on the screen: %.0f s, %.1f frames a second\n", (now - guided_gate_us_) / 1e6, guided_gate_n_ * 1e6 / (now - guided_gate_us_));
+         }
+     }
+-    guided_gate_n_ += guided_gates_;
+ 
+     // Auto Record for the step's sake: in memory only, a restart brings back the pilot's own.
+     if (guided_.auto_rec >= 0) {
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 2e0747b..899c5e7 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -918,9 +918,11 @@ void OSD::apply_link_preset(int p) {
+     if (lp.slices == 1) kg::grey_slices().mask = 0;
+     menu_grey = lp.slices;
+     // Radio Retries: the air unit takes it at its next power-up.
+-    if (kg::retx_link().air.load() && menu_ar_retx != kg::retx_fit(lp.retx)) {
++    // Against the level in force, not the menu's row: that one holds its start
++    // value until the menu has been opened once (the phone page needs no menu).
++    if (kg::retx_link().air.load()) menu_ar_retx = kg::retx_fit(lp.retx);
++    if (kg::retx_link().air.load() && kg::retx_link().want.load() != kg::retx_fit(lp.retx)) {
+         const int lr = kg::retx_fit(lp.retx);
+-        menu_ar_retx = lr;
+         settings_.set(radio::setting::radio_retries, lr);
+         kg::retx_link().want = lr;
+         kg::retx_link().reverted = false;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index a2052ce..08acb08 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -426,7 +426,7 @@ int OSD::video_row(int shown) const {
+ int OSD::disp_row(int shown) const {
+     if (shown < kDispRefreshSync) return shown;
+     if (!platform::caps().phase_lock) return shown + (kDispFrameMode - kDispRefreshSync);
+-    if (menu_refresh_sync == 0 && shown >= kDispSyncMargin) return shown + 1;
++    if (menu_refresh_sync != 1 && menu_refresh_sync != 2 && shown >= kDispSyncMargin) return shown + 1;   // NUDGE, FOLLOW only
+     return shown;
+ }
+ 
+@@ -742,11 +742,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                 // PandoraOS: row 15, Missing Slices (base/grey_slices.hpp) - the
+                 // VRX's own drawing, so any air unit; a PandoraOS one also
+                 // sends small strips in SOFT for it.
+-                MenuItem{"Missing Slices", 1, "What a strip of the picture the radio lost looks like. GREY "
+-                                              "(default): that strip is covered in grey for that one picture, so "
++                MenuItem{"Missing Slices", 1, "What a strip of the picture the radio lost looks like. GREY: "
++                                              "that strip is covered in grey for that one picture, so "
+                                               "a hole is plain to see instead of an old piece of picture standing "
+                                               "in. PICTURE: what the decoder shows there, often an old piece. "
+-                                              "NOISE: like GREY, but the strip shows analog-style noise. "
++                                              "NOISE (default): like GREY, but the strip shows analog-style noise. "
+                                               "REPAIR (1.4): the strip is filled from the previous picture and the air "
+                                               "unit's 160x90 base layer (PandoraOS Air 1.4: the same picture, tiny, "
+                                               "sent beside the video) - the right coarse content with the old detail, "
+@@ -971,12 +971,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         };
+         // Refresh Sync only where the display controller's frame length can be
+         // set (platform::caps), and Sync Margin only while it is NUDGE or FOLLOW: with it
+-        // OFF the margin does nothing. Sync To (kDispSyncSlice: which slice the
++        // OFF or CAMERA the margin does nothing. Sync To (kDispSyncSlice: which slice the
+         // lock times the screen to) is hidden; display_lock_slice still
+         // applies. The rows after them close up (disp_row()).
+         if (platform::caps().phase_lock)
+             items.push_back({"Refresh Sync", 1, ""});                            // see menu_help_text
+-        if (platform::caps().phase_lock && menu_refresh_sync != 0)
++        if (platform::caps().phase_lock && (menu_refresh_sync == 1 || menu_refresh_sync == 2))
+             items.push_back({"Sync Margin", 1, "Refresh Sync's refresh this much later. Fewer pictures miss their refresh (a hitch each), for that much latency: 2 MS, about a third fewer."});
+         items.push_back({"Frame Mode", 1, "How pictures go from the radio to the screen."});  // see menu_help_text
+     } else if (tab == kTabDvr) {
+@@ -1040,8 +1040,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             items.push_back({"Air Update", 3, "Puts the air program this VRX was built with onto the air unit, over the "
+                                               "link: disarmed, no cable. Only the program goes, checked, and is kept only "
+                                               "once the VRX has had its picture from it; the one before stays, to go back "
+-                                              "to. The first time, the air unit needs PandoraOS Air 1.12 from the "
+-                                              "Patcher (older ones refuse it). At each start the VRX asks by itself when "
++                                              "to. It works from PandoraOS Air 1.9 on (1.9 and 1.10: Lite+ only); an older one needs the "
++                                              "Patcher once. At each start the VRX asks by itself when "
+                                               "the air unit is out of date. The air unit restarts once.", "ENTER: UPDATE"});
+             if (!kg::air_ota_link().get_air_prev().empty())
+                 items.push_back({"Previous Air", 3, "Back to the air program before the last update (kept on the air "
+@@ -1221,7 +1221,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+ int OSD::menu_options(int tab, int index, char out[kMenuOptMax][kMenuOptLen], int* cur) {
+     if (cur) *cur = 0;
+     const bool self_saving = (tab == 3 && disp_row(index) == kDispBrightness) ||
+-                             (tab == 3 && disp_row(index) == kDispUiScale);
++                             (tab == 3 && disp_row(index) == kDispUiScale) ||
++                             (tab == 2 && hud_row(index) == kHudRowTilt);   // a step takes AUTO off for good
+     if (self_saving) return 0;
+ 
+     if (tab == menu_opt_tab_ && index == menu_opt_idx_) {
+@@ -1239,6 +1240,9 @@ int OSD::menu_options(int tab, int index, char out[kMenuOptMax][kMenuOptLen], in
+     // Country starts the next one over at its first zone), so its walk puts
+     // the zone itself back.
+     const int zone_before = menu_zone_;
++    // The same for TX Power Mode: a level the other mode lacks comes back as the
++    // next one up (25 mW FIXED, AUTO, FIXED again: 500 mW on a stock Lite+).
++    const int power_before = menu_ar_power, maxbw_before = menu_ar_maxbw;
+ 
+     // Stepping stops at the ends while menu_stepping_ is set (menu_step), so
+     // a set and a clamped range look the same from here: walk down until the
+@@ -1259,10 +1263,14 @@ int OSD::menu_options(int tab, int index, char out[kMenuOptMax][kMenuOptLen], in
+     if (back < kMenuOptMax) {
+         menu_value_text(tab, index, out[0], kMenuOptLen);
+         n = 1;
++        menu_value_text(tab, index, prev, sizeof(prev));
+         while (n < kMenuOptMax) {
+             menu_apply_change(tab, index, +1);
+             menu_value_text(tab, index, t, sizeof(t));
+-            if (!strcmp(t, out[n - 1])) break;
++            // Against the whole text, not out's: one longer than out holds never
++            // matched, the end was never seen and the walk back left another value.
++            if (!strcmp(t, prev)) break;
++            snprintf(prev, sizeof(prev), "%s", t);
+             fwd++;
+             snprintf(out[n++], kMenuOptLen, "%s", t);
+         }
+@@ -1273,6 +1281,7 @@ int OSD::menu_options(int tab, int index, char out[kMenuOptMax][kMenuOptLen], in
+     for (; fwd > back; fwd--) menu_apply_change(tab, index, -1);
+     for (; fwd < back; fwd++) menu_apply_change(tab, index, +1);
+     menu_zone_ = zone_before;
++    menu_ar_power = power_before; menu_ar_maxbw = maxbw_before;
+     menu_stepping_ = was_stepping;
+ 
+     menu_opt_tab_ = tab; menu_opt_idx_ = index;
+@@ -1340,9 +1349,22 @@ int OSD::menu_range_ladder(int tab, int index, int span,
+         return n;
+     }
+ 
++    if (tab == 2 && hud_row(index) == kHudRowTilt) {        // AUTO, then 0..60 degrees
++        const bool autom = settings_.get(hud::setting::cam_tilt_auto);
++        menu_value_text(tab, index, out[span], kMenuOptLen);
++        strip(out[span]);
++        for (int k = -span; k <= span; k++) {
++            if (!k) continue;
++            const int v = (autom ? cam_tilt_effective() : settings_.get(hud::setting::imu_cam_tilt_deg)) + k;
++            if (!autom && v == -1) snprintf(out[k + span], kMenuOptLen, "AUTO");
++            else if (v >= 0 && v <= 60) snprintf(out[k + span], kMenuOptLen, "%d\xC2\xB0", v);
++        }
++        return n;
++    }
++
+     const bool was_stepping = menu_stepping_;
+     menu_stepping_ = true;
+-    const int zone_before = menu_zone_;   // see menu_options
++    const int zone_before = menu_zone_, power_before = menu_ar_power, maxbw_before = menu_ar_maxbw;   // see menu_options
+ 
+     char centre[64];
+     menu_value_text(tab, index, centre, sizeof(centre));
+@@ -1372,6 +1394,7 @@ int OSD::menu_range_ladder(int tab, int index, int span,
+         }
+         while (steps-- > 0) menu_apply_change(tab, index, -dir);
+         menu_zone_ = zone_before;
++        menu_ar_power = power_before; menu_ar_maxbw = maxbw_before;
+     }
+     menu_stepping_ = was_stepping;
+     return n;
+@@ -1471,7 +1494,7 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // SYSTEM: WiFi AP waits for Enter, after its antenna warning has been
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
+-    if (tab == kTabDvr) return index == 7;           // 1.12.3: USB Camera, which says how it goes
++    if (tab == kTabDvr) return index >= 4 && index <= 7;   // Auto Record, Sound, Screen Size; 1.12.3: USB Camera
+     if (tab == kTabPlay) return index == kPlayTricks || index == kPlayHighlights || index == kPlayRaceSize;   // 1.12
+     if (tab == kTabSystem) return (index >= kSysLicence && index <= kSysTimezone) || index == kSysLang || index == kSysAnim || index == kSysGreet ||
+                                   index == kSysTones || index == kSysVoice || index == kSysBackup ||
+@@ -1579,7 +1602,9 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                        if (prj <= 0) break;
+                        const int fine = air_radio_.fine;
+                        const int cur = ar_pwr_fit(prj, menu_ar_power, fine);
+-                       const int v = ar_pwr_pick(prj, fine, !ar_pwr_is_auto(cur), ar_pwr_top(cur));
++                       const bool was = ar_pwr_is_auto(cur), autom = menu_step(was ? 1 : 0, dir, 2) != 0;
++                       if (autom == was) break;   // the end of the row's two values
++                       const int v = ar_pwr_pick(prj, fine, autom, ar_pwr_top(cur));
+                        if (v >= 0) menu_ar_power = v;
+                    }
+                    break;
+@@ -1590,17 +1615,17 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                    break;
+                case 11:   // applied on Enter; stock's radio: 20 or 40 only
+                    if (link_view().radio_fw == 1) menu_ar_maxbw = menu_step(menu_ar_maxbw, dir, kArMaxBwCount);
+-                   else menu_ar_maxbw = menu_ar_maxbw == 4 ? 3 : 4;
++                   else menu_ar_maxbw = 3 + menu_step(menu_ar_maxbw == 4 ? 1 : 0, dir, 2);
+                    break;
+                case 14: menu_ar_maxmcs = menu_step(menu_ar_maxmcs, dir, kArMaxMcsCount); break;  // applied on Enter
+-               case 15: menu_ar_steady = menu_ar_steady ? 0 : 1; break;  // applied on Enter
++               case 15: menu_ar_steady = menu_step(menu_ar_steady ? 1 : 0, dir, 2); break;  // applied on Enter
+                case 12: menu_ar_frame = menu_step(menu_ar_frame, dir, kArFrameCount); break;  // applied on Enter
+                case 13: menu_ar_fw = menu_step(menu_ar_fw, dir, kArFwCount); break;  // applied on Enter
+                case 17: menu_ar_profile = menu_step(menu_ar_profile, dir, kArProfileCount); break;  // applied on Enter
+                case 21: if (kg::encprof_link().air.load()) menu_ar_encprof = menu_step(menu_ar_encprof, dir, kArEncProfCount); break;  // PandoraOS 1.4, on Enter
+                case 22: if (kg::encprof_link().air.load()) menu_ar_heal = menu_step(menu_ar_heal, dir, kArHealCount); break;
+                case 23: menu_ar_preset = menu_step(menu_ar_preset, dir, kArPresetCount); break;
+-               case 24: menu_smooth = menu_smooth ? 0 : 1; break;   // applied on Enter
++               case 24: menu_smooth = menu_step(menu_smooth ? 1 : 0, dir, 2); break;   // applied on Enter
+                case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+                    analog_step(rfi[menu_index].second, dir);           // applied on Enter
+                    break;
+@@ -1654,9 +1679,13 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 // handler asks for a new frame itself right after.
+             }
+         } else if (hud_row(menu_index) >= kHudRowEl0 && hud_row(menu_index) < kHudRowElEnd) {
+-            // PandoraOS 1.4: a block's row - HIDDEN, SHOWN, MOVE (applied on OK, osd_keys.cpp).
++            // PandoraOS 1.4: a block's row - HIDDEN, SHOWN, MOVE (MOVE on OK, osd_keys.cpp).
+             const int e = hud_row(menu_index) - kHudRowEl0;
+             menu_hud_el_[e] = menu_step(menu_hud_el_[e], dir, 3);
++            if (!menu_stepping_ && menu_hud_el_[e] != 2) {   // HIDDEN and SHOWN at once, MOVE on OK
++                hud_layout_.el[e].shown = menu_hud_el_[e] == 1;
++                hudlayout::save_one(settings_, hud_layout_, e);
++            }
+         } else if (hud_row(menu_index) == kHudRowTilt) {   // 1.12-t10; 1.12-t12: AUTO (measured) or the pilot's
+             if (settings_.get(hud::setting::cam_tilt_auto)) {
+                 settings_.set(hud::setting::imu_cam_tilt_deg, std::max(0, std::min(60, cam_tilt_effective() + dir)));
+@@ -1847,8 +1876,10 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+             for (int k = 0; k < kRaceScales; ++k) if (kRaceScale[k] == settings_.get(hud::setting::race_scale)) cur = k;
+             const int v = kRaceScale[menu_step(cur, dir, kRaceScales)];
+             settings_.set(hud::setting::race_scale, v);
+-            race::RaceMode::get().set_scale(v);
+-            if (!menu_stepping_) printf("menu: track size %d %%\n", v);
++            if (!menu_stepping_) {   // not while the values are walked: each step sets the race back to its start
++                race::RaceMode::get().set_scale(v);
++                printf("menu: track size %d %%\n", v);
++            }
+         }
+     } else if (menu_tab == kTabSystem) {
+         if (menu_index == kSysWifi && platform::caps().wifi_ap) {
+diff --git a/motion/flight_file.cpp b/motion/flight_file.cpp
+index 532328f..b4e8ed6 100644
+--- a/motion/flight_file.cpp
++++ b/motion/flight_file.cpp
+@@ -158,6 +158,7 @@ std::vector<uint8_t> build_flight_file(const uint8_t seed[32], uint32_t seq, con
+ void write_flight_file(const std::string& dir, const FlightMeta& meta, std::vector<uint8_t> events,
+                        uint32_t n_events, std::string summary_json) {
+     std::thread([dir, meta, events = std::move(events), n_events, summary = std::move(summary_json)]() {
++        base::ordinary_thread();
+         std::lock_guard<std::mutex> l(g_write_mu);
+         uint8_t seed[32];
+         if (!pilot_seed(dir, seed)) return;
+diff --git a/motion/tricks.cpp b/motion/tricks.cpp
+index 01064f7..18190e5 100644
+--- a/motion/tricks.cpp
++++ b/motion/tricks.cpp
+@@ -247,12 +247,10 @@ void TrickCounter::test_last_flight(std::vector<uint8_t>* events, uint32_t* n, s
+ }
+ 
+ // ---- the card's list ----
+-void TrickCounter::load_locked() {
+-    if (loaded_) return;
+-    loaded_ = true;
++// False: not to be read (the lists are empty then).
++static bool read_lists(const std::string& dir_, std::vector<Highscore>& scores_, std::vector<std::string>& done_) {
+     scores_.clear();
+     done_.clear();
+-    if (!use_card_) return;
+     if (FILE* fd = fopen((dir_ + "/tricks-done.txt").c_str(), "r")) {
+         char ln[96];
+         while (fgets(ln, sizeof(ln), fd)) {
+@@ -261,16 +259,16 @@ void TrickCounter::load_locked() {
+         }
+         const bool bad = ferror(fd) != 0;
+         fclose(fd);
+-        if (bad) { printf("tricks: cannot read tricks-done.txt\n"); loaded_ = false; return; }
++        if (bad) { printf("tricks: cannot read tricks-done.txt\n"); return false; }
+     } else if (errno != ENOENT) {
+-        printf("tricks: cannot read tricks-done.txt (%d)\n", errno); loaded_ = false; return;
++        printf("tricks: cannot read tricks-done.txt (%d)\n", errno); return false;
+     }
+     const std::string p = dir_ + "/highscores.txt";
+     FILE* f = fopen(p.c_str(), "r");
+     if (!f) {
+         // A card that could not be read is no empty list: not written over it, read again next time.
+-        if (errno != ENOENT) { printf("tricks: cannot read %s (%d)\n", p.c_str(), errno); loaded_ = false; }
+-        return;
++        if (errno != ENOENT) { printf("tricks: cannot read %s (%d)\n", p.c_str(), errno); return false; }
++        return true;
+     }
+     char line[256];
+     bool v2 = false, first = true, any = false;
+@@ -294,7 +292,7 @@ void TrickCounter::load_locked() {
+     }
+     const bool bad = ferror(f) != 0;
+     fclose(f);
+-    if (bad) { printf("tricks: reading %s broke off\n", p.c_str()); scores_.clear(); loaded_ = false; return; }
++    if (bad) { printf("tricks: reading %s broke off\n", p.c_str()); scores_.clear(); return false; }
+     if (!v2 && any) {
+         // 1.11: points are the best minute now - the old list (whole flights,
+         // no less for a repeat) is kept beside it and the new one starts empty.
+@@ -305,6 +303,27 @@ void TrickCounter::load_locked() {
+         scores_.clear();
+     }
+     std::stable_sort(scores_.begin(), scores_.end(), [](const Highscore& a, const Highscore& b) { return a.points > b.points; });
++    return true;
++}
++
++void TrickCounter::load_locked() {
++    if (loaded_ || (armed_ && load_failed_)) return;   // not again in flight: whoever reads the gyro waits here
++    scores_.clear();
++    done_.clear();
++    loaded_ = !use_card_ || read_lists(dir_, scores_, done_);
++    load_failed_ = !loaded_;
++}
++
++void TrickCounter::preload() {
++    std::string dir;
++    { std::lock_guard<std::mutex> l(mu_); if (loaded_ || !use_card_) return; dir = dir_; }
++    std::vector<Highscore> scores;
++    std::vector<std::string> done;
++    const bool ok = read_lists(dir, scores, done);
++    std::lock_guard<std::mutex> l(mu_);
++    if (loaded_ || !use_card_ || dir != dir_) return;
++    loaded_ = ok; load_failed_ = !ok;
++    if (ok) { scores_ = std::move(scores); done_ = std::move(done); }
+ }
+ 
+ void TrickCounter::save_locked() {
+diff --git a/motion/tricks.hpp b/motion/tricks.hpp
+index 03c09a4..1abf18e 100644
+--- a/motion/tricks.hpp
++++ b/motion/tricks.hpp
+@@ -71,6 +71,8 @@ public:
+ 
+     // The card's list, best first (at most 10).
+     std::vector<Highscore> highscores();
++    // Read now, on the calling thread, without holding anyone up: else the first trick reads it in flight.
++    void preload();
+     void set_pilot(const std::string& p);
+     void set_dir(const std::string& dir);  // the card's PandoraOS folder ("/media/dvr/PandoraOS")
+     void set_air_version(const std::string& v);   // 1.11: for the flight file ("pandora-1.10.1")
+@@ -117,7 +119,7 @@ private:
+     bool flights_on_ = true;
+     // the list
+     std::string dir_ = "/media/dvr/PandoraOS", pilot_, air_, fw_;
+-    bool loaded_ = false, use_card_ = true;
++    bool loaded_ = false, load_failed_ = false, use_card_ = true;
+     std::vector<Highscore> scores_;
+     std::vector<std::string> done_;       // every trick ever landed (tricks-done.txt)
+ };
+diff --git a/race/race_mode.cpp b/race/race_mode.cpp
+index 5d8408a..2c49ad4 100644
+--- a/race/race_mode.cpp
++++ b/race/race_mode.cpp
+@@ -1,5 +1,6 @@
+ #include "race/race_mode.hpp"
+ #include "race/flight_est.hpp"
++#include "base/card_thread.hpp"
+ 
+ #include <algorithm>
+ #include <chrono>
+@@ -93,6 +94,7 @@ void RaceMode::raw_flush() {
+     text.swap(log_);
+     const std::string dir = log_dir_;
+     std::thread([text, dir]() {   // the card may be slow: not here
++        base::ordinary_thread();
+         mkdir(dir.c_str(), 0755);
+         int n = 0;
+         if (DIR* d = opendir(dir.c_str())) {
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 0ff6cf5..a374eaf 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -975,7 +975,10 @@ void Ar8030Link::apply_pending_settings() {
+         // bitrate cap, the Night Mode's lift on the exposure cap.
+         std::pair<int,int> sent = item;
+         if (sent.first == CAM_MAX_KBPS) sent.second = eff_kbps(sent.second);
+-        if (sent.first == CAM_MAX_EXP_US) sent.second = eff_exp_us(sent.second);
++        if (sent.first == CAM_MAX_EXP_US) {
++            sent.second = eff_exp_us(sent.second);
++            kg::air_ota_link().exposure_cap = sent.second > 0 ? (unsigned)sent.second : 0u;
++        }
+         std::vector<uint8_t> f;
+         if (item.first == CAM_WORK_LIST) {
+             if (region_q_lists_.empty()) continue;
+@@ -1403,7 +1406,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+     for (auto it = kv.begin(); it != kv.end();) {
+         const long r = strtol(it->second.c_str(), nullptr, 10);
+         if (it->first == "readout") air_readout_us_ = r >= 1000 && r <= 40000 ? (uint32_t)r : 0;
+-        else if (it->first == "exposure") air_exposure_us_ = r > 0 && r <= 200000 ? (uint32_t)r : 0;
++        else if (it->first == "exposure") kg::air_ota_link().exposure_us = air_exposure_us_ = r > 0 && r <= 200000 ? (uint32_t)r : 0;
+         else { ++it; continue; }
+         it = kv.erase(it);
+     }
+diff --git a/radio/ar8030_link_assist.cpp b/radio/ar8030_link_assist.cpp
+index 2ea83f5..180d60f 100644
+--- a/radio/ar8030_link_assist.cpp
++++ b/radio/ar8030_link_assist.cpp
+@@ -205,9 +205,15 @@ void Ar8030Link::ota_run(int req) {
+         return;
+     }
+     // The program to send.
++    // Air 1.9 and 1.10.1 on a Lite+ get the one linked at a fixed address (base/assist.hpp).
++    const std::string av = O.get_air_ver();
++    const kg::AirOtaFile which = av.empty() ? kg::AirOtaFile::kUsual
++                                            : kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here());
++    if (which == kg::AirOtaFile::kNone) { fail("AIR UNIT: PATCHER FIRST"); return; }
++    const char* const payload = which == kg::AirOtaFile::kExec ? kg::air_ota_payload_exec() : kg::air_ota_payload();
+     std::vector<uint8_t> img;
+     {
+-        FILE* f = fopen(kg::air_ota_payload(), "rb");
++        FILE* f = fopen(payload, "rb");
+         if (!f) { fail("NO AIR PROGRAM ON THE VRX"); return; }
+         uint8_t buf[65536]; size_t k;
+         while ((k = fread(buf, 1, sizeof(buf), f)) > 0) img.insert(img.end(), buf, buf + k);
+@@ -219,7 +225,7 @@ void Ar8030Link::ota_run(int req) {
+     { std::lock_guard<std::mutex> l(O.mu); O.from_ver = O.air_ver; O.to_ver = ver; }
+     O.size.store((uint32_t)img.size()); O.have.store(0);
+     phase(kg::AirOtaLink::kSending);
+-    printf("air update: sending %s (%zu bytes)\n", ver.c_str(), img.size());
++    printf("air update: sending %s (%zu bytes, %s) to an air unit with %s\n", ver.c_str(), img.size(), payload, av.c_str());
+     // BEGIN
+     {
+         std::vector<uint8_t> b(1 + 4 + 32 + 1 + ver.size());
+diff --git a/third_party/minimp4.h b/third_party/minimp4.h
+index 7062075..fce6dd6 100644
+--- a/third_party/minimp4.h
++++ b/third_party/minimp4.h
+@@ -322,6 +322,11 @@ typedef struct MP4D_demux_tag
+     } tag;
+ #endif
+ 
++    // PandoraOS: MP4D_open reads through this, not a call a byte.
++    int64_t buf_pos;
++    int buf_bytes;
++    unsigned char buf[4096];
++
+ } MP4D_demux_t;
+ 
+ struct MP4D_sample_to_chunk_t_tag
+@@ -2848,11 +2853,17 @@ exit_with_free:
+ 
+ static int minimp4_fgets(MP4D_demux_t *mp4)
+ {
+-    uint8_t c;
+-    if (mp4->read_callback(mp4->read_pos, &c, 1, mp4->token))
+-        return -1;
+-    mp4->read_pos++;
+-    return c;
++    if (mp4->read_pos < mp4->buf_pos || mp4->read_pos >= mp4->buf_pos + mp4->buf_bytes)
++    {
++        const int64_t left = mp4->read_size - mp4->read_pos;
++        const int n = left > (int64_t)sizeof(mp4->buf) ? (int)sizeof(mp4->buf) : (int)left;
++        mp4->buf_bytes = 0;
++        if (left <= 0 || mp4->read_callback(mp4->read_pos, mp4->buf, n, mp4->token))
++            return -1;
++        mp4->buf_pos = mp4->read_pos;
++        mp4->buf_bytes = n;
++    }
++    return mp4->buf[mp4->read_pos++ - mp4->buf_pos];
+ }
+ 
+ /**
+@@ -2928,6 +2939,11 @@ static void my_fseek(MP4D_demux_t *mp4, boxsize_t pos, int *eof_flag)
+ 
+ typedef enum { BOX_ATOM, BOX_OD } boxtype_t;
+ 
++// PandoraOS: the most samples a track may have (38 h at 120 a second). The
++// counts in a damaged file's index are checked against this and the box they
++// are in: they sized the tables before, and were read past their ends.
++#define MP4D_MAX_SAMPLES (1u << 24)
++
+ int MP4D_open(MP4D_demux_t *mp4, int (*read_callback)(int64_t offset, void *buffer, size_t size, void *token), void *token, int64_t file_size)
+ {
+     // box stack size
+@@ -3206,8 +3222,14 @@ broken_android_meta_hack:
+             {
+                 int size = 0;
+                 uint32_t sample_size = READ(4);
+-                tr->sample_count = READ(4);
+-                MALLOC(unsigned int*, tr->entry_size, tr->sample_count*4);
++                unsigned count = READ(4);
++                if (tr->entry_size || count > MP4D_MAX_SAMPLES ||
++                    (box_name == BOX_stsz && !sample_size && count > payload_bytes / 4))
++                {
++                    ERROR("invalid sample sizes (broken file?)");
++                }
++                MALLOC(unsigned int*, tr->entry_size, (count ? count : 1)*4);
++                tr->sample_count = count;
+                 for (i = 0; i < tr->sample_count; i++)
+                 {
+                     if (box_name == BOX_stsz)
+@@ -3240,8 +3262,15 @@ broken_android_meta_hack:
+             break;
+ 
+         case BOX_stsc:  //ISO/IEC 14496-12 Page 38. Section 8.18 - Sample To Chunk Box.
+-            tr->sample_to_chunk_count = READ(4);
+-            MALLOC(MP4D_sample_to_chunk_t*, tr->sample_to_chunk, tr->sample_to_chunk_count*sizeof(tr->sample_to_chunk[0]));
++            {
++                unsigned count = READ(4);
++                if (tr->sample_to_chunk || count > MP4D_MAX_SAMPLES || count > payload_bytes / 12)
++                {
++                    ERROR("invalid sample to chunk table (broken file?)");
++                }
++                MALLOC(MP4D_sample_to_chunk_t*, tr->sample_to_chunk, (count ? count : 1)*sizeof(tr->sample_to_chunk[0]));
++                tr->sample_to_chunk_count = count;
++            }
+             for (i = 0; i < tr->sample_to_chunk_count; i++)
+             {
+                 tr->sample_to_chunk[i].first_chunk = READ(4);
+@@ -3253,8 +3282,16 @@ broken_android_meta_hack:
+         case BOX_stts:
+             {
+                 unsigned count = READ(4);
+-                unsigned j, k = 0, ts = 0, ts_count = count;
++                unsigned j, k = 0, ts = 0, ts_count = count ? count : 1;
++                if (!tr || count > MP4D_MAX_SAMPLES || count > payload_bytes / 8)
++                {
++                    ERROR("invalid sample times (broken file?)");
++                }
+ #if MP4D_TIMESTAMPS_SUPPORTED
++                if (tr->timestamp || tr->duration)
++                {
++                    ERROR("invalid sample times (broken file?)");
++                }
+                 MALLOC(unsigned int*, tr->timestamp, ts_count*4);
+                 MALLOC(unsigned int*, tr->duration, ts_count*4);
+ #endif
+@@ -3265,11 +3302,20 @@ broken_android_meta_hack:
+                     int d =  READ(4);
+                     TRACE(("sample %8d count %8d duration %8d\n", i, sc, d));
+ #if MP4D_TIMESTAMPS_SUPPORTED
++                    if (sc > MP4D_MAX_SAMPLES - k)
++                    {
++                        RETURN_ERROR("too many sample times (broken file?)");
++                    }
+                     if (k + sc > ts_count)
+                     {
++                        unsigned int *grown;
+                         ts_count = k + sc;
+-                        tr->timestamp = (unsigned int*)realloc(tr->timestamp, ts_count * sizeof(unsigned));
+-                        tr->duration  = (unsigned int*)realloc(tr->duration,  ts_count * sizeof(unsigned));
++                        grown = (unsigned int*)realloc(tr->timestamp, ts_count * sizeof(unsigned));
++                        if (!grown) RETURN_ERROR("out of memory");
++                        tr->timestamp = grown;
++                        grown = (unsigned int*)realloc(tr->duration, ts_count * sizeof(unsigned));
++                        if (!grown) RETURN_ERROR("out of memory");
++                        tr->duration = grown;
+                     }
+                     for (j = 0; j < sc; j++)
+                     {
+@@ -3300,8 +3346,15 @@ broken_android_meta_hack:
+ #endif
+         case BOX_stco:  //ISO/IEC 14496-12 Page 39. Section 8.19 - Chunk Offset Box.
+         case BOX_co64:
+-            tr->chunk_count = READ(4);
+-            MALLOC(MP4D_file_offset_t*, tr->chunk_offset, tr->chunk_count*sizeof(MP4D_file_offset_t));
++            {
++                unsigned count = READ(4);
++                if (tr->chunk_offset || count > MP4D_MAX_SAMPLES || count > payload_bytes / (box_name == BOX_co64 ? 8 : 4))
++                {
++                    ERROR("invalid chunk offsets (broken file?)");
++                }
++                MALLOC(MP4D_file_offset_t*, tr->chunk_offset, (count ? count : 1)*sizeof(MP4D_file_offset_t));
++                tr->chunk_count = count;
++            }
+             for (i = 0; i < tr->chunk_count; i++)
+             {
+                 tr->chunk_offset[i] = READ(4);
+@@ -3434,8 +3487,12 @@ broken_android_meta_hack:
+         case BOX_avcC:  // AVCDecoderConfigurationRecord()
+             // hack: AAC-specific DSI field reused (for it have same purpoose as sps/pps)
+             // TODO: check this hack if BOX_esds co-exist with BOX_avcC
++            if (!tr || tr->dsi || payload_bytes < 7 || payload_bytes > (1 << 20))
++            {
++                ERROR("invalid AVC decoder configuration");
++            }
+             tr->object_type_indication = MP4_OBJECT_TYPE_AVC;
+-            tr->dsi = (unsigned char*)malloc((size_t)box_bytes);
++            MALLOC(unsigned char*, tr->dsi, (size_t)box_bytes);
+             tr->dsi_bytes = (unsigned)box_bytes;
+             {
+                 int spspps;
+@@ -3463,7 +3520,11 @@ broken_android_meta_hack:
+                     *p++ = numOfSequenceParameterSets;
+                     for (i = 0; i < numOfSequenceParameterSets; i++)
+                     {
++                        if (payload_bytes < 2)
++                            RETURN_ERROR("invalid AVC parameter set (broken file?)");
+                         unsigned k, sequenceParameterSetLength = READ(2);
++                        if (sequenceParameterSetLength > payload_bytes)
++                            RETURN_ERROR("invalid AVC parameter set (broken file?)");
+                         *p++ = sequenceParameterSetLength >> 8;
+                         *p++ = sequenceParameterSetLength ;
+                         for (k = 0; k < sequenceParameterSetLength; k++)
+@@ -3525,6 +3586,10 @@ broken_android_meta_hack:
+ 
+         case OD_DSI:        //ISO/IEC 14496-1 Page 28. Section 8.6.5 - DecoderConfigDescriptor.
+             assert(tr);     // ensured by g_fullbox[] check
++            if (payload_bytes > 65536)
++            {
++                ERROR("invalid decoder configuration");
++            }
+             if (!tr->dsi && payload_bytes)
+             {
+                 MALLOC(unsigned char*, tr->dsi, (int)payload_bytes);
+@@ -3543,7 +3608,7 @@ broken_android_meta_hack:
+ 
+ #if MP4D_INFO_SUPPORTED
+         // Read tag is tag pointer is set
+-        if (ptag && !*ptag && payload_bytes > 16)
++        if (ptag && !*ptag && payload_bytes > 16 && payload_bytes < 65536)
+         {
+ #if 0
+             uint32_t size = READ(4);
+@@ -3663,8 +3728,10 @@ static int sample_to_chunk(MP4D_track_t *tr, unsigned nsample, unsigned *nfirst_
+ MP4D_file_offset_t MP4D_frame_offset(const MP4D_demux_t *mp4, unsigned ntrack, unsigned nsample, unsigned *frame_bytes, unsigned *timestamp, unsigned *duration)
+ {
+     MP4D_track_t *tr = mp4->track + ntrack;
+-    unsigned ns;
+-    int nchunk = sample_to_chunk(tr, nsample, &ns);
++    unsigned ns = 0;
++    // PandoraOS: a damaged file may lack one of the tables, or have it too short.
++    int nchunk = !tr->chunk_count || !tr->entry_size || nsample >= tr->sample_count ||
++        (tr->chunk_count > 1 && !tr->sample_to_chunk_count) ? -1 : sample_to_chunk(tr, nsample, &ns);
+     MP4D_file_offset_t offset;
+ 
+     if (nchunk < 0)
+diff --git a/tools/test/air_ver_test.cpp b/tools/test/air_ver_test.cpp
+index b99cc99..7f1f74f 100644
+--- a/tools/test/air_ver_test.cpp
++++ b/tools/test/air_ver_test.cpp
+@@ -1,6 +1,11 @@
+ // PandoraOS 1.12-t7: base/assist.cpp's air versions against each other.
+ // g++ -std=c++17 -I. tools/test/air_ver_test.cpp base/assist.cpp -o /tmp/air_ver_test
++#include <unistd.h>
++
+ #include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <string>
+ 
+ #include "base/assist.hpp"
+ #include "system/air/power.hpp"
+@@ -47,6 +52,39 @@ int main() {
+     CHECK(air_ota_takes_ours("pandora-1.13-t1"));
+     CHECK(!air_ota_takes_ours("pandora-1.12-x"));
+     CHECK(!air_ota_takes_ours(""));
++    // The EXEC file: Air 1.9 and 1.10.1, a Lite+, and only with the file there
++    using kg::air_ota_file;
++    using F = kg::AirOtaFile;
++    CHECK(air_ota_file(AR_AIR_LITE_PLUS, "pandora-1.9", true) == F::kExec);
++    CHECK(air_ota_file(AR_AIR_LITE_PLUS, "pandora-1.10.1", true) == F::kExec);
++    CHECK(air_ota_file(AR_AIR_LITE_PLUS, "pandora-1.9", false) == F::kNone);
++    CHECK(air_ota_file(AR_AIR_LITE_PLUS, "pandora-1.10.1", false) == F::kNone);
++    for (int kind : {0, (int)AR_AIR_LITE, (int)AR_AIR_RC, (int)AR_AIR_P1})
++        for (const char* v : {"pandora-1.9", "pandora-1.10.1"}) CHECK(air_ota_file(kind, v, true) == F::kNone);
++    for (const char* v : {"pandora-1.8", "pandora-1.8.1-t3", "pandora-1.10", "pandora-1.10.1-fs2", "pandora-1.10.1-fs4", "pandora-1.9-t1",
++                          "pandora-1.9.1", "pandora-1.12-t4", "1.9", "v0.9.2", ""})
++        CHECK(air_ota_file(AR_AIR_LITE_PLUS, v, true) == F::kNone);
++    for (const char* v : {"pandora-1.12-t5", "pandora-1.12", "pandora-1.12.1", "pandora-1.13"}) {
++        CHECK(air_ota_file(AR_AIR_LITE_PLUS, v, true) == F::kUsual);
++        CHECK(air_ota_file(AR_AIR_LITE, v, true) == F::kUsual);
++        CHECK(air_ota_file(AR_AIR_P1, v, true) == F::kNone);
++    }
++    {   // the file itself: EXEC, 32-bit ARM, of the same version
++        const std::string p = "/tmp/air_ver_test-" + std::to_string(getpid());
++        auto put = [&](int cls, int type, int mach, const char* ver) {
++            unsigned char h[64] = {0x7f, 'E', 'L', 'F', (unsigned char)cls, 1, 1};
++            h[16] = (unsigned char)type; h[18] = (unsigned char)mach;
++            std::ofstream(p, std::ios::binary).write((const char*)h, sizeof(h));
++            std::ofstream(p + ".version") << ver << "\n";
++        };
++        CHECK(!kg::air_ota_exec_ok(p, "pandora-1.12"));
++        put(1, 2, 40, "pandora-1.12"); CHECK(kg::air_ota_exec_ok(p, "pandora-1.12"));
++        CHECK(!kg::air_ota_exec_ok(p, "pandora-1.13") && !kg::air_ota_exec_ok(p, ""));
++        put(1, 3, 40, "pandora-1.12"); CHECK(!kg::air_ota_exec_ok(p, "pandora-1.12"));    // the usual one by mistake
++        put(2, 2, 183, "pandora-1.12"); CHECK(!kg::air_ota_exec_ok(p, "pandora-1.12"));   // the VRX's own kind
++        std::remove(p.c_str()); std::remove((p + ".version").c_str());
++        if (const char* f = std::getenv("AIR_EXEC_FILE")) CHECK(kg::air_ota_exec_ok(f, "pandora-1.12"));   // the built one
++    }
+     std::printf("air_ver_test: %s\n", fails ? "FAILED" : "all passed");
+     return fails ? 1 : 0;
+ }
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index f0202e0..4d257e9 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,12 +7,12 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbUgly };
++enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbNoReturn, kGatesSlow, kUsbUgly, kDarkLong, kDarkUgly };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+     std::string prev, log; int shown_fly = 0; uint64_t fly_dark = 0;
+-    explicit Bench(Fault x) : f(x) {}
++    explicit Bench(Fault x) : f(x) { in.air_up = 1; in.exp_cap = 4000; in.exp_us = 900; }
+     void arm(bool on) { if (on == armed || !power) return; armed = on; (on ? arm_t : dis_t) = t; if (on) { turtle = tsw && f != kNoTurtle; in.anim = false; anim_from = (!used && !tsw) || f == kAnimAgain ? t : 0; if (f == kNoAnim || f == kNoAnimPack) anim_from = 0; used = true;
+             if ((g.auto_rec == 1 || (g.auto_rec < 0 && own_auto)) && f != kNoRec && !rec) { rec = rec_auto = true; }
+             if (g.auto_rec == 0 && f == kRecAnyway) { rec = true; }
+@@ -26,7 +26,8 @@ struct Bench {
+         if (g.flying() && !has("Plug")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
+         if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+-        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUsbUgly && has("Smooth")));
++        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUsbUgly && has("Smooth")) && !(f == kDarkUgly && has("Still dark")));
++        else if (has("Lights off")) in.exp_us = f == kDarkLong ? 8888 : 6000;
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+         else if (has("by USB-C")) { if (!usb_dev) usb_t = t; usb_dev = true; }
+         else if (has("unplug") || has("Unplug")) plug(false);
+@@ -37,7 +38,7 @@ struct Bench {
+         else if (has("knock") || has("Knock")) { if (in.hit_us < arm_t) in.hit_us = t; }
+         else if (has("Arm") || has("Now arm")) arm(true);
+     }
+-    bool usb_dev = false; uint64_t usb_on = 0, usb_t = 0; int saw = 0;
++    bool usb_dev = false; uint64_t usb_on = 0, usb_t = 0; int saw = 0, gsaw = 0, usb_ons = 0;
+     int slow = 0; uint64_t flown = 0; bool dis_only = false;
+     bool run(double max_s) {
+         for (const uint64_t e = t + (uint64_t)(max_s * 1e6); t < e; t += 16667) {
+@@ -55,8 +56,8 @@ struct Bench {
+             if (g.rec_req) { if (g.rec_req == 2) rec = rec_auto = false; else if (!rec) { rec = true; rec_auto = false; } g.rec_req = 0; }   // start_if_idle
+             in.recording = rec;
+             if (g.usb_cam != 1) { in.usb = f == kUsbStays && in.usb ? 2 : 0; usb_on = 0; }      // the camera: a second to come up, the app open 3 s after the cable
+-            else { if (!usb_on) usb_on = t; in.usb = f == kUsbFails ? -1 : t < usb_on + 1000000 ? 1 : !usb_dev ? 2 : t < usb_t + 3000000 ? 3 : 4; }
+-            saw |= g.usb_count; in.usb_slow = f == kUsbSlow && saw == 3;
++            else { if (!usb_on) { usb_on = t; usb_ons++; } in.usb = f == kUsbFails || (f == kUsbNoReturn && usb_ons > 1) ? -1 : t < usb_on + 1000000 ? 1 : !usb_dev ? 2 : t < usb_t + 3000000 ? 3 : 4; }
++            saw |= g.usb_count; in.usb_slow = f == kUsbSlow && saw == 3; gsaw |= g.gate_count; in.gates_slow = f == kGatesSlow && gsaw == 3;
+             g.run(in); g.save = false;
+             if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
+             if (g.done()) return true;
+@@ -71,41 +72,41 @@ struct Bench {
+     }
+ };
+ int main() {
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
+-    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooooos-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooooo-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooooof-"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
++    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+         {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates},
+-        {kUsbFails, GuidedTest::kUsbCam}, {kUsbSlow, GuidedTest::kUsbCam}, {kUsbStays, GuidedTest::kUsbCam}, {kUsbUgly, GuidedTest::kUsbCam}};
++        {kUsbFails, GuidedTest::kUsbCam}, {kUsbSlow, GuidedTest::kUsbCam}, {kUsbStays, GuidedTest::kUsbCam}, {kUsbUgly, GuidedTest::kUsbCam}, {kUsbNoReturn, GuidedTest::kUsbCam}, {kGatesSlow, GuidedTest::kGates}, {kDarkLong, GuidedTest::kDark}, {kDarkUgly, GuidedTest::kDark}};
+     for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+-      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssssss"); }
++      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
+     { Bench b(kNone); b.g.key(false); GuidedTest::In in; in.now = 1; b.g.run(in); b.g.key(false);      // BACK first: the flying part only, never armed on the bench
+       for (int i = 0; i < 400 && b.g.step() < GuidedTest::kGates; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kGates);
+-      const std::string r = b.all(); CHECK(r == "ssssssssssoooooo"); if (r != "ssssssssssoooooo") printf("%s\n", r.c_str()); }
+-    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "ooo-------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "ooooooooooo-----");      // BACK in the recording stops it
++      const std::string r = b.all(); CHECK(r == "sssssssssssooooooo"); if (r != "sssssssssssooooooo") printf("%s\n", r.c_str()); }
++    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "oooo--------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "oooooooooooo------");      // BACK in the recording stops it
+       uint64_t t = 1000000; for (; t < 3000000; t += 16667) { in.now = t; g.run(in); if (g.rec_req == 1) { in.recording = true; g.rec_req = 0; } }
+       CHECK(in.recording); CHECK(g.key(false)); in.now = t; g.run(in); CHECK(g.rec_req == 2); }
+     { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "oooosooooooooofo");   // done before: offered for a minute
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "ooooosoooooooooofo");   // done before: offered for a minute
+       uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
+-      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("15") != std::string::npos);
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("17") != std::string::npos);
+       GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
+       h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
+-      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "----------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "ooooo-----------");      // slow: unplugged 50 s after arming
++      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "------------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "oooooo------------");      // slow: unplugged 50 s after arming
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
+       go(1); CHECK(g.line.find("props still off") != std::string::npos); g.key(true); go(2); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
+     // Step 3 left out: step 4 with it (it would take the first arming for the second one).
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(0.1); g.key(true); go(12); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "ooss------------"); }
++      in.air_up = 1; go(0.1); g.key(true); go(20); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "oooss-------------"); }
+     // After a restart in any step that arms on the bench: the props are asked for first, arming does nothing; BACK leaves the bench out.
+     for (int st = 0; st < GuidedTest::kSteps; ++st) for (int back = 0; back < 2; ++back) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(st, std::string(st, 'o') + std::string(GuidedTest::kSteps - st, '-'));
+@@ -117,30 +118,52 @@ int main() {
+         else CHECK(g.step() == at); }
+     // The new pack: a drop of the picture is none; armed early, the animation still counts, and is missed when it is not there.
+     for (int early = 0; early < 2; ++early) for (int anim = 0; anim < 2; ++anim) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooooo-");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooooooo-");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
+         in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
+         in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooo------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "ooooooooooo-------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-        go(1); CHECK(!g.gates); in.arm = 0; go(5); CHECK(g.gates);
++        go(1); CHECK(!g.gates && !g.gate_count); in.arm = 0; go(5); CHECK(!g.gates && g.gate_count == 1); go(8); CHECK(g.gates && g.gate_count == 2);
+         if (how == 2) { g.key(false); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == 's'); continue; }
+-        in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(13); CHECK(g.gates && g.line.find("look right") != std::string::npos);
++        in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(25); CHECK(g.gates && !g.gate_count && g.line.find("look right") != std::string::npos);
+         g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kUsbCam); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "oooooooooo------");
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "ooooooooooo-------");
+       for (uint64_t t = 1000000; t < 9000000; t += 16667) { in.now = t; g.run(in); CHECK(!g.gates); } CHECK(g.results()[GuidedTest::kGates] == 's' && g.step() == GuidedTest::kUsbCam); }
+     // The camera is the pilot's own again after its step, however that ends, and nothing is counted then.
+     for (int how = 0; how < 4; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kUsbCam, "ooooooooooo-----");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kUsbCam, "oooooooooooo------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(5); CHECK(g.usb_cam == 0 && g.usb_count == 1); go(5); CHECK(g.usb_cam == 1 && g.usb_count == 0); in.usb = 2; go(45); CHECK(g.line.find("No device yet") != std::string::npos);
+         if (how == 0) g.key(false);
+         else { in.usb = 4; go(5); CHECK(g.usb_count == 2); if (how == 1) in.usb = -1; else { go(12); CHECK(g.line.find("Smooth") != std::string::npos); g.key(how == 3); } }
+-        go(0.1); if (how == 3) { CHECK(g.usb_cam == 0); in.usb = 0; go(0.1); }
++        go(0.1); if (how == 3) { CHECK(g.usb_cam == 0); go(1); CHECK(g.usb_cam == 1); go(7); CHECK(g.usb_cam == 0); in.usb = 0; go(0.1); }
+         CHECK(g.usb_cam == -1 && g.usb_count == 0 && g.results()[GuidedTest::kUsbCam] == (how == 0 ? 's' : how == 3 ? 'o' : 'f')); }
++    // A build with some of the steps: the others are passed over, the numbers count its own.
++    { GuidedTest g(false, 1u << GuidedTest::kConnect | 1u << GuidedTest::kGates | 1u << GuidedTest::kUsbCam); GuidedTest::In in; in.arm = 0;
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); in.picture = true; go(8); CHECK(g.step() == GuidedTest::kGates && g.head == "TEST 2/3");
++      in.gates_slow = true; go(25); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kGates] == 'f'); go(7); CHECK(g.step() == GuidedTest::kUsbCam && g.head == "TEST 3/3");
++      g.key(false); go(3); CHECK(g.head.find("NOT OK: 2") != std::string::npos && std::string(g.results()) == "sosssssssssfssssss"); in.now = t; go(62); g.key(true); go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); }
++    // The air update: waits for the page and the update, however long; an air unit it cannot be sent to is no fault.
++    for (int how = 0; how < 3; ++how) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAirUp, "oo----------------");
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        in.air_up = how == 2 ? -1 : 0; go(5); CHECK(g.line.find("about to be asked") != std::string::npos);
++        if (how == 2) { go(11); CHECK(g.results()[GuidedTest::kAirUp] == 's'); continue; }
++        if (how == 1) { go(15); CHECK(g.line.find("INFO > Air Update") != std::string::npos); g.key(false); go(0.1); CHECK(g.results()[GuidedTest::kAirUp] == 's'); continue; }
++        in.air_up = 2; go(40); CHECK(g.line.find("being updated") != std::string::npos); in.picture = false; go(10); CHECK(g.step() == GuidedTest::kAirUp); in.air_up = 1; in.picture = true; go(4); CHECK(g.results()[GuidedTest::kAirUp] == 'o'); }
++    // The dark picture: light in between starts it again; the cap off or no word of the exposure leaves it out.
++    for (int how = 0; how < 4; ++how) {
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.exp_cap = how == 1 ? 0 : 4000; in.exp_us = how == 2 ? 0 : 900; g.restore(GuidedTest::kDark, "ooooooooooooo-----");
++        uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++        go(22); if (how == 1 || how == 2) { CHECK(g.results()[GuidedTest::kDark] == 's'); continue; }
++        CHECK(g.line.find("Lights off") != std::string::npos); in.exp_us = 4000; go(10); in.exp_us = 900; go(1); CHECK(g.line.find("Lights off") != std::string::npos);
++        in.exp_us = how == 3 ? 8888 : 6000; go(19); if (how == 3) { CHECK(g.results()[GuidedTest::kDark] == 'f'); continue; }
++        CHECK(g.line.find("picture usable") != std::string::npos); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kDark] == 'o'); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+ }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 38a26fa..9a1a2c9 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -913,6 +913,7 @@ int main(int argc, char** argv) {
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 6, 100); step(6); named("air_done");
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 7, 0); step(6); named("air_failed");
+                 osd.test_air_prompt(2, "pandora-1.10.1", "pandora-1.12-t7", 0, 0); step(6); named("air_patcher");
++                osd.test_air_prompt(1, "pandora-1.9", "pandora-1.12", 0, 0); step(6); named("air_ask_19");
+                 osd.test_air_prompt(3, "Caddx", "pandora-1.12-t7", 0, 0); step(6); named("air_other");
+                 osd.test_air_prompt(0, "", "", 0, 0); step(2);
+             } else if (k == "extras") {
+-- 
+2.43.0
+

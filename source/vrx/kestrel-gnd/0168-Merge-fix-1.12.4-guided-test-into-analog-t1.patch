@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:39:36 +0100
+Subject: [PATCH 168/198] Merge fix-1.12.4 (guided test) into analog-t1
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 11 +++++++++--
+ hud/osd_guided.cpp              |  1 +
+ tools/test/guided_test_test.cpp |  9 ++++++---
+ 3 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index dda8e4f..8a8573f 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -34,6 +34,7 @@ public:
+         bool recording = false;
+         bool shows_gates = true;                // the HUD style draws a race (ARENA and HUD OFF do not)
+         int  usb = 0;                           // dvr::UsbCamera's state: -1 failed, 0 off, 2 no host, 3 a host, 4 it shows the picture
++        bool own_race = false;                  // a race of the pilot's own is on
+         bool gates_slow = false;                // the screen lost frames with the race gates on it (the caller counts)
+         bool usb_slow = false;                  // the screen lost frames while the camera ran (the caller counts)
+         int  air_up = 0;                        // the air program: -1 not to be had here, 0 the VRX carries a newer one, 1 it is up to date, 2 being updated
+@@ -248,6 +249,7 @@ private:
+             gate_count = 0;
+             gates = !armed && in.picture && sub_ > 0;
+             if (armed || !in.picture) { sub_ = 0; at_ = in.now; armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); }
++            else if (sub_ == 0 && in.own_race) { at_ = in.now; say("Erst das eigene Rennen beenden: TRICKS & RACE > Rennstrecken (ZURÜCK = auslassen)", "End your own race first: TRICKS & RACE > Race Tracks (BACK = leave out)"); }
+             else if (sub_ == 0) { gate_count = s > 1; say("Kurz warten, das HUD wird ohne Tore gemessen", "One moment, the HUD is measured without gates"); bar = (float)(s / 9); if (s > 9) go(1, in); }
+             else if (sub_ == 1) { gate_count = s > 1 ? 2 : 0; count("Renntore ansehen: %d", "Look at the race gates: %d", 14 - s); bar = (float)(s / 14); if (s > 14) { slow_ = in.gates_slow; go(2, in); } }
+             else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) slow_ ? bad("Renntore kosten Bilder im HUD", "The race gates cost the HUD frames", in) : good(in); }
+@@ -347,8 +349,12 @@ private:
+         case 0:
+             worst_ = 0;
+             if (!in.exp_us && s > 20) { end('s', tx("Die Air Unit meldet keine Belichtung, Schritt ausgelassen", "The air unit does not say its exposure, step left out"), in); break; }
+-            say("Licht aus oder Kamera mit der Hand abdecken, nicht ganz dicht (ZURÜCK = auslassen)", "Lights off, or cover the camera with your hand, not quite tight (BACK = leave out)");
+-            if (in.exp_us >= in.exp_cap - in.exp_cap / 10) go(1, in);
++            // A room's light already takes the exposure to its cap: the pilot says when it is dark.
++            asks_ = true;
++            if (ok_ && in.exp_us < in.exp_cap - in.exp_cap / 10) light_ = in.now;
++            else if (ok_) { go(1, in); break; }
++            if (light_ && in.now < light_ + 4 * kS) say("Noch zu hell. Dunkler machen, dann OK", "Still too light. Make it darker, then OK");
++            else say("Licht aus oder Kamera mit der Hand abdecken, dann OK (ZURÜCK = auslassen)", "Lights off, or cover the camera with your hand, then OK (BACK = leave out)");
+             break;
+         case 1:
+             if (in.exp_us && in.exp_us < in.exp_cap / 2) { go(0, in); break; }       // light again
+@@ -463,6 +469,7 @@ private:
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+     unsigned worst_ = 0;
++    uint64_t light_ = 0;
+     std::string said_;
+     bool said_bad_ = false, asks_ = false, shown_ = false, ok_ = false, no_ = false, seen_ = false, anim_ = false, ever_ = false, slow_ = false, cut_ = false, offer_ = false, props_ = false;
+ };
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index bac0b1c..f23f66d 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -43,6 +43,7 @@ void OSD::guided_step(const BfTelem& telem) {
+         guided_file_s_ = guided_file_.empty() ? -1 : dvr_lib::mp4_duration(dvr_lib::dir() + "/" + guided_file_);
+     }
+     in.file_s = guided_file_s_;
++    in.own_race = race::RaceMode::get().on() && !guided_gates_own_;
+     if (guided_.step() == G::kAirUp || guided_.step() == G::kDark) {
+         kg::AirOtaLink& O = kg::air_ota_link();
+         const std::string av = O.get_air_ver(), pv = kg::air_ota_payload_version();
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 4d257e9..d2b128b 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -27,7 +27,7 @@ struct Bench {
+         if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+         if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUsbUgly && has("Smooth")) && !(f == kDarkUgly && has("Still dark")));
+-        else if (has("Lights off")) in.exp_us = f == kDarkLong ? 8888 : 6000;
++        else if (has("Lights off")) { in.exp_us = f == kDarkLong ? 8888 : 6000; g.key(true); }
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+         else if (has("by USB-C")) { if (!usb_dev) usb_t = t; usb_dev = true; }
+         else if (has("unplug") || has("Unplug")) plug(false);
+@@ -148,6 +148,9 @@ int main() {
+       go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); in.picture = true; go(8); CHECK(g.step() == GuidedTest::kGates && g.head == "TEST 2/3");
+       in.gates_slow = true; go(25); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kGates] == 'f'); go(7); CHECK(g.step() == GuidedTest::kUsbCam && g.head == "TEST 3/3");
+       g.key(false); go(3); CHECK(g.head.find("NOT OK: 2") != std::string::npos && std::string(g.results()) == "sosssssssssfssssss"); in.now = t; go(62); g.key(true); go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.own_race = true; g.restore(GuidedTest::kGates, "ooooooooooo-------");   // the pilot's own race first off
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(30); CHECK(!g.gates && !g.gate_count && g.line.find("own race") != std::string::npos); in.own_race = false; go(12); CHECK(g.gates); }
+     // The air update: waits for the page and the update, however long; an air unit it cannot be sent to is no fault.
+     for (int how = 0; how < 3; ++how) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAirUp, "oo----------------");
+@@ -161,8 +164,8 @@ int main() {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.exp_cap = how == 1 ? 0 : 4000; in.exp_us = how == 2 ? 0 : 900; g.restore(GuidedTest::kDark, "ooooooooooooo-----");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(22); if (how == 1 || how == 2) { CHECK(g.results()[GuidedTest::kDark] == 's'); continue; }
+-        CHECK(g.line.find("Lights off") != std::string::npos); in.exp_us = 4000; go(10); in.exp_us = 900; go(1); CHECK(g.line.find("Lights off") != std::string::npos);
+-        in.exp_us = how == 3 ? 8888 : 6000; go(19); if (how == 3) { CHECK(g.results()[GuidedTest::kDark] == 'f'); continue; }
++        CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(1); CHECK(g.line.find("Still too light") != std::string::npos); in.exp_us = 4000; go(10); CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(5); CHECK(g.line.find("Keep it that dark") != std::string::npos); in.exp_us = 900; go(1); CHECK(g.line.find("Lights off") != std::string::npos);
++        in.exp_us = how == 3 ? 8888 : 6000; go(1); g.key(true); go(19); if (how == 3) { CHECK(g.results()[GuidedTest::kDark] == 'f'); continue; }
+         CHECK(g.line.find("picture usable") != std::string::npos); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kDark] == 'o'); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+-- 
+2.43.0
+

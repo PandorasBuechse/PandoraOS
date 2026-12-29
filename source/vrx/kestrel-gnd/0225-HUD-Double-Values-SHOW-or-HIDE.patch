@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:33:41 +0100
+Subject: [PATCH 225/228] HUD: Double Values, SHOW or HIDE
+
+With HIDE the flight controller's OSD leaves out what the chosen HUD style shows
+itself: voltage, current, mode, DISARMED, flight time, speed, temperature. SHOW,
+the default, is as before. Only what the style has a figure for goes; the time
+since power-on, Link Quality, mAh, height, menus and the page after the flight stay.
+hud_shot: HUD_FC_ALIVE, a flight controller that goes on answering. All languages.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |  1 +
+ cmake/ascent.cmake              |  2 +-
+ hud/hud_betaflight.cpp          |  6 +++
+ hud/hud_doubles.hpp             | 51 +++++++++++++++++++
+ hud/lang_es.inc                 |  4 ++
+ hud/lang_fr.inc                 |  4 ++
+ hud/lang_it.inc                 |  4 ++
+ hud/lang_ja.inc                 |  4 ++
+ hud/lang_zh.inc                 |  4 ++
+ hud/menu_de_table.inc           |  4 ++
+ hud/osd.cpp                     |  1 +
+ hud/osd.hpp                     |  3 +-
+ hud/osd_menu_rows.cpp           | 10 ++++
+ hud/settings.hpp                |  2 +
+ msp/inav_osd.cpp                |  2 +-
+ msp/msp_osd.cpp                 |  3 +-
+ system/flight_telemetry.hpp     |  1 +
+ tools/test/hud_doubles_test.cpp | 90 +++++++++++++++++++++++++++++++++
+ tools/test/hud_shot.cpp         | 20 ++++++--
+ 19 files changed, 209 insertions(+), 7 deletions(-)
+ create mode 100644 hud/hud_doubles.hpp
+ create mode 100644 tools/test/hud_doubles_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a2197b5..095653c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -400,6 +400,7 @@ if(KESTREL_TESTS)
+     kestrel_test(msp_osd_hide_test msp)
+     kestrel_test(msp_osd_lq_test msp)
+     kestrel_test(inav_osd_test msp)   # 1.12.5
++    kestrel_test(hud_doubles_test msp)   # 1.12.5
+     kestrel_test(msp_hit_test msp)   # 1.12.2-t12
+     kestrel_test(gyro_scale_test msp)   # 1.12.2-t13
+     kestrel_test(cell_count_test msp)   # 1.12.3
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index aa6f2db..0bf5300 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -90,7 +90,7 @@ if(KESTREL_TESTS)
+     add_executable(zones_location_test tools/test/zones_location_test.cpp)
+     target_link_libraries(zones_location_test PRIVATE kg_region)
+     add_test(NAME zones_location COMMAND zones_location_test)
+-    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test inav_osd_test msp_hit_test gyro_scale_test)
++    foreach(msp_test msp_telem_test msp_osd_hide_test msp_osd_lq_test inav_osd_test hud_doubles_test msp_hit_test gyro_scale_test)
+         add_executable(${msp_test} tools/test/${msp_test}.cpp)
+         target_link_libraries(${msp_test} PRIVATE kg_msp)
+         add_test(NAME ${msp_test} COMMAND ${msp_test})
+diff --git a/hud/hud_betaflight.cpp b/hud/hud_betaflight.cpp
+index 38ab82c..9f3a920 100644
+--- a/hud/hud_betaflight.cpp
++++ b/hud/hud_betaflight.cpp
+@@ -2,6 +2,7 @@
+ // picture (HUD > Flight Controller OSD), or INAV's (msp/inav_osd.hpp), each
+ // cell a glyph or a letter.
+ #include "hud/osd_detail.hpp"
++#include "hud/hud_doubles.hpp"
+ 
+ void OSD::draw_betaflight(Frame& f) {
+     auto& screen_w = f.screen_w;
+@@ -195,6 +196,11 @@ void OSD::draw_betaflight(Frame& f) {
+             // controller sends over MSP leaves its element on the canvas.
+             hide &= msp_osd.get_telem().osd_src;
+         }
++        // 1.12.5: HUD > Double Values
++        static_assert(huddouble::kStyles == (int)kHudStyleCount && huddouble::kGlass == (int)kHudCanopy && huddouble::kJet == (int)kHudJet &&
++                      huddouble::kKino == (int)kHudKino && huddouble::kAnalog == (int)kHudAnalog && huddouble::kTaktik == (int)kHudTaktik &&
++                      huddouble::kTelem == (int)kHudTelem && huddouble::kToronto == (int)kHudToronto, "the styles moved");
++        if (hide_doubles_ && !bf_cms_) hide |= huddouble::hidden(hud_style, hud_layout_, msp_osd.get_telem());
+         msp_osd.draw_region(0, 0, gh, gw,
+                             -((float)gw * cw) / 2.0f,
+                             ((float)gh * ch) / 2.0f - ch,
+diff --git a/hud/hud_doubles.hpp b/hud/hud_doubles.hpp
+new file mode 100644
+index 0000000..c20eed4
+--- /dev/null
++++ b/hud/hud_doubles.hpp
+@@ -0,0 +1,51 @@
++#pragma once
++// 1.12.5: HUD > Double Values. With HIDE the flight controller's OSD leaves out
++// what the HUD style on the screen shows itself, wherever the figure came from
++// (draw_betaflight; with SHOW only what the style could read nowhere but there).
++#include "hud/hud_layout.hpp"
++#include "system/flight_telemetry.hpp"
++
++namespace huddouble {
++
++// The styles by their ordinal in OSD::HudStyle (checked in hud_betaflight.cpp).
++enum Style { kOff = 0, kGlass, kArena, kArenaFull, kJet, kMinimal, kRace, kKino, kRand, kCockpit, kAnalog,
++             kArcade, kMecha, kDash, kTicker, kSticker, kTaktik, kTelem, kSquad, kToronto, kStyles };
++
++// BfTelem::Elem bits of the figures a style has on the screen (hud_styles.cpp, hud_pandora.cpp).
++// Styles that show only the hottest temperature leave the flight controller's alone.
++inline unsigned drawn_by(int style, const hudlayout::Layout& l) {
++    using B = BfTelem;
++    const unsigned base = B::kElMode | B::kElArm | B::kElTimer | B::kElCellV, pack = B::kElPackV | B::kElAmps;
++    switch (style) {
++        case kGlass:
++            return (l.shown(hudlayout::kMode) ? B::kElMode | B::kElArm : 0u) | (l.shown(hudlayout::kName) ? +B::kElTimer : 0u) |
++                   (l.shown(hudlayout::kBattery) ? B::kElCellV | pack : 0u) | (l.shown(hudlayout::kVrx) ? +B::kElCoreT : 0u);
++        case kArena: case kArenaFull: return B::kElCoreT;
++        case kJet: case kAnalog: return base | pack | B::kElSpeed;
++        case kRace: case kCockpit: return base | pack;
++        case kKino: case kTicker: return base | pack | B::kElCoreT;
++        case kRand: case kMecha: case kTelem: return base | B::kElCoreT;
++        case kTaktik: return base | B::kElSpeed | B::kElCoreT;
++        case kMinimal: case kArcade: case kDash: case kSticker: case kSquad: case kToronto: return base;
++        default: return 0;
++    }
++}
++
++// Of those, the ones the HUD has a value for right now: nothing goes that is not there twice.
++inline unsigned hidden(int style, const hudlayout::Layout& l, const BfTelem& t) {
++    unsigned h = drawn_by(style, l);
++    if (!t.have_cell_v)  h &= ~BfTelem::kElCellV;
++    if (!t.have_pack_v)  h &= ~BfTelem::kElPackV;
++    if (!t.have_amps)    h &= ~BfTelem::kElAmps;
++    if (!t.have_mode)    h &= ~BfTelem::kElMode;
++    if (!t.have_speed)   h &= ~BfTelem::kElSpeed;
++    if (!t.have_fc_temp) h &= ~BfTelem::kElCoreT;
++    if (t.arm != 0)      h &= ~BfTelem::kElArm;    // DISARMED stays where the HUD does not say it
++    else                 h &= ~BfTelem::kElMode;   // and the mode where DISARMED stands in its place
++    if (!t.have_timer)   h &= ~BfTelem::kElTimer;
++    else if ((h & BfTelem::kElTimer) && !(t.osd_src & BfTelem::kElTimer))
++        h = (h & ~BfTelem::kElTimer) | BfTelem::kElFlyT;   // the time since arming: the flight timer, not the one since power-on
++    return h;
++}
++
++}  // namespace huddouble
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 91d7158..ac98da5 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -58,6 +58,10 @@
+     {"Which overlay is drawn over the video.", "Qué capa se dibuja sobre el vídeo."},
+     {"Flight Controller OSD", "OSD de la controladora"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Dibuja el OSD de Betaflight o INAV sobre la pantalla. Con Betaflight, APAGADO además bloquea su menú y sus comandos de stick (con PandoraOS Air 1.9 y un interruptor de armado: STICK COMMANDS DISABLE, solo en la RAM de la controladora, nunca se guarda)."},
++    {"Double Values", "Valores dobles"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "Valores como voltaje, corriente, modo de vuelo, tiempo de vuelo y velocidad aparecen dos veces cuando el HUD y el OSD de la controladora los muestran. OCULTAR los quita del OSD de la controladora, pero solo los que tu estilo de HUD ya muestra."},
++    {"SHOW", "MOSTRAR"},
++    {"HIDE", "OCULTAR"},
+     {"INAV Grid", "Cuadrícula INAV"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Solo para INAV: el tamaño de su OSD. AUTO lo reconoce por la imagen. Si todo queda un poco desplazado, elige el tamaño que corresponde a osd_video_system en INAV: AVATAR y BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT y PAL 30x16."},
+     {"Canopy Voltage", "Voltaje del panel"},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index d8e6c0d..d81c44d 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -58,6 +58,10 @@
+     {"Which overlay is drawn over the video.", "Le HUD affiché par-dessus la vidéo."},
+     {"Flight Controller OSD", "OSD contrôleur de vol"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Affiche l'OSD de Betaflight ou d'INAV à l'écran. Avec Betaflight, OFF bloque aussi son menu et ses commandes aux sticks (avec PandoraOS Air 1.9 et un interrupteur d'armement : STICK COMMANDS DISABLE, seulement dans la RAM du contrôleur de vol, jamais enregistré)."},
++    {"Double Values", "Valeurs en double"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "Des valeurs comme la tension, le courant, le mode de vol, le temps de vol et la vitesse apparaissent deux fois quand le HUD et l'OSD du contrôleur de vol les affichent. MASQUER les retire de l'OSD du contrôleur de vol, mais seulement celles que ton style de HUD affiche."},
++    {"SHOW", "AFFICHER"},
++    {"HIDE", "MASQUER"},
+     {"INAV Grid", "Grille INAV"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Seulement pour INAV : la taille de son OSD. AUTO la reconnaît à l'image. Si tout est un peu décalé, choisis la taille qui correspond à osd_video_system dans INAV : AVATAR et BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT et PAL 30x16."},
+     {"Canopy Voltage", "Tension affichée"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index f69f006..efc2dc6 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -58,6 +58,10 @@
+     {"Which overlay is drawn over the video.", "Quale overlay viene disegnato sul video."},
+     {"Flight Controller OSD", "OSD flight controller"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Disegna l'OSD di Betaflight o INAV sullo schermo. Con Betaflight, SPENTO blocca anche il suo menu e i comandi stick (con PandoraOS Air 1.9 e un interruttore di armamento: STICK COMMANDS DISABLE, solo nella RAM del flight controller, mai salvato)."},
++    {"Double Values", "Valori doppi"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "Valori come tensione, corrente, modalità di volo, tempo di volo e velocità compaiono due volte quando li mostrano sia l'HUD sia l'OSD del flight controller. NASCONDI li toglie dall'OSD del flight controller, ma solo quelli che il tuo stile HUD mostra già."},
++    {"SHOW", "MOSTRA"},
++    {"HIDE", "NASCONDI"},
+     {"INAV Grid", "Griglia INAV"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Solo per INAV: la dimensione del suo OSD. AUTO la riconosce dall'immagine. Se tutto è un po' spostato, scegli la dimensione che corrisponde a osd_video_system in INAV: AVATAR e BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT e PAL 30x16."},
+     {"Canopy Voltage", "Tensione del pannello"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index db7e4ba..a828dba 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -58,6 +58,10 @@
+     {"Which overlay is drawn over the video.", "映像の上に描くオーバーレイ。"},
+     {"Flight Controller OSD", "フライトコントローラー OSD"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Betaflight または INAV の OSD を画面に描画します。Betaflight では、オフにするとメニューとスティックコマンドも無効になります（PandoraOS Air 1.9 とアームスイッチが必要：STICK COMMANDS DISABLE、フライトコントローラーの RAM のみ、保存されません）。"},
++    {"Double Values", "重複する値"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "電圧、電流、フライトモード、飛行時間、速度などは、HUD とフライトコントローラーの OSD の両方が表示すると重複します。「非表示」にすると、使用中の HUD スタイルが表示する値だけをフライトコントローラーの OSD から消します。"},
++    {"SHOW", "表示"},
++    {"HIDE", "非表示"},
+     {"INAV Grid", "INAV グリッド"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "INAV のみ：OSD のサイズ。AUTO は画面から判定します。位置がずれるときは、INAV の osd_video_system に合うサイズを選んでください：AVATAR と BFHDCOMPAT は 53x20、HDZERO は 50x18、DJIWTF は 60x22、BF43COMPAT と PAL は 30x16。"},
+     {"Canopy Voltage", "パネル電圧"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 6b8c3cc..d024dad 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -58,6 +58,10 @@
+     {"Which overlay is drawn over the video.", "在视频上绘制哪种叠加层。"},
+     {"Flight Controller OSD", "飞控 OSD"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "在屏幕上绘制 Betaflight 或 INAV 的 OSD。使用 Betaflight 时，关闭还会锁定其菜单和摇杆命令（需要 PandoraOS Air 1.9 和解锁开关：STICK COMMANDS DISABLE，仅写入飞控内存，从不保存）。"},
++    {"Double Values", "重复的数值"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "当 HUD 和飞控 OSD 都显示电压、电流、飞行模式、飞行时间、速度等数值时，同一数值会显示两次。选择“隐藏”后，飞控 OSD 中不再显示这些数值，但仅限当前 HUD 样式已显示的数值。"},
++    {"SHOW", "显示"},
++    {"HIDE", "隐藏"},
+     {"INAV Grid", "INAV 网格"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "仅用于 INAV：其 OSD 的大小。AUTO 根据画面自动识别。如果位置有偏移，请选择与 INAV 中 osd_video_system 对应的大小：AVATAR 和 BFHDCOMPAT 为 53x20，HDZERO 为 50x18，DJIWTF 为 60x22，BF43COMPAT 和 PAL 为 30x16。"},
+     {"Canopy Voltage", "面板电压"},
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+index 0973abe..ad7fe1d 100644
+--- a/hud/menu_de_table.inc
++++ b/hud/menu_de_table.inc
+@@ -88,6 +88,10 @@ constexpr DePair kDe[] = {
+     {"Which overlay is drawn over the video.", "Welches Overlay über dem Bild liegt."},
+     {"Flight Controller OSD", "Flight-Controller-OSD"},
+     {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Zeigt das OSD von Betaflight oder INAV über dem Bild. Bei Betaflight sperrt AUS dazu das Menü und die Stick-Befehle (mit PandoraOS Air 1.9 und ARM-Schalter: STICK COMMANDS DISABLE, nur im Arbeitsspeicher des Flugcontrollers, nie gespeichert)."},
++    {"Double Values", "Doppelte Werte"},
++    {"Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows.", "Werte wie Spannung, Strom, Flugmodus, Flugzeit und Tempo stehen doppelt da, wenn das HUD und das OSD des Flugcontrollers sie beide zeigen. AUSBLENDEN lässt sie im OSD des Flugcontrollers weg, aber nur die, die dein HUD-Stil selbst zeigt."},
++    {"SHOW", "ZEIGEN"},
++    {"HIDE", "AUSBLENDEN"},
+     {"INAV Grid", "INAV-Raster"},
+     {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Nur für INAV: die Größe seines OSD. AUTO erkennt sie am Bild. Sitzt alles etwas versetzt, die Größe wählen, die in INAV zu osd_video_system gehört: AVATAR und BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT und PAL 30x16."},
+     {"Canopy Voltage", "Spannungsanzeige"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 2730cae..3febe23 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -197,6 +197,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+         volt_mode = (vm == 0 || vm == 1) ? vm : 0;
+     }
+     menu_bf_osd = bf_osd;
++    menu_hide_doubles_ = hide_doubles_ = settings_.get(hud::setting::hide_doubles) == 1;
+     menu_inav_grid_ = settings_.get(hud::setting::inav_grid);
+     if (menu_inav_grid_ < 0 || menu_inav_grid_ >= msp::inav::kGrids) menu_inav_grid_ = msp::inav::kAuto;
+     msp_osd.set_inav_grid(menu_inav_grid_);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index a3b4705..5d438b0 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -439,6 +439,7 @@ class OSD : public display::VideoListener {
+         bool bf_menu_gesture_ = false;
+         bool menu_bf_osd = true;
+         int  menu_inav_grid_ = 0;     // 1.12.5: msp::inav::Grid
++        bool hide_doubles_ = false, menu_hide_doubles_ = false;   // 1.12.5: hud/hud_doubles.hpp
+         // Canopy headline voltage: 0 per cell, 1 whole pack. Per cell by
+         // default - it is the same number on every pack size, where a pack
+         // reading means nothing until you know the cell count.
+@@ -993,7 +994,7 @@ class OSD : public display::VideoListener {
+         int  menu_step_zone(int row, int dir);
+         // HUD rows, in the order they are listed.
+         enum HudRow {
+-            kHudRowStyle = 0, kHudRowBfOsd, kHudRowInavGrid, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
++            kHudRowStyle = 0, kHudRowBfOsd, kHudRowDoubles, kHudRowInavGrid, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
+             kHudRowBorder, kHudRowDebug, kHudRowTilt,   // 1.12-t10: Camera Tilt
+             // PandoraOS 1.4: HUD EDITOR - a header, a row per block (hudlayout::Element), Reset Layout.
+             kHudRowEditHdr, kHudRowEl0, kHudRowElEnd = kHudRowEl0 + hudlayout::kCount, kHudRowEditReset = kHudRowElEnd
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 4be47fc..e639b1b 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -921,6 +921,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+             // Order matches HudRow in osd.hpp - change both together.
+             {"HUD Style", 1, "Which overlay is drawn over the video."},
+             {"Flight Controller OSD", 1, "Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved)."},
++            // 1.12.5: hud/hud_doubles.hpp
++            {"Double Values", 1, "Values such as voltage, current, flight mode, flight time and speed stand twice when the HUD and the flight controller's OSD both show them. HIDE leaves them out of the flight controller's OSD, but only those your HUD style shows."},
+             // 1.12.5: msp/inav_osd.hpp
+             {"INAV Grid", 1, "Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size "
+                              "that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, "
+@@ -1693,6 +1695,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 bf_osd = menu_bf_osd;
+                 settings_.set(hud::setting::bf_osd, bf_osd ? 1 : 0);
+             }
++        } else if (hud_row(menu_index) == kHudRowDoubles) {
++            menu_hide_doubles_ = menu_step(menu_hide_doubles_ ? 1 : 0, dir, 2) != 0;
++            if (!menu_stepping_) {
++                hide_doubles_ = menu_hide_doubles_;
++                settings_.set(hud::setting::hide_doubles, hide_doubles_ ? 1 : 0);
++            }
+         } else if (hud_row(menu_index) == kHudRowInavGrid) {
+             menu_inav_grid_ = menu_step(menu_inav_grid_, dir, msp::inav::kGrids);
+             if (!menu_stepping_) {
+@@ -2240,6 +2248,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+                 snprintf(val_buf, cap, "< %s >", menu_bf_osd ? "ON" : "OFF");
++            } else if (hud_row(i) == kHudRowDoubles) {
++                snprintf(val_buf, cap, "< %s >", menu_de(menu_hide_doubles_ ? "HIDE" : "SHOW"));
+             } else if (hud_row(i) == kHudRowInavGrid) {
+                 static const char* const kGridLabels[msp::inav::kGrids] = {"AUTO", "53x20", "50x18", "60x22", "30x16"};
+                 snprintf(val_buf, cap, "< %s >", kGridLabels[menu_inav_grid_]);
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 6141048..5da0fe9 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -35,6 +35,8 @@ inline constexpr Setting<int> hud_fx_flight{"hud_fx_flight", 0};
+ inline constexpr Setting<int> bf_osd{"bf_osd", -1};
+ // 1.12.5: HUD > INAV Grid (msp::inav::Grid): 0 AUTO 1 53x20 2 50x18 3 60x22 4 30x16.
+ inline constexpr Setting<int> inav_grid{"inav_grid", 0};
++// 1.12.5: HUD > Double Values: 0 SHOW 1 HIDE (hud/hud_doubles.hpp).
++inline constexpr Setting<int> hide_doubles{"hide_doubles", 0};
+ inline constexpr Setting<int> msp_mode{"msp_mode", 1};
+ inline constexpr Setting<int> volt_mode{"volt_mode", 0};     // 0 per cell, 1 the pack (hud_canopy)
+ // HUD > Reactivity, 0 OFF .. 3 EXTREME (it was a bool once: "true"/"false"
+diff --git a/msp/inav_osd.cpp b/msp/inav_osd.cpp
+index 0295928..f8d298a 100644
+--- a/msp/inav_osd.cpp
++++ b/msp/inav_osd.cpp
+@@ -282,7 +282,7 @@ Found read(const Canvas& g, int w, int h, bool own, uint16_t (&elem)[kMaxH][kMax
+                 if (sscanf(text[r] + c + 1, "%2d:%2d", &mm, &ss) == 2 && dig(text[r][c + 1]) && dig(text[r][c + 5])) {
+                     f.have_timer = true;
+                     f.timer_s = mm * 60 + ss;
+-                    mark(r, c, c + 5, BfTelem::kElTimer);
++                    mark(r, c, c + 5, BfTelem::kElTimer | BfTelem::kElFlyT);
+                 }
+             }
+         }
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index e5f906f..b867293 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -750,6 +750,7 @@ void MspOsd::scrape_locked() {
+                         int e = b;
+                         while (e + 1 < GRID_W && line[e + 1] != ' ') e++;
+                         timer_r = r; timer_b = c; timer_e = e;
++                        if (g == BF_SYM_FLY_M) mark(r, c, e, BfTelem::kElFlyT);
+                     }
+                 } else if (g == BF_SYM_RSSI) {
+                     // Two different elements share this glyph: a percentage,
+@@ -828,7 +829,7 @@ void MspOsd::scrape_locked() {
+             mark(r, (int)(dz - line), (int)(dz - line) + 7, BfTelem::kElArm);
+         }
+     }
+-    if (timer_r >= 0) mark(timer_r, timer_b, timer_e, BfTelem::kElTimer);
++    if (timer_r >= 0) mark(timer_r, timer_b, timer_e, BfTelem::kElTimer | (grid[timer_r][timer_b].char_idx == BF_SYM_FLY_M ? BfTelem::kElFlyT : 0));
+ 
+     // Arm state. The flight timer is the only element that is unambiguous
+     // about it - Betaflight only advances it while armed - so a timer that
+diff --git a/system/flight_telemetry.hpp b/system/flight_telemetry.hpp
+index cccf9df..8e5b363 100644
+--- a/system/flight_telemetry.hpp
++++ b/system/flight_telemetry.hpp
+@@ -15,6 +15,7 @@ struct BfTelem {
+         kElSpeed  = 1 << 6,
+         kElLq     = 1 << 7,   // Link Quality
+         kElCoreT  = 1 << 8,   // PandoraOS 1.7: Betaflight's Core Temperature ("C<T> 45<C>")
++        kElFlyT   = 1 << 9,   // 1.12.5: the flight timer, whichever was read (never in osd_src)
+     };
+     // Elem bits of the values below read off the OSD canvas here, not
+     // asked of the flight controller over MSP by the air unit (MSP_STATUS,
+diff --git a/tools/test/hud_doubles_test.cpp b/tools/test/hud_doubles_test.cpp
+new file mode 100644
+index 0000000..13cce5c
+--- /dev/null
++++ b/tools/test/hud_doubles_test.cpp
+@@ -0,0 +1,90 @@
++// PandoraOS 1.12.5: HUD > Double Values (hud/hud_doubles.hpp): HIDE takes off the
++// flight controller's canvas what the style shows itself, also when the figure came
++// over MSP; nothing else goes, and nothing the HUD has no figure for.
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "hud/hud_doubles.hpp"
++#include "msp/msp_osd.hpp"
++#include "tools/test/inav_screens.hpp"
++
++static int fails;
++static int style;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d (style %d): %s\n", __LINE__, style, #c); } } while (0)
++
++static void send(MspOsd& o, uint16_t fn, const std::vector<uint8_t>& p) { o.handle_msp_frame(fn, p.data(), p.size()); }
++static std::string drawn(MspOsd& o, unsigned hide) {
++    std::string out;
++    int w, h;
++    o.canvas_size(&w, &h);
++    o.set_cell_size(1, 1);
++    o.draw_region(0, 0, h, w, 0, 0, [&](float, float, const std::vector<uint16_t>& sp) {
++        out += '|';
++        for (uint16_t c : sp) out += c > 31 && c < 128 ? (char)c : '#';
++    }, hide);
++    return out + "|";
++}
++static bool has(const std::string& s, const char* w) { return s.find(w) != std::string::npos; }
++static void battery(MspOsd& o) { send(o, 130, {4, 0x14, 0x05, 164, 0x4A, 0x03, 0xCE, 0x04, 0, 0x68, 0x06}); }   // 16.40 V, 12.30 A
++static void screen(MspOsd& o) {
++    send(o, 182, {2});
++    auto row = [&](int r, const std::string& s) { std::vector<uint8_t> p = {3, (uint8_t)r, 2, 0}; p.insert(p.end(), s.begin(), s.end()); send(o, 182, p); };
++    row(1, "\x90" "16.4\x06"); row(2, "\x92" "4.10\x06"); row(3, "12.3\x9a"); row(4, "ANGL"); row(5, "\x70" "42\x9e");
++    row(6, "C\x7a" " 45\x0e"); row(7, "\x7b" "2:99"); row(8, "\x9c" "03:21"); row(9, "\x9b" "09:59"); row(10, "842\x07"); row(11, "NAME");
++    send(o, 182, {4});
++}
++
++int main() {
++    using B = BfTelem;
++    const hudlayout::Layout all;
++    for (style = 0; style < huddouble::kStyles; style++) {
++        const unsigned by = huddouble::drawn_by(style, all);
++        for (int armed = 0; armed < 2; armed++) {
++            MspOsd o;
++            send(o, 101, {0, 0, 0, 0, 0, 0, (uint8_t)armed, 0, 0, 0, 0});
++            battery(o);
++            screen(o);
++            const BfTelem t = o.get_telem();
++            CHECK(t.arm == armed && t.have_pack_v && t.have_cell_v && t.have_amps && t.have_timer);
++            CHECK(!(t.osd_src & (B::kElPackV | B::kElCellV | B::kElAmps)));          // over MSP: SHOW leaves them twice
++            const std::string s = drawn(o, by & t.osd_src & ~B::kElMode), d = drawn(o, huddouble::hidden(style, all, t));
++            CHECK(has(s, "16.4") && has(s, "4.10") && has(s, "12.3") && (!armed || has(s, "03:21")));
++            CHECK(has(d, "16.4") == !(by & B::kElPackV) && has(d, "4.10") == !(by & B::kElCellV) && has(d, "12.3") == !(by & B::kElAmps));
++            CHECK(has(d, "42") == (!(by & B::kElSpeed) || !t.have_speed) || has(d, "842"));
++            CHECK(has(d, "Cz") == !(by & B::kElCoreT));
++            CHECK(has(d, "ANGL") == (!(by & B::kElMode) || !armed));
++            if (armed) CHECK(has(d, "03:21") == !(by & B::kElTimer) && has(d, "09:59"));   // the time since power-on is nowhere else
++            CHECK(has(d, "2:99") && has(d, "842") && has(d, "NAME"));
++        }
++    }
++    style = huddouble::kGlass;
++    {   // A block of the glass HUD taken off: its figures stay on the canvas.
++        hudlayout::Layout l;
++        l.el[hudlayout::kBattery].shown = l.el[hudlayout::kName].shown = l.el[hudlayout::kMode].shown = l.el[hudlayout::kVrx].shown = false;
++        CHECK(huddouble::drawn_by(style, l) == 0);
++        l.el[hudlayout::kMode].shown = true;
++        CHECK(huddouble::drawn_by(style, l) == (B::kElMode | B::kElArm));
++    }
++    CHECK(huddouble::hidden(style, all, BfTelem()) == 0);      // no figures, nothing goes
++    for (const auto& m : inavtest::kModes) {                   // INAV's, in each of its modes
++        MspOsd o;
++        send(o, 2, {'I', 'N', 'A', 'V'});
++        send(o, 101, {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0});
++        battery(o);
++        send(o, 182, inavtest::flight(m).air());
++        const std::string s = drawn(o, 0), d = drawn(o, huddouble::hidden(style, all, o.get_telem()));
++        CHECK(has(s, "16.4") && has(s, "4.10") && has(s, "12.3") && has(s, "ANGL") && has(s, "03:21"));
++        CHECK(!has(d, "16.4") && !has(d, "4.10") && !has(d, "12.3") && !has(d, "ANGL"));
++        CHECK(has(d, "03:21") == m.compat);                    // there its symbol is no longer told from others
++        CHECK(has(d, "2: 98") && has(d, "842") && has(d, "128"));
++        // Its menu and the page after the flight are never touched.
++        for (const auto& scr : {inavtest::menu(m), inavtest::stats(m)}) {
++            send(o, 182, scr.air());
++            CHECK(drawn(o, 0) == drawn(o, huddouble::hidden(style, all, o.get_telem())));
++        }
++    }
++    std::printf(fails ? "%d FAILED\n" : "hud_doubles_test: ok\n", fails);
++    return fails != 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 8e721df..9613514 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -34,6 +34,7 @@
+ #include <deque>
+ #include <filesystem>
+ #include <string>
++#include <mutex>
+ #include <thread>
+ #include <vector>
+ 
+@@ -177,19 +178,21 @@ struct FakeUnit : Fake<air::Unit> {
+ };
+ struct FakeFc : air::Fc {
+     std::deque<air::FcChunk> q;
++    mutable std::mutex mu;                  // HUD_FC_ALIVE pushes from a thread of its own
+     bus::Waker* w = nullptr;
+     bool take(air::FcChunk& c) override {
++        std::lock_guard<std::mutex> l(mu);
+         if (q.empty()) return false;
+         c = q.front();
+         q.pop_front();
+         return true;
+     }
+-    bool pending() const override { return !q.empty(); }
++    bool pending() const override { std::lock_guard<std::mutex> l(mu); return !q.empty(); }
+     uint64_t dropped() const override { return 0; }
+     void watch(bus::Waker* x) override { w = x; }
+     void push(const air::FcChunk& c) {
+-        const bool was_empty = q.empty();
+-        q.push_back(c);
++        bool was_empty;
++        { std::lock_guard<std::mutex> l(mu); was_empty = q.empty(); q.push_back(c); }
+         if (was_empty && w) w->poke();
+     }
+ };
+@@ -648,6 +651,17 @@ int main(int argc, char** argv) {
+                 r.msp_v2(182, (part == "bench" ? inavtest::bench(m) : part == "menu" ? inavtest::menu(m) : part == "stats" ? inavtest::stats(m) : inavtest::all_symbols()[part == "symbols1"]).air(1));
+         }
+     }
++    // 1.12.5: HUD_FC_ALIVE=<armed 0|1> - the flight controller goes on answering, as the air unit asks it:
++    // its state, and the pack over MSP (16.40 V, 12.30 A). Without it, it has been quiet for seconds by the picture.
++    if (const char* al = getenv("HUD_FC_ALIVE")) {
++        const uint8_t armed = (uint8_t)(atoi(al) ? 1 : 0);
++        std::thread([&r, armed] {
++            for (;; std::this_thread::sleep_for(std::chrono::milliseconds(250))) {
++                r.msp(101, {0, 0, 0, 0, 0, 0, armed, 0, 0, 0, 0});
++                r.msp(130, {4, 0x14, 0x05, 164, 0x4A, 0x03, 0xCE, 0x04, 0, 0x68, 0x06});
++            }
++        }).detach();
++    }
+     if (getenv("HUD_DEMO")) osd.test_hud_demo(true);   // 1.8: every figure the styles show
+     if (getenv("HUD_FC_MENU")) osd.test_fc_menu(true);    // 1.8.1: Betaflight's own menu open
+     if (const char* ad = getenv("HUD_ARM_DIS")) osd.test_arm_dis((uint32_t)strtoul(ad, nullptr, 0));   // 1.9.1

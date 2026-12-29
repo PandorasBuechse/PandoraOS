@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:46:13 +0100
+Subject: [PATCH 178/198] Smoothing: STEADY, a third choice (default stays ON):
+ not given back while Camera Sync holds
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/cam_sync.hpp        | 1 +
+ display/display_lock.cpp | 2 ++
+ display/renderer.cpp     | 3 ++-
+ display/settings.hpp     | 4 +++-
+ hud/lang_de.inc          | 3 ++-
+ hud/lang_es.inc          | 3 ++-
+ hud/lang_it.inc          | 3 ++-
+ hud/lang_ja.inc          | 3 ++-
+ hud/lang_zh.inc          | 3 ++-
+ hud/osd_keys.cpp         | 4 ++--
+ hud/osd_menu_rows.cpp    | 7 ++++---
+ 11 files changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/base/cam_sync.hpp b/base/cam_sync.hpp
+index be8c2ba..f72cca3 100644
+--- a/base/cam_sync.hpp
++++ b/base/cam_sync.hpp
+@@ -20,6 +20,7 @@ struct CamSyncLink {
+     // fs4: it takes hundredths of a line (camfrac=1): want_h is sent then.
+     std::atomic<bool> frac{false};
+     std::atomic<int> want_h{0};
++    std::atomic<bool> held{false};   // the pictures arrive where the display lock wants them (with g_display_lock 3)
+ };
+ 
+ inline CamSyncLink& cam_sync() {
+diff --git a/display/display_lock.cpp b/display/display_lock.cpp
+index e999bb6..234bfff 100644
+--- a/display/display_lock.cpp
++++ b/display/display_lock.cpp
+@@ -246,6 +246,7 @@ void DisplayLock::camera_step(uint64_t vb, uint64_t now, double Pm) {
+     if (n != was) kg::cam_sync().want = n;
+     const int air_now = kg::cam_sync().air_now.load();
+     in_step_.store(std::fabs(e) < (in_step() ? 2500 : 1000), std::memory_order_relaxed);
++    kg::cam_sync().held.store(in_step(), std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
+         printf("display lock: Camera Sync %+d lines (air unit %+d), pictures %+.0f us from the best, drifting %+.2f us a frame, "
+@@ -362,6 +363,7 @@ void DisplayLock::camera_frac(uint64_t vb, uint64_t now, double Pm, double e, do
+     cam.want_h = (int)std::lround(cs_.pll.out * 100);
+     cam.want = (int)std::lround(cs_.pll.out);
+     in_step_.store(std::fabs(e) < (in_step() ? 2500 : 1000), std::memory_order_relaxed);
++    kg::cam_sync().held.store(in_step(), std::memory_order_relaxed);
+     if (now >= cs_.log_t + 5000000) {
+         cs_.log_t = now;
+         if (cs_.sync)
+diff --git a/display/renderer.cpp b/display/renderer.cpp
+index 1534eb1..ed6ff6f 100644
+--- a/display/renderer.cpp
++++ b/display/renderer.cpp
+@@ -770,7 +770,8 @@ double Renderer::smooth_catchup_now_us() {
+     const int test = g_smooth_catchup_test_ms.load(std::memory_order_relaxed);
+     if (test > 0) return test * 1000.0;
+     DisplayLock *l = lock_live_.load(std::memory_order_relaxed);
+-    if (g_display_lock.load(std::memory_order_relaxed) == 3 && l && l->in_step()) return 30000.0;
++    if (g_display_lock.load(std::memory_order_relaxed) == 3 && l && l->in_step())
++        return g_video_smooth.load(std::memory_order_relaxed) == 2 ? 1e12 : 30000.0;
+     return smooth_catchup_us_;
+ }
+ 
+diff --git a/display/settings.hpp b/display/settings.hpp
+index 5184692..21ce9f9 100644
+--- a/display/settings.hpp
++++ b/display/settings.hpp
+@@ -47,7 +47,9 @@ inline constexpr Setting<float> commit_min_slack_ms{"commit_min_slack_ms", 0.6f}
+ // two pictures that land in one refresh (one came a little late over the
+ // radio) are shown one after the other instead of the newer only - no
+ // repeat-and-skip, for at most one refresh more latency, given back within
+-// smooth_catchup_ms. 0 off (newest always, the LATENCY profile).
++// smooth_catchup_ms (30 ms while Camera Sync holds). 0 off (newest always, the LATENCY
++// profile). 2 STEADY (1.12.4): not given back while Camera Sync holds - each time it is, a
++// picture is skipped; the refresh behind stays as a buffer against late ones, ~7 ms more.
+ inline constexpr Setting<int> video_smooth{"video_smooth", 1};
+ inline constexpr Setting<int> smooth_catchup_ms{"smooth_catchup_ms", 250};
+ // Under VRR, pictures in halves (two commits each).
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index ef1250a..afcd926 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -167,12 +167,13 @@
+     {"Preset", "Voreinstellung"},
+     {"Profile", "Profil"},
+     {"Smoothing", "Glättung"},
++    {"STEADY", "RUHIG"},
+     {"LATENCY", "LATENZ"},
+     {"QUALITY", "QUALITÄT"},
+     {"CADDX ORIGINAL", "CADDX ORIGINAL"},
+     {"CUSTOM", "EIGENE"},
+     {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Stellt alles fürs Bild auf einmal ein. LATENZ: am wenigsten Verzögerung – keine Funk-Wiederholungen, keine Glättung. BALANCED: für jeden Tag. QUALITÄT: das beste Bild in der Nähe. REICHWEITE: am weitesten, weniger Bitrate. CADDX ORIGINAL: wie die Werks-Firmware – ohne Heilung, Werks-Wiederholungen. EIGENE: zeigt alle Zeilen zum Einstellen von Hand. OK übernimmt (der Funk startet für den Frame neu; geänderte Wiederholungen erst nach Neustart der Air Unit)."},
+-    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Zwei Bilder, die in einem Refresh ankommen (eins kam über Funk etwas spät), werden nacheinander gezeigt statt nur das neuere: kein Wiederholen und Überspringen, für höchstens einen Refresh mehr Latenz, die nach einer Viertelsekunde zurückgeholt wird. Nur wenn die Bildwiederholrate des Bildschirms der der Kamera entspricht. Live."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "Zwei Bilder, die in einem Refresh ankommen (eins kam über Funk etwas spät), werden nacheinander gezeigt statt nur das neuere: kein Wiederholen und Überspringen, für höchstens einen Refresh mehr Latenz, die nach einer Viertelsekunde zurückgeholt wird. Nur wenn die Bildwiederholrate des Bildschirms der der Kamera entspricht. RUHIG: Solange Camera Sync hält, wird sie nicht zurückgeholt, für die wenigsten Sprünge und etwa 7 ms mehr. Live."},
+     {"Sets the link rows together. STANDARD: Link Profile BALANCED, 40 MHz, frame SHORT, encoder STANDARD. RANGE: profile RANGE, 10 MHz, frame STANDARD, encoder RANGE - furthest, less bitrate. DETAIL: profile QUALITY, 40 MHz, frame SHORT, encoder DETAIL - the best picture close in. Enter applies it (the radio restarts for the frame).", "Stellt die Link-Zeilen zusammen ein. STANDARD: Link-Profil BALANCED, 40 MHz, Frame SHORT, Encoder STANDARD. REICHWEITE: Profil REICHWEITE, 10 MHz, Frame STANDARD, Encoder REICHWEITE – am weitesten, weniger Bitrate. DETAIL: Profil QUALITY, 40 MHz, Frame SHORT, Encoder DETAIL – das beste Bild in der Nähe. OK übernimmt (der Funk startet für den Frame neu)."},
+     {"ENTER: APPLY", "OK: ÜBERNEHMEN"},
+     {"PANDORA AIR ONLY", "NUR PANDORA AIR"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index ac414bf..378af79 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -539,12 +539,13 @@
+     {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "Lo rápido que se repara una franja perdida: el codificador refresca 4 columnas de cada imagen en NORMAL, 6 en RÁPIDO u 8 en MÁS RÁPIDO. Más rápido repara antes un corte, a cambio de algo de bitrate. OK lo aplica (un fotograma clave)."},
+     {"Profile", "Perfil"},
+     {"Smoothing", "Suavizado"},
++    {"STEADY", "ESTABLE"},
+     {"LATENCY", "LATENCIA"},
+     {"QUALITY", "CALIDAD"},
+     {"CADDX ORIGINAL", "CADDX ORIGINAL"},
+     {"CUSTOM", "PERSONALIZADO"},
+     {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Ajusta de una vez todo lo de la imagen. LATENCIA: el menor retraso - sin reenvíos de radio, sin suavizado. BALANCED: para el día a día. CALIDAD: la mejor imagen de cerca. ALCANCE: lo más lejos, con menos bitrate. CADDX ORIGINAL: como el firmware de fábrica - sin reparación, reenvíos de fábrica. PERSONALIZADO: muestra todas las filas para ajustarlas a mano. OK lo aplica (la radio se reinicia por la trama; un cambio de reenvíos requiere apagar y encender la unidad aérea)."},
+-    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Dos imágenes que caen en un mismo refresco (una llegó algo tarde por radio) se muestran una tras otra en vez de solo la más nueva: sin repetir ni saltar imágenes, a cambio de hasta un refresco más de latencia, que se recupera en un cuarto de segundo. Solo si el refresco de la pantalla es el de la cámara. En vivo."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "Dos imágenes que caen en un mismo refresco (una llegó algo tarde por radio) se muestran una tras otra en vez de solo la más nueva: sin repetir ni saltar imágenes, a cambio de hasta un refresco más de latencia, que se recupera en un cuarto de segundo. Solo si el refresco de la pantalla es el de la cámara. ESTABLE: mientras Camera Sync se mantiene, no se recupera: los mínimos saltos, unos 7 ms más. En vivo."},
+     {"ENTER: APPLY", "OK: APLICAR"},
+     {"HOT 100 mW", "CALIENTE 100 mW"},
+     {"Settings Backup", "Copia de ajustes"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 944da82..3710686 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -539,12 +539,13 @@
+     {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "Quanto velocemente si ripara una striscia persa: in ogni immagine l'encoder rinnova 4 colonne con NORMALE, 6 con VELOCE o 8 con MASSIMA. Più veloce ripara prima un disturbo, al costo di un po' di bitrate. OK applica (un fotogramma chiave)."},
+     {"Profile", "Profilo"},
+     {"Smoothing", "Fluidità"},
++    {"STEADY", "STABILE"},
+     {"LATENCY", "LATENZA"},
+     {"QUALITY", "QUALITÀ"},
+     {"CADDX ORIGINAL", "CADDX ORIGINALE"},
+     {"CUSTOM", "PERSONALIZZATO"},
+     {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "Imposta in una volta tutto ciò che riguarda l'immagine. LATENZA: il minimo ritardo - nessuna ritrasmissione radio, nessuna fluidità aggiunta. BALANCED: la scelta di ogni giorno. QUALITÀ: la migliore immagine da vicino. PORTATA: arriva più lontano, meno bitrate. CADDX ORIGINALE: come il firmware di fabbrica - nessuna riparazione, ritrasmissioni di fabbrica. PERSONALIZZATO: mostra tutte le righe da impostare a mano. OK applica (la radio si riavvia per il frame; se cambiano le ritrasmissioni, l'unità aerea va spenta e riaccesa)."},
+-    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "Due immagini che arrivano nello stesso refresh (una un po' in ritardo via radio) vengono mostrate una dopo l'altra invece della sola più recente: nessuna ripetizione e nessun salto, al costo di al massimo un refresh di latenza in più, recuperato entro un quarto di secondo. Solo quando il refresh dello schermo è quello della camera. Dal vivo."},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "Due immagini che arrivano nello stesso refresh (una un po' in ritardo via radio) vengono mostrate una dopo l'altra invece della sola più recente: nessuna ripetizione e nessun salto, al costo di al massimo un refresh di latenza in più, recuperato entro un quarto di secondo. Solo quando il refresh dello schermo è quello della camera. STABILE: finché Camera Sync tiene, non viene recuperata: meno salti possibili, circa 7 ms in più. Dal vivo."},
+     {"ENTER: APPLY", "OK: APPLICA"},
+     {"HOT 100 mW", "CALDO 100 mW"},
+     {"Settings Backup", "Backup impostazioni"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index e3f14fa..c76ebd3 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -540,12 +540,13 @@
+     {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "失われた帯が修復される速さ：エンコーダーは 1 枚ごとに標準で 4 列、速いで 6 列、最速で 8 列を更新します。速いほど乱れが早く直りますが、ビットレートを少し使います。OK で適用（キーフレーム 1 枚）。"},
+     {"Profile", "プロファイル"},
+     {"Smoothing", "スムージング"},
++    {"STEADY", "安定"},
+     {"LATENCY", "低遅延"},
+     {"QUALITY", "画質優先"},
+     {"CADDX ORIGINAL", "CADDX ORIGINAL"},
+     {"CUSTOM", "カスタム"},
+     {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "映像の設定をまとめて切り替えます。低遅延：遅れが最小 - 無線の再送もスムージングもなし。BALANCED：普段使い向け。画質優先：近距離で最高の画質。距離優先：最も遠くまで、ビットレートは低め。CADDX ORIGINAL：純正ファームウェアと同じ - 修復なし、再送は純正値。カスタム：すべての行を表示して手動で設定。OK で適用（無線フレームの変更で無線が再起動します。再送の変更はエアユニットの電源を入れ直してから有効）。"},
+-    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "1 回の画面更新の間に 2 枚の画像が届いたとき（1 枚が無線で少し遅れた場合）、新しい方だけでなく順番に両方表示します：重複もコマ飛びもなし。その分、遅延が最大で更新 1 回分増えますが、4 分の 1 秒以内に元に戻ります。画面の更新レートがカメラと同じ場合のみ。即時反映。"},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "1 回の画面更新の間に 2 枚の画像が届いたとき（1 枚が無線で少し遅れた場合）、新しい方だけでなく順番に両方表示します：重複もコマ飛びもなし。その分、遅延が最大で更新 1 回分増えますが、4 分の 1 秒以内に元に戻ります。画面の更新レートがカメラと同じ場合のみ。安定：Camera Sync が同期している間は遅延を戻しません。コマ飛びが最も少なく、遅延は約 7 ms 増えます。即時反映。"},
+     {"ENTER: APPLY", "OK：適用"},
+     {"HOT 100 mW", "高温 100 mW"},
+     {"Settings Backup", "設定のバックアップ"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 2da25af..62773e2 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -539,12 +539,13 @@
+     {"How fast a lost strip heals: the encoder refreshes NORMAL 4, FAST 6 or FASTEST 8 columns of every picture. Faster heals a breakup sooner, for some bitrate. Enter applies it (one keyframe).", "丢失条带的修复速度：编码器每帧刷新 4 列（普通）、6 列（快）或 8 列（最快）。越快，花屏恢复越早，但会占用一些码率。按 OK 应用（产生一个关键帧）。"},
+     {"Profile", "配置"},
+     {"Smoothing", "平滑"},
++    {"STEADY", "稳定"},
+     {"LATENCY", "延迟"},
+     {"QUALITY", "画质优先"},
+     {"CADDX ORIGINAL", "CADDX 原厂"},
+     {"CUSTOM", "自定义"},
+     {"Sets everything for the picture at once. LATENCY: the least lag - no radio resends, no smoothing. BALANCED: the everyday choice. QUALITY: the best picture close in. RANGE: furthest, less bitrate. CADDX ORIGINAL: as the stock firmware - no repair, stock resends. CUSTOM: shows every row to set by hand. Enter applies it (the radio restarts for the frame; a resend change needs the air unit powered up again).", "一次设好所有画面相关选项。延迟：延迟最小 - 无线不重传，不做平滑。BALANCED：日常之选。画质优先：近距离画质最好。距离优先：传得最远，码率更低。CADDX 原厂：与原厂固件相同 - 不修复，原厂重传。自定义：显示所有行，可手动设置。按 OK 应用（无线模块会因帧长改变而重启；重传的更改须将天空端断电再上电后才生效）。"},
+-    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. Live.", "两帧画面落在同一次刷新内时（其中一帧经无线传输稍晚到达），依次显示，而不是只显示较新的一帧：不会重复和跳帧，代价是最多增加一次刷新的延迟，并在四分之一秒内恢复。仅当屏幕刷新率与摄像头一致时有效。实时生效。"},
++    {"Two pictures that land in one refresh (one came a little late over the radio) are shown one after the other instead of the newer only: no repeat and skip, for up to one refresh more latency, given back within a quarter second. Only when the screen's refresh is the camera's. STEADY: not given back while Camera Sync holds, for the fewest skips and about 7 ms more. Live.", "两帧画面落在同一次刷新内时（其中一帧经无线传输稍晚到达），依次显示，而不是只显示较新的一帧：不会重复和跳帧，代价是最多增加一次刷新的延迟，并在四分之一秒内恢复。仅当屏幕刷新率与摄像头一致时有效。稳定：Camera Sync 保持同步时不恢复延迟，跳帧最少，延迟约增加 7 毫秒。实时生效。"},
+     {"ENTER: APPLY", "OK：应用"},
+     {"HOT 100 mW", "过热 100 mW"},
+     {"Settings Backup", "设置备份"},
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 899c5e7..b693833 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -319,7 +319,7 @@ void OSD::handle_key(int key) {
+              menu_ar_profile = rs.link_profile;
+              menu_ar_encprof = kg::encprof_link().profile.load();   // PandoraOS 1.4
+              menu_ar_heal = kg::encprof_link().heal.load();
+-             menu_smooth = g_video_smooth.load(std::memory_order_relaxed) ? 1 : 0;   // PandoraOS 1.4
++             menu_smooth = std::clamp(g_video_smooth.load(std::memory_order_relaxed), 0, 2);   // PandoraOS 1.4; 2 STEADY
+              // The profile: the one saved while the rows still match it, else the
+              // one they match, else CUSTOM (the rows were set by hand).
+              {
+@@ -689,7 +689,7 @@ void OSD::handle_key(int key) {
+                         case 24:   // PandoraOS 1.4: Smoothing, live and saved
+                             settings_.set(display::setting::video_smooth, menu_smooth);
+                             g_video_smooth.store(menu_smooth, std::memory_order_relaxed);
+-                            printf("menu: smoothing %s\n", menu_smooth ? "on" : "off");
++                            printf("menu: smoothing %s\n", menu_smooth == 2 ? "steady" : menu_smooth ? "on" : "off");
+                             break;
+                         case 9:
+                             // Bind. Parked for the RX thread - the menu runs on the
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 08acb08..06d217b 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -852,7 +852,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "Two pictures that land in one refresh (one came a little late over the radio) are "
+                     "shown one after the other instead of the newer only: no repeat and skip, for up to "
+                     "one refresh more latency, given back within a quarter second. Only when the "
+-                    "screen's refresh is the camera's. Live."}); break;
++                    "screen's refresh is the camera's. STEADY: not given back while Camera Sync "
++                    "holds, for the fewest skips and about 7 ms more. Live."}); break;
+                 case 8: items.push_back({it.first, 1,
+                     "ON: while it sits disarmed, the air unit drops to low power, and back to full "
+                     "power when armed. OFF: always the set power. Kept on the air unit."}); break;
+@@ -1625,7 +1626,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                case 21: if (kg::encprof_link().air.load()) menu_ar_encprof = menu_step(menu_ar_encprof, dir, kArEncProfCount); break;  // PandoraOS 1.4, on Enter
+                case 22: if (kg::encprof_link().air.load()) menu_ar_heal = menu_step(menu_ar_heal, dir, kArHealCount); break;
+                case 23: menu_ar_preset = menu_step(menu_ar_preset, dir, kArPresetCount); break;
+-               case 24: menu_smooth = menu_step(menu_smooth ? 1 : 0, dir, 2); break;   // applied on Enter
++               case 24: menu_smooth = menu_step(menu_smooth, dir, 3); break;   // applied on Enter
+                case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+                    analog_step(rfi[menu_index].second, dir);           // applied on Enter
+                    break;
+@@ -2168,7 +2169,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                     snprintf(val_buf, cap, "< %s >", menu_de(kArPresetLabels[menu_ar_preset % kArPresetCount]));
+                     break;
+                 case 24:    // PandoraOS 1.4: Smoothing
+-                    snprintf(val_buf, cap, "< %s >", menu_de(menu_smooth ? "ON" : "OFF"));
++                    snprintf(val_buf, cap, "< %s >", menu_de(menu_smooth == 2 ? "STEADY" : menu_smooth ? "ON" : "OFF"));
+                     break;
+                 case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
+                     analog_value(rfi[i].second, val_buf, cap);
+-- 
+2.43.0
+

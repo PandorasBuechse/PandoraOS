@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:33:41 +0100
+Subject: [PATCH 226/228] P1 HD VRX, P1 VRX Nano, Ascent VRX: the air update
+ over the link
+
+The code was in the program already, the air program was missing: it is in the
+runtime now (share/air-ota), put there and checked by pack_gnd.sh. It goes only to an
+Ascent Lite or Lite+ with PandoraOS Air 1.12 or newer. A P1 Air, a P1 AIO, a Nexus
+and, new on every VRX, an air unit that has not said what it is get nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/assist.cpp              | 13 +++++++++----
+ base/assist.hpp              |  9 ++++++---
+ radio/ar8030_link_assist.cpp |  3 +--
+ tools/p1/NOTICE              |  3 +++
+ tools/p1/pack_gnd.sh         |  4 ++++
+ tools/p1/runtime_list.py     |  2 ++
+ tools/test/air_ver_test.cpp  |  4 +++-
+ 7 files changed, 28 insertions(+), 10 deletions(-)
+
+diff --git a/base/assist.cpp b/base/assist.cpp
+index af4607e..ebfe095 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -10,6 +10,14 @@
+ #include <fstream>
+ 
+ namespace kg {
++const char* air_ota_payload() {
++    static const char* const at = [] {
++        static const char kSystem[] = "/usr/share/pandora/air-ota/kestrel-air", kRuntime[] = "/opt/kestrel/share/air-ota/kestrel-air";
++        return access(kSystem, R_OK) != 0 && access(kRuntime, R_OK) == 0 ? kRuntime : kSystem;
++    }();
++    return at;
++}
++
+ std::string air_ota_payload_version() {
+     if (access(air_ota_payload(), R_OK) != 0) return std::string();
+     std::ifstream f(std::string(air_ota_payload()) + ".version");
+@@ -98,10 +106,7 @@ bool air_ota_exec_here() {
+ }
+ 
+ AirOtaFile air_ota_file(int air_kind, const std::string& air_ver, bool exec_here) {
+-    if (air_kind == AR_AIR_P1) return AirOtaFile::kNone;
+-    // The Nexus X5 / X5S: the program the VRX carries is the Lite+'s and does not start there.
+-    // Out with this line once that program is built from the nexus-aio branch, which knows board type 4722.
+-    if (air_kind == AR_AIR_NEXUS) return AirOtaFile::kNone;
++    if (air_kind != AR_AIR_LITE_PLUS && air_kind != AR_AIR_LITE) return AirOtaFile::kNone;
+     if (air_ota_takes_ours(air_ver)) return AirOtaFile::kUsual;
+     // The two releases by name: their test builds had other radio firmware beside them.
+     if (exec_here && air_kind == AR_AIR_LITE_PLUS && (air_ver == "pandora-1.9" || air_ver == "pandora-1.10.1"))
+diff --git a/base/assist.hpp b/base/assist.hpp
+index 9ec00ac..3c85950 100644
+--- a/base/assist.hpp
++++ b/base/assist.hpp
+@@ -26,7 +26,7 @@ struct BlackBoxLink {
+ inline BlackBoxLink& blackbox_link() { static BlackBoxLink b; return b; }
+ 
+ // The air update. The VRX carries the air program it was built with
+-// (/usr/share/pandora/air-ota/kestrel-air and .version); the update sends it.
++// (kestrel-air and .version, air_ota_payload below); the update sends it.
+ struct AirOtaLink {
+     enum Phase { kIdle = 0, kSending, kChecking, kRestarting, kWaitTrial, kConfirming, kDone, kFailed, kBack };
+     std::atomic<int> request{0};       // HUD: 1 update, 2 back to the one before
+@@ -52,7 +52,8 @@ struct AirOtaLink {
+ inline AirOtaLink& air_ota_link() { static AirOtaLink o; return o; }
+ 
+ // The program the VRX carries for the air unit, and its version ("" none).
+-inline const char* air_ota_payload() { return "/usr/share/pandora/air-ota/kestrel-air"; }
++// VRX Pro: in the system. 1.12.5: P1 HD VRX, P1 VRX Nano, Ascent VRX: in the runtime.
++const char* air_ota_payload();
+ std::string air_ota_payload_version();
+ 
+ // PandoraOS 1.12-t7: what two air versions ("pandora-1.12-t6", "pandora-1.10.1",
+@@ -80,7 +81,9 @@ bool air_ota_exec_ok(const std::string& path, const std::string& ver);
+ // The same for this VRX's own two files; looked up once, they never change while it runs.
+ bool air_ota_exec_here();
+ // Which file goes to an air unit: its kind (AR_AIR_*, 0 not said), its version, and
+-// whether the EXEC file is there. kNone: not over the link, the Patcher.
++// whether the EXEC file is there. kNone: not over the link, the Patcher. The program is
++// the Lite's and Lite+'s: nothing for a P1 Air, a P1 AIO (it says it is a P1 Air), a Nexus,
++// or, since 1.12.5, one that has not said what it is.
+ enum class AirOtaFile { kNone, kUsual, kExec };
+ AirOtaFile air_ota_file(int air_kind, const std::string& air_ver, bool exec_here);
+ 
+diff --git a/radio/ar8030_link_assist.cpp b/radio/ar8030_link_assist.cpp
+index e32cf18..77f1297 100644
+--- a/radio/ar8030_link_assist.cpp
++++ b/radio/ar8030_link_assist.cpp
+@@ -212,8 +212,7 @@ void Ar8030Link::ota_run(int req) {
+     // The program to send.
+     // Air 1.9 and 1.10.1 on a Lite+ get the one linked at a fixed address (base/assist.hpp).
+     const std::string av = O.get_air_ver();
+-    const kg::AirOtaFile which = av.empty() && O.air_kind.load() != AR_AIR_NEXUS ? kg::AirOtaFile::kUsual
+-                                            : kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here());
++    const kg::AirOtaFile which = kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here());
+     if (which == kg::AirOtaFile::kNone) { fail("AIR UNIT: PATCHER FIRST"); return; }
+     const char* const payload = which == kg::AirOtaFile::kExec ? kg::air_ota_payload_exec() : kg::air_ota_payload();
+     std::vector<uint8_t> img;
+diff --git a/tools/p1/NOTICE b/tools/p1/NOTICE
+index 83332c1..494813f 100644
+--- a/tools/p1/NOTICE
++++ b/tools/p1/NOTICE
+@@ -3,6 +3,9 @@ PandoraOS for the BETAFPV P1 HD VRX - the runtime (/opt/kestrel)
+ bin/kestrel-gnd   PandoraOS (a fork of kestrel-gnd from fpvOS by gehee, GPL v3)
+                   with the radio library ar_libre (GPL v2 or later); the
+                   radio's firmware is Open8030 (mh1412 and contributors, MIT).
++share/air-ota/    kestrel-air (from fpvOS by gehee, GPL v3 with an exception for the
++                  SDK libraries of its chip), the program for the Ascent Lite and
++                  Lite+, sent to them over the link.
+ lib/              glibc (LGPL 2.1), libstdc++ and libgcc_s (GPL 3 with the GCC
+                   runtime exception), cairo (LGPL 2.1 / MPL 1.1), pixman (MIT),
+                   FreeType (FreeType licence), fontconfig (MIT), expat (MIT),
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+index 4badd6e..1266faf 100755
+--- a/tools/p1/pack_gnd.sh
++++ b/tools/p1/pack_gnd.sh
+@@ -16,6 +16,10 @@ T=$(mktemp -d); trap 'rm -rf $T' EXIT
+ python3 -I "$H/fonts.py" check "$H/../.." "$RT/fonts"
+ cp -a "$RT" $T/rt; cp "$H/etc/fonts.conf" $T/rt/etc/fonts/fonts.conf; sed "1s/BETAFPV P1 HD VRX/$NAME/" "$H/NOTICE" > $T/rt/NOTICE
+ [ -z "$PANDORA_LICENSES" ] || cp "$PANDORA_LICENSES" $T/rt/LICENSES.txt   # the texts of the open libraries in it
++# the Lite's and Lite+'s air program for the update over the link (base/assist.hpp, air_ota_payload): 32-bit ARM, its version read from it
++AV=$(strings "${PANDORA_AIR:?the air program, kestrel-air}" | grep -m1 -xE 'pandora-[0-9][0-9.a-z-]*')
++file -b "$PANDORA_AIR" | grep -q '^ELF 32-bit LSB.* ARM' && [ -n "$AV" ] || { echo "$PANDORA_AIR is not kestrel-air for the Lite+"; exit 1; }
++mkdir -p $T/rt/share/air-ota; install -m 755 "$PANDORA_AIR" $T/rt/share/air-ota/kestrel-air; echo "$AV" > $T/rt/share/air-ota/kestrel-air.version
+ aarch64-linux-gnu-strip -o $T/rt/bin/kestrel-gnd "$BIN"; chmod 755 $T/rt/bin/kestrel-gnd
+ strings $T/rt/bin/kestrel-gnd | grep -qxF "$V" || { echo "the program is not version $V"; exit 1; }
+ if strings $T/rt/bin/kestrel-gnd | grep -qF "$OTHER"; then echo "the program is for the other unit"; exit 1; fi
+diff --git a/tools/p1/runtime_list.py b/tools/p1/runtime_list.py
+index 0340fee..fa5d639 100755
+--- a/tools/p1/runtime_list.py
++++ b/tools/p1/runtime_list.py
+@@ -21,6 +21,8 @@ OFL = 'SIL OFL 1.1'
+ FILES = {
+     'NOTICE': ('PandoraOS', 'text'), 'LICENSES.txt': ('the licence texts of what is listed here', '-'), 'etc/fonts/fonts.conf': ('PandoraOS', 'GPL 3'), 'share/background.png': ('PandoraOS', 'GPL 3'),
+     'bin/kestrel-gnd': ('PandoraOS, from kestrel-gnd (fpvOS, gehee), with ar_libre', 'GPL 3; ar_libre GPL 2 or later'),
++    'share/air-ota/kestrel-air': ('kestrel-air (fpvOS, gehee) with the changes of PandoraOS, for the air unit', 'GPL 3 with the exception for the Hi3516CV610 SDK'),
++    'share/air-ota/kestrel-air.version': ('PandoraOS', 'text'),
+     'fonts/PandoraSans.ttf': ('Chakra Petch, renamed', OFL), 'fonts/PandoraDisplay.ttf': ('Chakra Petch, renamed', OFL),
+     'fonts/PandoraMono.ttf': ('Share Tech Mono, renamed', OFL), 'fonts/ChakraPetch-SemiBold.ttf': ('Chakra Petch', OFL),
+     'fonts/VT323-Regular.ttf': ('VT323', OFL), 'fonts/PressStart2P-Regular.ttf': ('Press Start 2P', OFL),
+diff --git a/tools/test/air_ver_test.cpp b/tools/test/air_ver_test.cpp
+index 7b5f9d0..6370d38 100644
+--- a/tools/test/air_ver_test.cpp
++++ b/tools/test/air_ver_test.cpp
+@@ -68,7 +68,9 @@ int main() {
+     for (const char* v : {"pandora-1.12-t5", "pandora-1.12", "pandora-1.12.1", "pandora-1.13"}) {
+         CHECK(air_ota_file(AR_AIR_LITE_PLUS, v, true) == F::kUsual);
+         CHECK(air_ota_file(AR_AIR_LITE, v, true) == F::kUsual);
+-        CHECK(air_ota_file(AR_AIR_P1, v, true) == F::kNone);
++        CHECK(air_ota_file(AR_AIR_P1, v, true) == F::kNone);      // the P1 AIO too: it says it is a P1 Air
++        CHECK(air_ota_file(AR_AIR_RC, v, true) == F::kNone);
++        CHECK(air_ota_file(0, v, true) == F::kNone);              // not said what it is
+         CHECK(air_ota_file(10, v, true) == F::kNone);   // the Nexus: the Lite+'s program does not start there
+     }
+     {   // the file itself: EXEC, 32-bit ARM, of the same version

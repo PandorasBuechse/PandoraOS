@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:00:48 +0100
+Subject: [PATCH 216/217] The crash replay too: the gallery only with the
+ memory for it
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/sys_load.hpp  | 3 +++
+ hud/osd_assist.cpp | 8 ++++++++
+ hud/osd_keys.cpp   | 5 ++---
+ 3 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/base/sys_load.hpp b/base/sys_load.hpp
+index 842667f..e89ee8b 100644
+--- a/base/sys_load.hpp
++++ b/base/sys_load.hpp
+@@ -27,6 +27,9 @@ std::string load_line(const LoadSample& a, const LoadSample& b, int top_ours = 8
+ std::string load_extras();
+ // What the system can still give out, in MB (/proc/meminfo, MemAvailable); -1: not known.
+ long mem_available_mb();
++// The gallery opens (Back, the crash replay) only with this much: its 40 MB and room for the
++// pictures still arriving.
++constexpr long kGalleryNeedsMb = 60;
+ 
+ // The processor's clock in MHz, measured (a few ms of counting) where the kernel names
+ // none; 0: not measured on this processor.
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index f223cb6..fd3a013 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -3,6 +3,7 @@
+ // read out) and the air update's menu rows. The figures come from
+ // motion/tricks.hpp, base/crash_analysis.hpp and base/assist.hpp; the HUD's
+ // in-flight drawing of these is hud/osd_assist_hud.inc (in draw_pandora_hud).
++#include "base/sys_load.hpp"
+ #include "base/card_thread.hpp"
+ #include "hal/hdmi_beep.hpp"
+ #include "hud/osd_detail.hpp"
+@@ -393,6 +394,13 @@ void OSD::assist_dvr_service() {
+             // pilot ends it long before OK.
+             const int64_t loss = replay_file_.empty() ? (int64_t)(dur * 1000) : std::min<int64_t>((int64_t)(dur * 1000), (int64_t)replay_loss_ms_);
+             const int64_t start = loss - 15000;
++            if (const long mb = kg::mem_available_mb(); mb >= 0 && mb < kg::kGalleryNeedsMb) {   // as Back (osd_keys.cpp)
++                replay_state_.store(0);
++                replay_msg_ = tr("GALLERY: NOT ENOUGH MEMORY");
++                printf("crash assist: no replay, %ld MB free of the %ld it needs\n", mb, kg::kGalleryNeedsMb);
++                signal_render(prof::kWakeInput);
++                return;
++            }
+             gallery_.open_replay(r.name, dur, (int)std::max<int64_t>(0, start));
+             replay_state_.store(2);
+             printf("crash assist: replay of %s (%.0f s) from %.1f s\n", r.name.c_str(), dur, std::max<int64_t>(0, start) / 1000.0);
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index c8b29a0..3a48731 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -12,7 +12,6 @@
+ #include "display/settings.hpp"
+ #include "base/sys_load.hpp"
+ 
+-static constexpr long kGalleryNeedsMb = 60;   // its 40 MB and room for the pictures still arriving
+ 
+ 
+ void OSD::handle_key(int key) {
+@@ -215,13 +214,13 @@ void OSD::handle_key(int key) {
+             }
+             // It holds about 40 MB at 1080p (gallery_release). The P1 HD VRX has 14 to 16 MB
+             // left while flying: the system ended the whole program there, the picture gone.
+-            if (const long mb = kg::mem_available_mb(); mb >= 0 && mb < kGalleryNeedsMb) {
++            if (const long mb = kg::mem_available_mb(); mb >= 0 && mb < kg::kGalleryNeedsMb) {
+                 game_note_ = "GALLERY: NOT ENOUGH MEMORY";
+                 game_note_until_us_ = get_time_us() + 4000000ULL;
+                 render_requested = true;
+                 hud_wake_.poke();
+                 pthread_mutex_unlock(&osd_mutex);
+-                printf("gallery: not opened, %ld MB free of the %ld it needs\n", mb, kGalleryNeedsMb);
++                printf("gallery: not opened, %ld MB free of the %ld it needs\n", mb, kg::kGalleryNeedsMb);
+                 return;
+             }
+             // The next frame copies the screen, then opens the gallery on it

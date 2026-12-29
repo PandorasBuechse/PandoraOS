@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 09:00:48 +0100
+Subject: [PATCH 207/217] SEND IT! tritt hinter jede Warnung zurueck; hud_check
+ wartet, bis die Akku-Warnung davor weg ist
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_styles.cpp       | 2 +-
+ tools/test/hud_check.inc | 6 ++++--
+ 2 files changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 4bafbbf..2dde7d2 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -2495,7 +2495,7 @@ void OSD::draw_hud_style(const StyleIn& si) {
+             SqAnim an;
+             an.t = (float)(now % 100000000ULL) / 1e6f;
+             auto age = [&](uint64_t at, float upto) { const float a = at ? (float)(now - at) / 1e6f : -1.0f; return a >= 0 && a < upto ? a : -1.0f; };
+-            an.arm_age = arm == 1 ? age(sq_arm_us_, 1.8f) : -1.0f;
++            an.arm_age = arm == 1 && !si.vrx_stage && !arm_anim_warned(in) ? age(sq_arm_us_, 1.8f) : -1.0f;   // a warning goes first
+             an.disarm_age = arm == 0 ? age(sq_disarm_us_, 1.4f) : -1.0f;
+             an.low_age = d.stage == 2 && sq_low_us_ ? (float)(now - sq_low_us_) / 1e6f : -1.0f;
+             an.warn_age = d.stage == 1 ? age(sq_warn_us_, 2.8f) : -1.0f;
+diff --git a/tools/test/hud_check.inc b/tools/test/hud_check.inc
+index 10b08e4..5a14e0c 100644
+--- a/tools/test/hud_check.inc
++++ b/tools/test/hud_check.inc
+@@ -29,8 +29,9 @@
+             if (st == 2 || st == 3 || st == 18) continue;   // ARENA: not with sample values; SQUADDING QUADS: its call is part of the style
+             for (float c : {3.95f, 3.55f, 3.2f}) {
+                 cell = c; arm = 0; osd.test_hud_style(st); step(90);
++                if (c > 3.7f) step(900);   // the warning of the round before goes first
+                 osd.test_new_pack(); step(20); arm = 1; step(1);
+-                size_t solid = 0, hit = 0, moved = 0;
++                size_t solid = 0, hit = 0, moved = 0, early = 0;   // early: in the first half second, when it is at its largest
+                 for (int i = 0; i < 9; ++i) {   // 0.15 s to 1.5 s after the arm
+                     step(9);
+                     const std::vector<uint8_t> with = look();
+@@ -45,11 +46,12 @@
+                     }
+                     if (h > hit) { save(with, fmt_style("arm-%d-mit", st) + std::to_string((int)(c * 100))); save(none, fmt_style("arm-%d-ohne", st) + std::to_string((int)(c * 100))); }
+                     hit = std::max(hit, h);
++                    if (i == 2) early = moved;
+                     if (i == 2 || i == 7) save(with, fmt_style("arm-%d-bild", st) + std::to_string((int)(c * 100)) + "-" + std::to_string(i));
+                 }
+                 char b[200];
+                 snprintf(b, sizeof b, "%s, cell %.2f V: the animation %s, covers %zu solid pixels of the HUD", kNames[st], c, moved ? "is there" : "is not there", hit);
+-                ok(c > 3.7f ? (hit <= 40 && moved > 0) : moved == 0, b);
++                ok(c > 3.7f ? (hit <= 40 && early > 0) : moved == 0, b);
+             }
+         }
+         cell = 3.95f; arm = 0;

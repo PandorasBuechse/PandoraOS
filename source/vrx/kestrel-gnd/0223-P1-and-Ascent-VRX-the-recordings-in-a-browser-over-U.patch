@@ -1,0 +1,856 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:48:15 +0100
+Subject: [PATCH 223/228] P1 and Ascent VRX: the recordings in a browser over
+ USB
+
+http://192.168.3.1 lists the recordings with date, length and size, each a
+download that can be continued. Reading only, two connections, one 32 KB
+buffer; what was sent leaves the page cache. 1 MB/s beside a live picture,
+nothing while armed or recording, and the card is let go of before a format.
+In all seven languages. usb_page_test asks it over real sockets.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/pandora_ascent_main.cpp  |  21 +-
+ cmake/pandora_soft.cmake     |   9 +-
+ dvr/dvr_library.cpp          |   8 +-
+ dvr/dvr_library.hpp          |   5 +-
+ tools/test/usb_page_test.cpp | 188 ++++++++++++++++
+ web/usb_page.cpp             | 423 +++++++++++++++++++++++++++++++++++
+ web/usb_page.hpp             |  62 +++++
+ 7 files changed, 708 insertions(+), 8 deletions(-)
+ create mode 100644 tools/test/usb_page_test.cpp
+ create mode 100644 web/usb_page.cpp
+ create mode 100644 web/usb_page.hpp
+
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index eacbd56..b54f6bd 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -37,6 +37,7 @@
+ #include "base/settings.hpp"
+ #include "base/sys_load.hpp"
+ #include "base/time_util.h"
++#include "base/web_link.hpp"
+ #include "bsp/bsp.hpp"
+ #include "display/ascent_mode.hpp"
+ #include "display/settings.hpp"
+@@ -68,6 +69,7 @@
+ #include "region/zones.hpp"
+ #include "render/softgl.hpp"
+ #include "render/text_cache.hpp"
++#include "web/usb_page.hpp"
+ 
+ namespace {
+ 
+@@ -409,7 +411,23 @@ static int run(int argc, char** argv) {
+     dvr_lib::set_dir(o.recordings);
+     // DVR > Format DVR: the log is open on the card; it is closed for that long.
+     static std::atomic<uint64_t> log_closed_us{0};
+-    dvr::format_card::before_start = [] { log_closed_us = get_time_us(); sd_log::set_enabled(false); };
++    static web::UsbPage usb_page;   // the recordings at http://192.168.3.1, over the USB cable
++    dvr::format_card::before_start = [] { usb_page.release(); log_closed_us = get_time_us(); sd_log::set_enabled(false); };
++    {
++        using Gate = web::UsbPage::Gate;
++        web::UsbPage::Config page;
++        page.gate = [source_decoder] {
++            if (dvr::format_card::running()) return Gate::Closed;
++            const kg::WebStatus st = kg::web_link().get();
++            if (DvrRecorder::instance().is_recording() || st.armed == 1 || kg::web_status_stale(st)) return Gate::Paused;
++            const uint64_t last = source_decoder->last_frame_us();
++            const bool picture = last && get_time_us() - last < 2000000;
++            return !st.t_ms || st.linked || picture || source_decoder->playback_wanted() ? Gate::Slow : Gate::Open;
++        };
++        page.active = [] { return DvrRecorder::instance().current_file(); };
++        page.lang = [] { return kg::web_link().get().lang; };
++        usb_page.start(std::move(page));
++    }
+ 
+     // The threads: the screen, the decoder, the HUD, the keys.
+     std::thread screen_thread([&] { receiver.screen->run(); });
+@@ -492,6 +510,7 @@ static int run(int argc, char** argv) {
+ 
+     printf("Shutting down...\n");
+     signal_stop = true;
++    usb_page.stop();
+     DvrRecorder::instance().shutdown();
+     pthread_join(tid_osd, nullptr);
+     pthread_join(tid_btn, nullptr);
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index fc06018..0477b54 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -90,7 +90,13 @@ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.
+ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_display kg_platform kg_dvr kg_region
+     ${CAIRO_LIBRARIES})
+ 
++# The recordings in a browser over USB (the VRX Pro's page, web/webstream.cpp, is not for these receivers).
++add_library(kg_web STATIC web/usb_page.cpp)
++target_link_libraries(kg_web PUBLIC kg_dvr)
++
+ if(KESTREL_TESTS)
++    add_executable(usb_page_test tools/test/usb_page_test.cpp)
++    target_link_libraries(usb_page_test kg_web pthread)
+     add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5: an ack is no report
+     add_executable(trick_core_test tools/test/trick_core_test.cpp tools/highscore/replay.cpp)   # 1.11: the scoring, flight files, replay
+     target_link_libraries(trick_core_test kg_motion pthread)
+@@ -101,6 +107,7 @@ if(KESTREL_TESTS)
+     # What must hold in the HUD (tools/test/hud_check.inc), without a GPU: here only.
+     if(KESTREL_HAL STREQUAL "pc")
+         enable_testing()
++        add_test(NAME usb_page_test COMMAND usb_page_test)
+         add_test(NAME hud_check COMMAND hud_shot ${CMAKE_BINARY_DIR} canopy)
+         set_tests_properties(hud_check PROPERTIES ENVIRONMENT "HUD_CHECK=1;HUD_DEMO=1;HUD_NO_EDGE=1")
+     endif()
+@@ -113,7 +120,7 @@ endif()
+ if(KESTREL_HAL STREQUAL "ar9311")
+     # kestrel-gnd: the Ascent's media and radio, the PandoraOS HUD.
+     add_executable(kestrel-gnd app/pandora_ascent_main.cpp app/input.cpp app/signals.cpp radio/bb_sdk_shim.cpp)
+-    target_link_libraries(kestrel-gnd kg_hud kg_radio kg_platform kg_dvr kg_msp kg_motion kg_version pthread dl)
++    target_link_libraries(kestrel-gnd kg_web kg_hud kg_radio kg_platform kg_dvr kg_msp kg_motion kg_version pthread dl)
+     target_link_options(kestrel-gnd PRIVATE -Wl,-u,arlink_version
+         # DT_RPATH, not DT_RUNPATH: it holds for the libraries' own libraries too (cairo finds libz, libpng)
+         -Wl,--dynamic-linker=/opt/kestrel/lib/ld-linux-aarch64.so.1 -Wl,--disable-new-dtags -Wl,-rpath,/opt/kestrel/lib
+diff --git a/dvr/dvr_library.cpp b/dvr/dvr_library.cpp
+index c47e1ff..9ece376 100644
+--- a/dvr/dvr_library.cpp
++++ b/dvr/dvr_library.cpp
+@@ -92,10 +92,10 @@ std::vector<uint8_t> read_body(int fd, uint64_t off, uint64_t n, size_t cap) {
+ // A fragmented MP4's length, from the last of its fragments: that fragment's
+ // decode time plus its samples' durations, in the track's timescale. -1 if the
+ // tail of the file holds no fragment that parses.
+-double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t trex_duration) {
++double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t trex_duration, uint64_t tail_max) {
+     // A fragment is one picture, so the last moof lies within the last
+     // picture's size of the end; a big I-frame is well under this.
+-    const uint64_t tail = std::min<uint64_t>(file_size, 4u << 20);
++    const uint64_t tail = std::min<uint64_t>(file_size, tail_max);
+     std::vector<uint8_t> t(tail);
+     if (pread(fd, t.data(), tail, (off_t)(file_size - tail)) != (ssize_t)tail) return -1;
+     for (size_t o = tail >= 16 ? tail - 16 : 0; o-- > 0;) {
+@@ -152,7 +152,7 @@ double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t tr
+ // cut short - so without one it is read off the last fragment. The file is
+ // only walked by its top-level box headers until the moov: a recording can be
+ // hundreds of megabytes.
+-double mp4_duration(const std::string& path) {
++double mp4_duration(const std::string& path, uint64_t tail_max) {
+     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+     if (fd < 0) return -1;
+     struct stat st;
+@@ -207,7 +207,7 @@ double mp4_duration(const std::string& path) {
+                 // an unfinished recording showed 0:00. Its length is where
+                 // its last fragment ends.
+                 if (fragmented && track_scale) {
+-                    const double end = last_fragment_end(fd, (uint64_t)st.st_size, track_scale, trex_duration);
++                    const double end = last_fragment_end(fd, (uint64_t)st.st_size, track_scale, trex_duration, tail_max);
+                     if (end > 0) secs = end;
+                 }
+                 break;
+diff --git a/dvr/dvr_library.hpp b/dvr/dvr_library.hpp
+index 91d0faf..a3c31f5 100644
+--- a/dvr/dvr_library.hpp
++++ b/dvr/dvr_library.hpp
+@@ -26,8 +26,9 @@ inline std::string thumb_path(const std::string& folder, const std::string& name
+ inline std::string telemetry_path(const std::string& video) { return video + ".telemetry.jsonl"; }
+ 
+ // Length of an MP4 in seconds, or -1 (a recording still being written, or one
+-// that was cut short and has no readable length).
+-double mp4_duration(const std::string& path);
++// that was cut short and has no readable length). tail_max: how much of a
++// fragmented file's end may be read into memory for it.
++double mp4_duration(const std::string& path, uint64_t tail_max = 4u << 20);
+ 
+ // Make a thumbnail of a recording in the background, if it has none yet. A
+ // no-op for one that is queued or being made.
+diff --git a/tools/test/usb_page_test.cpp b/tools/test/usb_page_test.cpp
+new file mode 100644
+index 0000000..35fcf43
+--- /dev/null
++++ b/tools/test/usb_page_test.cpp
+@@ -0,0 +1,188 @@
++// The recordings' page over USB (web/usb_page.cpp), asked over real sockets.
++#include "web/usb_page.hpp"
++
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <sys/resource.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <string>
++#include <thread>
++
++#include "dvr/dvr_library.hpp"
++
++using Gate = web::UsbPage::Gate;
++static int bad = 0;
++static void check(bool ok, const char* what) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); bad += !ok; }
++static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++
++static std::atomic<int> gate{(int)Gate::Open};
++static std::string active;
++static int port;
++
++static int dial(const std::string& request) {
++    const int fd = socket(AF_INET, SOCK_STREAM, 0);
++    sockaddr_in a{};
++    a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    timeval tv{20, 0};
++    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
++    int small = 64 * 1024;
++    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
++    if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return -1; }
++    if (!request.empty() && send(fd, request.data(), request.size(), MSG_NOSIGNAL) < 0) {}
++    return fd;
++}
++static std::string rest(int fd, size_t most = SIZE_MAX) {
++    std::string s; char b[16384]; ssize_t n;
++    while (s.size() < most && (n = recv(fd, b, std::min(sizeof b, most - s.size()), 0)) > 0) s.append(b, (size_t)n);
++    return s;
++}
++static std::string ask(const std::string& path, const std::string& more = "", const std::string& method = "GET") {
++    const int fd = dial(method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n" + more + "\r\n");
++    std::string s = rest(fd);
++    close(fd);
++    return s;
++}
++static std::string body(const std::string& s) { const size_t p = s.find("\r\n\r\n"); return p == std::string::npos ? "" : s.substr(p + 4); }
++static bool is(const std::string& s, const char* code) { return s.compare(0, 12, std::string("HTTP/1.1 ") + code) == 0; }
++
++int main() {
++    char t[] = "/tmp/usb_page_XXXXXX";
++    const std::string root = mkdtemp(t), dir = root + "/recordings";
++    mkdir(dir.c_str(), 0755);
++    std::string film(3000000, 0);
++    for (size_t i = 0; i < film.size(); ++i) film[i] = (char)(i * 2654435761u >> 13);
++    auto put = [](const std::string& f, const std::string& s) { std::ofstream(f, std::ios::binary) << s; };
++    const std::string a = "fpvOS_20261225_192800.mp4", b = "fpvOS_20261225_193000.mp4";
++    put(dir + "/" + a, film); put(dir + "/" + b, film);
++    put(dir + "/fpvOS_20261225_192800.srt", "1\n"); put(dir + "/fpvOS_20261225_193000.srt", "1\n");
++    put(dir + "/notes.txt", "private"); put(root + "/peer.mp4", "private");
++    if (symlink((root + "/peer.mp4").c_str(), (dir + "/link.mp4").c_str())) return 2;
++    dvr_lib::set_dir(dir);
++
++    web::UsbPage page;
++    std::atomic<int> lang{1};
++    web::UsbPage::Config c;
++    c.address = "127.0.0.1"; c.port = 0; c.idle_ms = 1500;
++    c.gate = [] { return (Gate)gate.load(); };
++    c.active = [] { return active; };
++    c.lang = [&] { return lang.load(); };
++    check(page.start(c), "starts");
++    port = page.port();
++    web::UsbPage second;
++    c.port = port;
++    check(!second.start(c), "a taken port is said, not a crash");
++
++    std::string s = ask("/");
++    check(is(s, "200") && s.find(a) != std::string::npos && s.find("2026-12-25 19:28") != std::string::npos && s.find("3.0 MB") != std::string::npos, "the list: name, date, size");
++    check(s.find("notes.txt") == std::string::npos, "the list has recordings only");
++    for (int l = -1; l < 9; ++l) { lang = l; s = ask("/"); check(is(s, "200") && s.find("</html>") != std::string::npos, "the list in every language"); }
++    lang = 1;
++
++    s = ask("/dvr/" + a + "?dl=1");
++    check(is(s, "200") && body(s) == film && s.find("attachment") != std::string::npos, "a download, byte for byte");
++    const size_t tag = s.find("ETag: ") + 6;
++    const std::string etag = s.substr(tag, s.find("\r\n", tag) - tag);
++    s = ask("/dvr/" + a, "Range: bytes=1000000-\r\nIf-Range: " + etag + "\r\n");
++    check(is(s, "206") && body(s) == film.substr(1000000), "continued from the middle");
++    s = ask("/dvr/" + a, "Range: bytes=1000000-\r\nIf-Range: \"other\"\r\n");
++    check(is(s, "200") && body(s) == film, "the whole file when it is another one now");
++    s = ask("/dvr/" + a, "range: bytes=10-19\r\n");
++    check(is(s, "206") && body(s) == film.substr(10, 10), "a range");
++    s = ask("/dvr/" + a, "Range: bytes=-7\r\n");
++    check(is(s, "206") && body(s) == film.substr(film.size() - 7), "the last bytes");
++    for (const char* r : {"bytes=3000000-", "bytes=9-3", "bytes=-0", "bytes=99999999999999999999999-"})
++        check(is(ask("/dvr/" + a, std::string("Range: ") + r + "\r\n"), "416"), r);
++    for (const char* r : {"bytes=", "bytes=a-b", "bytes=1-2,5-6", "lines=1-2"})
++        check(is(ask("/dvr/" + a, std::string("Range: ") + r + "\r\n"), "200"), r);
++    s = ask("/dvr/" + a, "", "HEAD");
++    check(is(s, "200") && body(s).empty() && s.find("Content-Length: 3000000") != std::string::npos, "HEAD");
++
++    for (const char* p : {"/dvr/../peer.mp4", "/dvr/..%2fpeer.mp4", "/dvr/%2e%2e/peer.mp4", "/dvr//etc/passwd", "/dvr/notes.txt", "/dvr/link.mp4",
++                          "/dvr/", "/dvr/.mp4", "/dvr/none.mp4", "/etc/passwd", "/length/../peer.mp4", "/length/none.mp4", "/dvr/..", "/test", "//"})
++        check(is(ask(p), "404"), p);
++    for (const char* m : {"DELETE", "POST", "PUT"}) check(is(ask("/dvr/" + a, "", m), "405"), m);
++    struct stat st;
++    check(stat((dir + "/" + a).c_str(), &st) == 0 && st.st_size == (off_t)film.size(), "nothing was deleted");
++    int fd = dial("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
++    check(is(rest(fd), "403"), "another site's name"); close(fd);
++    fd = dial("nonsense\r\n\r\n"); check(is(rest(fd), "400"), "nonsense"); close(fd);
++    fd = dial("GET /" + std::string(1000000, 'x')); rest(fd); close(fd);
++    check(is(ask("/"), "200"), "an endless request ends");
++
++    active = b;
++    check(is(ask("/dvr/" + b), "409") && is(ask("/dvr/fpvOS_20261225_193000.srt"), "409"), "the one being written is refused");
++    s = ask("/"); check(s.find(b) == std::string::npos && s.find(a) != std::string::npos, "and not in the list");
++    active.clear();
++
++    // Two silent connections, then a third: it is answered once those are given up.
++    int f1 = dial(""), f2 = dial("");
++    double t0 = now();
++    s = ask("/");
++    check(is(s, "200") && now() - t0 > 3 && now() - t0 < 8, "silent connections do not keep the page");
++    close(f1); close(f2);
++
++    // Downloads broken off by the browser.
++    for (int i = 0; i < 100; ++i) { fd = dial("GET /dvr/" + a + " HTTP/1.1\r\n\r\n"); rest(fd, 20000); close(fd); }
++    int open_files = 0;
++    check(is(ask("/"), "200"), "100 broken downloads");
++    usleep(300000);
++    for (int i = 3; i < 200; ++i) { char l[64], to[256]; snprintf(l, sizeof l, "/proc/self/fd/%d", i); const ssize_t n = readlink(l, to, sizeof to - 1); if (n > 0) { to[n] = 0; open_files += std::string(to).find(root) != std::string::npos; } }
++    check(open_files == 0, "leave no file open");
++
++    // A live picture: 1 MB/s, two together too.
++    gate = (int)Gate::Slow; usleep(700000);
++    t0 = now(); s = ask("/dvr/" + a, "Range: bytes=0-1499999\r\n");
++    double d = now() - t0; printf("     1.5 MB beside a picture: %.2f s\n", d);
++    check(body(s).size() == 1500000 && d > 1.2 && d < 2.5, "slow beside a live picture");
++    std::string s1, s2; t0 = now();
++    std::thread t1([&] { s1 = ask("/dvr/" + a, "Range: bytes=0-749999\r\n"); }), t2([&] { s2 = ask("/dvr/" + b, "Range: bytes=0-749999\r\n"); });
++    t1.join(); t2.join(); d = now() - t0; printf("     two of 0.75 MB: %.2f s\n", d);
++    check(body(s1) == film.substr(0, 750000) && body(s2) == body(s1) && d > 1.2 && d < 2.5, "two share the pace");
++
++    // Armed in the middle of a download, disarmed again.
++    fd = dial("GET /dvr/" + a + " HTTP/1.1\r\n\r\n");
++    s = rest(fd, 300000);
++    gate = (int)Gate::Paused; usleep(400000);
++    check(is(ask("/dvr/" + a), "503") && ask("/").find("Locked right now") != std::string::npos, "locked while armed");
++    gate = (int)Gate::Open;
++    s += rest(fd);
++    check(body(s) == film, "the waiting download goes on, byte for byte"); close(fd);
++    gate = (int)Gate::Slow; usleep(200000);
++    fd = dial("GET /dvr/" + a + " HTTP/1.1\r\n\r\n"); s = rest(fd, 100000);
++    gate = (int)Gate::Paused; t0 = now(); s += rest(fd);
++    check(body(s).size() < film.size() && now() - t0 < 4, "a long lock ends the download"); close(fd);
++
++    // The card formatted, the card pulled (the file ends early).
++    gate = (int)Gate::Slow; usleep(200000);
++    fd = dial("GET /dvr/" + a + " HTTP/1.1\r\n\r\n"); rest(fd, 100000);
++    t0 = now(); page.release(); d = now() - t0;
++    check(d < 0.45, "the format gets the card at once"); s = rest(fd); close(fd);
++    check(is(ask("/dvr/" + a), "503"), "and nothing is opened during it");
++    usleep(5200000);
++    fd = dial("GET /dvr/" + b + " HTTP/1.1\r\n\r\n"); s = rest(fd, 100000);
++    if (truncate((dir + "/" + b).c_str(), 400000)) return 2;
++    s += rest(fd); close(fd);
++    check(body(s).size() < film.size(), "a card gone cuts the download");
++    gate = (int)Gate::Open;
++    dvr_lib::set_dir(root + "/gone");
++    s = ask("/"); check(is(s, "200") && s.find("No recordings found") != std::string::npos && is(ask("/dvr/" + a), "404"), "no card: said so");
++
++    // A long list stays small.
++    const std::string many = root + "/many"; mkdir(many.c_str(), 0755);
++    for (int i = 0; i < 1000; ++i) { char n[64]; snprintf(n, sizeof n, "/fpvOS_2026%02d%02d_%06d.mp4", 1 + i / 100, 1 + i % 28, i); put(many + n, "x"); }
++    dvr_lib::set_dir(many);
++    s = ask("/"); check(is(s, "200") && s.size() < 32 * 1024 && s.find("1 / 20") != std::string::npos, "1000 recordings: pages of 50"); printf("     page %zu bytes\n", s.size());
++    for (const char* p : {"/?p=20", "/?p=99999999999", "/?p=-4", "/?p=x"}) check(is(ask(p), "200"), p);
++    t0 = now(); page.stop(); check(now() - t0 < 1, "stops at once");
++    if (system(("rm -rf " + root).c_str())) {}
++    printf("%s\n", bad ? "FAILED" : "all passed");
++    return bad != 0;
++}
+diff --git a/web/usb_page.cpp b/web/usb_page.cpp
+new file mode 100644
+index 0000000..b045839
+--- /dev/null
++++ b/web/usb_page.cpp
+@@ -0,0 +1,423 @@
++#include "web/usb_page.hpp"
++
++#include <arpa/inet.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <pthread.h>
++#include <sys/resource.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++#include "base/time_util.h"
++#include "dvr/dvr_library.hpp"
++
++namespace web {
++namespace {
++
++constexpr int kConns = 2;
++constexpr size_t kChunk = 32 * 1024;
++constexpr size_t kRequest = 2048;
++constexpr int kPerPage = 50;
++constexpr uint64_t kSlowBytesPerSec = 1000000;
++constexpr uint64_t kAskUs = 5000000;   // a browser opens connections ahead of need: one without a request goes soon
++
++struct Texts {
++    const char *code, *title, *none, *watch, *save, *telemetry, *newer, *older, *locked, *hint;
++};
++// By ui_lang(): de, en, es, it, zh, ja, fr.
++constexpr Texts kTexts[] = {
++    {"de", "Aufnahmen", "Keine Aufnahmen gefunden. Steckt die SD-Karte im VRX?", "Ansehen", "Herunterladen", "Telemetrie",
++     "Neuere", "Ältere", "Gerade gesperrt: Die Drohne ist scharf, eine Aufnahme läuft oder die Karte wird formatiert. Die Seite lädt von selbst neu.",
++     "Am schnellsten geht es, wenn die Drohne aus ist."},
++    {"en", "Recordings", "No recordings found. Is the SD card in the VRX?", "Watch", "Download", "Telemetry",
++     "Newer", "Older", "Locked right now: the drone is armed, a recording is running or the card is being formatted. This page reloads by itself.",
++     "Downloads are fastest with the drone switched off."},
++    {"es", "Grabaciones", "No se encontraron grabaciones. ¿Está la tarjeta SD en el VRX?", "Ver", "Descargar", "Telemetría",
++     "Más recientes", "Más antiguas", "Bloqueado ahora: el dron está armado, hay una grabación en curso o se está formateando la tarjeta. La página se recarga sola.",
++     "La descarga es más rápida con el dron apagado."},
++    {"it", "Registrazioni", "Nessuna registrazione trovata. La scheda SD è nel VRX?", "Guarda", "Scarica", "Telemetria",
++     "Più recenti", "Meno recenti", "Ora bloccato: il drone è armato, una registrazione è in corso o la scheda viene formattata. La pagina si ricarica da sola.",
++     "Il download è più veloce con il drone spento."},
++    {"zh", "录像", "没有找到录像。SD 卡是否已插入 VRX？", "观看", "下载", "遥测数据",
++     "较新", "较旧", "当前已锁定：飞机已解锁、正在录像或正在格式化存储卡。页面会自动刷新。",
++     "关闭飞机电源后下载最快。"},
++    {"ja", "録画", "録画が見つかりません。SD カードは VRX に入っていますか？", "見る", "ダウンロード", "テレメトリー",
++     "新しい録画", "古い録画", "現在は利用できません：ドローンがアーム中、録画中、またはカードのフォーマット中です。ページは自動で再読み込みされます。",
++     "ドローンの電源を切ると最も速くダウンロードできます。"},
++    {"fr", "Enregistrements", "Aucun enregistrement trouvé. La carte SD est-elle dans le VRX ?", "Regarder", "Télécharger", "Télémétrie",
++     "Plus récents", "Plus anciens", "Verrouillé pour l'instant : le drone est armé, un enregistrement est en cours ou la carte est en cours de formatage. La page se recharge seule.",
++     "Le téléchargement est plus rapide avec le drone éteint."},
++};
++
++constexpr char kHead[] =
++    "<meta name=viewport content=\"width=device-width,initial-scale=1\"><style>"
++    "body{background:#07060d;color:#e6f4f1;font:16px system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}"
++    "h1{color:#19f0c8;font-size:24px}p{color:#a9a3c9}a{color:#19f0c8}"
++    ".r{border:1px solid #1d4b47;border-radius:6px;padding:10px 14px;margin:8px 0;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center}"
++    ".n{flex:1 1 260px}.n small{display:block;color:#a9a3c9;overflow-wrap:anywhere}</style>";
++
++// Each length is asked for by itself, one after the other: reading them all
++// for the list would keep the card busy for as long as the list is.
++constexpr char kScript[] =
++    "<script>(async()=>{for(const e of document.querySelectorAll('[data-n]')){try{"
++    "const r=await fetch('/length/'+e.dataset.n);if(r.ok)e.textContent=await r.text()}catch(x){}}})()</script>";
++
++bool is_recording_name(const std::string& n) {
++    return dvr_lib::safe_name(n) && (dvr_lib::ends_with(n, ".mp4") || dvr_lib::ends_with(n, ".h265"));
++}
++std::string stem(const std::string& n) { return n.substr(0, n.find_last_of('.')); }
++
++const char* type_of(const std::string& n) {
++    if (dvr_lib::ends_with(n, ".mp4")) return "video/mp4";
++    if (dvr_lib::ends_with(n, ".srt")) return "text/plain; charset=utf-8";
++    if (dvr_lib::ends_with(n, ".gpx")) return "application/gpx+xml";
++    return "application/octet-stream";
++}
++
++// A header's value in a request ("" without it); names in any case.
++std::string header(const std::string& req, const char* name) {
++    const size_t n = strlen(name);
++    for (size_t p = req.find("\r\n"); p != std::string::npos; p = req.find("\r\n", p + 2)) {
++        if (strncasecmp(req.c_str() + p + 2, name, n) != 0 || req.c_str()[p + 2 + n] != ':') continue;
++        size_t a = p + 3 + n;
++        while (a < req.size() && req[a] == ' ') ++a;
++        return req.substr(a, req.find("\r\n", a) - a);
++    }
++    return "";
++}
++
++std::string reply(const char* status, const char* type, const std::string& body, bool head) {
++    return std::string("HTTP/1.1 ") + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " +
++           std::to_string(body.size()) + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
++           "Connection: close\r\n\r\n" + (head ? std::string() : body);
++}
++
++}  // namespace
++
++struct UsbPage::Conn {
++    int fd = -1, file = -1;
++    std::string in, out;
++    size_t out_at = 0;
++    uint64_t at = 0, left = 0, dropped = 0;   // the file: the next byte, how many more, up to where the cache is given back
++    uint64_t moved_us = 0;
++    bool answered = false;
++};
++
++bool UsbPage::start(Config c) {
++    cfg_ = std::move(c);
++    sockaddr_in a{};
++    a.sin_family = AF_INET;
++    a.sin_port = htons((uint16_t)cfg_.port);
++    if (inet_pton(AF_INET, cfg_.address.c_str(), &a.sin_addr) != 1) return false;
++    listen_ = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    if (listen_ < 0) return false;
++    const int on = 1;
++    setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
++    setsockopt(listen_, IPPROTO_IP, IP_FREEBIND, &on, sizeof on);   // the USB network may come up later
++    if (bind(listen_, (sockaddr*)&a, sizeof a) != 0 || listen(listen_, 4) != 0) {
++        printf("usb page: %s:%d not to be had: %s\n", cfg_.address.c_str(), cfg_.port, strerror(errno));
++        close(listen_);
++        listen_ = -1;
++        return false;
++    }
++    socklen_t n = sizeof a;
++    getsockname(listen_, (sockaddr*)&a, &n);
++    port_ = ntohs(a.sin_port);
++    printf("usb page: the recordings at http://%s\n", cfg_.address.c_str());
++    quit_ = false;
++    thread_ = std::thread([this] { run(); });
++    return true;
++}
++
++void UsbPage::stop() {
++    quit_ = true;
++    if (thread_.joinable()) thread_.join();
++    if (listen_ >= 0) close(listen_);
++    listen_ = -1;
++}
++
++void UsbPage::release() {
++    released_until_ = get_time_us() + 5000000;
++    for (int i = 0; i < 50 && files_ > 0; ++i) usleep(10000);
++}
++
++UsbPage::Gate UsbPage::gate_now() {
++    const uint64_t now = get_time_us();
++    if (now < released_until_) return Gate::Closed;
++    if (!gate_at_ || now - gate_at_ > 100000) {
++        gate_ = cfg_.gate ? cfg_.gate() : Gate::Open;
++        gate_at_ = now;
++    }
++    return gate_;
++}
++
++std::string UsbPage::list_page(int page) const {
++    const int l = cfg_.lang ? cfg_.lang() : 1;
++    const Texts& t = kTexts[l >= 0 && l < (int)(sizeof kTexts / sizeof *kTexts) ? l : 1];
++    std::string h = std::string("<!DOCTYPE html><html lang=") + t.code + "><meta charset=utf-8><title>PandoraOS</title>" + kHead;
++    if (gate_ == Gate::Paused || gate_ == Gate::Closed)
++        return h + "<meta http-equiv=refresh content=5><h1>" + t.title + "</h1><p>" + t.locked + "</p></html>";
++    h.reserve(32 * 1024);
++    h += std::string("<h1>") + t.title + "</h1>";
++    std::vector<dvr_lib::Recording> all = dvr_lib::list_recordings();
++    all.erase(std::remove_if(all.begin(), all.end(), [](const auto& r) { return !is_recording_name(r.name); }), all.end());
++    if (all.empty()) return h + "<p>" + t.none + "</p></html>";
++    h += std::string("<p>") + t.hint + "</p>";
++    const std::string active = cfg_.active ? cfg_.active() : "";
++    const int count = (int)all.size(), pages = (count + kPerPage - 1) / kPerPage;
++    page = std::clamp(page, 1, pages);
++    for (int i = (page - 1) * kPerPage; i < std::min(count, page * kPerPage); ++i) {
++        const dvr_lib::Recording& r = all[(size_t)i];
++        if (r.name == active) continue;   // not finished: nothing to hand out
++        std::string when = dvr_lib::stamp_of(r);   // YYYYMMDD_HHMMSS
++        if (when.size() >= 13)
++            when = when.substr(0, 4) + "-" + when.substr(4, 2) + "-" + when.substr(6, 2) + " " + when.substr(9, 2) + ":" + when.substr(11, 2);
++        char size[32];
++        snprintf(size, sizeof size, "%.1f MB", (double)r.size / 1e6);
++        const bool mp4 = dvr_lib::ends_with(r.name, ".mp4");
++        h += "<div class=r><div class=n>" + when + "<small>" + r.name + "</small></div>";
++        if (mp4) h += "<span data-n=\"" + r.name + "\"></span>";
++        h += std::string("<span>") + size + "</span>";
++        if (mp4) h += "<a href=\"/dvr/" + r.name + "\" target=_blank>" + t.watch + "</a>";
++        h += "<a href=\"/dvr/" + r.name + "?dl=1\">" + t.save + "</a>";
++        struct stat st;
++        const std::string srt = stem(r.name) + ".srt";
++        if (stat((dvr_lib::dir() + "/" + srt).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
++            h += "<a href=\"/dvr/" + srt + "?dl=1\">" + t.telemetry + "</a>";
++        h += "</div>";
++    }
++    if (pages > 1) {
++        h += "<p>";
++        if (page > 1) h += "<a href=\"/?p=" + std::to_string(page - 1) + "\">" + t.newer + "</a> ";
++        h += std::to_string(page) + " / " + std::to_string(pages);
++        if (page < pages) h += " <a href=\"/?p=" + std::to_string(page + 1) + "\">" + t.older + "</a>";
++        h += "</p>";
++    }
++    return h + kScript + "</html>";
++}
++
++void UsbPage::answer(Conn& c) {
++    c.answered = true;
++    const std::string& req = c.in;
++    const std::string line = req.substr(0, req.find("\r\n"));
++    const size_t a = line.find(' '), b = line.find(' ', a == std::string::npos ? a : a + 1);
++    const std::string method = line.substr(0, a);
++    const bool head = method == "HEAD";
++    auto say = [&](const char* status) { c.out = reply(status, "text/plain", std::string(status) + "\n", head); };
++    if (a == std::string::npos || b == std::string::npos) return say("400 Bad Request");
++    if (method != "GET" && !head) return say("405 Method Not Allowed");
++    // By its address only: another site's page cannot reach the recordings by a
++    // name of its own that it points here.
++    std::string host = header(req, "Host");
++    host = host.substr(0, host.find(':'));
++    if (!host.empty() && host != cfg_.address) return say("403 Forbidden");
++    std::string path = line.substr(a + 1, b - a - 1), query;
++    if (const size_t q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path.resize(q); }
++
++    const Gate gate = gate_now();
++    if (path == "/") {
++        const int page = query.compare(0, 2, "p=") == 0 ? atoi(query.c_str() + 2) : 1;
++        c.out = reply("200 OK", "text/html; charset=utf-8", list_page(page), head);
++        return;
++    }
++    const bool length = path.compare(0, 8, "/length/") == 0;
++    if (!length && path.compare(0, 5, "/dvr/") != 0) return say("404 Not Found");
++    const std::string name = path.substr(length ? 8 : 5);
++    const std::string active = cfg_.active ? cfg_.active() : "";
++    const bool side = !length && dvr_lib::ends_with(name, ".srt") && dvr_lib::safe_name(name);
++    if (!side && !is_recording_name(name)) return say("404 Not Found");
++    if (!active.empty() && stem(name) == stem(active)) return say("409 Conflict");
++    if (gate == Gate::Paused || gate == Gate::Closed) return say("503 Service Unavailable");
++    if (length) {
++        // Reads the file's end: not beside a live picture.
++        const double s = gate == Gate::Open ? dvr_lib::mp4_duration(dvr_lib::dir() + "/" + name, 1u << 20) : -1;
++        if (s < 0) return say("404 Not Found");
++        char m[24];
++        snprintf(m, sizeof m, "%d:%02d", (int)s / 60, (int)s % 60);
++        c.out = reply("200 OK", "text/plain", m, head);
++        return;
++    }
++    send_file(c, name, req, head, query == "dl=1");
++}
++
++void UsbPage::send_file(Conn& c, const std::string& name, const std::string& req, bool head, bool attach) {
++    const int fd = open((dvr_lib::dir() + "/" + name).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++    struct stat st;
++    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
++        if (fd >= 0) close(fd);
++        c.out = reply("404 Not Found", "text/plain", "404 Not Found\n", head);
++        return;
++    }
++    const uint64_t size = (uint64_t)st.st_size;
++    char tag[48];
++    snprintf(tag, sizeof tag, "\"%llx-%llx\"", (unsigned long long)size, (unsigned long long)st.st_mtime);
++    uint64_t first = 0, last = size ? size - 1 : 0;
++    bool partial = false;
++    const std::string range = header(req, "Range"), if_range = header(req, "If-Range");
++    // One range; several, or one for a file that has changed since: the whole file.
++    if (range.compare(0, 6, "bytes=") == 0 && range.find(',') == std::string::npos && (if_range.empty() || if_range == tag)) {
++        const char* p = range.c_str() + 6;
++        char* e = nullptr;
++        bool good = size > 0;
++        if (*p == '-' && isdigit((unsigned char)p[1])) {
++            const uint64_t n = strtoull(p + 1, nullptr, 10);
++            good = good && n > 0;
++            first = n >= size ? 0 : size - n;
++            partial = true;
++        } else if (isdigit((unsigned char)*p)) {
++            first = strtoull(p, &e, 10);
++            if (*e == '-') {
++                if (isdigit((unsigned char)e[1])) last = std::min<uint64_t>(strtoull(e + 1, nullptr, 10), last);
++                partial = true;
++            } else {
++                first = 0;
++            }
++        }
++        if (partial && (!good || first >= size || first > last)) {
++            close(fd);
++            c.out = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + std::to_string(size) +
++                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
++            return;
++        }
++    }
++    const uint64_t n = size ? last - first + 1 : 0;
++    c.out = std::string(partial ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK") + "\r\nContent-Type: " + type_of(name) +
++            "\r\nContent-Length: " + std::to_string(n) + "\r\nAccept-Ranges: bytes\r\nETag: " + tag +
++            "\r\nX-Content-Type-Options: nosniff\r\n";
++    if (partial)
++        c.out += "Content-Range: bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" + std::to_string(size) + "\r\n";
++    if (attach) c.out += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n";
++    c.out += "Connection: close\r\n\r\n";
++    if (head || !n) { close(fd); return; }
++    posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM);   // no read-ahead: memory is short here
++    c.file = fd;
++    c.at = first;
++    c.left = n;
++    c.dropped = first & ~(uint64_t)4095;
++    ++files_;
++}
++
++void UsbPage::run() {
++    pthread_setname_np(pthread_self(), "usb-page");
++    // Behind everything else, for the processor and for the card.
++    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
++    syscall(SYS_ioprio_set, 1 /*this thread*/, 0, 3 << 13 /*idle*/);
++    static char buf[kChunk];
++    Conn conns[kConns];
++    uint64_t slow_next = 0;
++    int turn = 0;
++    auto let_go = [&](Conn& c) {
++        if (c.file >= 0) {
++            posix_fadvise(c.file, 0, 0, POSIX_FADV_DONTNEED);
++            close(c.file);
++            --files_;
++        }
++        if (c.fd >= 0) close(c.fd);
++        c = Conn();
++    };
++    while (!quit_) {
++        const uint64_t now = get_time_us();
++        int used = 0, files = 0;
++        for (const Conn& c : conns) { used += c.fd >= 0; files += c.file >= 0; }
++        const Gate gate = used ? gate_now() : Gate::Open;
++        const bool wait_slow = gate == Gate::Slow && now < slow_next;
++        pollfd p[1 + kConns];
++        p[0] = {used < kConns ? listen_ : -1, POLLIN, 0};
++        for (int i = 0; i < kConns; ++i) {
++            Conn& c = conns[i];
++            short ev = 0;
++            if (!c.answered) ev = POLLIN;
++            else if (c.out_at < c.out.size()) ev = POLLOUT;
++            else if (c.file >= 0 && gate != Gate::Paused && !wait_slow) ev = POLLOUT;
++            p[1 + i] = {c.fd, ev, 0};
++        }
++        const int ms = wait_slow && files ? (int)((slow_next - now) / 1000) + 1 : used ? 100 : 500;
++        if (poll(p, 1 + kConns, ms) < 0 && errno != EINTR) usleep(100000);
++        const uint64_t t = get_time_us();
++
++        if (p[0].revents & POLLIN) {
++            sockaddr_in from{};
++            socklen_t n = sizeof from;
++            const int fd = accept4(listen_, (sockaddr*)&from, &n, SOCK_NONBLOCK | SOCK_CLOEXEC);
++            in_addr here{};
++            inet_pton(AF_INET, cfg_.address.c_str(), &here);
++            if (fd >= 0 && (ntohl(from.sin_addr.s_addr) >> 8) != (ntohl(here.s_addr) >> 8)) {
++                close(fd);   // not from the cable's network
++            } else if (fd >= 0) {
++                const int send_buffer = 128 * 1024;
++                setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer);
++                for (Conn& c : conns)
++                    if (c.fd < 0) { c.fd = fd; c.moved_us = t; break; }
++            }
++        }
++        ++turn;   // the two take turns at the slow pace
++        for (int k = 0; k < kConns; ++k) {
++            const int i = (k + turn) % kConns;
++            Conn& c = conns[i];
++            if (c.fd < 0 || p[1 + i].fd != c.fd) continue;
++            const short got = p[1 + i].revents;
++            if ((got & (POLLERR | POLLHUP | POLLNVAL)) || t - c.moved_us > (c.answered ? (uint64_t)cfg_.idle_ms * 1000 : kAskUs) ||
++                (c.file >= 0 && gate_now() == Gate::Closed)) {
++                let_go(c);
++                continue;
++            }
++            if (!c.answered) {
++                if (!(got & POLLIN)) continue;
++                char in[1024];
++                const ssize_t n = recv(c.fd, in, sizeof in, 0);
++                if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { let_go(c); continue; }
++                if (n > 0) c.in.append(in, (size_t)n);   // not "moved": a request has kAskUs in all
++                if (c.in.find("\r\n\r\n") != std::string::npos) { answer(c); c.in.clear(); c.moved_us = t; }
++                else if (c.in.size() > kRequest) {
++                    c.answered = true;
++                    c.out = reply("431 Request Header Fields Too Large", "text/plain", "", false);
++                }
++                continue;
++            }
++            if (!(got & POLLOUT)) continue;
++            if (c.out_at < c.out.size()) {
++                const ssize_t n = send(c.fd, c.out.data() + c.out_at, c.out.size() - c.out_at, MSG_NOSIGNAL);
++                if (n < 0 && errno != EAGAIN && errno != EINTR) { let_go(c); continue; }
++                if (n > 0) { c.out_at += (size_t)n; c.moved_us = t; }
++            } else if (c.file >= 0 && gate != Gate::Paused && !(gate == Gate::Slow && get_time_us() < slow_next)) {
++                const ssize_t r = pread(c.file, buf, (size_t)std::min<uint64_t>(kChunk, c.left), (off_t)c.at);
++                if (r <= 0) {   // the card is gone, or the file has become shorter: the browser sees a cut download
++                    if (r < 0 && errno == EINTR) continue;
++                    printf("usb page: reading a recording failed: %s\n", r < 0 ? strerror(errno) : "it ended early");
++                    let_go(c);
++                    continue;
++                }
++                const ssize_t n = send(c.fd, buf, (size_t)r, MSG_NOSIGNAL);
++                if (n < 0 && errno != EAGAIN && errno != EINTR) { let_go(c); continue; }
++                if (n > 0) {
++                    c.at += (uint64_t)n;
++                    c.left -= (uint64_t)n;
++                    c.moved_us = t;
++                    if (gate == Gate::Slow) slow_next = get_time_us() + (uint64_t)n * 1000000 / kSlowBytesPerSec;
++                    const uint64_t done = c.at & ~(uint64_t)4095;
++                    if (done - c.dropped >= 256 * 1024 || !c.left) {
++                        posix_fadvise(c.file, (off_t)c.dropped, (off_t)(done - c.dropped), POSIX_FADV_DONTNEED);
++                        c.dropped = done;
++                    }
++                }
++            }
++            if (c.fd >= 0 && c.out_at >= c.out.size() && (c.file < 0 || !c.left)) {
++                shutdown(c.fd, SHUT_WR);
++                let_go(c);
++            }
++        }
++    }
++    for (Conn& c : conns) let_go(c);
++}
++
++}  // namespace web
+diff --git a/web/usb_page.hpp b/web/usb_page.hpp
+new file mode 100644
+index 0000000..ab04282
+--- /dev/null
++++ b/web/usb_page.hpp
+@@ -0,0 +1,62 @@
++#pragma once
++// PandoraOS 1.12.5: the recordings in a browser over the USB cable, for the
++// receivers with little memory (P1 HD VRX, P1 VRX Nano, Ascent VRX):
++// http://192.168.3.1 is the list, each recording a download that can be
++// continued (byte ranges). The VRX Pro has the whole phone page instead
++// (web/webstream.hpp).
++//
++// Reading only: nothing is deleted or written, and only files in the
++// recordings' folder with a recording's name are handed out. One thread, two
++// connections at most, one 32 KB buffer; what was sent leaves the page cache
++// at once, so a download does not push the program's own pages out.
++#include <atomic>
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <thread>
++
++namespace web {
++
++class UsbPage {
++public:
++    enum class Gate {
++        Open,     // no picture: as fast as the cable takes it
++        Slow,     // a live picture: 1 MB a second, for all connections together
++        Paused,   // armed or recording: nothing is read, downloads wait
++        Closed,   // the card is being formatted: files are let go of
++    };
++    struct Config {
++        std::string address = "192.168.3.1";   // listened on, nowhere else
++        int port = 80;                          // 0: any free one (tests)
++        int idle_ms = 30000;                    // a connection nothing moved on for so long is closed
++        std::function<Gate()> gate;             // asked at most every 100 ms, on the server's thread
++        std::function<std::string()> active;    // the recording being written, "" for none
++        std::function<int()> lang;              // as ui_lang()
++    };
++    ~UsbPage() { stop(); }
++    bool start(Config c);                       // false: the port is taken
++    void stop();
++    int port() const { return port_; }
++    // Before the card is formatted: lets go of every file, at most half a
++    // second, and opens none for the next five.
++    void release();
++
++private:
++    struct Conn;
++    void run();
++    void answer(Conn& c);
++    void send_file(Conn& c, const std::string& name, const std::string& req, bool head, bool attach);
++    std::string list_page(int page) const;
++    Gate gate_now();
++
++    Config cfg_;
++    int listen_ = -1, port_ = 0;
++    std::atomic<bool> quit_{false};
++    std::atomic<uint64_t> released_until_{0};
++    std::atomic<int> files_{0};
++    Gate gate_ = Gate::Open;
++    uint64_t gate_at_ = 0;
++    std::thread thread_;
++};
++
++}  // namespace web

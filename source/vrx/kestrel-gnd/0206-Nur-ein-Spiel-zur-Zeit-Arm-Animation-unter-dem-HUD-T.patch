@@ -1,0 +1,728 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 08:56:43 +0100
+Subject: [PATCH 206/217] Nur ein Spiel zur Zeit, Arm-Animation unter dem HUD,
+ TORONTO-Bilder richtig vorbereitet und freigegeben; Pruefung hud_check,
+ Messlauf hud_run
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmake/pandora_soft.cmake |  6 +++
+ hud/hud_pandora.cpp      |  6 +++
+ hud/hud_race_page.cpp    | 42 ++++++++++++++++++
+ hud/hud_styles.cpp       | 13 +++++-
+ hud/lang_de.inc          |  6 ++-
+ hud/lang_es.inc          |  6 ++-
+ hud/lang_fr.inc          |  6 ++-
+ hud/lang_it.inc          |  6 ++-
+ hud/lang_ja.inc          |  6 ++-
+ hud/lang_zh.inc          |  6 ++-
+ hud/osd.hpp              | 23 ++++++++++
+ hud/osd_assist.cpp       |  2 +-
+ hud/osd_assist_hud.inc   |  1 -
+ hud/osd_frame.cpp        |  1 +
+ hud/osd_menu_rows.cpp    | 30 ++++++++++++-
+ tools/test/hud_check.inc | 96 ++++++++++++++++++++++++++++++++++++++++
+ tools/test/hud_run.inc   | 83 ++++++++++++++++++++++++++++++++++
+ tools/test/hud_shot.cpp  |  5 +++
+ 18 files changed, 327 insertions(+), 17 deletions(-)
+ create mode 100644 tools/test/hud_check.inc
+ create mode 100644 tools/test/hud_run.inc
+
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index 04a91f6..ce5b2a2 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -98,6 +98,12 @@ if(KESTREL_TESTS)
+     target_link_libraries(air_ack_check kg_radio)
+     add_executable(hud_shot tools/test/hud_shot.cpp)
+     target_link_libraries(hud_shot kg_hud kg_radio)
++    # What must hold in the HUD (tools/test/hud_check.inc), without a GPU: here only.
++    if(KESTREL_HAL STREQUAL "pc")
++        enable_testing()
++        add_test(NAME hud_check COMMAND hud_shot ${CMAKE_BINARY_DIR} canopy)
++        set_tests_properties(hud_check PROPERTIES ENVIRONMENT "HUD_CHECK=1;HUD_DEMO=1;HUD_NO_EDGE=1")
++    endif()
+     if(KESTREL_HAL STREQUAL "ar9311")   # run under qemu with the runtime's libraries
+         target_link_options(hud_shot PRIVATE -Wl,-rpath-link,${PANDORA_SYSROOT}/usr/lib -Wl,-rpath-link,${PANDORA_SYSROOT}/lib)
+         set_target_properties(hud_shot PROPERTIES SKIP_BUILD_RPATH TRUE)
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index d170d99..c32e3d5 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -705,6 +705,12 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+     // PandoraOS 1.8.1: Betaflight's own menu is on the canvas (hud_betaflight.cpp):
+     // the chips, blocks and styles give way to it, so its lines can be read.
+     if (bf_cms_) dim = 0.0f;
++    // 1.12.2-t6: the arming animation, under everything else: the time, REC and the warnings stand over it.
++    // With a warning up there is none, or it would be what the pilot looks at.
++    if (!menu_open && (!demo || hud_demo_) && !bf_cms_ && !stage && !vrx_stage && !arm_anim_warned(in)) {
++        draw_arming(in, mvp, base_dim * (1.0f - menu_t));
++        canvas_->set_feather(0.0f);
++    }
+     if (dim > 0.004f && hud_style >= kHudJet) {
+         // PandoraOS 1.8: another style in the place of the chips and blocks.
+         StyleIn si;
+diff --git a/hud/hud_race_page.cpp b/hud/hud_race_page.cpp
+index 6e076f3..a061047 100644
+--- a/hud/hud_race_page.cpp
++++ b/hud/hud_race_page.cpp
+@@ -11,6 +11,7 @@
+ #include "hud/osd_detail.hpp"
+ #include "dvr/dvr_library.hpp"
+ #include "race/race_mode.hpp"
++#include "motion/tricks.hpp"
+ #include "hud/hud_theme.hpp"
+ #include <fcntl.h>
+ #include <linux/input.h>
+@@ -127,6 +128,46 @@ void OSD::race_sync() {
+     race_restored_ = true;
+ }
+ 
++// Under osd_mutex, as the keys are.
++void OSD::game_on(Game g) {
++    if (g == kGameRace && menu_tricks_) {
++        menu_tricks_ = 0;
++        settings_.set(hud::setting::trick_counter, 0);
++        motion::TrickCounter::get().set_enabled(false);
++        game_note_ = "RACE ON - TRICK COUNTER OFF";
++    } else if (g == kGameTricks && race::RaceMode::get().on()) {
++        race::RaceMode::get().set_track(nullptr);
++        race_id_.clear();
++        game_note_ = "TRICK COUNTER ON - RACE OFF";
++    } else {
++        return;
++    }
++    game_note_until_us_ = get_time_us() + 5000000ULL;
++    render_requested = true;
++    printf("menu: one game at a time - %s\n", game_note_);
++}
++
++// Low in the picture, clear of the warnings; over the menu too.
++void OSD::draw_game_note(Frame& f) {
++    pthread_mutex_lock(&osd_mutex);
++    const char* key = game_note_until_us_ > get_time_us() ? game_note_ : nullptr;
++    if (!key && game_note_) { game_note_ = nullptr; }
++    pthread_mutex_unlock(&osd_mutex);
++    if (!key) return;
++    signal_render(prof::kWakeAnim);   // gone on time
++    int px, py, pw, ph;
++    dev->picture_rect(f.screen_w, f.screen_h, px, py, pw, ph);
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f;
++    px_begin(f.screen_w, f.screen_h, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++    const char* s = tr(key);
++    const float w = std::min((float)pw, px_text_w(s, 30 * u) + 80 * u), x = px + (pw - w) * 0.5f, y = py + ph - 100 * u;
++    px_fill(x, y, w, 64 * u, T.ground, 0.95f);
++    px_fill(x, y + 60 * u, w, 4 * u, T.accent, 1.0f);
++    px_text(s, px + pw * 0.5f, y + 42 * u, 30 * u, 1, T.text, 1.0f);
++    px_flush();
++}
++
+ void OSD::race_page_open() {
+     race_list_ = race::builtin_tracks();
+     std::vector<std::string> bad;
+@@ -163,6 +204,7 @@ bool OSD::race_page_key(int key) {
+             const race::Track& t = race_list_[race_sel_ - 1];
+             race::RaceMode::get().set_track(&t);
+             race_id_ = t.id;
++            game_on(kGameRace);
+             printf("race: track \"%s\" (%s, %zu gates, %d laps)\n", t.name.c_str(), t.id.c_str(), t.gates.size(), t.laps);
+             settings_.set(hud::setting::race_track, race_id_);   // 1.12-t9: the list's cursor next time, not switched on
+         }
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 0e6856c..4bafbbf 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -21,6 +21,7 @@
+ #include "motion/tricks.hpp"
+ #include "race/race_mode.hpp"
+ #include "race/flight_est.hpp"
++#include "base/retx_link.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdarg>
+@@ -3065,7 +3066,11 @@ void OSD::tf_prepare() {
+     const uint64_t now = get_time_us();
+     // Another style, or in the air: given back (there is little memory on the smaller boxes). Made again after the landing.
+     if (hud_style != kHudToronto || anim_level_ <= 0 || (!tf_ground_ && now - tf_ground_us_ > 4000000ULL && arm_anim_age(2.3f) < 0)) {
+-        if (tf_art_.word || tf_art_.pose || tf_art_.dots) { canvas_->free_image(tf_art_.word); canvas_->free_image(tf_art_.dots); canvas_->free_image(tf_art_.pose); canvas_->free_image(tf_art_.mini); canvas_->free_image(tf_art_.half); tf_art_ = TfArt(); tf_ready_ = 0; }
++        for (render::ImageId* i : {&tf_art_.word, &tf_art_.dots, &tf_art_.pose, &tf_art_.mini, &tf_art_.half})
++            if (*i) canvas_->free_image(*i);
++        tf_art_ = TfArt();
++        tf_ready_ = 0;
++        tf_next_.clear();
+         return;
+     }
+     if (!tf_ground_) return;
+@@ -3074,6 +3079,7 @@ void OSD::tf_prepare() {
+     static const char kLayer[3] = {(char)kHvBack, (char)kHvMid, (char)kHv};
+     const std::string word = tr("ARMED!"), key = word + fmt("/%d", hud_theme_idx);
+     if (tf_art_.key != key) {
++        if (tf_next_ != key) { tf_next_ = key; tf_ready_ = 0; }   // other colours or another word: from the first layer, a layer a frame
+         const unsigned n = tf_ready_++;
+         if (n < 3) {
+             canvas_->set_text_huge(true);
+@@ -3115,6 +3121,11 @@ void OSD::tf_prepare() {
+     canvas_->set_text_hires(false);
+ }
+ 
++bool OSD::arm_anim_warned(const CanopyIn& in) {
++    return in.frozen || in.link_warn == 2 || in.rec_failed[0] || kg::retx_link().restart_needed() ||
++           (in.bf.fc_seen && in.bf.fc_quiet_ms > 1500) || in.bf.turtle || in.bf.turtle_switch;
++}
++
+ void OSD::draw_arming(const CanopyIn& in, const float* mvp, float dim) {
+     if (dim <= 0.004f || anim_level_ <= 0 || !in.link_up) return;
+     const float t = arm_anim_age(2.3f);
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index f96ceb9..6c40944 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -11,7 +11,7 @@
+     {"Active Track", "Aktive Strecke"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "Die Rennstrecke, die das HUD beim Armen zeigt: unter Rennstrecken wählen. AUS: kein Rennen."},
+     {"Race Tracks", "Rennstrecken"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "Virtuelle Tore im HUD, ohne GPS: eine Strecke wählen (eingebaut oder eigene in PandoraOS/Tracks auf der Karte), den Quad aufs Startpad stellen, Nase zum Starttor, und armen. Rundenzeiten, Zwischenzeiten und eine Linie zum nächsten Tor. Nutzt das IMU der Kamera oder bei der Lite+ Gyro und Lage des Flugcontrollers."},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "Virtuelle Tore im HUD, ohne GPS: eine Strecke wählen (eingebaut oder eigene in PandoraOS/Tracks auf der Karte), den Quad aufs Startpad stellen, Nase zum Starttor, und armen. Rundenzeiten, Zwischenzeiten und eine Linie zum nächsten Tor. Nutzt das IMU der Kamera oder bei der Lite+ Gyro und Lage des Flugcontrollers. Wählst du eine Strecke, geht der Trick-Zähler aus."},
+     {"Track Size", "Streckengröße"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "Wie groß die Strecke geflogen wird: 100 % wie in der Datei, kleiner für wenig Platz. Die Tore schrumpfen weniger (höchstens auf die Hälfte, nie unter 0,8 m). Liegt das Starttor nicht gerade vor dem Startpad (Strecken aus Uncrashed), beginnt die Strecke 3 m vor dem Starttor."},
+     {"Holiday Greeting", "Feiertagsgruß"},
+@@ -273,7 +273,7 @@
+     {"Previous Air", "Vorherige Air"},
+     {"ENTER: UPDATE", "OK: UPDATEN"},
+     {"ENTER: GO BACK", "OK: ZURÜCK"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Zählt deine Tricks im Flug und gibt Punkte: Flips, Rolls, Rubik's Cube, Juicy Flip, Power Loop, Split-S, Yaw Spins. Jeder Trick wird angezeigt, sobald er steht. Die Wertung eines Flugs ist seine beste Minute; derselbe Trick innerhalb einer Minute zählt weniger (100, 75, 50, 25 %), Tricks direkt hintereinander zählen mehr. Die besten Flüge kommen auf die Highscore-Liste auf der Karte, und jeder Flug mit Tricks wird für die Online-Bestenliste in PandoraOS/Flights gespeichert. Braucht das Gyro des Flugcontrollers: PandoraOS Air 1.9 liest es oft genug. Ein Crash ist kein Trick."},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "Zählt deine Tricks im Flug und gibt Punkte: Flips, Rolls, Rubik's Cube, Juicy Flip, Power Loop, Split-S, Yaw Spins. Jeder Trick wird angezeigt, sobald er steht. Die Wertung eines Flugs ist seine beste Minute; derselbe Trick innerhalb einer Minute zählt weniger (100, 75, 50, 25 %), Tricks direkt hintereinander zählen mehr. Die besten Flüge kommen auf die Highscore-Liste auf der Karte, und jeder Flug mit Tricks wird für die Online-Bestenliste in PandoraOS/Flights gespeichert. Braucht das Gyro des Flugcontrollers: PandoraOS Air 1.9 liest es oft genug. Ein Crash ist kein Trick. Tricks oder Rennen, immer nur eins: AN schaltet das Rennen aus."},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Die zehn besten Flüge des Trick-Zählers nach ihrer besten Minute, gespeichert auf der Karte (PandoraOS/highscores.txt). Neu flashen behält sie; der Patcher setzt sie nur zurück, wenn du das in seinen Einstellungen ankreuzt."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Wenn das Bild im Flug schwach wird: ein Pfeil zurück dorthin, wo das Signal zuletzt gut war, und wie weit du drehen musst. Mit GPS zeigt er auf diesen Ort, ohne GPS zurück auf dem Weg, den du gekommen bist. Braucht PandoraOS Air 1.9 (Kurs vom Flugcontroller); mit einer älteren wird das Gyro aufsummiert."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Wenn das Bild im Flug weg ist: OK zeigt, was die Drohne danach gemacht hat - aus der Black Box der Air Unit (die letzten 30 s: Sticks, Aufprall, wie sie liegt, Drehung, GPS), sobald der Link wieder steht - und spielt die letzten Sekunden in Zeitlupe ab, wenn der Flug aufgenommen wurde (AUFNAHME > Auto-Aufnahme, REC oder Crash-Aufnahme). Black Box: PandoraOS Air 1.9."},
+@@ -335,3 +335,5 @@
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "AIR UNIT STARTET GLEICH NEU. NICHT FLIEGEN."},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "DIE AIR UNIT HAT WIEDER DIE ALTE VERSION. BITTE UPDATE WIEDERHOLEN."},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Vier Farben: Weiß, Grau, Schwarz und Pink. Mit diesem Stil stellt sich DISPLAY > Akzentfarbe auf EXPLODING HEART; bei einem anderen Stil kommen deine Farben zurück. Jede andere Akzentfarbe geht hier auch."},
++    {"RACE ON - TRICK COUNTER OFF", "RENNEN AN – TRICK-ZÄHLER AUS"},
++    {"TRICK COUNTER ON - RACE OFF", "TRICK-ZÄHLER AN – RENNEN AUS"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 1985635..41f2b0c 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -196,7 +196,7 @@
+     {"Active Track", "Circuito activo"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "El circuito que muestra el HUD al armar: elígelo en Circuitos. OFF: sin carrera."},
+     {"Race Tracks", "Circuitos"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "Puertas virtuales en el HUD, sin GPS: elige un circuito (incluido o tuyo en PandoraOS/Tracks en la tarjeta), pon el quad en la salida mirando a la puerta de salida y arma. Tiempos de vuelta, parciales y una línea a la siguiente puerta. Usa el IMU de la cámara o, en la Lite+, el giroscopio y la actitud de la controladora."},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "Puertas virtuales en el HUD, sin GPS: elige un circuito (incluido o tuyo en PandoraOS/Tracks en la tarjeta), pon el quad en la salida mirando a la puerta de salida y arma. Tiempos de vuelta, parciales y una línea a la siguiente puerta. Usa el IMU de la cámara o, en la Lite+, el giroscopio y la actitud de la controladora. Al elegir un circuito se apaga el contador de trucos."},
+     {"Track Size", "Tamaño del circuito"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "Qué tan grande se vuela el circuito: 100 % como en el archivo, más pequeño para poco espacio. Las puertas encogen menos (como mucho a la mitad, nunca por debajo de 0,8 m). Si la puerta de salida no está justo delante de la salida (circuitos de Uncrashed), el circuito empieza 3 m antes de la puerta de salida."},
+     {"Holiday Greeting", "Saludo festivo"},
+@@ -583,7 +583,7 @@
+     {"Previous Air", "Versión aérea anterior"},
+     {"ENTER: UPDATE", "OK: ACTUALIZAR"},
+     {"ENTER: GO BACK", "OK: VOLVER"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Cuenta tus trucos en vuelo y da puntos: flips, rolls, un Rubik's cube, un juicy flip, un power loop, split-S, yaw spins. Cada truco aparece en cuanto lo completas. La puntuación de un vuelo es su mejor minuto; el mismo truco repetido en menos de un minuto cuenta menos (100, 75, 50, 25 %), los trucos seguidos cuentan más. Los mejores vuelos entran en la lista de récords de la tarjeta, y cada vuelo con trucos se guarda en PandoraOS/Flights para los récords en línea. Requiere el giroscopio de la controladora: PandoraOS Air 1.9 lo lee con suficiente frecuencia. Un choque no es un truco."},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "Cuenta tus trucos en vuelo y da puntos: flips, rolls, un Rubik's cube, un juicy flip, un power loop, split-S, yaw spins. Cada truco aparece en cuanto lo completas. La puntuación de un vuelo es su mejor minuto; el mismo truco repetido en menos de un minuto cuenta menos (100, 75, 50, 25 %), los trucos seguidos cuentan más. Los mejores vuelos entran en la lista de récords de la tarjeta, y cada vuelo con trucos se guarda en PandoraOS/Flights para los récords en línea. Requiere el giroscopio de la controladora: PandoraOS Air 1.9 lo lee con suficiente frecuencia. Un choque no es un truco. Trucos o carrera, solo uno a la vez: al encenderlo se apaga la carrera."},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Los diez mejores vuelos del contador de trucos según su mejor minuto, guardados en la tarjeta (PandoraOS/highscores.txt). Se conservan al volver a flashear PandoraOS; el Patcher solo los borra si lo marcas en sus ajustes."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Cuando la imagen se debilita en vuelo: una flecha de vuelta a donde la señal fue buena por última vez, y cuánto girar. Con GPS apunta a ese lugar; sin GPS, de vuelta por donde viniste. Requiere PandoraOS Air 1.9 (el rumbo de la controladora); con una anterior va sumando el giroscopio."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Cuando la imagen se pierde en vuelo: OK muestra lo que hizo el dron después - de la caja negra de la unidad aérea (los últimos 30 s: sticks, el golpe, cómo ha quedado, su giro, GPS), en cuanto vuelve el enlace - y repite los últimos segundos a cámara lenta, si el vuelo se grabó (GRABACIÓN > Grabación auto, REC o Grabación de choque). Caja negra: PandoraOS Air 1.9."},
+@@ -642,3 +642,5 @@
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT HA VUELTO A LA VERSIÓN ANTERIOR. REPITE LA ACTUALIZACIÓN."},
+     {"ARMED!", "¡ARMADO!"},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Cuatro colores: blanco, gris, negro y rosa. Al elegir este estilo, Pantalla > Acento pasa a EXPLODING HEART; con otro estilo vuelven tus colores. También puedes usarlo con cualquier otro acento."},
++    {"RACE ON - TRICK COUNTER OFF", "CARRERA ENCENDIDA – CONTADOR DE TRUCOS APAGADO"},
++    {"TRICK COUNTER ON - RACE OFF", "CONTADOR DE TRUCOS ENCENDIDO – CARRERA APAGADA"},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index 36acddd..592745c 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -196,7 +196,7 @@
+     {"Active Track", "Circuit actif"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "Le circuit que le HUD affiche quand tu armes : choisis-le dans Circuits. OFF : pas de course."},
+     {"Race Tracks", "Circuits"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "Des gates virtuelles dans le HUD, sans GPS : choisis un circuit (fourni, ou le tien dans PandoraOS/Tracks sur la carte), pose le drone au départ face à la gate de départ et arme. Temps au tour, temps intermédiaires et une ligne vers la prochaine gate. Utilise l'IMU de la caméra ou, sur la Lite+, le gyro et l'attitude du contrôleur de vol."},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "Des gates virtuelles dans le HUD, sans GPS : choisis un circuit (fourni, ou le tien dans PandoraOS/Tracks sur la carte), pose le drone au départ face à la gate de départ et arme. Temps au tour, temps intermédiaires et une ligne vers la prochaine gate. Utilise l'IMU de la caméra ou, sur la Lite+, le gyro et l'attitude du contrôleur de vol. Choisir un circuit coupe le compteur de tricks."},
+     {"Track Size", "Taille du circuit"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "La taille du circuit en vol : 100 % comme dans son fichier, moins si tu as peu de place. Les gates rétrécissent moins (de moitié au plus, jamais sous 0,8 m). Si la gate de départ n'est pas droit devant (circuits d'Uncrashed), le circuit commence 3 m avant elle."},
+     {"Holiday Greeting", "Message festif"},
+@@ -580,7 +580,7 @@
+     {"Previous Air", "Version Air précédente"},
+     {"ENTER: UPDATE", "OK : INSTALLER"},
+     {"ENTER: GO BACK", "OK : REVENIR"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Compte tes tricks en vol et donne des points : flips, rolls, Rubik's cube, juicy flip, power loop, split-S, yaw spins. Chaque trick s'affiche dès qu'il est réussi. Le score d'un vol est sa meilleure minute ; le même trick refait dans la minute compte moins (100, 75, 50, 25 %), les tricks enchaînés comptent plus. Les meilleurs vols vont dans la liste des records sur la carte, et chaque vol avec des tricks est gardé dans PandoraOS/Flights pour les records en ligne. Il faut le gyro du contrôleur de vol : PandoraOS Air 1.9 le lit assez souvent. Un crash n'est pas un trick."},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "Compte tes tricks en vol et donne des points : flips, rolls, Rubik's cube, juicy flip, power loop, split-S, yaw spins. Chaque trick s'affiche dès qu'il est réussi. Le score d'un vol est sa meilleure minute ; le même trick refait dans la minute compte moins (100, 75, 50, 25 %), les tricks enchaînés comptent plus. Les meilleurs vols vont dans la liste des records sur la carte, et chaque vol avec des tricks est gardé dans PandoraOS/Flights pour les records en ligne. Il faut le gyro du contrôleur de vol : PandoraOS Air 1.9 le lit assez souvent. Un crash n'est pas un trick. Tricks ou course, un seul à la fois : ON arrête la course."},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "Les dix meilleurs vols du compteur de tricks selon leur meilleure minute, gardés sur la carte (PandoraOS/highscores.txt). Reflasher PandoraOS les conserve ; le Patcher ne les efface que si tu le coches dans ses réglages."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Quand l'image faiblit en vol : une flèche vers l'endroit où le signal était bon en dernier, et de combien tourner. Avec le GPS, elle montre cet endroit ; sans GPS, le chemin par lequel tu es venu. Il faut PandoraOS Air 1.9 (cap du contrôleur de vol) ; avec une version plus ancienne, elle se base sur le gyro."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quand l'image disparaît en vol : OK montre ce que le drone a fait ensuite - d'après la boîte noire de l'air unit (les 30 dernières s : sticks, impact, position au sol, rotation, GPS), dès que le lien revient - et rejoue les dernières secondes au ralenti si le vol a été enregistré (DVR > DVR automatique, REC ou DVR en cas de crash). Boîte noire : PandoraOS Air 1.9."},
+@@ -644,3 +644,5 @@
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "L'AIR UNIT EST REVENUE À L'ANCIENNE VERSION. REFAIS LA MISE À JOUR."},
+     {"ARMED!", "ARMÉ !"},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quatre couleurs : blanc, gris, noir et rose. Avec ce style, Écran > Accent passe sur EXPLODING HEART ; avec un autre style, tes couleurs reviennent. Tout autre accent convient aussi."},
++    {"RACE ON - TRICK COUNTER OFF", "COURSE ACTIVÉE – COMPTEUR DE TRICKS COUPÉ"},
++    {"TRICK COUNTER ON - RACE OFF", "COMPTEUR DE TRICKS ACTIVÉ – COURSE COUPÉE"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index cacab36..09b2852 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -196,7 +196,7 @@
+     {"Active Track", "Circuito attivo"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "Il circuito che l'HUD mostra quando armi: sceglilo in Circuiti. OFF: nessuna gara."},
+     {"Race Tracks", "Circuiti"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "Gate virtuali nell'HUD, senza GPS: scegli un circuito (incluso o tuo in PandoraOS/Tracks sulla scheda), metti il quad sulla partenza rivolto al gate di partenza e arma. Tempi sul giro, intermedi e una linea verso il gate successivo. Usa l'IMU della camera o, sulla Lite+, giroscopio e assetto del flight controller."},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "Gate virtuali nell'HUD, senza GPS: scegli un circuito (incluso o tuo in PandoraOS/Tracks sulla scheda), metti il quad sulla partenza rivolto al gate di partenza e arma. Tempi sul giro, intermedi e una linea verso il gate successivo. Usa l'IMU della camera o, sulla Lite+, giroscopio e assetto del flight controller. Se scegli un circuito, il contatore trick si spegne."},
+     {"Track Size", "Dimensione circuito"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "Quanto grande si vola il circuito: 100 % come nel file, più piccolo per poco spazio. I gate si rimpiccioliscono meno (al massimo a metà, mai sotto 0,8 m). Se il gate di partenza non è proprio davanti alla partenza (circuiti da Uncrashed), il circuito inizia 3 m prima del gate di partenza."},
+     {"Holiday Greeting", "Saluto festivo"},
+@@ -583,7 +583,7 @@
+     {"Previous Air", "Air precedente"},
+     {"ENTER: UPDATE", "OK: AGGIORNA"},
+     {"ENTER: GO BACK", "OK: TORNA INDIETRO"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "Conta i tuoi trick in volo e assegna punti: flip, roll, Rubik's cube, juicy flip, power loop, split-S, yaw spin. Ogni trick compare appena è riuscito. Il punteggio di un volo è il suo minuto migliore; lo stesso trick ripetuto entro un minuto vale meno (100, 75, 50, 25 %), i trick in serie valgono di più. I voli migliori vanno nella lista dei record sulla scheda, e ogni volo con trick viene conservato in PandoraOS/Flights per la classifica online. Richiede il giroscopio del flight controller: PandoraOS Air 1.9 lo legge abbastanza spesso. Uno schianto non è un trick."},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "Conta i tuoi trick in volo e assegna punti: flip, roll, Rubik's cube, juicy flip, power loop, split-S, yaw spin. Ogni trick compare appena è riuscito. Il punteggio di un volo è il suo minuto migliore; lo stesso trick ripetuto entro un minuto vale meno (100, 75, 50, 25 %), i trick in serie valgono di più. I voli migliori vanno nella lista dei record sulla scheda, e ogni volo con trick viene conservato in PandoraOS/Flights per la classifica online. Richiede il giroscopio del flight controller: PandoraOS Air 1.9 lo legge abbastanza spesso. Uno schianto non è un trick. Trick o gara, uno alla volta: se lo accendi, la gara si spegne."},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "I dieci voli migliori del contatore trick in base al loro minuto migliore, conservati sulla scheda (PandoraOS/highscores.txt). Restano anche se flashi di nuovo PandoraOS; il Patcher li azzera solo se lo spunti nelle sue impostazioni."},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "Quando l'immagine si indebolisce in volo: una freccia indica la via del ritorno verso il punto in cui il segnale era ancora buono, e di quanto girare. Con il GPS punta a quel luogo; senza, indietro lungo la strada da cui sei venuto. Richiede PandoraOS Air 1.9 (la rotta del flight controller); con una versione precedente somma i dati del giroscopio."},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "Quando l'immagine sparisce in volo: OK mostra cosa ha fatto il drone dopo - dalla scatola nera dell'unità aerea (gli ultimi 30 s: stick, impatto, come è posato, rotazione, GPS), appena il link è tornato - e riproduce gli ultimi secondi al rallentatore, se il volo è stato registrato (REGISTRAZIONE > Registrazione auto, REC o Registrazione schianto). Scatola nera: PandoraOS Air 1.9."},
+@@ -642,3 +642,5 @@
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT È TORNATA ALLA VERSIONE PRECEDENTE. RIPETI L'AGGIORNAMENTO."},
+     {"ARMED!", "ARMATO!"},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quattro colori: bianco, grigio, nero e rosa. Con questo stile Display > Accento passa a EXPLODING HEART; con un altro stile tornano i tuoi colori. Va bene anche qualsiasi altro accento."},
++    {"RACE ON - TRICK COUNTER OFF", "GARA ACCESA – CONTATORE TRICK SPENTO"},
++    {"TRICK COUNTER ON - RACE OFF", "CONTATORE TRICK ACCESO – GARA SPENTA"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 42f2352..2b651ac 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -196,7 +196,7 @@
+     {"Active Track", "選択中のトラック"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "アーム時にHUDが表示するトラック：レーストラックで選択します。OFF：レースなし。"},
+     {"Race Tracks", "レーストラック"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "GPSなしでHUDに仮想ゲート：トラックを選び（内蔵、またはカードのPandoraOS/Tracksの自作）、スタートゲートに向けてクアッドをスタート台に置き、アームします。ラップタイム、スプリット、次のゲートへのライン。カメラのIMU、Lite+ではフライトコントローラーのジャイロと姿勢を使います。"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "GPSなしでHUDに仮想ゲート：トラックを選び（内蔵、またはカードのPandoraOS/Tracksの自作）、スタートゲートに向けてクアッドをスタート台に置き、アームします。ラップタイム、スプリット、次のゲートへのライン。カメラのIMU、Lite+ではフライトコントローラーのジャイロと姿勢を使います。トラックを選ぶとトリックカウンターはオフになります。"},
+     {"Track Size", "トラックの大きさ"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "トラックを飛ぶ大きさ：100 %はファイルのまま、狭い場所では小さく。ゲートの縮みは少なめ（最小で半分、0.8 m未満にはならない）。スタートゲートがスタート台の正面にない場合（Uncrashedのトラック）、スタートゲートの3 m手前から始まります。"},
+     {"Holiday Greeting", "祝日のあいさつ"},
+@@ -584,7 +584,7 @@
+     {"Previous Air", "以前のエア"},
+     {"ENTER: UPDATE", "OK：更新"},
+     {"ENTER: GO BACK", "OK：元に戻す"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "飛行中のトリックを数えて得点を付けます：フリップ、ロール、ルービックキューブ、ジューシーフリップ、パワーループ、スプリット S、ヨースピン。各トリックは決まった時点で表示されます。フライトの得点は最も良かった 1 分間の得点です。1 分以内に同じトリックを繰り返すと得点が下がり（100、75、50、25 %）、続けて決めると上がります。上位のフライトはカードのハイスコア一覧に載り、トリックのある各フライトはオンラインハイスコア用に PandoraOS/Flights に保存されます。フライトコントローラーのジャイロが必要です：PandoraOS Air 1.9 なら十分な頻度で読み取ります。クラッシュはトリックに数えません。"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "飛行中のトリックを数えて得点を付けます：フリップ、ロール、ルービックキューブ、ジューシーフリップ、パワーループ、スプリット S、ヨースピン。各トリックは決まった時点で表示されます。フライトの得点は最も良かった 1 分間の得点です。1 分以内に同じトリックを繰り返すと得点が下がり（100、75、50、25 %）、続けて決めると上がります。上位のフライトはカードのハイスコア一覧に載り、トリックのある各フライトはオンラインハイスコア用に PandoraOS/Flights に保存されます。フライトコントローラーのジャイロが必要です：PandoraOS Air 1.9 なら十分な頻度で読み取ります。クラッシュはトリックに数えません。トリックとレースは同時に使えません。オンにするとレースはオフになります。"},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "トリックカウンターの上位 10 フライト（最も良かった 1 分間の順）。カードに保存されます（PandoraOS/highscores.txt）。PandoraOS を書き込み直しても残り、Patcher の設定でチェックを入れたときだけリセットされます。"},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "飛行中に映像が弱くなると、最後に信号が良かった場所へ戻る方向とどれだけ向きを変えるかを矢印で示します。GPS があればその場所を指し、なければ来た経路を戻る方向を指します。PandoraOS Air 1.9 が必要です（フライトコントローラーの方位）。古いバージョンではジャイロの値を積算します。"},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飛行中に映像が途切れた後：OK で、その後の機体の動きを表示します - リンクが戻り次第、エアユニットのブラックボックスから（直近 30 秒：スティック、衝撃、機体の姿勢、回転、GPS）。フライトが録画されていれば（録画 > 自動録画、REC またはクラッシュ録画）、最後の数秒をスローモーションで再生します。ブラックボックス：PandoraOS Air 1.9。"},
+@@ -643,3 +643,5 @@
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "エアユニットは前のバージョンに戻りました。もう一度更新してください。"},
+     {"ARMED!", "アーム！"},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、グレー、黒、ピンクの4色です。このスタイルを選ぶと、ディスプレイ > アクセントが EXPLODING HEART になります。別のスタイルにすると元の色に戻ります。ほかのアクセントでも使えます。"},
++    {"RACE ON - TRICK COUNTER OFF", "レース オン – トリックカウンター オフ"},
++    {"TRICK COUNTER ON - RACE OFF", "トリックカウンター オン – レース オフ"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 16eb3a1..49b5e06 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -196,7 +196,7 @@
+     {"Active Track", "当前赛道"},
+     {"The race track the HUD shows when you arm: pick it under Race Tracks. OFF: no race.", "解锁时HUD显示的赛道：在赛道中选择。OFF：无比赛。"},
+     {"Race Tracks", "赛道"},
+-    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude.", "HUD中的虚拟门，无需GPS：选择赛道（内置或卡上PandoraOS/Tracks中的自制赛道），将四轴放在起点并朝向起点门，然后解锁。圈速、分段时间和指向下一道门的线。使用相机的IMU，Lite+则使用飞控的陀螺仪和姿态。"},
++    {"Virtual gates in the HUD, without GPS: pick a track (built in, or your own in PandoraOS/Tracks on the card), put the quad on the start pad facing the start gate and arm. Lap times, splits and a line to the next gate. Uses the camera's IMU, or on the Lite+ the flight controller's gyro and attitude. Picking a track switches the trick counter off.", "HUD中的虚拟门，无需GPS：选择赛道（内置或卡上PandoraOS/Tracks中的自制赛道），将四轴放在起点并朝向起点门，然后解锁。圈速、分段时间和指向下一道门的线。使用相机的IMU，Lite+则使用飞控的陀螺仪和姿态。选择赛道后，花式计数会关闭。"},
+     {"Track Size", "赛道大小"},
+     {"How big the track is flown: 100 % as its file says, smaller for a small place. The gates shrink less (to half at most, never under 0.8 m). A track whose start gate is not straight ahead of the start pad (from Uncrashed) starts 3 m before its start gate.", "赛道飞行的大小：100 % 按文件原样，场地小就缩小。门缩得少一些（最多缩到一半，不小于0.8米）。如果起点门不在起点正前方（来自Uncrashed的赛道），赛道从起点门前3米开始。"},
+     {"Holiday Greeting", "节日问候"},
+@@ -583,7 +583,7 @@
+     {"Previous Air", "上一版天空端程序"},
+     {"ENTER: UPDATE", "OK：更新"},
+     {"ENTER: GO BACK", "OK：恢复旧版"},
+-    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick.", "统计你飞行中的花式动作并计分：Flip、Roll、Rubik's Cube、Juicy Flip、Power Loop、Split-S、Yaw Spin。每个动作完成时立即显示。一次飞行的得分是其最佳一分钟；一分钟内重复同一动作得分递减（100、75、50、25 %），连续动作得分更多。最好的飞行会进入卡上的高分榜，每次有花式动作的飞行都会保存到 PandoraOS/Flights，用于在线高分榜。需要飞控的陀螺仪：PandoraOS Air 1.9 的读取频率足够高。坠机不算花式动作。"},
++    {"Counts your tricks in flight and gives points: flips, rolls, a Rubik's cube, a juicy flip, a power loop, split-S, yaw spins. Each trick shows as it lands. A flight's score is its best minute; the same trick again within a minute counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights go on the highscore list on the card, and each flight with tricks is kept in PandoraOS/Flights for the online highscores. Needs the flight controller's gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. Tricks or a race, one at a time: ON switches the race off.", "统计你飞行中的花式动作并计分：Flip、Roll、Rubik's Cube、Juicy Flip、Power Loop、Split-S、Yaw Spin。每个动作完成时立即显示。一次飞行的得分是其最佳一分钟；一分钟内重复同一动作得分递减（100、75、50、25 %），连续动作得分更多。最好的飞行会进入卡上的高分榜，每次有花式动作的飞行都会保存到 PandoraOS/Flights，用于在线高分榜。需要飞控的陀螺仪：PandoraOS Air 1.9 的读取频率足够高。坠机不算花式动作。花式计数和竞速只能开一个：打开后竞速会关闭。"},
+     {"The ten best flights of the trick counter by their best minute, kept on the card (PandoraOS/highscores.txt). Flashing PandoraOS again keeps them; the Patcher resets them only when you tick that in its settings.", "花式计数中按最佳一分钟排名的十次最好飞行，保存在卡上（PandoraOS/highscores.txt）。重新刷入 PandoraOS 会保留；只有在 Patcher 的设置中勾选后才会重置。"},
+     {"When the picture gets weak in flight: an arrow the way back to where the signal was last good, and how far to turn. With GPS it points at that place; without, back along the way you came. Needs PandoraOS Air 1.9 (the flight controller's heading); with an older one it adds up the gyro.", "飞行中画面变弱时：用箭头指出返回上次信号良好处的方向，以及需要转多少。有 GPS 时指向该位置；没有 GPS 时指向你来时的路线。需要 PandoraOS Air 1.9（飞控的航向）；使用更旧的版本时用陀螺仪数据累加推算。"},
+     {"After the picture goes in flight: OK shows what the quad did after it - from the air unit's black box (the last 30 s: sticks, the hit, how it lies, its turn, GPS), once the link is back - and replays the last seconds in slow motion, if the flight was recorded (RECORDING > Auto Record, REC or Crash Recording). Black box: PandoraOS Air 1.9.", "飞行中画面丢失后：链路恢复后，按 OK 显示无人机随后发生了什么 - 来自天空端的黑匣子（最后 30 秒：摇杆、撞击、落地姿态、转向、GPS） - 并以慢动作回放最后几秒，前提是该次飞行已录像（录像 > 自动录像、REC 或坠机录像）。黑匣子：PandoraOS Air 1.9。"},
+@@ -643,3 +643,5 @@
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "天空端已恢复到旧版本，请重新更新。"},
+     {"ARMED!", "已解锁！"},
+     {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、灰、黑、粉四种颜色。选择此样式时，显示 > 强调色会设为 EXPLODING HEART；换成其他样式后恢复原来的颜色。这里也可以使用其他强调色。"},
++    {"RACE ON - TRICK COUNTER OFF", "竞速已开 – 花式计数已关"},
++    {"TRICK COUNTER ON - RACE OFF", "花式计数已开 – 竞速已关"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index a2d2354..3a27ca6 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -925,6 +925,11 @@ class OSD : public display::VideoListener {
+         // 1.12: the race tracks page (hud/hud_race_page.cpp)
+         void race_sync();
+         void race_page_open();
++        // One game at a time, tricks or a race: switching one on switches the other off, for good, and says so.
++        enum Game { kGameTricks, kGameRace };
++        void game_on(Game g);
++        const char* game_note_ = nullptr;             // what went off (a key of tr()), and until when it is shown
++        uint64_t game_note_until_us_ = 0;
+         bool race_page_key(int key);
+         void render_race_page(int W, int H);
+         std::vector<race::Track> race_list_;
+@@ -1346,6 +1351,7 @@ class OSD : public display::VideoListener {
+     private:
+         TfArt tf_art_;
+         unsigned tf_ready_ = 0;
++        std::string tf_next_;                             // what tf_ready_ counts for (TfArt::key)
+         bool tf_ground_ = false;                          // the style on, not armed: time for it
+         uint64_t tf_ground_us_ = 0;                       // when that was last so
+         void tf_prepare();
+@@ -1356,6 +1362,7 @@ class OSD : public display::VideoListener {
+         void arm_anim_track(const CanopyIn& in);
+         float arm_anim_age(float upto) const;   // seconds since that arm; -1: none to show
+         void draw_arming(const CanopyIn& in, const float* mvp, float dim);
++        static bool arm_anim_warned(const CanopyIn& in);   // a warning is up beside the batteries': no animation
+         // 1.12.2-t7: the last seconds before a crash as a picture in the picture (hud/hud_replay.inc)
+         hud::CrashClip clip_;
+         render::ImageId clip_tex_[hud::CrashClip::kSlots] = {};
+@@ -1515,6 +1522,7 @@ class OSD : public display::VideoListener {
+         void draw_menu(Frame& f);                // hud_menu.cpp
+         void draw_analog(Frame& f);              // hud_analog.cpp: the HUD while the receiver is ANALOG
+         void draw_analog_note(Frame& f);
++        void draw_game_note(Frame& f);              // hud/hud_race_page.cpp
+         // Video link warning level for this frame: 0 fine, 1 amber, 2 red.
+         // Worse levels land at once; a better one has to hold before the
+         // warning steps down, so a link hovering on a threshold does not
+@@ -1738,6 +1746,21 @@ class OSD : public display::VideoListener {
+         // PandoraOS 1.8 (hud_shot's clips for the release pages): the style and the colour
+         // effect without the menu, the sample values moving with t seconds, the armed state.
+         void test_hud_style(int st) { hud_style = menu_hud_style = st; }
++        // hud_run.inc, hud_check.inc (tools/test)
++        void test_crash_clip_now() { test_crash_clip(); }
++        void test_new_pack() { arm_used_ = false; arm_gap_ = false; arm_first_us_ = 0; }
++        uint64_t test_arm_at(uint64_t t) { const uint64_t was = arm_first_us_; arm_first_us_ = t; return was; }
++        void test_hud_theme(int t);
++        int test_style() const { return hud_style; }
++        int test_theme() const { return hud_theme_idx; }
++        void test_menu_style();
++        void test_style_step(int dir);
++        int test_tf_pictures() const { return (tf_art_.word != 0) | (tf_art_.dots != 0) << 1 | (tf_art_.pose != 0) << 2 | (tf_art_.mini != 0) << 3 | (tf_art_.half != 0) << 4; }
++        const std::string& test_tf_key() const { return tf_art_.key; }
++        void test_tf_only_small();                      // as when there was no room for the big ones
++        void test_play(bool tricks);                    // the Trick Counter's row, as the keys set it
++        bool test_tricks_on() const { return menu_tricks_ != 0; }
++        int test_video_system() const;                  // 1: the menu lists VIDEO SYSTEM
+         void test_hud_fx(int e);                                 // hud_styles.cpp
+         void test_hud_demo_time(float t, int arm) { hud_demo_t_ = t; hud_demo_arm_ = arm; }
+         void test_hud_demo_cell(float v) { hud_demo_cell_ = v; }   // 1.10-sq: a cell voltage of choice (0: the sample's)
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 64ef0cc..5d8ed58 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -777,7 +777,7 @@ void OSD::draw_assist_legacy(const CanopyIn& in0, const float* mvp) {
+     arm_anim_track(in);   // ARENA's own path: the other styles' is in draw_pandora_hud
+     assist_track(in);
+     if (menu_open || bf_cms_) return;
+-    draw_arming(in, mvp, 1.0f);   // 1.12.2-t6
++    if (!arm_anim_warned(in)) draw_arming(in, mvp, 1.0f);   // 1.12.2-t6
+     draw_tricks(in, mvp, 1.0f);
+     draw_assist_marks(in, mvp, 1.0f);
+ }
+diff --git a/hud/osd_assist_hud.inc b/hud/osd_assist_hud.inc
+index f8208f5..cfa4f86 100644
+--- a/hud/osd_assist_hud.inc
++++ b/hud/osd_assist_hud.inc
+@@ -10,4 +10,3 @@
+         draw_tricks(in0, mvp, base_dim * (1.0f - menu_t));
+         draw_assist_marks(in0, mvp, base_dim);
+     }
+-    if (!menu_open && (!demo || hud_demo_) && !bf_cms_) draw_arming(in, mvp, base_dim * (1.0f - menu_t));   // 1.12.2-t6
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 66ad730..5306196 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -64,6 +64,7 @@ void OSD::render_frame() {
+     draw_overlays12(f);            // PandoraOS 1.2: the pilot's name, the first language
+     draw_air_trial(f);             // 1.12.4: "don't fly", over the menu too
+     draw_analog_note(f);           // a switch to analog refused or failed
++    draw_game_note(f);             // tricks or a race, not both: which one went off
+     if (gallery_capture_) gallery_capture_frame(f.screen_w, f.screen_h);   // before the swap
+     present_frame();
+     // 1.12.3: the crash replay's picture after the frame has gone out, in the time left until the next
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 44e40b1..e0444e8 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -1105,7 +1105,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                                              "counts less (100, 75, 50, 25 %), tricks in a row count more. The best flights "
+                                              "go on the highscore list on the card, and each flight with tricks is kept in "
+                                              "PandoraOS/Flights for the online highscores. Needs the flight controller's "
+-                                             "gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick."});
++                                             "gyro: PandoraOS Air 1.9 reads it often enough. A crash is no trick. "
++                                             "Tricks or a race, one at a time: ON switches the race off."});
+         items.push_back({"Highlight Clips", 1, "After a recording with tricks in it: a short clip of just the tricks "
+                                                "next to it on the card (..._highlights.mp4, in the gallery too) - "
+                                                "a few seconds before each trick to just after, at most a minute. "
+@@ -1118,7 +1119,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         items.push_back({"Race Tracks", 3, "Virtual gates in the HUD, without GPS: pick a track (built in, or your own in "
+                                            "PandoraOS/Tracks on the card), put the quad on the start pad facing the start "
+                                            "gate and arm. Lap times, splits and a line to the next gate. Uses the camera's "
+-                                           "IMU, or on the Lite+ the flight controller's gyro and attitude.", "ENTER: OPEN"});   // 1.12
++                                           "IMU, or on the Lite+ the flight controller's gyro and attitude. "
++                                           "Picking a track switches the trick counter off.", "ENTER: OPEN"});   // 1.12
+         items.push_back({"Active Track", 0, "The race track the HUD shows when you arm: pick it under Race Tracks. "
+                                             "OFF: no race."});
+         items.push_back({"Track Size", 1, "How big the track is flown: 100 % as its file says, smaller for a small "
+@@ -1914,6 +1916,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 settings_.set(hud::setting::trick_counter, menu_tricks_);
+                 motion::TrickCounter::get().set_enabled(menu_tricks_ != 0);
+                 printf("menu: trick counter %s\n", menu_tricks_ ? "on" : "off");
++                if (menu_tricks_) game_on(kGameTricks);
+             }
+         } else if (menu_index == kPlayRaceSize) {   // 1.12-t3
+             int cur = 0;
+@@ -2532,3 +2535,26 @@ bool OSD::menu_edit_row_intact() const {
+            rows[menu_index].type == 1 && rows[menu_index].label &&
+            menu_edit_label_ == rows[menu_index].label;
+ }
++
++void OSD::test_hud_theme(int t) { hud_theme_idx = menu_hud_theme = t; hud_theme_set(t); }
++void OSD::test_menu_style() { handle_key(13); menu_tab = 2; menu_focus = 1; menu_index = 0; }
++void OSD::test_style_step(int dir) {
++    menu_index = 0;
++    while (menu_index < 12 && hud_row(menu_index) != kHudRowStyle) ++menu_index;
++    menu_apply_change(2, menu_index, dir);
++}
++void OSD::test_tf_only_small() {
++    for (render::ImageId* i : {&tf_art_.word, &tf_art_.dots, &tf_art_.pose}) { if (*i) canvas_->free_image(*i); *i = 0; }
++    const uint32_t px[4] = {};
++    if (!tf_art_.mini) tf_art_.mini = canvas_->make_image(2, 2, px);
++    if (!tf_art_.half) tf_art_.half = canvas_->make_image(2, 2, px);
++}
++void OSD::test_play(bool tricks) {
++    pthread_mutex_lock(&osd_mutex);
++    const int tab = menu_tab, row = menu_index;
++    menu_tab = kTabPlay; menu_index = kPlayTricks;
++    if ((menu_tricks_ != 0) != tricks) menu_apply_change(kTabPlay, kPlayTricks, 1);
++    menu_tab = tab; menu_index = row;
++    pthread_mutex_unlock(&osd_mutex);
++}
++int OSD::test_video_system() const { const std::vector<int> t = ui_side_tabs(0); return std::find(t.begin(), t.end(), +kTabVideoSys) != t.end(); }
+diff --git a/tools/test/hud_check.inc b/tools/test/hud_check.inc
+new file mode 100644
+index 0000000..10b08e4
+--- /dev/null
++++ b/tools/test/hud_check.inc
+@@ -0,0 +1,96 @@
++    // HUD_CHECK=1: what must hold whatever the HUD looks like; 0 when all of it does. With HUD_DEMO=1.
++    if (getenv("HUD_CHECK")) {
++        int bad = 0;
++        auto ok = [&](bool good, const std::string& what) { printf("%s %s\n", good ? "ok  " : "BAD ", what.c_str()); fflush(stdout); bad += !good; };
++        struct timespec ts0; syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts0);
++        int64_t clk = (int64_t)ts0.tv_sec * 1000000;
++        g_fake_mono_us = clk;
++        float cell = 3.95f;
++        double T = 5;
++        int arm = 0, nr = 0;
++        auto step = [&](int n) {
++            for (int i = 0; i < n; ++i) {
++                clk += 16667; T += 0.016667; g_fake_mono_us = clk;
++                if (++nr % 60 == 0) r.radio.rate(r.st.video_mbps);
++                osd.notify_video_frame(nr % 30 == 0);
++                r.publish();
++                osd.test_hud_demo_time((float)std::fmod(T, 100.0), arm); osd.test_hud_demo_cell(cell);
++                osd.test_frame();
++            }
++        };
++        auto look = [&] { g_want = true; osd.test_frame(); g_want = false; return g_pixels; };
++        const char* pics = getenv("HUD_CHECK_PICS");
++        auto save = [&](const std::vector<uint8_t>& p, const std::string& n) { if (pics) { g_pixels = p; write_png(std::string(pics) + "/" + n + ".png"); } };
++        osd.test_hud_demo(true);
++        osd.test_language(1);
++
++        // ---- the arming animation: what stands solid in the HUD stays as it is, and with a low battery there is no animation
++        for (int st = 1; st < (int)(sizeof(kNames) / sizeof(kNames[0])); ++st) {
++            if (st == 2 || st == 3 || st == 18) continue;   // ARENA: not with sample values; SQUADDING QUADS: its call is part of the style
++            for (float c : {3.95f, 3.55f, 3.2f}) {
++                cell = c; arm = 0; osd.test_hud_style(st); step(90);
++                osd.test_new_pack(); step(20); arm = 1; step(1);
++                size_t solid = 0, hit = 0, moved = 0;
++                for (int i = 0; i < 9; ++i) {   // 0.15 s to 1.5 s after the arm
++                    step(9);
++                    const std::vector<uint8_t> with = look();
++                    const uint64_t at = osd.test_arm_at(0);
++                    const std::vector<uint8_t> none = look();
++                    osd.test_arm_at(at);
++                    size_t h = 0;
++                    for (size_t k = 0; k + 3 < none.size(); k += 4) {
++                        const int d = std::max({std::abs(with[k] - none[k]), std::abs(with[k + 1] - none[k + 1]), std::abs(with[k + 2] - none[k + 2])});
++                        moved += d > 24;
++                        if (none[k + 3] >= 250) { ++solid; h += d > 24; }
++                    }
++                    if (h > hit) { save(with, fmt_style("arm-%d-mit", st) + std::to_string((int)(c * 100))); save(none, fmt_style("arm-%d-ohne", st) + std::to_string((int)(c * 100))); }
++                    hit = std::max(hit, h);
++                    if (i == 2 || i == 7) save(with, fmt_style("arm-%d-bild", st) + std::to_string((int)(c * 100)) + "-" + std::to_string(i));
++                }
++                char b[200];
++                snprintf(b, sizeof b, "%s, cell %.2f V: the animation %s, covers %zu solid pixels of the HUD", kNames[st], c, moved ? "is there" : "is not there", hit);
++                ok(c > 3.7f ? (hit <= 40 && moved > 0) : moved == 0, b);
++            }
++        }
++        cell = 3.95f; arm = 0;
++
++        // ---- TORONTOFPV's pictures: other colours are prepared a piece a frame, and all of them are given back
++        osd.test_hud_style(1); step(10); osd.test_hud_style(19); osd.test_hud_theme(6); step(90);
++        ok(osd.test_tf_pictures() != 0, "torontofpv: prepared on the ground");
++        for (int extra : {0, 5, 31}) {
++            osd.test_hud_theme(3); step(1 + extra + 80); osd.test_hud_theme(6);
++            int n = 0;
++            const std::string old = osd.test_tf_key();
++            while (n < 40 && osd.test_tf_key() == old) { step(1); ++n; }
++            ok(n == 4, "torontofpv: another accent takes 4 frames, one layer each and the word (" + std::to_string(n) + ")");
++        }
++        osd.test_tf_only_small();
++        osd.test_hud_style(1); step(2);
++        ok(osd.test_tf_pictures() == 0, "torontofpv: the small word and the small star are given back too");
++
++        // ---- one game at a time
++        auto tricks = [&] { return settings.get(hud::setting::trick_counter); };
++        auto race_on = [&] { return race::RaceMode::get().on(); };
++        for (int lang = 0; lang < 7; ++lang) {
++            osd.test_language(lang);
++            osd.test_play(true); step(3);
++            ok(osd.test_tricks_on() && tricks() == 1 && !race_on(), "tricks on: the race is off");
++            osd.test_race_page(1); osd.handle_key(13); step(3);
++            ok(race_on() && !osd.test_tricks_on() && tricks() == 0, "a race picked: the trick counter is off, and stays off after a restart");
++            save(look(), "spiel-rennen-an-" + std::to_string(lang));
++            osd.test_play(true); step(3);
++            ok(!race_on() && osd.test_tricks_on() && tricks() == 1, "the trick counter on: the race is off");
++            save(look(), "spiel-tricks-an-" + std::to_string(lang));
++            osd.test_play(false); step(3);
++            ok(!race_on() && !osd.test_tricks_on(), "the trick counter off: no race comes back");
++            step(330);
++        }
++
++        // ---- the video system
++        settings.set(gnd::setting::video_system, 1);
++        ok(osd.test_video_system() == (PANDORA_ANALOG && getenv("HUD_ANALOG") ? 1 : 0), PANDORA_ANALOG ? "video system: as the box has it" : "video system: no menu tab in this build, whatever the settings say");
++        gnd::system_forget(settings, false);
++        ok(settings.get(gnd::setting::video_system) == 0, "video system: the saved choice is gone");
++        printf(bad ? "HUD_CHECK: %d BAD\n" : "HUD_CHECK: all good\n", bad);
++        return bad != 0;
++    }
+diff --git a/tools/test/hud_run.inc b/tools/test/hud_run.inc
+new file mode 100644
+index 0000000..433716a
+--- /dev/null
++++ b/tools/test/hud_run.inc
+@@ -0,0 +1,83 @@
++    // HUD_RUN=<folder for pictures>: how long the HUD's frames take, one after the other on a clock of its own
++    // (60 a second), through armings, flights, tricks, languages (HUD_RUN_WHAT, HUD_RUN_STYLES, HUD_RUN_N).
++    // A frame over 45 ms is taken apart: LANG ... From the check of 1.12.5 Beta 1, included by hud_shot.cpp.
++    if (const char* tor = getenv("HUD_RUN")) {
++        const char* was = getenv("HUD_RUN_WHAT") ? getenv("HUD_RUN_WHAT") : "abcdef";
++        const int runden = getenv("HUD_RUN_N") ? atoi(getenv("HUD_RUN_N")) : 3;
++        std::vector<int> stile; { std::string q = getenv("HUD_RUN_STYLES") ? getenv("HUD_RUN_STYLES") : "19,1,12,18"; for (const char* c = q.c_str(); *c;) { stile.push_back(atoi(c)); c = strchr(c, ','); if (!c) break; ++c; } }
++        struct timespec ts0; syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts0);
++        int64_t clk = (int64_t)ts0.tv_sec * 1000000; g_fake_mono_us = clk; int nr = 0; double T = 0; int arm = 0; float zelle = 3.5f;
++        std::vector<double> zeit; std::string teil = "start"; int zaehl = 0;
++        auto rss = [] { long a = 0, b = 0; if (FILE* f = fopen("/proc/self/statm", "r")) { if (fscanf(f, "%ld %ld", &a, &b)) {} fclose(f); } return b * 4 / 1024.0; };
++        auto bild = [&](const std::string& n) { g_want = true; osd.test_frame(); g_want = false; write_png(std::string(tor) + "/" + n + ".png"); };
++        // why a frame took long: how long this program's threads stood ready without a core, and how long its cgroup was held
++        auto waited = [] {   // ms
++            double ms = 0;
++            for (const auto& e : std::filesystem::directory_iterator("/proc/self/task")) {
++                unsigned long long run = 0, wait = 0;
++                if (FILE* f = fopen((e.path().string() + "/schedstat").c_str(), "r")) { if (fscanf(f, "%llu %llu", &run, &wait) == 2) ms += wait / 1e6; fclose(f); }
++            }
++            return ms;
++        };
++        auto held = [] {
++            unsigned long long us = 0;
++            if (FILE* f = fopen("/sys/fs/cgroup/schwer/cpu.stat", "r")) { char k[64]; unsigned long long v; while (fscanf(f, "%63s %llu", k, &v) == 2) if (!strcmp(k, "throttled_usec")) us = v; fclose(f); }
++            return us / 1e3;
++        };
++        auto f1 = [&](int n = 1) { double last = 0; for (int i = 0; i < n; ++i) {
++            clk += 16667; T += 0.016667; g_fake_mono_us = clk; ++nr; if (nr % 60 == 0) r.radio.rate(r.st.video_mbps);
++            osd.notify_video_frame(nr % 30 == 0); LatencyFrame lf{}; lf.processing_ms = 4; lf.net_ms = 9; lf.dec_ms = 5; lf.disp_ms = 8; lf.pace_ms = 16.7f; lf.video_mbps = 18; lf.rf_mbps = 24; osd.add_latency_frame(lf);
++            r.publish(); osd.test_hud_demo_time((float)std::fmod(T, 100.0), arm); osd.test_hud_demo_cell(zelle);
++            const double w0 = waited(), h0 = held(); rusage u0, u1; timespec c0, c1; getrusage(RUSAGE_SELF, &u0); syscall(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &c0); timespec a, b, m; syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &a); osd.test_frame(); syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &m);
++#if KESTREL_SOFT_HUD
++            glFinish();
++#endif
++            syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &b); last = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; zeit.push_back(last); syscall(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &c1); getrusage(RUSAGE_SELF, &u1); if (last > 45) { auto ms = [](timespec x, timespec y) { return (y.tv_sec - x.tv_sec) * 1e3 + (y.tv_nsec - x.tv_nsec) / 1e6; }; printf("LANG nr %d wand %.1f ms, davon vor glFinish %.1f, Rechenzeit Prozess %.1f ms, freiwillig %ld unfreiwillig %ld gewechselt, Seitenfehler %ld/%ld, bereit ohne Kern %.1f ms, Gruppe angehalten %.1f ms, Teil %s\n", nr, last, ms(a, m), ms(c0, c1), u1.ru_nvcsw - u0.ru_nvcsw, u1.ru_nivcsw - u0.ru_nivcsw, u1.ru_minflt - u0.ru_minflt, u1.ru_majflt - u0.ru_majflt, waited() - w0, held() - h0, teil.c_str()); fflush(stdout); } } return last; };
++        auto fertig = [&](const char* n) { std::vector<double> v = zeit; std::sort(v.begin(), v.end()); if (v.empty()) return; double s = 0; for (double x : v) s += x;
++            printf("TEIL %-34s bilder %5zu ms mittel %6.2f p50 %6.2f p99 %6.2f max %6.2f ueber16 %d rss %.1f MB\n", n, v.size(), s / v.size(), v[v.size() / 2], v[(size_t)(v.size() * 0.99)], v.back(), (int)std::count_if(v.begin(), v.end(), [](double x) { return x > 16.67; }), rss()); fflush(stdout); zeit.clear(); };
++        // neuer Akku: Strecke weg, Zelle hoeher, wieder da. Danach zaehlt das naechste Armen als erstes.
++        // (der Testeingang haelt die Strecke immer oben: darum ein eigener Eingriff in arm_anim_track)
++        auto akku = [&] { arm = 0; f1(3); osd.test_new_pack(); };
++        osd.test_hud_demo(true); osd.test_hud_style(19); osd.test_hud_theme(6); f1(120); fertig("vorlauf");
++        for (const char* w = was; *w; ++w) { teil = *w;
++            if (*w == 'a') for (int st : stile) {   // Armen nach k Bildern am Boden: mitten im Vorzeichnen
++                for (int k = 1; k <= 50; k += k < 14 ? 1 : 9) {
++                    osd.test_hud_style(st == 1 ? 2 : 1); akku(); f1(2); osd.test_hud_style(st); f1(k); arm = 1; f1(5); if (st == 19 && (k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 50)) bild("a19-k" + std::to_string(k) + "-t0.10");
++                    f1(15); if (st == 19 && (k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 50)) bild("a19-k" + std::to_string(k) + "-t0.35"); f1(140); arm = 0; f1(20); }
++                fertig(("a armen nach k Bildern, Stil " + std::to_string(st)).c_str()); }
++            if (*w == 'b') for (int st : stile) {   // schnell scharf und entschaerft
++                osd.test_hud_style(st); akku(); f1(60);
++                for (int i = 0; i < 400 * runden; ++i) { arm ^= 1; if (i % 25 == 0) { osd.test_new_pack(); arm = 0; } f1(1 + (i * 7) % 5); }
++                arm = 0; f1(30); fertig(("b schnelles Armen, Stil " + std::to_string(st)).c_str()); }
++            if (*w == 'c') {   // Stil, Akzent, Sprache wechseln, scharf und nicht
++                unsigned z = 12345; auto wz = [&](int n) { z = z * 1103515245u + 12345u; return (int)((z >> 16) % n); };
++                for (int i = 0; i < 300 * runden; ++i) { const int q = wz(8); if (q < 3) osd.test_hud_style(wz(3) ? 19 : wz(20)); else if (q == 3) osd.test_hud_theme(wz(hud_theme_count())); else if (q == 4) osd.test_language(wz(7)); else if (q == 5) { osd.test_new_pack(); arm = 0; } else arm ^= 1; f1(1 + wz(12)); }
++                osd.test_language(0); osd.test_hud_theme(6); arm = 0; fertig("c zufaellige Wechsel"); }
++            if (*w == 'd') for (int st : stile) {   // Speicher: je Runde Akku, Armen, 6 s Flug (Bilder zurueckgegeben), Landung
++                osd.test_hud_style(st); f1(60); double r0 = 0; for (int i = 0; i < 30 * runden; ++i) { akku(); f1(70); arm = 1; f1(400); arm = 0; f1(30); if (i == 9) r0 = rss(); }
++                printf("SPEICHER Stil %d: nach 10 Runden %.1f MB, nach %d Runden %.1f MB\n", st, r0, 30 * runden, rss()); fertig(("d Fluege, Stil " + std::to_string(st)).c_str()); }
++            if (*w == 'e') for (int st : stile) {   // Tricks, Absturzfilm, Rennen, Akkuwarnung, Farbeffekte, Verbindungsluecke
++                osd.test_hud_style(st); arm = 1; osd.test_hud_demo_tricks(true); osd.test_assist(1); f1(200); if (st == 19) bild("e19-tricks"); osd.test_hud_demo_tricks(false); osd.test_assist(0);
++                for (float v : {3.4f, 3.2f, 2.9f, 0.0f, 12.34f, 4.35f}) { zelle = v; f1(40); if (st == 19 && v == 3.2f) bild("e19-akku-leer"); } zelle = 3.8f;
++                for (int e = 0; e < 8; ++e) { osd.test_hud_fx(e); f1(20); } osd.test_hud_fx(0);
++                arm = 0; osd.test_crash_clip_now(); f1(150); if (st == 19) bild("e19-absturzfilm"); f1(600);
++                race::View v; v.on = true; v.track = race::builtin_tracks()[0]; v.armed = true; v.started = true; v.lap = 2; v.next = 1; v.lap_time = 1.12; v.best = 10.98; v.theo_best = 10.71; v.laps = {10.98}; v.have_last = true; v.last = race::Event{race::Event::Lap}; v.last.lap = 2; v.last.time = 10.91; v.last.delta = -0.07; v.last.have_delta = true; v.last_age = 0.5;
++                race::RaceMode::get().test_set(&v); f1(40); if (st == 19) bild("e19-rennen"); osd.test_new_pack(); arm = 0; f1(30); arm = 1; f1(60); race::RaceMode::get().test_set(nullptr); arm = 0; f1(10);
++                osd.set_video_resolution(1280, 720); f1(20); osd.set_video_resolution(1920, 1080);
++                fertig(("e Tricks, Film, Rennen, Stil " + std::to_string(st)).c_str()); }
++            if (*w == 'f') {   // ueber das Menue: Stil weiter, bis alle durch sind; Akzent kommt und geht
++                osd.test_hud_style(1); osd.test_hud_theme(3); settings.set(hud::setting::hud_theme, 3); f1(30); osd.test_menu_style(); f1(40);
++                for (int i = 0; i < 24; ++i) { const int vor = osd.test_style(); osd.test_style_step(1); f1(10); printf("MENUE Stil %d -> %d Akzent %d gemerkt %d gespeichert %d/%d\n", vor, osd.test_style(), osd.test_theme(), settings.get(hud::setting::hud_theme_before), settings.get(hud::setting::hud_overlay), settings.get(hud::setting::hud_theme)); }
++                fertig("f Stil im Menue"); }
++            if (*w == 'h') {   // jedes Bild einzeln: Vorzeichnen, Armen fertig / unfertig, Akzentwechsel, Rueckkehr nach Flug
++                auto reihe = [&](const char* n, int m) { printf("REIHE %-34s", n); for (int i = 0; i < m; ++i) printf(" %.1f", f1(1)); printf("\n"); zeit.clear(); };
++                for (int d = 0; d < 3; ++d) { osd.test_hud_style(1); f1(30); akku(); osd.test_hud_style(19); reihe("Vorzeichnen ab Stilwahl", 9); f1(80);
++                    osd.test_hud_theme(d); reihe("Akzentwechsel am Boden", 9); f1(60); osd.test_hud_theme(6); f1(60); osd.test_language(1); reihe("Sprachwechsel am Boden", 9); osd.test_language(0); f1(60); f1(60);
++                    arm = 1; reihe("Armen, alles fertig", 24); f1(400); arm = 0; reihe("Landung, neu vorzeichnen", 9); f1(60);
++                    osd.test_hud_style(1); f1(30); akku(); f1(1); osd.test_hud_style(19); f1(1); arm = 1; reihe("Armen, nichts fertig", 24); arm = 0; f1(200); akku(); osd.test_hud_style(1); f1(20); arm = 1; reihe("Armen, Stil GLASS", 24); arm = 0; f1(200); akku(); osd.test_hud_style(18); f1(60); arm = 1; reihe("Armen, Stil SQUAD", 24); arm = 0; f1(200); } }
++            if (*w == 'g') for (int lang = 0; lang < 7; ++lang) {   // jede Sprache: Bild in Ruhe und beim Armen
++                osd.test_language(lang); osd.test_hud_style(19); akku(); f1(90); bild("g-sprache" + std::to_string(lang) + "-ruhe"); arm = 1; f1(24); bild("g-sprache" + std::to_string(lang) + "-armen"); f1(60); bild("g-sprache" + std::to_string(lang) + "-wort-klein"); f1(60); arm = 0; f1(10); if (lang == 6) { osd.test_language(0); fertig("g Sprachen"); } }
++        }
++        printf("RUN DONE nr=%d\n", nr); fflush(stdout); race::RaceMode::get().test_set(nullptr);
++        return 0;
++    }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 50f44c5..f9ba9c6 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -23,6 +23,7 @@
+ // same machine. The animations run on the clock, so each screen is taken
+ // once they have settled.
+ #include <fcntl.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ 
+ #include <algorithm>
+@@ -30,6 +31,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <deque>
++#include <filesystem>
+ #include <string>
+ #include <thread>
+ #include <vector>
+@@ -57,6 +59,7 @@
+ static std::string fmt_style(const char* f, int st) { char b[64]; snprintf(b, sizeof(b), f, st); return b; }
+ #include "hud/parts.hpp"
+ #include "hud/settings.hpp"
++#include "system/gnd/video_system.hpp"
+ #include "region/zones.hpp"
+ #include "render/gl_context.hpp"
+ #include "display/hud_layer.hpp"
+@@ -616,6 +619,8 @@ int main(int argc, char** argv) {
+     if (const char* ad = getenv("HUD_ARM_DIS")) osd.test_arm_dis((uint32_t)strtoul(ad, nullptr, 0));   // 1.9.1
+     if (const char* hl = getenv("HUD_HL")) dvr::highlights_test_progress(atoi(hl));   // 1.9.1-t2
+     if (getenv("HUD_BF_BLOCKED")) osd.test_bf_menu_blocked();   // 1.8.1: its gesture, kept shut
++#include "hud_run.inc"
++#include "hud_check.inc"
+     // HUD_STYLE_SUMS: every style's picture as a sum, and the drawing thread's time for a frame - to compare
+     // before and after a change to how the HUD is drawn.
+     if (const char* sums = getenv("HUD_STYLE_SUMS")) {   // "all", or "9,12"

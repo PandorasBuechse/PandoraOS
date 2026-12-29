@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:04:19 +0100
+Subject: [PATCH 236/245] Radio: the first strips' keyframe is not held for its
+ time stamp
+
+At the change from whole pictures to strips the air unit starts its encoders
+again, about 0.2 s without a picture. Past 0.2 s that first picture was taken
+for a damaged stamp and dropped - the one keyframe the next ones need, and
+another is asked for only every 1.5 s. At the change a jump of up to 3 s is
+expected now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ radio/ar8030_link.hpp       |  2 +-
+ radio/ar8030_link_video.cpp | 11 ++++++++---
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/radio/ar8030_link.hpp b/radio/ar8030_link.hpp
+index feea55a..55c3cdc 100644
+--- a/radio/ar8030_link.hpp
++++ b/radio/ar8030_link.hpp
+@@ -731,7 +731,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
+         // with a hardware timeout and reset on nearly every picture.
+         // The header's capture stamp says which pictures those are: anything
+         // not newer than the newest picture shown (stale_picture()).
+-        bool     stale_picture(uint32_t cap32);
++        bool     stale_picture(uint32_t cap32, bool switched);
+         uint32_t live_cap_ = 0;          // capture stamp of the newest picture shown
+         bool     live_cap_valid_ = false;
+         uint32_t stale_prev_cap_ = 0;    // the last picture refused, and how many
+diff --git a/radio/ar8030_link_video.cpp b/radio/ar8030_link_video.cpp
+index 4e0c60e..4266c22 100644
+--- a/radio/ar8030_link_video.cpp
++++ b/radio/ar8030_link_video.cpp
+@@ -218,6 +218,7 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+                 vhdr_.last = numbered && (nal[32] & 0x40);
+                 // 0x80, kestrel-air's: the slice is a strip, its own stream.
+                 const bool strip = numbered && (nal[32] & 0x80) && len >= 42 && nal[33] == 0x4B;
++                const bool switched = strip != vstrip_;
+                 vhdr_strip_seen(strip);
+                 // [8], a strip's: the rows it codes past each of its joins.
+                 vhdr_.strip_ov = strip ? nal[8] : 0;
+@@ -225,7 +226,7 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
+                 vhdr_.ends = vhdr_.last && air_kestrel_;
+                 // A picture from the past, and everything up to the next
+                 // header with it: nothing it says about the link is true.
+-                if (new_pic) hdr_stale_ = stale_picture(cap32);
++                if (new_pic) hdr_stale_ = stale_picture(cap32, switched);
+                 if (hdr_stale_) return;
+                 // kestrel-air tags every header (byte 33 'K', 10 protocol, 11 features).
+                 if (len >= 42 && nal[33] == 0x4B) {
+@@ -463,7 +464,7 @@ void Ar8030Link::base_flush() {
+ // air unit's encoder ring (see live_cap_), or a new clock after the air unit
+ // restarted; the second keeps running forward, uninterrupted by any live
+ // picture, and after kStaleAdopt of those it is taken as the live stream.
+-bool Ar8030Link::stale_picture(uint32_t cap32) {
++bool Ar8030Link::stale_picture(uint32_t cap32, bool switched) {
+     // Differences in wrapping 32-bit microseconds: good for 35 minutes either way.
+     if (!live_cap_valid_) {
+         live_cap_ = cap32;
+@@ -477,8 +478,12 @@ bool Ar8030Link::stale_picture(uint32_t cap32) {
+         // A frame interval or a short gap: live. Further ahead: only once the
+         // next picture runs on from it (a real gap in the video), else it was
+         // a damaged stamp and the picture is dropped.
++        // Whole pictures to strips, or back: the air unit's encoders have
++        // started again (about 0.2 s without a picture), and this is their
++        // first picture, the keyframe the next ones need. Dropped, there was
++        // no picture until another one had been asked for.
+         const int32_t from_cand = (int32_t)(cap32 - jump_cand_);
+-        if (ahead <= kJumpConfirmUs || (jump_cand_valid_ && from_cand >= 0 && from_cand < 1000000)) {
++        if (ahead <= kJumpConfirmUs || (switched && ahead < 3000000) || (jump_cand_valid_ && from_cand >= 0 && from_cand < 1000000)) {
+             live_cap_ = cap32;
+             stale_run_ = 0;
+             jump_cand_valid_ = false;

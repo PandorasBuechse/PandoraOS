@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:51:00 +0100
+Subject: [PATCH 214/217] hud_check: Hinweis nach dem Verbindungsabriss (P1,
+ Ascent VRX)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/test/hud_check.inc | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/tools/test/hud_check.inc b/tools/test/hud_check.inc
+index 16bd275..699abe6 100644
+--- a/tools/test/hud_check.inc
++++ b/tools/test/hud_check.inc
+@@ -94,6 +94,39 @@
+         ok(osd.test_video_system() == (PANDORA_ANALOG && getenv("HUD_ANALOG") ? 1 : 0), PANDORA_ANALOG ? "video system: as the box has it" : "video system: no menu tab in this build, whatever the settings say");
+         gnd::system_forget(settings, false);
+         ok(settings.get(gnd::setting::video_system) == 0, "video system: the saved choice is gone");
++
++        // ---- the air unit gone after live video: P1 HD VRX and Ascent VRX say so, once it is no short gap, and not over the menu
++        osd.test_hud_demo(false); osd.test_hud_style(1); step(200);
++        auto gone = [&](int n) {
++            for (int i = 0; i < n; ++i) { clk += 16667; g_fake_mono_us = clk; r.radio.publish(); osd.test_frame(); }
++        };
++        auto hint = [&] {   // solid pixels in the middle of the picture, where the line stands
++            const std::vector<uint8_t> p = look(); size_t n = 0;
++            for (int y = g_h / 2 - 40; y < g_h / 2 + 40; ++y) for (int x = g_w / 2 - 300; x < g_w / 2 + 300; ++x) n += p[((size_t)y * g_w + x) * 4 + 3] > 150;
++            return n;
++        };
++        const bool soft = KESTREL_SOFT_HUD != 0;
++        ok(hint() == 0, "air unit there: no hint");
++        const int up = r.st.link.state; const auto seen = r.st;
++        r.st.link.state = 0; gone(60); save(look(), "weg-1s");
++        ok(hint() == 0, "air unit gone for 1 s: no hint");
++        r.st = seen; r.st.link.state = up; step(60);
++        ok(hint() == 0, "a gap of 1 s in flight: no hint after it either");
++        r.st.link.state = 0;
++        int f0 = 0; while (f0 < 900 && !hint()) { gone(10); f0 += 10; }
++        save(look(), "weg");
++        ok(soft ? f0 >= 100 && f0 < 600 : f0 >= 900, soft ? "air unit gone: the hint comes after " + std::to_string(f0 / 60.0).substr(0, 4) + " s" : "air unit gone: the VRX Pro draws no hint");
++        if (soft) {
++            const size_t h = hint();
++            osd.handle_key(13); gone(120); const bool open = osd.test_menu_open(); save(look(), "weg-menue");
++            ok(open, "the menu opens while the air unit is gone");
++            osd.test_language(1); gone(2);
++            osd.handle_key(OSD::kKeyBack); gone(120);
++            ok(!osd.test_menu_open() && hint() >= h * 9 / 10, "menu closed: the hint is back");
++        }
++        r.st = seen; step(30); save(look(), "wieder");   // the usual animation of a new link, no hint in it
++        step(300);
++        ok(hint() == 0, "air unit back: the middle of the picture is free again");
+         printf(bad ? "HUD_CHECK: %d BAD\n" : "HUD_CHECK: all good\n", bad);
+         return bad != 0;
+     }

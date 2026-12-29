@@ -1,0 +1,1345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 23:29:24 +0100
+Subject: [PATCH 233/233] DVR: the flight controller's OSD beside a recording
+ as VIDEO.osd
+
+For a recording of the FPV stream, whose picture has no OSD. Layout of
+Walksnail's .osd (53x20, smaller grids in the middle), INAV's 60x22 as
+msp-osd version 2. Betaflight's and INAV's COMPAT codes under BTFL, INAV's
+own under INAV. The times are the video's, also after a gap.
+Written on the companions' thread, 10 a second at most and only changes;
+dropped when the card is behind. What a power cut leaves is cut to whole
+screens at the next start. Row DVR > OSD File (dvr_osd_file, default ON),
+offered on the USB page and in the web gallery, deleted with its recording.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt               |   3 +-
+ cmake/ascent.cmake           |   2 +-
+ cmake/pandora_soft.cmake     |   2 +-
+ dvr/dvr.cpp                  |  17 ++-
+ dvr/dvr.hpp                  |   5 +
+ dvr/dvr_library.cpp          |   2 +-
+ dvr/dvr_recover.cpp          |   8 +-
+ dvr/osd_file.cpp             | 194 +++++++++++++++++++++++++++
+ dvr/osd_file.hpp             |  82 ++++++++++++
+ dvr/settings.hpp             |   3 +
+ dvr/sidecars.cpp             |  58 +++++++--
+ dvr/sidecars.hpp             |  22 +++-
+ dvr/writer.cpp               |   4 +-
+ hud/lang_de.inc              |   2 +
+ hud/lang_es.inc              |   2 +
+ hud/lang_fr.inc              |   2 +
+ hud/lang_it.inc              |   2 +
+ hud/lang_ja.inc              |   2 +
+ hud/lang_zh.inc              |   2 +
+ hud/osd.cpp                  |   1 +
+ hud/osd.hpp                  |   2 +
+ hud/osd_frame.cpp            |   5 +
+ hud/osd_menu_rows.cpp        |  15 ++-
+ msp/msp_osd.cpp              |  12 ++
+ msp/msp_osd.hpp              |   4 +
+ tools/test/osd_file_test.cpp | 245 +++++++++++++++++++++++++++++++++++
+ tools/test/usb_page_test.cpp |   5 +-
+ web/usb_page.cpp             |   5 +-
+ web/webstream.cpp            |   7 +-
+ 29 files changed, 681 insertions(+), 34 deletions(-)
+ create mode 100644 dvr/osd_file.cpp
+ create mode 100644 dvr/osd_file.hpp
+ create mode 100644 tools/test/osd_file_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 095653c..93b17d6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -253,7 +253,7 @@ kestrel_module(platform FOLDERS platform DEPS hal bsp render display
+     LIBS ${GFX_LIBRARIES} ${DRM_LIBRARIES})
+ kestrel_module(dvr FOLDERS dvr DEPS platform system
+     SOURCES dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track.cpp dvr/dvr_sink.cpp dvr/writer.cpp dvr/mp4.cpp
+-            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp dvr/usb_gadget.cpp dvr/usb_camera.cpp)
++            dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/osd_file.cpp dvr/highlights.cpp dvr/usb_gadget.cpp dvr/usb_camera.cpp)
+ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr region system
+     SOURCES hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+@@ -373,6 +373,7 @@ if(KESTREL_TESTS)
+     kestrel_test(settings_test base)
+     kestrel_test(hevc_repair_test dvr)
+     kestrel_test(sidecars_test dvr)
++    kestrel_test(osd_file_test dvr msp)   # 1.12.5
+     kestrel_test(model_test radio)
+     kestrel_test(mode_pick_test)
+     kestrel_test(sky_modes_test radio)   # the modes an air unit lists (its info's modes=)
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 8e58176..6c51791 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -44,7 +44,7 @@ target_include_directories(ascent-export-probe PRIVATE "${DRM_UAPI_INCLUDE_DIR}"
+ target_link_libraries(ascent-export-probe PRIVATE kg_hal)
+ add_subdirectory(hud/lvgl)
+ add_library(kg_dvr STATIC dvr/export_job.cpp dvr/export_source.cpp dvr/telemetry_track.cpp dvr/thumbnails.cpp dvr/stream_recorder.cpp dvr/stream_player.cpp dvr/dvr_sink.cpp dvr/hevc_repair.cpp dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp
+-    dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp)
++    dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/osd_file.cpp dvr/highlights.cpp)
+ target_link_libraries(kg_dvr PUBLIC kg_base)
+ add_executable(kestrel-export app/ascent_export.cpp)
+ target_include_directories(kestrel-export PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index fc39042..a30a808 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -79,7 +79,7 @@ target_link_libraries(kg_display PUBLIC kg_hal)
+ add_library(kg_platform STATIC platform/caps.cpp platform/soft_hud.cpp platform/status_led.cpp ${KESTREL_PLATFORM_SRC} ${KESTREL_PANEL_SRC})
+ target_link_libraries(kg_platform PUBLIC kg_display kg_bsp kg_render)
+ add_library(kg_dvr STATIC dvr/h264_cfr.cpp dvr/hevc_repair.cpp dvr/dvr.cpp dvr/audio_track_none.cpp dvr/dvr_sink.cpp
+-    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/highlights.cpp dvr/usb_camera_none.cpp)
++    dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp dvr/dvr_recover.cpp dvr/sidecars.cpp dvr/osd_file.cpp dvr/highlights.cpp dvr/usb_camera_none.cpp)
+ target_link_libraries(kg_dvr PUBLIC kg_platform)
+ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.cpp hud/osd_screen.cpp
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+diff --git a/dvr/dvr.cpp b/dvr/dvr.cpp
+index 2119add..6f02234 100644
+--- a/dvr/dvr.cpp
++++ b/dvr/dvr.cpp
+@@ -848,12 +848,13 @@ void DVR::run_dvr() {
+ 	Queued held{};            // the last picture, its duration not known yet
+ 	bool have_held = false;
+ 	int64_t vt = 0;   // PandoraOS: the pictures written so far, 90 kHz (where the sound goes by)
+-	auto put = [&](const uint8_t* bytes, size_t size, int dur, bool picture, uint64_t cap_us = 0) {
++	auto put = [&](const uint8_t* bytes, size_t size, int dur, bool picture, uint64_t cap_us = 0, uint64_t in_us = 0) {
+ 		auto res = mp4_h26x_write_nal(&mp4wr, bytes, size, dur);
+ 		if (picture) {
+ 			if (res == MP4E_STATUS_OK) samples_written++; else samples_dropped++;
+ 			if (res == MP4E_STATUS_OK) {
+ 				if (!vt) { uint64_t z = 0; t0_us_.compare_exchange_strong(z, get_time_us()); }   // PandoraOS 1.9.1
++				if (in_us) pictures_->picture(in_us, (uint64_t)vt / 90, (uint32_t)(samples_written - 1));
+ 				if (audio_ && cap_us) { audio_->anchor(vt, cap_us); audio_->write(); }
+ 				vt += dur;
+ 			}
+@@ -888,13 +889,13 @@ void DVR::run_dvr() {
+ 					if (is_param_set(bytes, size)) {
+ 						// After the picture held, in the stream's order.
+ 						if (have_held) {
+-							put(held.bytes(), held.size(), nominal, true, held.us);
++							put(held.bytes(), held.size(), nominal, true, held.us, held.in_us);
+ 							held = Queued{};
+ 							have_held = false;
+ 						}
+ 						put(bytes, size, nominal, false);
+ 					} else {
+-						if (have_held) put(held.bytes(), held.size(), duration(held.us, q.us), true, held.us);
++						if (have_held) put(held.bytes(), held.size(), duration(held.us, q.us), true, held.us, held.in_us);
+ 						held = std::move(q);
+ 						have_held = true;
+ 					}
+@@ -903,7 +904,7 @@ void DVR::run_dvr() {
+ 		}
+ 	}
+ 	// The last picture: as long as one at the nominal rate.
+-	if (have_held && mux && !write_failed_) put(held.bytes(), held.size(), nominal, true, held.us);
++	if (have_held && mux && !write_failed_) put(held.bytes(), held.size(), nominal, true, held.us, held.in_us);
+ 	held = Queued{};
+ 	if (audio_) {   // PandoraOS: the sound to the pictures' end
+ 		if (mux && !write_failed_) audio_->finish(vt);
+@@ -965,7 +966,7 @@ void DVR::enqueueDvrPacket(std::shared_ptr<std::vector<uint8_t>> frame, uint64_t
+ 	uint64_t dropped = 0;
+ 	{
+ 		std::lock_guard<std::mutex> lock(mtx);
+-		if (queue_take(frame->data(), frame->size())) dvrQueue.push({frame, {}, us ? us : get_time_us()});
++		if (queue_take(frame->data(), frame->size())) dvrQueue.push({frame, {}, us ? us : get_time_us(), get_time_us()});
+ 		else dropped = queue_dropped;
+ 	}
+ 	if (dropped) { say_dropped(dropped); return; }
+@@ -976,7 +977,7 @@ void DVR::enqueueDvrPacket(const bus::PictureRef& pic, uint64_t us) {
+ 	uint64_t dropped = 0;
+ 	{
+ 		std::lock_guard<std::mutex> lock(mtx);
+-		if (queue_take(pic->data(), pic->len)) dvrQueue.push({nullptr, pic, us ? us : get_time_us()});
++		if (queue_take(pic->data(), pic->len)) dvrQueue.push({nullptr, pic, us ? us : get_time_us(), get_time_us()});
+ 		else dropped = queue_dropped;
+ 	}
+ 	if (dropped) { say_dropped(dropped); return; }
+@@ -1335,7 +1336,9 @@ bool DvrRecorder::start_recording() {
+         rec_screen_ = screen;
+     }
+     cam_back.on = false;
+-    dvr::Sidecars::instance().begin(dvr->path());   // PandoraOS 1.3: .srt/.gpx/.gcsv beside it
++    // PandoraOS 1.3: .srt/.gpx/.gcsv beside it. 1.12.5: .osd too, for the FPV stream (the screen has it in the picture).
++    const bool osd_file = !screen && settings_ && settings_->get(dvr::setting::dvr_osd_file) && fmt_ != DvrFormat::RAW;
++    dvr::Sidecars::instance().begin(dvr->path(), osd_file ? dvr->pictures() : nullptr);
+     web_reconcile();
+     return true;
+ }
+diff --git a/dvr/dvr.hpp b/dvr/dvr.hpp
+index 5d792ed..7bfb24a 100644
+--- a/dvr/dvr.hpp
++++ b/dvr/dvr.hpp
+@@ -47,6 +47,7 @@ enum DvrFormat {
+ #include "dvr/recording_target.hpp"
+ #include "dvr/replay_recording.hpp"
+ #include "dvr/audio_track.hpp"
++#include "dvr/osd_file.hpp"
+ 
+ class DVR {
+     private:
+@@ -80,6 +81,7 @@ class DVR {
+         // PandoraOS: the air unit's microphone, a track beside the video
+         // (dvr/audio_track.hpp); null without sound.
+         std::unique_ptr<DvrAudio> audio_;
++        std::shared_ptr<::dvr::PictureClock> pictures_ = std::make_shared<::dvr::PictureClock>();
+ 
+         std::mutex mtx;
+         std::condition_variable cv;
+@@ -93,6 +95,7 @@ class DVR {
+             std::shared_ptr<std::vector<uint8_t>> data;
+             bus::PictureRef pic;
+             uint64_t us;
++            uint64_t in_us = 0;            // when it came in here (us: the capture's, where the source has it)
+             const uint8_t* bytes() const { return pic ? pic->data() : data->data(); }
+             size_t size() const { return pic ? pic->len : data->size(); }
+         };
+@@ -258,6 +261,8 @@ class DVR {
+         // PandoraOS 1.9.1: when its first picture was written (get_time_us), 0 before -
+         // the recording's time 0, for the highlight clips' trick times.
+         uint64_t t0_us() const { return t0_us_.load(); }
++        // 1.12.5: where each picture stands in the file, for the OSD beside it (dvr/osd_file.hpp).
++        const std::shared_ptr<::dvr::PictureClock>& pictures() const { return pictures_; }
+         // Before init(): the screen encoder's bitrate and highest frame rate.
+         // max_bps > 0: variable rate under that ceiling.
+         void set_encoding(int bitrate_bps, int fps_cap, int max_bps = 0) {
+diff --git a/dvr/dvr_library.cpp b/dvr/dvr_library.cpp
+index 87632cc..279ddb1 100644
+--- a/dvr/dvr_library.cpp
++++ b/dvr/dvr_library.cpp
+@@ -370,7 +370,7 @@ int delete_recording(const std::string& name, const std::string& active) {
+     if (unlink(path.c_str()) != 0) return errno;
+     unlink(thumb_path(name).c_str());
+     unlink(telemetry_path(path).c_str());
+-    for (const char* ext : {".srt", ".gpx", ".gcsv"}) unlink((dvr::sidecar_stem(path) + ext).c_str());   // PandoraOS 1.3
++    for (const char* ext : {".srt", ".gpx", ".gcsv", ".osd"}) unlink((dvr::sidecar_stem(path) + ext).c_str());   // PandoraOS 1.3
+     // Made lasting (a power cut would bring it back) on the recordings'
+     // partition alone: sync() wrote out the whole system.
+     const int dfd = open(dir().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+diff --git a/dvr/dvr_recover.cpp b/dvr/dvr_recover.cpp
+index 84a0aa3..de226b1 100644
+--- a/dvr/dvr_recover.cpp
++++ b/dvr/dvr_recover.cpp
+@@ -1,4 +1,5 @@
+ #include "dvr/dvr_recover.hpp"
++#include "dvr/osd_file.hpp"
+ 
+ #include <dirent.h>
+ #include <fcntl.h>
+@@ -409,14 +410,19 @@ bool dvr_finalize_fragmented(const std::string& path) {
+ }
+ 
+ void dvr_recover_recordings(const std::string& dir, const std::function<std::string()>& busy) {
+-    std::vector<std::string> names;
++    std::vector<std::string> names, osds;
+     if (DIR* d = opendir(dir.c_str())) {
+         while (dirent* e = readdir(d)) {
+             const std::string n = e->d_name;
+             if (n.size() > 4 && n[0] != '.' && n.compare(n.size() - 4, 4, ".mp4") == 0) names.push_back(n);
++            if (n.size() > 4 && n[0] != '.' && n.compare(n.size() - 4, 4, ".osd") == 0) osds.push_back(n);
+         }
+         closedir(d);
+     }
++    for (const std::string& n : osds) {   // 1.12.5
++        if (busy && busy() == n.substr(0, n.size() - 4) + ".mp4") continue;
++        dvr::osd_file_mend(dir + "/" + n);
++    }
+     std::sort(names.begin(), names.end());
+     for (const std::string& n : names) {
+         if (busy && busy() == n) continue;
+diff --git a/dvr/osd_file.cpp b/dvr/osd_file.cpp
+new file mode 100644
+index 0000000..b92a91b
+--- /dev/null
++++ b/dvr/osd_file.cpp
+@@ -0,0 +1,194 @@
++// PandoraOS 1.12.5: see osd_file.hpp.
++#include "dvr/osd_file.hpp"
++
++#include <algorithm>
++#include <cstring>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace dvr {
++namespace {
++constexpr int kW = 53, kH = 20;                               // Walksnail's grid
++constexpr size_t kHead = 40, kFrame = 4 + kW * kH * 2;
++constexpr int kWideW = 60, kWideH = 22;
++constexpr size_t kWideHead = 22, kWideFrame = 8 + kWideW * kWideH * 2;
++constexpr uint32_t kStillMs = 1000;                           // an unchanged screen is written again after this
++constexpr size_t kMaxPics = 1024, kMaxWait = 64;              // about 8 s of pictures, 6 s of screens
++
++void u16(std::vector<uint8_t>& b, unsigned v) { b.push_back(v & 255); b.push_back(v >> 8 & 255); }
++void u32(std::vector<uint8_t>& b, uint32_t v) { u16(b, v & 0xffff); u16(b, v >> 16); }
++bool same(const OsdScreen& a, const OsdScreen& b) {
++    return a.inav == b.inav && a.w == b.w && a.h == b.h && !memcmp(a.code, b.code, sizeof a.code);
++}
++bool empty(const OsdScreen& s) {
++    for (const auto& r : s.code) for (uint16_t c : r) if (c && c != ' ') return false;
++    return true;
++}
++}  // namespace
++
++void PictureClock::picture(uint64_t us, uint64_t ms, uint32_t n) {
++    std::lock_guard<std::mutex> l(mu_);
++    if (pics_.size() >= kMaxPics) pics_.erase(pics_.begin(), pics_.begin() + kMaxPics / 2);   // nobody took them
++    pics_.push_back({us, (uint32_t)ms, n});
++}
++
++std::vector<PictureClock::Pic> PictureClock::take() {
++    std::vector<Pic> v;
++    v.reserve(256);
++    std::lock_guard<std::mutex> l(mu_);
++    v.swap(pics_);
++    return v;
++}
++
++void OsdFile::open(const std::string& stem, std::shared_ptr<PictureClock> clock) {
++    close(0);
++    clock_ = std::move(clock);
++    path_ = stem + ".osd";
++}
++
++void OsdFile::screen(uint64_t us, std::shared_ptr<const OsdScreen> s) {
++    if (!clock_) return;
++    if (wait_.size() >= kMaxWait) wait_.pop_front();
++    wait_.push_back({us, std::move(s)});
++}
++
++// The file, made with the first screen that has something on it.
++bool OsdFile::start(bool wide, bool inav) {
++    fd_ = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++    if (fd_ < 0) { bad_ = true; return false; }
++    wide_ = wide; inav_ = inav; n_ = 0;
++    buf_.clear();
++    const char* fc = inav ? "INAV" : "BTFL";
++    if (wide) {
++        const char* magic = "MSPOSD";
++        buf_.insert(buf_.end(), magic, magic + 7);
++        u16(buf_, 2);
++        buf_.insert(buf_.end(), {kWideW, kWideH, 24, 36});    // the characters' size as msp-osd has it for 60x22
++        u16(buf_, 0); u16(buf_, 0);
++        buf_.insert(buf_.end(), fc, fc + 5);
++    } else {
++        buf_.insert(buf_.end(), fc, fc + 4);
++        buf_.resize(36, 0);
++        u16(buf_, kW); u16(buf_, kH);
++    }
++    return true;
++}
++
++void OsdFile::put(const OsdScreen& s, uint32_t ms, uint32_t n) {
++    const size_t at = buf_.size();
++    if (wide_) {
++        u32(buf_, n); u32(buf_, kWideW * kWideH);
++        const int dx = (kWideW - s.w) / 2, dy = (kWideH - s.h) / 2;
++        buf_.resize(at + kWideFrame, 0);
++        for (int r = 0; r < s.h; ++r) for (int c = 0; c < s.w; ++c) {
++            uint8_t* p = &buf_[at + 8 + ((c + dx) * kWideH + r + dy) * 2];
++            p[0] = s.code[r][c] & 255; p[1] = s.code[r][c] >> 8;
++        }
++    } else {
++        u32(buf_, ms);
++        const int dx = (kW - s.w) / 2, dy = (kH - s.h) / 2;   // 60x22 come too late: its middle
++        buf_.resize(at + kFrame, 0);
++        for (int r = 0; r < s.h; ++r) for (int c = 0; c < s.w; ++c) {
++            if (r + dy < 0 || r + dy >= kH || c + dx < 0 || c + dx >= kW) continue;
++            uint8_t* p = &buf_[at + 4 + ((r + dy) * kW + c + dx) * 2];
++            p[0] = s.code[r][c] & 255; p[1] = s.code[r][c] >> 8;
++        }
++    }
++    ++n_;
++    // Whole screens at once: what a power cut leaves can be read.
++    size_t o = 0;
++    while (o < buf_.size()) {
++        const ssize_t k = ::write(fd_, buf_.data() + o, buf_.size() - o);
++        if (k <= 0) {   // the card is full: what is there stays readable
++            const off_t e = lseek(fd_, 0, SEEK_CUR);
++            if (e >= (off_t)o && ftruncate(fd_, e - (off_t)o)) {}
++            bad_ = true; --n_;
++            printf("dvr: the OSD file cannot be written, it ends here\n");
++            break;
++        }
++        o += (size_t)k;
++    }
++    buf_.clear();
++}
++
++void OsdFile::place(const Seen& x, const PictureClock::Pic& at) {
++    if (bad_) return;
++    const OsdScreen& s = *x.s;
++    const bool wide = s.w > kW || s.h > kH;
++    if (fd_ < 0) {
++        if (empty(s) || !start(wide, s.inav)) return;
++        put(OsdScreen{}, 0, 0);               // always two: the readers work out a rate from them
++        put(s, at.ms, at.n);
++    } else if (wide && !wide_ && at.ms < 5000) {
++        // INAV's 60x22 is only known after some screens (msp/inav_osd): once more, in its layout.
++        ::close(fd_); fd_ = -1;
++        if (!start(true, s.inav)) return;
++        put(OsdScreen{}, 0, 0);
++        put(s, at.ms, at.n);
++    } else {
++        if (same(s, *shown_) && at.ms - shown_ms_ < kStillMs) return;
++        if (s.inav != inav_ && !empty(s)) {
++            inav_ = s.inav;
++            if (::pwrite(fd_, inav_ ? "INAV" : "BTFL", 4, wide_ ? 17 : 0) != 4) bad_ = true;
++        }
++        put(s, at.ms, at.n);
++    }
++    shown_ = x.s; shown_ms_ = at.ms;
++}
++
++// Each waiting screen to the picture it was seen with: as far behind that one as it came, but
++// never past the next - a gap is shorter in the video.
++void OsdFile::step(uint64_t now_us) {
++    if (!clock_) return;
++    for (const PictureClock::Pic& p : clock_->take()) {
++        const Seen* last = nullptr;
++        PictureClock::Pic at{};
++        size_t used = 0;
++        for (; used < wait_.size() && wait_[used].us < p.us; ++used) {
++            const Seen& x = wait_[used];
++            PictureClock::Pic a{};
++            if (have_pic_) {
++                a = last_;
++                a.ms = (uint32_t)std::min<uint64_t>(p.ms, last_.ms + (x.us > last_.us ? (x.us - last_.us) / 1000 : 0));
++            }
++            // Several at one time (before the first picture, in a gap): the last of them.
++            if (last && a.ms != at.ms) place(*last, at);
++            last = &x; at = a;
++        }
++        if (last) place(*last, at);
++        wait_.erase(wait_.begin(), wait_.begin() + (long)used);
++        last_ = p; have_pic_ = true;
++    }
++    (void)now_us;
++}
++
++void OsdFile::sync() { if (fd_ >= 0) fsync(fd_); }
++
++void OsdFile::close(uint64_t now_us) {
++    if (clock_) {
++        step(now_us);
++        if (have_pic_ && !wait_.empty()) place(wait_.back(), last_);
++    }
++    if (fd_ >= 0) { fsync(fd_); ::close(fd_); fd_ = -1; }
++    clock_.reset(); wait_.clear(); shown_.reset(); buf_.clear();
++    have_pic_ = false; bad_ = false; shown_ms_ = 0;
++}
++
++void osd_file_mend(const std::string& path) {
++    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return;
++    char m[6] = {};
++    struct stat st{};
++    const bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && pread(fd, m, 6, 0) == 6;
++    const bool wide = ok && !memcmp(m, "MSPOSD", 6);
++    const bool ours = wide || (ok && (!memcmp(m, "BTFL", 4) || !memcmp(m, "INAV", 4)));
++    const off_t head = wide ? kWideHead : kHead, frame = wide ? kWideFrame : kFrame;
++    if (ours && st.st_size >= head + 2 * frame) {
++        const off_t whole = st.st_size - (st.st_size - head) % frame;
++        if (whole != st.st_size && ftruncate(fd, whole) == 0) { fsync(fd); printf("dvr: %s: its last, unfinished screen cut off\n", path.c_str()); }
++    } else if (ours || st.st_size == 0) unlink(path.c_str());
++    ::close(fd);
++}
++
++}  // namespace dvr
+diff --git a/dvr/osd_file.hpp b/dvr/osd_file.hpp
+new file mode 100644
+index 0000000..c9db209
+--- /dev/null
++++ b/dvr/osd_file.hpp
+@@ -0,0 +1,82 @@
++#pragma once
++// PandoraOS 1.12.5: a recording's VIDEO.osd - the flight controller's OSD as characters, beside a
++// recording of the FPV stream, which has none in its picture. Read by free programs that lay it over
++// the video on a PC. Two layouts, as those programs know them:
++//
++//   grids up to 53x20   Walksnail's own: "BTFL" or "INAV", 32 bytes, 53 and 20 as u16, then for each
++//                       change a time in ms (u32) and 53x20 codes (u16) row by row. Smaller grids
++//                       stand in the middle. (walksnail-osd-tool, backend/src/osd/)
++//   60x22 (DJIWTF)      msp-osd's version 2: "MSPOSD", 60, 22, ..., "INAV", then for each change the
++//                       number of the picture (u32), 1320 (u32) and 60x22 codes column by column
++//                       (msp-osd, jni/rec/rec.h; hd_fpv_video_tool, src/osd/dji/file.rs)
++//
++// All little endian. A code is the font's: INAV's second page counts from 256.
++//
++// The times are the video's, not the clock's: a gap in the pictures is shorter in the file than it
++// was (DVR::run_dvr), so each screen is put where the picture shown with it ended up (PictureClock).
++//
++// Nothing here waits: the screens and the pictures' places go into short lists, everything else is
++// the companions' own thread (dvr/sidecars).
++#include <cstdint>
++#include <cstdio>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++
++namespace dvr {
++
++// One screen of the flight controller, as it sent it.
++struct OsdScreen {
++    static constexpr int kMaxW = 60, kMaxH = 22;
++    bool inav = false;                        // INAV's own codes; else Betaflight's
++    int w = 53, h = 20;
++    uint16_t code[kMaxH][kMaxW] = {};         // 0: empty
++};
++
++// Where each picture stands in the file: told by the recorder's thread, asked by the companions'.
++class PictureClock {
++public:
++    struct Pic { uint64_t us; uint32_t ms, n; };      // when it came in (steady clock); its time and number in the video
++    void picture(uint64_t us, uint64_t ms, uint32_t n);
++    std::vector<Pic> take();
++private:
++    std::mutex mu_;
++    std::vector<Pic> pics_;
++};
++
++class OsdFile {
++public:
++    ~OsdFile() { close(0); }
++    void open(const std::string& stem, std::shared_ptr<PictureClock> clock);
++    bool is_open() const { return clock_ != nullptr; }
++    // A screen seen at `us`. Written once the picture after it is known.
++    void screen(uint64_t us, std::shared_ptr<const OsdScreen> s);
++    void step(uint64_t now_us);
++    void sync();
++    // What is waiting is written; a file with nothing in it is not kept.
++    void close(uint64_t now_us);
++    int written() const { return n_; }
++private:
++    struct Seen { uint64_t us; std::shared_ptr<const OsdScreen> s; };
++    void place(const Seen& s, const PictureClock::Pic& at);
++    void put(const OsdScreen& s, uint32_t ms, uint32_t n);
++    bool start(bool wide, bool inav);
++    std::shared_ptr<PictureClock> clock_;
++    std::string path_;
++    int fd_ = -1;
++    bool wide_ = false, inav_ = false, bad_ = false;
++    std::deque<Seen> wait_;
++    bool have_pic_ = false;
++    PictureClock::Pic last_{};                 // the last picture known
++    std::shared_ptr<const OsdScreen> shown_;   // the last one written
++    uint32_t shown_ms_ = 0;
++    std::vector<uint8_t> buf_;
++    int n_ = 0;
++};
++
++// After a power cut: a file's last, unfinished screen is cut off, one without any goes.
++void osd_file_mend(const std::string& path);
++
++}  // namespace dvr
+diff --git a/dvr/settings.hpp b/dvr/settings.hpp
+index 4b0a555..fdeaa1e 100644
+--- a/dvr/settings.hpp
++++ b/dvr/settings.hpp
+@@ -39,6 +39,9 @@ inline constexpr Setting<int> dvr_auto{"dvr_auto", 0};
+ // PandoraOS 1.6: DVR > Sound - the air unit's microphone in the recordings
+ // (an AAC track; needs PandoraOS Air 1.6 or later on the air unit).
+ inline constexpr Setting<bool> dvr_audio{"dvr_audio", true};
++// PandoraOS 1.12.5: DVR > OSD File - the flight controller's OSD beside a recording
++// of the FPV stream, as VIDEO.osd (dvr/osd_file.hpp).
++inline constexpr Setting<bool> dvr_osd_file{"dvr_osd_file", true};
+ // The web view's screen encoder: frames a second, and its ceiling, kbps.
+ inline constexpr Setting<int> web_fps{"web_fps", 30};
+ inline constexpr Setting<int> web_kbps{"web_kbps", 5000};
+diff --git a/dvr/sidecars.cpp b/dvr/sidecars.cpp
+index 4816675..44bf80b 100644
+--- a/dvr/sidecars.cpp
++++ b/dvr/sidecars.cpp
+@@ -70,12 +70,16 @@ Sidecars::~Sidecars() {
+     if (worker_.joinable()) worker_.join();
+ }
+ 
+-void Sidecars::begin(const std::string& video) {
++void Sidecars::begin(const std::string& video, std::shared_ptr<PictureClock> clock) {
+     std::lock_guard<std::mutex> l(mu_);
+     Job j{};
+     j.kind = Job::Begin;
+     j.path = video;
+     j.us = steady_us();
++    osd_on_ = clock != nullptr;
++    osd_asked_us_ = osd_sent_us_ = 0;
++    osd_last_.reset();
++    j.clock = std::move(clock);
+     jobs_.push_back(std::move(j));
+     active_ = true;
+     last_telem_us_ = 0;
+@@ -85,9 +89,11 @@ void Sidecars::begin(const std::string& video) {
+ void Sidecars::end() {
+     std::lock_guard<std::mutex> l(mu_);
+     if (!active_) return;
+-    active_ = false;
++    active_ = osd_on_ = false;
++    osd_last_.reset();
+     Job j{};
+     j.kind = Job::End;
++    j.us = steady_us();
+     jobs_.push_back(std::move(j));
+     wake_.notify_one();
+ }
+@@ -106,6 +112,32 @@ void Sidecars::telemetry(const SideTelem& t) {
+     wake_.notify_one();
+ }
+ 
++bool Sidecars::osd_due() {
++    const uint64_t now = steady_us();
++    std::lock_guard<std::mutex> l(mu_);
++    if (!osd_on_ || (osd_asked_us_ && now - osd_asked_us_ < 100000ULL)) return false;
++    osd_asked_us_ = now;
++    return true;
++}
++
++void Sidecars::osd(std::shared_ptr<const OsdScreen> s) {
++    const uint64_t now = steady_us();
++    std::lock_guard<std::mutex> l(mu_);
++    if (!osd_on_ || !s) return;
++    if (osd_last_ && now - osd_sent_us_ < 1000000ULL && osd_last_->inav == s->inav && osd_last_->w == s->w &&
++        osd_last_->h == s->h && !memcmp(osd_last_->code, s->code, sizeof s->code)) return;
++    if (osd_waiting_ >= 20 || jobs_.size() >= kMaxJobs) { dropped_++; return; }   // the card is behind
++    osd_last_ = s;
++    osd_sent_us_ = now;
++    ++osd_waiting_;
++    Job j{};
++    j.kind = Job::Osd;
++    j.us = now;
++    j.screen = std::move(s);
++    jobs_.push_back(std::move(j));
++    wake_.notify_one();
++}
++
+ void Sidecars::imu(const air::ImuBatch& b) {
+     if (!b.n) return;
+     std::lock_guard<std::mutex> l(mu_);
+@@ -119,6 +151,7 @@ void Sidecars::imu(const air::ImuBatch& b) {
+ }
+ 
+ void Sidecars::run() {
++    OsdFile osd;
+     FILE *srt = nullptr, *gpx = nullptr, *gcsv = nullptr;
+     std::string stem;
+     uint64_t start_us = 0;
+@@ -129,7 +162,9 @@ void Sidecars::run() {
+     // pulled) right after a flight kept empty files in 1.3 test 1.
+     auto sync = [](FILE* f) { if (f) { fflush(f); fsync(fileno(f)); } };
+     uint64_t last_sync_us = 0;
+-    auto close_all = [&]() {
++    auto close_all = [&](uint64_t now) {
++        const bool with_osd = osd.is_open();
++        osd.close(now);
+         sync(srt); sync(gpx); sync(gcsv);
+         if (srt) { fclose(srt); srt = nullptr; if (!srt_n) unlink((stem + ".srt").c_str()); }
+         if (gpx) {
+@@ -141,8 +176,8 @@ void Sidecars::run() {
+         if (!stem.empty()) {
+             uint64_t dropped;
+             { std::lock_guard<std::mutex> l(mu_); dropped = dropped_; dropped_ = 0; }
+-            printf("dvr: companions done - %d subtitles, %d GPS points, %llu IMU samples%s\n", srt_n, gpx_n,
+-                   (unsigned long long)imu_n, dropped ? " (some dropped: card slow)" : "");
++            printf("dvr: companions done - %d subtitles, %d GPS points, %llu IMU samples, %d OSD screens%s\n", srt_n, gpx_n,
++                   (unsigned long long)imu_n, with_osd ? osd.written() : 0, dropped ? " (some dropped: card slow)" : "");
+         }
+         stem.clear();
+     };
+@@ -154,10 +189,12 @@ void Sidecars::run() {
+             if (jobs_.empty()) break;   // quit_ with nothing left
+             j = std::move(jobs_.front());
+             jobs_.pop_front();
++            if (j.kind == Job::Osd) --osd_waiting_;
+         }
+         if (j.kind == Job::Begin) {
+-            close_all();
++            close_all(j.us);
+             stem = sidecar_stem(j.path);
++            if (j.clock) osd.open(stem, std::move(j.clock));
+             start_us = j.us;
+             srt_n = gpx_n = 0; imu_n = 0; imu_t0 = 0; last_gpx_us = 0; gcsv_head = false; last_sync_us = 0;
+             srt = fopen((stem + ".srt").c_str(), "w");
+@@ -167,12 +204,15 @@ void Sidecars::run() {
+                            "<gpx version=\"1.1\" creator=\"PandoraOS\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
+                            "  <trk><name>PandoraOS</name>\n    <trkseg>\n", gpx);
+         } else if (j.kind == Job::End) {
+-            close_all();
++            close_all(j.us);
++        } else if (j.kind == Job::Osd) {
++            osd.screen(j.us, std::move(j.screen));
++            osd.step(j.us);
+         } else if (j.kind == Job::Telem && !stem.empty()) {
+             const SideTelem& t = j.t;
+             if (!last_sync_us || j.us - last_sync_us >= 2000000ULL) {   // every 2 s
+                 last_sync_us = j.us;
+-                sync(srt); sync(gpx); sync(gcsv);
++                sync(srt); sync(gpx); sync(gcsv); osd.sync();
+             }
+             const uint64_t rel = j.us > start_us ? j.us - start_us : 0;
+             if (srt) {
+@@ -246,7 +286,7 @@ void Sidecars::run() {
+             }
+         }
+     }
+-    close_all();
++    close_all(steady_us());
+ }
+ 
+ }  // namespace dvr
+diff --git a/dvr/sidecars.hpp b/dvr/sidecars.hpp
+index 7362460..9d73c0b 100644
+--- a/dvr/sidecars.hpp
++++ b/dvr/sidecars.hpp
+@@ -3,6 +3,7 @@
+ // it records - VIDEO.srt (telemetry as subtitles, 5 a second, for an overlay in
+ // DaVinci Resolve and the like), VIDEO.gpx (the GPS track, when there is one)
+ // and VIDEO.gcsv (the air unit's gyro and accelerometer, for Gyroflow).
++// 1.12.5: and VIDEO.osd, the flight controller's OSD (dvr/osd_file.hpp).
+ //
+ // Everything goes through one queue to one thread of its own: a slow card
+ // costs these files samples (counted), never the recording or the picture.
+@@ -10,10 +11,12 @@
+ #include <condition_variable>
+ #include <cstdint>
+ #include <deque>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <thread>
+ 
++#include "dvr/osd_file.hpp"
+ #include "system/air/imu.hpp"
+ 
+ namespace dvr {
+@@ -35,23 +38,30 @@ class Sidecars {
+ public:
+     static Sidecars& instance();
+     ~Sidecars();
+-    // The video's path, as the recorder opens it; non-blocking.
+-    void begin(const std::string& video);
++    // The video's path, as the recorder opens it; non-blocking. clock: with an
++    // OSD file, its times from there.
++    void begin(const std::string& video, std::shared_ptr<PictureClock> clock = nullptr);
+     void end();
+     bool active() const { std::lock_guard<std::mutex> l(mu_); return active_; }
+     // From the HUD's clock (any rate: kept to 5 a second here).
+     void telemetry(const SideTelem& t);
++    // The flight controller's screen for the OSD file: whether one is wanted now
++    // (10 a second at most), and the one there is (kept only when it is another).
++    bool osd_due();
++    void osd(std::shared_ptr<const OsdScreen> s);
+     // From the IMU reader, every batch.
+     void imu(const air::ImuBatch& b);
+ 
+ private:
+     Sidecars();
+     struct Job {
+-        enum Kind { Begin, End, Telem, Imu } kind;
++        enum Kind { Begin, End, Telem, Imu, Osd } kind;
+         std::string path;
+         uint64_t us = 0;       // steady clock, microseconds
+         SideTelem t;
+         air::ImuBatch b;
++        std::shared_ptr<PictureClock> clock;
++        std::shared_ptr<const OsdScreen> screen;
+     };
+     void run();
+     mutable std::mutex mu_;
+@@ -59,11 +69,15 @@ private:
+     std::deque<Job> jobs_;
+     bool active_ = false, quit_ = false;
+     uint64_t last_telem_us_ = 0;
++    bool osd_on_ = false;
++    uint64_t osd_asked_us_ = 0, osd_sent_us_ = 0;
++    std::shared_ptr<const OsdScreen> osd_last_;
++    int osd_waiting_ = 0;                // in jobs_
+     uint64_t dropped_ = 0;
+     std::thread worker_;
+ };
+ 
+-// Their paths: the video's name with .srt, .gpx and .gcsv for its extension.
++// Their paths: the video's name with .srt, .gpx, .gcsv and .osd for its extension.
+ std::string sidecar_stem(const std::string& video);
+ 
+ }  // namespace dvr
+diff --git a/dvr/writer.cpp b/dvr/writer.cpp
+index dab675e..1653ec6 100644
+--- a/dvr/writer.cpp
++++ b/dvr/writer.cpp
+@@ -75,8 +75,8 @@ std::vector<std::pair<time_t, std::string>> recordings_in(const std::string& dir
+ // A recording's companions: its gallery thumbnail and its telemetry sidecar.
+ std::vector<std::string> companions(const std::string& dir, const std::string& path) {
+     const std::string name = path.substr(path.find_last_of('/') + 1);
+-    const std::string stem = dvr::sidecar_stem(path);   // PandoraOS 1.3: .srt/.gpx/.gcsv
+-    return {dvr_lib::thumb_path(dir, name), dvr_lib::telemetry_path(path), stem + ".srt", stem + ".gpx", stem + ".gcsv"};
++    const std::string stem = dvr::sidecar_stem(path);   // PandoraOS 1.3: .srt/.gpx/.gcsv, 1.12.5: .osd
++    return {dvr_lib::thumb_path(dir, name), dvr_lib::telemetry_path(path), stem + ".srt", stem + ".gpx", stem + ".gcsv", stem + ".osd"};
+ }
+ }
+ // The free space kept on the card while recording: a minute of the recording
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 35b77ca..908f174 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -141,6 +141,8 @@
+     {"Sound", "Ton"},
+     {"USB Camera", "USB-Kamera"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Ein Handy oder PC am USB-C-Anschluss des VRX sieht den Bildschirm als Webcam: USB-C-Datenkabel, unter Android eine App wie USB Camera, am PC OBS oder die Kamera-App. 720p mit bis zu 60 oder 1080p mit bis zu 30 Bildern pro Sekunde, ohne Ton. Solange sie geöffnet ist, steigt die Latenz des FPV-Bilds um etwa 1 ms, wie bei einer Bildschirmaufnahme. Beim Umschalten ist das USB-Netzwerk kurz weg."},
++    {"OSD File", "OSD-Datei"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "Neben einer Aufnahme des FPV-Bilds wird das OSD des Flight Controllers in eine Datei mit gleichem Namen und der Endung .osd geschrieben. Ein kostenloses Programm wie Walksnail OSD Tool legt es am PC über das Video. Eine Bildschirmaufnahme hat das OSD schon im Bild und bekommt keine Datei. Zeigt dein OSD Koordinaten, stehen sie auch in der Datei. Gilt ab der nächsten Aufnahme."},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "AN, aber am Kabel hängt noch nichts, das den VRX als Kamera annimmt. Es muss ein USB-C-Datenkabel sein, kein reines Ladekabel. Am Handy: OTG in den Einstellungen erlauben oder in der USB-Benachrichtigung wählen, dass das Handy das andere Gerät steuert. Hilft das nicht: Kabel umdrehen oder am PC USB-A auf USB-C nehmen."},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Verbunden. Jetzt am Handy oder PC die App öffnen (USB Camera, OBS) und PandoraOS als Kamera wählen."},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Das Handy oder der PC zeigt den Bildschirm. Neben einer Bildschirmaufnahme in anderer Größe bekommt es nur etwa 5 Bilder pro Sekunde: Die Aufnahme geht vor."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index ac98da5..ad87d59 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -533,6 +533,8 @@
+     {"Sound", "Sonido"},
+     {"USB Camera", "Cámara USB"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un móvil o un PC en el puerto USB-C del VRX ve la pantalla como una webcam: un cable USB-C de datos, en Android una app como USB Camera, en el PC OBS o la app de cámara. 720p hasta 60 o 1080p hasta 30 imágenes por segundo, sin sonido. Mientras está abierta, la latencia del vídeo FPV sube cerca de 1 ms, como al grabar la pantalla. Al cambiarla, la red USB se corta un momento."},
++    {"OSD File", "Archivo OSD"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "Junto a una grabación de la imagen FPV, el OSD de la controladora de vuelo se guarda en un archivo con el mismo nombre y la extensión .osd. Un programa gratuito como Walksnail OSD Tool lo pone sobre el vídeo en el PC. Una grabación de pantalla ya lleva el OSD en la imagen y no recibe archivo. Si tu OSD muestra coordenadas, también están en el archivo. Vale desde la próxima grabación."},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "Activada, pero nada en el cable toma aún el VRX como cámara. Hace falta un cable USB-C de datos, no uno solo de carga. En el móvil: permite OTG en los ajustes, o elige en la notificación USB que el móvil controle el otro dispositivo. Si no funciona: gira el cable, o usa USB-A a USB-C en un PC."},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Conectado. Abre ahora la app en el móvil o el PC (USB Camera, OBS) y elige PandoraOS como cámara."},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "El móvil o el PC muestra la pantalla. Junto a una grabación de pantalla de otro tamaño solo recibe unas 5 imágenes por segundo: la grabación va primero."},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index d81c44d..4b08e4b 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -533,6 +533,8 @@
+     {"Sound", "Son"},
+     {"USB Camera", "Caméra USB"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un téléphone ou un PC sur le port USB-C du VRX voit l'écran comme une webcam : un câble USB-C data, sur Android une app comme USB Camera, sur PC OBS ou l'app caméra. 720p jusqu'à 60 ou 1080p jusqu'à 30 images par seconde, sans son. Tant qu'elle est ouverte, la latence du flux FPV augmente d'environ 1 ms, comme avec un enregistrement d'écran. Le changement coupe le réseau USB un instant."},
++    {"OSD File", "Fichier OSD"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "À côté d'un enregistrement de l'image FPV, l'OSD du contrôleur de vol est écrit dans un fichier du même nom avec l'extension .osd. Un programme gratuit comme Walksnail OSD Tool le place sur la vidéo sur PC. Un enregistrement de l'écran a déjà l'OSD dans l'image et ne reçoit pas de fichier. Si ton OSD affiche des coordonnées, elles sont aussi dans le fichier. Valable dès le prochain enregistrement."},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "ON, mais rien au bout du câble ne voit encore le VRX comme caméra. Il faut un câble USB-C data, pas un câble de charge seule. Sur le téléphone : autorise l'OTG dans les réglages, ou choisis dans la notification USB que le téléphone contrôle l'autre appareil. Toujours rien : inverse le câble, ou essaie USB-A vers USB-C sur un PC."},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Connecté. Ouvre l'app sur le téléphone ou le PC (USB Camera, OBS) et choisis PandoraOS comme caméra."},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Le téléphone ou le PC affiche l'écran. Pendant un enregistrement d'écran d'une autre taille, il ne reçoit qu'environ 5 images par seconde : l'enregistrement passe d'abord."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index efc2dc6..3d1a17d 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -533,6 +533,8 @@
+     {"Sound", "Audio"},
+     {"USB Camera", "Camera USB"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "Un telefono o un PC sulla porta USB-C del VRX vede lo schermo come una webcam: un cavo dati USB-C, su Android un'app come USB Camera, sul PC OBS o l'app fotocamera. 720p fino a 60 o 1080p fino a 30 immagini al secondo, senza audio. Finché è aperta, la latenza del video FPV sale di circa 1 ms, come in una registrazione dello schermo. Quando la cambi, la rete USB cade per un attimo."},
++    {"OSD File", "File OSD"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "Accanto a una registrazione dell'immagine FPV, l'OSD del flight controller viene scritto in un file con lo stesso nome e l'estensione .osd. Un programma gratuito come Walksnail OSD Tool lo mette sul video al PC. Una registrazione dello schermo ha già l'OSD nell'immagine e non riceve il file. Se il tuo OSD mostra le coordinate, sono anche nel file. Vale dalla prossima registrazione."},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "Attiva, ma nulla sul cavo usa ancora il VRX come camera. Serve un cavo USB-C per dati, non solo per la ricarica. Sul telefono: consenti OTG nelle impostazioni, o scegli nella notifica USB che sia il telefono a controllare l'altro dispositivo. Se non va: gira il cavo, o usa USB-A verso USB-C su un PC."},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "Collegato. Ora apri l'app sul telefono o sul PC (USB Camera, OBS) e scegli PandoraOS come camera."},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "Il telefono o il PC mostra lo schermo. Accanto a una registrazione dello schermo di altra dimensione riceve solo circa 5 immagini al secondo: la registrazione viene prima."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index a828dba..5f4375d 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -534,6 +534,8 @@
+     {"Sound", "音声"},
+     {"USB Camera", "USB カメラ"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "VRX の USB-C 端子につないだスマートフォンや PC から、画面がウェブカメラとして見えます。USB-C データケーブルを使い、Android では USB Camera などのアプリ、PC では OBS かカメラアプリで開きます。720p は毎秒最大 60 枚、1080p は最大 30 枚、音声なし。開いている間は画面録画と同じく FPV 映像の遅延が約 1 ms 増えます。切り替え時に USB ネットワークが一瞬切れます。"},
++    {"OSD File", "OSD ファイル"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "FPV 映像の録画では、フライトコントローラーの OSD を同じ名前で拡張子 .osd のファイルに書き込みます。PC では Walksnail OSD Tool などのプログラムで動画に重ねられます。画面の録画には OSD が映っているため、ファイルは作りません。OSD に座標を表示している場合は、ファイルにも座標が入ります。次の録画から有効です。"},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "オンですが、ケーブルの先に VRX をカメラとして使う機器がまだありません。充電専用ではなくデータ対応の USB-C ケーブルが必要です。スマートフォンでは設定で OTG を許可するか、USB の通知で「このデバイスが接続先を制御」を選んでください。だめなら、ケーブルを逆向きにするか、PC で USB-A から USB-C のケーブルを試してください。"},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "接続しました。スマートフォンか PC でアプリ（USB Camera、OBS）を開き、カメラに PandoraOS を選んでください。"},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "スマートフォンか PC が画面を表示しています。サイズの違う画面録画と同時のときは毎秒約 5 枚だけになります。録画が優先です。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index d024dad..aa0de65 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -533,6 +533,8 @@
+     {"Sound", "声音"},
+     {"USB Camera", "USB 摄像头"},
+     {"A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment.", "接在 VRX 的 USB-C 口上的手机或电脑会把屏幕当作网络摄像头：使用 USB-C 数据线，安卓用 USB Camera 之类的应用，电脑用 OBS 或相机应用。720p 每秒最多 60 帧，1080p 最多 30 帧，无声音。打开期间 FPV 画面延迟增加约 1 毫秒，与屏幕录像相同。切换时 USB 网络会短暂断开。"},
++    {"OSD File", "OSD 文件"},
++    {"Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording.", "录制 FPV 画面时，飞控的 OSD 会写入一个同名、扩展名为 .osd 的文件。在电脑上可用 Walksnail OSD Tool 等程序把它叠加到视频上。屏幕录像的画面中已有 OSD，不会生成文件。如果 OSD 显示 GPS 位置，文件中也会包含该位置。从下一次录像起生效。"},
+     {"ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.", "已开启，但线的另一端还没有设备把 VRX 当作摄像头。需要能传数据的 USB-C 线，不能是仅充电的线。在手机上：在设置里允许 OTG，或在 USB 通知中选择由手机控制另一台设备。仍不行：把线调换方向，或在电脑上用 USB-A 转 USB-C 线。"},
+     {"Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.", "已连接。现在在手机或电脑上打开应用（USB Camera、OBS），选择 PandoraOS 作为摄像头。"},
+     {"The phone or PC is showing the screen. Beside a screen recording of another size it gets only about 5 pictures a second: the recording comes first.", "手机或电脑正在显示屏幕。若同时有另一尺寸的屏幕录像，每秒只有约 5 帧：录像优先。"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 3febe23..ab4cbbf 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -98,6 +98,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     menu_dvr_audio = settings_.get(dvr::setting::dvr_audio) ? 1 : 0;
+     menu_dvr_size = settings_.get(dvr::setting::dvr_screen_size) == 1 ? 1 : 0;
+     menu_usb_cam_ = settings_.get(dvr::setting::usb_camera) == 1 ? 1 : 0;
++    menu_osd_file_ = settings_.get(dvr::setting::dvr_osd_file) ? 1 : 0;
+     assist_init();   // PandoraOS 1.8.1-t3: tricks, Signal Compass, crash assistant
+     kg::audio_link().enabled = menu_dvr_audio != 0;
+     gps_load();
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 5d438b0..4ad5c28 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1033,6 +1033,8 @@ class OSD : public display::VideoListener {
+         int  menu_dvr_auto = 0;          // PandoraOS 1.3: DVR > Auto Record (dvr_auto)
+         int  menu_dvr_audio = 1;         // PandoraOS 1.6: DVR > Sound (dvr_audio)
+         int  menu_dvr_size = 0;          // PandoraOS 1.10.1: DVR > Screen Size (dvr_screen_size)
++        int  menu_osd_file_ = 1;         // 1.12.5: DVR > OSD File (dvr_osd_file)
++        static int dvr_osd_row();        // its row: the screen recording's two come before it
+         int  menu_usb_cam_ = 0;          // PandoraOS 1.12.3: DVR > USB Camera (usb_camera)
+         bool auto_starting_ = false;     // its start under way on a thread of its own (osd_mutex)
+         bool auto_rec_started_ = false;  // the recording running is Auto Record's
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 1b28056..69bc9b0 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -416,6 +416,11 @@ void OSD::frame_timers() {
+         st.rx_kbps = L.rx_data_rate_kbps;
+         st.arm = arm;
+         dvr::Sidecars::instance().telemetry(st);
++        if (dvr::Sidecars::instance().osd_due()) {   // 1.12.5: the flight controller's OSD beside it
++            auto s = std::make_shared<dvr::OsdScreen>();
++            msp_osd.raw_screen(&s->inav, &s->w, &s->h, [&s](int r, int c, uint16_t code) { s->code[r][c] = code; });
++            dvr::Sidecars::instance().osd(std::move(s));
++        }
+     }
+     assist_dvr_service();   // PandoraOS 1.8.1-t3: the crash assistant's recording and replay
+     if (auto_start) {
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index d2570ee..ce2cc74 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -439,6 +439,7 @@ int OSD::video_row(int shown) const {
+     return !scene && row >= 2 ? row + 1 : row;
+ }
+ 
++int OSD::dvr_osd_row() { return platform::caps().screen_enc ? 8 : 6; }
+ #if !KESTREL_SOFT_HUD
+ bool OSD::box_lacks(int, int) const { return false; }
+ #else
+@@ -577,7 +578,7 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+                         "No impact on the FPV feed's latency.";
+         }
+     }
+-    if (tab == kTabDvr && i == 7 && menu_usb_cam_) {   // 1.12.3: how it stands
++    if (tab == kTabDvr && i == 7 && i != dvr_osd_row() && menu_usb_cam_) {   // 1.12.3: how it stands
+         switch (dvr::UsbCamera::instance().state()) {
+         case dvr::UsbCamera::kNoHost: return "ON, but nothing on the cable takes the VRX for a camera yet. It needs a USB-C cable for data, not one for charging only. On the phone: allow OTG in its settings, or choose in the USB notification that the phone controls the other device. No luck: try the cable the other way round, or USB-A to USB-C on a PC.";
+         case dvr::UsbCamera::kHost: return "Connected. Now open the app on the phone or PC (USB Camera, OBS) and choose PandoraOS as the camera.";
+@@ -1045,6 +1046,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         // PandoraOS 1.12.3: row 7 (dvr/usb_camera.hpp).
+         if (platform::caps().screen_enc)
+             items.push_back({"USB Camera", 1, "A phone or PC on the VRX's USB-C port sees the screen as a webcam: a USB-C data cable, on Android an app like USB Camera, on a PC OBS or the camera app. 720p up to 60 or 1080p up to 30 pictures a second, no sound. While it is open the FPV feed's latency grows by about 1 ms, as in a screen recording. Switching it takes the USB network away for a moment."});
++        // 1.12.5: dvr/osd_file.hpp, its row dvr_osd_row().
++        items.push_back({"OSD File", 1, "Beside a recording of the FPV stream, the flight controller's OSD is written to a file of the same name ending in .osd. A free program such as Walksnail OSD Tool puts it on the video on a PC. A screen recording has the OSD in the picture and gets no file. If your OSD shows coordinates, they are in the file too. Takes effect with the next recording."});
+     } else if (tab == kTabAirInfo) { // AIR UNIT > INFO - what the linked air unit says it is
+         // The first rows are stock's Device Info for the air unit (TX HW / SN / SW
+         // Version), worked out as stock does, so they read the same for either air
+@@ -1557,7 +1560,7 @@ bool OSD::menu_row_applies_live(int tab, int index) {
+     // SYSTEM: WiFi AP waits for Enter, after its antenna warning has been
+     // shown; it does not apply as it is stepped.
+     // The time zone applies as it is walked: the clock follows it.
+-    if (tab == kTabDvr) return index >= 4 && index <= 7;   // Auto Record, Sound, Screen Size; 1.12.3: USB Camera
++    if (tab == kTabDvr) return index >= 4 && index <= 8;   // Auto Record, Sound, Screen Size; 1.12.3: USB Camera; 1.12.5: OSD File
+     if (tab == kTabPlay) return index == kPlayTricks || index == kPlayHighlights || index == kPlayRaceSize;   // 1.12
+     if (tab == kTabSystem) return (index >= kSysLicence && index <= kSysTimezone) || index == kSysLang || index == kSysAnim || index == kSysGreet ||
+                                   index == kSysTones || index == kSysVoice || index == kSysBackup ||
+@@ -1905,6 +1908,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+     } else if (menu_tab == kTabDvr) {
+         if (menu_index == 0) {
+             menu_dvr_source = menu_step(menu_dvr_source, dir, 2);
++        } else if (menu_index == dvr_osd_row()) {
++            menu_osd_file_ = menu_step(menu_osd_file_, dir, 2);
++            if (!menu_stepping_) {
++                settings_.set(dvr::setting::dvr_osd_file, menu_osd_file_ != 0);
++                printf("menu: osd file %s\n", menu_osd_file_ ? "on" : "off");
++            }
+         } else if (menu_index == 4) {
+             menu_dvr_auto = menu_step(menu_dvr_auto, dir, 2);
+             if (!menu_stepping_) {
+@@ -2344,6 +2353,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 static const char* kSource[2] = { "FPV", "SCREEN" };
+                 int src = (menu_dvr_source >= 0 && menu_dvr_source < 2) ? menu_dvr_source : 0;
+                 snprintf(val_buf, cap, "< %s >", kSource[src]);
++            } else if (i == dvr_osd_row()) {
++                snprintf(val_buf, cap, "%s", menu_osd_file_ ? "< ON >" : "< OFF >");
+             } else if (i == 1) {
+                 snprintf(val_buf, cap, "%s", dvr_dir_.c_str());
+             } else if (i == 2) {
+diff --git a/msp/msp_osd.cpp b/msp/msp_osd.cpp
+index 17ad61c..d9c7fd4 100644
+--- a/msp/msp_osd.cpp
++++ b/msp/msp_osd.cpp
+@@ -558,6 +558,18 @@ void MspOsd::show_locked() {
+     note_blink_locked();
+ }
+ 
++void MspOsd::raw_screen(bool* inav, int* w, int* h, const std::function<void(int, int, uint16_t)>& out) {
++    std::lock_guard<std::mutex> lock(mtx);
++    *inav = fc_inav_ == 1 && inav_.own();
++    *w = shown_w_; *h = shown_h_;
++    for (int r = 0; r < shown_h_; ++r)
++        for (int c = 0; c < shown_w_; ++c) {
++            const Cell& x = grid[r][c];
++            const uint16_t code = (uint16_t)((x.char_idx & 0xff) | (*inav ? (x.attr & 3) << 8 : 0));
++            if (code && code != ' ') out(r, c, code);
++        }
++}
++
+ void MspOsd::set_inav_grid(int g) {
+     std::lock_guard<std::mutex> lock(mtx);
+     if (g < 0 || g >= msp::inav::kGrids) g = msp::inav::kAuto;
+diff --git a/msp/msp_osd.hpp b/msp/msp_osd.hpp
+index d0bebff..6ba1a67 100644
+--- a/msp/msp_osd.hpp
++++ b/msp/msp_osd.hpp
+@@ -275,6 +275,10 @@ class MspOsd {
+         static int grid_h() { return GRID_H; }
+         // 1.12.5: the canvas on the link: 53x20, or what INAV draws on.
+         void canvas_size(int* w, int* h) { std::lock_guard<std::mutex> l(mtx); *w = shown_w_; *h = shown_h_; }
++        // 1.12.5: the screen as the flight controller sent it, for the recording's OSD file
++        // (dvr/osd_file.hpp): out(row, column, code) for each cell with something in it.
++        // Betaflight's colours (its attribute) are left out: not every font has their pages.
++        void raw_screen(bool* inav, int* w, int* h, const std::function<void(int, int, uint16_t)>& out);
+         // INAV's 30x16. No lock: for draw_region()'s callback, which runs inside it.
+         bool canvas_wide() const { return shown_w_ <= 30; }
+         void set_inav_grid(int grid);           // msp::inav::Grid
+diff --git a/tools/test/osd_file_test.cpp b/tools/test/osd_file_test.cpp
+new file mode 100644
+index 0000000..3da4029
+--- /dev/null
++++ b/tools/test/osd_file_test.cpp
+@@ -0,0 +1,245 @@
++// PandoraOS 1.12.5: a recording's .osd (dvr/osd_file.hpp), read back the way the PC programs read
++// it, against the screen the flight controller sent - each of INAV's modes and Betaflight.
++#include "dvr/osd_file.hpp"
++#include "dvr/dvr_recover.hpp"
++#include "dvr/sidecars.hpp"
++#include "msp/msp_osd.hpp"
++#include "tools/test/inav_screens.hpp"
++
++#include <chrono>
++#include <csignal>
++#include <cstdlib>
++#include <fstream>
++#include <iterator>
++#include <sys/resource.h>
++#include <sys/stat.h>
++#include <thread>
++#include <unistd.h>
++
++using namespace inavtest;
++static int fails = 0;
++static std::string where;
++#define CHECK(x) do { if (!(x)) { ++fails; std::printf("%s: line %d: %s\n", where.c_str(), __LINE__, #x); } } while (0)
++
++// The file as walksnail-osd-tool (osd_file.rs, frame.rs) or msp-osd's readers take it.
++struct Read {
++    bool ok = false, wide = false;
++    std::string fc;
++    int w = 0, h = 0;
++    struct F { uint32_t t; std::vector<uint16_t> c; uint16_t at(int r, int x, int w) const { return c[r * w + x]; } };
++    std::vector<F> f;   // t: ms, or the picture's number; c row by row
++};
++static Read parse(const std::string& path) {
++    std::ifstream in(path, std::ios::binary);
++    const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
++    auto u16 = [&](size_t o) { return (uint16_t)(b[o] | b[o + 1] << 8); };
++    auto u32 = [&](size_t o) { return (uint32_t)(u16(o) | (uint32_t)u16(o + 2) << 16); };
++    Read r;
++    if (b.size() < 40) return r;
++    size_t head = 40, frame = 4 + 53 * 20 * 2;
++    if (!memcmp(b.data(), "MSPOSD\0", 7)) {
++        r.wide = true;
++        CHECK(u16(7) == 2);
++        r.w = b[9]; r.h = b[10]; r.fc = std::string((const char*)&b[17], 4);
++        head = 22; frame = 8 + 60 * 22 * 2;
++    } else { r.fc = std::string((const char*)&b[0], 4); r.w = u16(36); r.h = u16(38); }
++    if ((b.size() - head) % frame) return r;
++    for (size_t o = head; o < b.size(); o += frame) {
++        Read::F f; f.t = u32(o); f.c.resize(r.w * r.h);
++        if (r.wide) CHECK(u32(o + 4) == 1320);
++        for (int y = 0; y < r.h; ++y) for (int x = 0; x < r.w; ++x)
++            f.c[y * r.w + x] = r.wide ? u16(o + 8 + (x * 22 + y) * 2) : u16(o + 4 + (y * 53 + x) * 2);
++        r.f.push_back(f);
++    }
++    r.ok = true;
++    return r;
++}
++static void send(MspOsd& o, uint16_t fn, const std::vector<uint8_t>& p) { o.handle_msp_frame(fn, p.data(), p.size()); }
++static std::shared_ptr<dvr::OsdScreen> snap(MspOsd& o) {
++    auto s = std::make_shared<dvr::OsdScreen>();
++    o.raw_screen(&s->inav, &s->w, &s->h, [&](int r, int c, uint16_t code) { s->code[r][c] = code; });
++    return s;
++}
++static std::shared_ptr<dvr::OsdScreen> text(const char* t) {
++    auto s = std::make_shared<dvr::OsdScreen>();
++    for (int i = 0; t[i]; ++i) s->code[3][5 + i] = (uint8_t)t[i];
++    return s;
++}
++static std::string line(const Read::F& f) { std::string s; for (int i = 5; i < 53 && f.at(3, i, 53); ++i) s += (char)f.at(3, i, 53); return s; }
++static long size_of(const std::string& p) { struct stat st; return stat(p.c_str(), &st) ? -1 : (long)st.st_size; }
++
++int main() {
++    char tmp[] = "/tmp/osd_file_testXXXXXX";
++    if (!mkdtemp(tmp)) return 1;
++    const std::string dir = tmp;
++    const uint64_t T = 5000000000ULL;
++
++    for (int k = 0; k < 7; ++k) {   // each mode: what was sent is what is read, in its place
++        const Mode m = k < 6 ? kModes[k] : Mode{"Betaflight", 53, 20, true};
++        where = m.name;
++        MspOsd o;
++        send(o, 2, k < 6 ? std::vector<uint8_t>{'I', 'N', 'A', 'V'} : std::vector<uint8_t>{'B', 'T', 'F', 'L'});
++        const Screen s = flight(m);
++        for (int i = 0; i < 8; ++i) send(o, 182, s.air(i));
++        const std::string stem = dir + "/mode";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(stem, clock);
++        for (int i = 0; i < 60; ++i) clock->picture(T + i * 16667, i * 1000 / 60, i);
++        f.screen(T + 500000, snap(o));
++        f.step(0); f.close(0);
++        const Read r = parse(stem + ".osd");
++        CHECK(r.ok && r.f.size() == 2);
++        if (!r.ok || r.f.size() != 2) continue;
++        CHECK(r.wide == (m.w == 60));
++        CHECK(r.fc == (m.compat ? "BTFL" : "INAV"));
++        CHECK(r.w == (r.wide ? 60 : 53) && r.h == (r.wide ? 22 : 20));
++        CHECK(r.f[0].t == 0 && (r.wide ? r.f[1].t == 29 || r.f[1].t == 30 : r.f[1].t >= 498 && r.f[1].t <= 501));
++        const int dx = (r.w - m.w) / 2, dy = (r.h - m.h) / 2;
++        std::vector<uint16_t> want(r.w * r.h, 0);
++        for (const auto& c : s.cell) {
++            const uint16_t code = m.compat ? Screen::dji(c.second.first) : c.second.first;
++            if (code != ' ') want[(c.first.first + dy) * r.w + c.first.second + dx] = code;
++        }
++        CHECK(want == r.f[1].c);
++        for (uint16_t c : r.f[0].c) if (c) { CHECK(!"the first is empty"); break; }
++    }
++
++    {   // The video's time: 2 s in, 30 s without a picture, in the file 1 s (DVR::run_dvr).
++        where = "gap";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/gap", clock);
++        f.screen(T - 400000, text("BEFORE"));
++        uint32_t n = 0;
++        for (int i = 0; i <= 120; ++i) clock->picture(T + i * 16667ULL, i * 1000 / 60, n++);
++        f.screen(T + 1000000, text("ONE")); f.step(0);
++        f.screen(T + 2500000, text("GAP")); f.screen(T + 20000000, text("GAP2")); f.screen(T + 31000000, text("GAP3")); f.step(0);
++        for (int i = 0; i <= 120; ++i) clock->picture(T + 32000000 + i * 16667ULL, 3000 + i * 1000 / 60, n++);
++        f.screen(T + 33000000, text("BACK")); f.step(0);
++        f.close(0);
++        const Read r = parse(dir + "/gap.osd");
++        CHECK(r.ok && r.f.size() == 6);
++        if (r.f.size() == 6) {
++            CHECK(line(r.f[1]) == "BEFORE" && r.f[1].t == 0);
++            CHECK(line(r.f[2]) == "ONE" && r.f[2].t >= 998 && r.f[2].t <= 1001);
++            CHECK(line(r.f[3]) == "GAP" && r.f[3].t >= 2498 && r.f[3].t <= 2501);
++            CHECK(line(r.f[4]) == "GAP3" && r.f[4].t == 3000);
++            CHECK(line(r.f[5]) == "BACK" && r.f[5].t >= 3998 && r.f[5].t <= 4001);
++        }
++    }
++    {   // Nothing on the screen, or no picture: no file.
++        where = "empty";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/empty", clock);
++        clock->picture(T, 0, 0); f.screen(T + 1, text("")); clock->picture(T + 10, 16, 1); f.step(0); f.close(0);
++        CHECK(size_of(dir + "/empty.osd") == -1);
++        f.open(dir + "/empty", std::make_shared<dvr::PictureClock>());
++        f.screen(T, text("X")); f.step(0); f.close(0);
++        CHECK(size_of(dir + "/empty.osd") == -1);
++    }
++    {   // INAV's 60x22 known a second late; its own codes after Betaflight's.
++        where = "late";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/late", clock);
++        auto w = std::make_shared<dvr::OsdScreen>(); w->inav = true; w->w = 60; w->h = 22; w->code[21][59] = 0x155;
++        f.screen(T, text("X"));
++        for (int i = 0; i < 180; ++i) clock->picture(T + i * 16667ULL, i * 1000 / 60, i);
++        f.screen(T + 1000000, w); f.step(0); f.close(0);
++        Read r = parse(dir + "/late.osd");
++        CHECK(r.ok && r.wide && r.fc == "INAV" && r.f.size() == 2 && r.f[1].at(21, 59, 60) == 0x155);
++        f.open(dir + "/late", clock);
++        auto v = text("Y"); v->inav = true;
++        f.screen(T, text("X"));
++        for (int i = 0; i < 180; ++i) clock->picture(T + i * 16667ULL, i * 1000 / 60, i);
++        f.screen(T + 1000000, v); f.step(0); f.close(0);
++        r = parse(dir + "/late.osd");
++        CHECK(r.ok && !r.wide && r.fc == "INAV" && r.f.size() == 3);
++    }
++    {   // The power goes in the middle of a screen; and the video being recorded is left alone.
++        where = "mend";
++        std::ifstream in(dir + "/gap.osd", std::ios::binary);
++        const std::string b((std::istreambuf_iterator<char>(in)), {});
++        const auto cut = [&](const char* n, size_t k) { std::ofstream(dir + "/" + n, std::ios::binary) << b.substr(0, k); };
++        cut("a.osd", 40 + 2124 * 3 + 77); cut("b.osd", 40 + 2124 + 9); cut("c.osd", 13); cut("d.osd", 0); cut("busy.osd", 40 + 2124 * 3 + 77);
++        std::ofstream(dir + "/other.osd") << "somebody else's";
++        dvr_recover_recordings(dir, [] { return std::string("busy.mp4"); });
++        CHECK(size_of(dir + "/a.osd") == 40 + 2124 * 3 && parse(dir + "/a.osd").f.size() == 3);
++        CHECK(size_of(dir + "/b.osd") == -1 && size_of(dir + "/d.osd") == -1);
++        CHECK(size_of(dir + "/busy.osd") == 40 + 2124 * 3 + 77);
++        CHECK(size_of(dir + "/other.osd") == 15 && size_of(dir + "/gap.osd") == (long)b.size());
++    }
++    {   // The card is full in the middle of a screen: whole ones remain.
++        where = "full";
++        signal(SIGXFSZ, SIG_IGN);
++        rlimit was{}; getrlimit(RLIMIT_FSIZE, &was);
++        rlimit lim = was; lim.rlim_cur = 40 + 2124 * 5 + 1000; setrlimit(RLIMIT_FSIZE, &lim);
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/full", clock);
++        for (int i = 0; i < 20; ++i) {
++            f.screen(T + i * 100000ULL, text(std::to_string(100 + i).c_str()));
++            for (int j = 0; j < 6; ++j) clock->picture(T + i * 100000ULL + j * 16667ULL + 1, i * 100 + j * 17, i * 6 + j);
++            f.step(0);
++        }
++        f.close(0);
++        setrlimit(RLIMIT_FSIZE, &was);
++        const Read r = parse(dir + "/full.osd");
++        CHECK(r.ok && r.f.size() == 5);
++    }
++    {   // Three hours, ten screens a second; the times only go up, each within a picture.
++        where = "long";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/long", clock);
++        const int secs = 3 * 3600;
++        uint32_t n = 0;
++        for (int i = 0; i < secs * 10; ++i) {
++            f.screen(T + i * 100000ULL + 50000, text(std::to_string(i).c_str()));
++            for (int j = 0; j < 6; ++j, ++n) clock->picture(T + n * 100000ULL / 6, n * 100ULL / 6, n);
++            f.step(0);
++        }
++        f.close(0);
++        const Read r = parse(dir + "/long.osd");
++        CHECK(r.ok && r.f.size() >= (size_t)secs * 10 - 1);
++        long worst = 0; bool up = true;
++        for (size_t i = 1; i < r.f.size(); ++i) {
++            up = up && r.f[i].t >= r.f[i - 1].t;
++            worst = std::max(worst, std::labs((long)r.f[i].t - (atol(line(r.f[i]).c_str()) * 100L + 50)));
++        }
++        std::printf("3 h: %zu screens, %.0f MB, at most %ld ms off\n", r.f.size(), size_of(dir + "/long.osd") / 1e6, worst);
++        CHECK(up && worst <= 17);
++    }
++    {   // Through the companions: 10 a second at most, an unchanged screen once a second.
++        where = "companions";
++        auto& sc = dvr::Sidecars::instance();
++        CHECK(!sc.osd_due());
++        sc.begin(dir + "/off.mp4");
++        CHECK(!sc.osd_due());
++        sc.end();
++        auto clock = std::make_shared<dvr::PictureClock>();
++        sc.begin(dir + "/run.mp4", clock);
++        const auto now = [] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
++        const uint64_t t0 = now();
++        int asked = 0; uint32_t n = 0;
++        while (now() - t0 < 4000000) {
++            clock->picture(now(), (now() - t0) / 1000, n++);
++            if (sc.osd_due()) { ++asked; sc.osd(text(now() - t0 < 2000000 ? std::to_string(asked).c_str() : "SAME")); }
++            std::this_thread::sleep_for(std::chrono::milliseconds(8));
++        }
++        clock->picture(now(), (now() - t0) / 1000, n++);
++        sc.end();
++        CHECK(!sc.osd_due());
++        std::this_thread::sleep_for(std::chrono::milliseconds(800));
++        const Read r = parse(dir + "/run.osd");
++        CHECK(asked <= 41 && asked > 15);
++        CHECK(r.ok && r.f.size() >= 10 && r.f.size() <= 26);
++        CHECK(r.f.size() > 2 && line(r.f.back()) == "SAME" && line(r.f[1]) == "1");
++        CHECK(size_of(dir + "/off.osd") == -1);
++    }
++    if (std::system(("rm -rf " + dir).c_str())) {}
++    std::printf(fails ? "%d FAILED\n" : "osd_file_test: ok\n", fails);
++    return fails ? 1 : 0;
++}
+diff --git a/tools/test/usb_page_test.cpp b/tools/test/usb_page_test.cpp
+index 35fcf43..6913271 100644
+--- a/tools/test/usb_page_test.cpp
++++ b/tools/test/usb_page_test.cpp
+@@ -63,6 +63,7 @@ int main() {
+     const std::string a = "fpvOS_20261225_192800.mp4", b = "fpvOS_20261225_193000.mp4";
+     put(dir + "/" + a, film); put(dir + "/" + b, film);
+     put(dir + "/fpvOS_20261225_192800.srt", "1\n"); put(dir + "/fpvOS_20261225_193000.srt", "1\n");
++    put(dir + "/fpvOS_20261225_192800.osd", "BTFL"); put(dir + "/fpvOS_20261225_193000.osd", "BTFL");
+     put(dir + "/notes.txt", "private"); put(root + "/peer.mp4", "private");
+     if (symlink((root + "/peer.mp4").c_str(), (dir + "/link.mp4").c_str())) return 2;
+     dvr_lib::set_dir(dir);
+@@ -83,6 +84,8 @@ int main() {
+     std::string s = ask("/");
+     check(is(s, "200") && s.find(a) != std::string::npos && s.find("2026-12-25 19:28") != std::string::npos && s.find("3.0 MB") != std::string::npos, "the list: name, date, size");
+     check(s.find("notes.txt") == std::string::npos, "the list has recordings only");
++    check(s.find("/dvr/fpvOS_20261225_192800.osd?dl=1") != std::string::npos, "with its OSD file");
++    s = ask("/dvr/fpvOS_20261225_192800.osd?dl=1"); check(is(s, "200") && body(s) == "BTFL" && s.find("attachment") != std::string::npos, "the OSD file");
+     for (int l = -1; l < 9; ++l) { lang = l; s = ask("/"); check(is(s, "200") && s.find("</html>") != std::string::npos, "the list in every language"); }
+     lang = 1;
+ 
+@@ -118,7 +121,7 @@ int main() {
+     check(is(ask("/"), "200"), "an endless request ends");
+ 
+     active = b;
+-    check(is(ask("/dvr/" + b), "409") && is(ask("/dvr/fpvOS_20261225_193000.srt"), "409"), "the one being written is refused");
++    check(is(ask("/dvr/" + b), "409") && is(ask("/dvr/fpvOS_20261225_193000.srt"), "409") && is(ask("/dvr/fpvOS_20261225_193000.osd"), "409"), "the one being written is refused");
+     s = ask("/"); check(s.find(b) == std::string::npos && s.find(a) != std::string::npos, "and not in the list");
+     active.clear();
+ 
+diff --git a/web/usb_page.cpp b/web/usb_page.cpp
+index b045839..3af0994 100644
+--- a/web/usb_page.cpp
++++ b/web/usb_page.cpp
+@@ -194,6 +194,9 @@ std::string UsbPage::list_page(int page) const {
+         const std::string srt = stem(r.name) + ".srt";
+         if (stat((dvr_lib::dir() + "/" + srt).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+             h += "<a href=\"/dvr/" + srt + "?dl=1\">" + t.telemetry + "</a>";
++        const std::string osd = stem(r.name) + ".osd";   // dvr/osd_file.hpp
++        if (stat((dvr_lib::dir() + "/" + osd).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
++            h += "<a href=\"/dvr/" + osd + "?dl=1\">OSD</a>";
+         h += "</div>";
+     }
+     if (pages > 1) {
+@@ -234,7 +237,7 @@ void UsbPage::answer(Conn& c) {
+     if (!length && path.compare(0, 5, "/dvr/") != 0) return say("404 Not Found");
+     const std::string name = path.substr(length ? 8 : 5);
+     const std::string active = cfg_.active ? cfg_.active() : "";
+-    const bool side = !length && dvr_lib::ends_with(name, ".srt") && dvr_lib::safe_name(name);
++    const bool side = !length && (dvr_lib::ends_with(name, ".srt") || dvr_lib::ends_with(name, ".osd")) && dvr_lib::safe_name(name);
+     if (!side && !is_recording_name(name)) return say("404 Not Found");
+     if (!active.empty() && stem(name) == stem(active)) return say("409 Conflict");
+     if (gate == Gate::Paused || gate == Gate::Closed) return say("503 Service Unavailable");
+diff --git a/web/webstream.cpp b/web/webstream.cpp
+index 9a4be03..0b7e3c8 100644
+--- a/web/webstream.cpp
++++ b/web/webstream.cpp
+@@ -407,7 +407,7 @@ async function gallery() {
+       acts.append(a);
+       // PandoraOS 1.3: the recording's companions - subtitles, GPS track, Gyroflow.
+       const stem = r.name.replace(/\.[^.]+$/, '');
+-      for (const [e, label] of [['srt', 'SRT'], ['gpx', 'GPX'], ['gcsv', 'GYRO']]) {
++      for (const [e, label] of [['srt', 'SRT'], ['gpx', 'GPX'], ['gcsv', 'GYRO'], ['osd', 'OSD']]) {
+         if (!(r.extras || []).includes(e)) continue;
+         const s = document.createElement('a');
+         s.className = 'btn quiet'; s.textContent = label;
+@@ -449,7 +449,7 @@ function play(r) {
+   // PandoraOS 1.7.1: the recording's companions under the player too.
+   const px = $('px'); px.innerHTML = '';
+   const stem = r.name.replace(/\.[^.]+$/, '');
+-  for (const [e, label] of [['srt', 'SRT'], ['gpx', 'GPX'], ['gcsv', 'GYRO']]) {
++  for (const [e, label] of [['srt', 'SRT'], ['gpx', 'GPX'], ['gcsv', 'GYRO'], ['osd', 'OSD']]) {
+     if (!(r.extras || []).includes(e)) continue;
+     const s = document.createElement('a');
+     s.className = 'btn quiet'; s.textContent = label + ' ↓';
+@@ -1673,6 +1673,7 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
+         if (ends_with(name, ".srt")) side_type = "text/plain; charset=utf-8";
+         else if (ends_with(name, ".gpx")) side_type = "application/gpx+xml";
+         else if (ends_with(name, ".gcsv")) side_type = "text/csv";
++        else if (ends_with(name, ".osd")) side_type = "application/octet-stream";
+         if (side_type && safe_name(name)) {
+             const std::string stem = name.substr(0, name.find_last_of('.'));
+             const std::string active = DvrRecorder::instance().current_file();
+@@ -1927,7 +1928,7 @@ std::string WebStream::Impl::recordings_json() {
+         std::string extras;
+         if (!rec) {
+             const std::string stem = dir + "/" + r.name.substr(0, r.name.find_last_of('.'));
+-            for (const char* e : {"srt", "gpx", "gcsv"}) {
++            for (const char* e : {"srt", "gpx", "gcsv", "osd"}) {
+                 struct stat es;
+                 if (stat((stem + "." + e).c_str(), &es) == 0 && S_ISREG(es.st_mode) && es.st_size > 0)
+                     extras += std::string(extras.empty() ? "" : ",") + "\"" + e + "\"";

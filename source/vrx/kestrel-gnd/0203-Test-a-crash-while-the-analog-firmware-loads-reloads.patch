@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 22:16:49 +0100
+Subject: [PATCH 203/217] Test: a crash while the analog firmware loads reloads
+ the radio
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/test/analog_receiver_test.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/tools/test/analog_receiver_test.cpp b/tools/test/analog_receiver_test.cpp
+index 731e05d..b7716c3 100644
+--- a/tools/test/analog_receiver_test.cpp
++++ b/tools/test/analog_receiver_test.cpp
+@@ -324,6 +324,18 @@ int main() {
+         CHECK(as_before());
+         CHECK(slurp(calls) == "fw= cfg= path=\n");
+         CHECK(trimmed(p.fw_name) == "normal.img");
++        // Gone while the analog image was still loading: fw_name names the normal one until that bring-up, running
++        // on by itself, is done. The radio is reloaded all the same.
++        gone_in_analog();
++        put(p.fw_name, "normal.img\n");
++        {
++            put(file, "");
++            Settings s;
++            s.load(file);
++            analog::Receiver r(s, nullptr, false, p);
++            CHECK(!r.wants_analog() && r.found_crash());
++        }
++        CHECK(slurp(calls) == "fw= cfg= path=\n");
+         analog::SystemState st;
+         CHECK(analog::enter(st, 5740000, p).empty());
+         CHECK(st.fwpath_saved && st.fwpath.empty() && exists(saved));

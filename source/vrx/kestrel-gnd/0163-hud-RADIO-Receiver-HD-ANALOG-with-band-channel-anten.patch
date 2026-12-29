@@ -1,0 +1,801 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:14:25 +0100
+Subject: [PATCH 163/198] hud: RADIO > Receiver HD / ANALOG with band, channel,
+ antenna and standard, the analog HUD, the messages, six languages
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                      |   2 +-
+ analog/receiver.cpp                 |  20 ++-
+ analog/receiver.hpp                 |   1 +
+ cmake/pandora_soft.cmake            |   2 +-
+ hud/hud_analog.cpp                  | 229 ++++++++++++++++++++++++++++
+ hud/lang_de.inc                     |  20 +++
+ hud/lang_en.inc                     |   3 +
+ hud/lang_es.inc                     |  20 +++
+ hud/lang_it.inc                     |  20 +++
+ hud/lang_ja.inc                     |  20 +++
+ hud/lang_zh.inc                     |  20 +++
+ hud/osd.cpp                         |   3 +
+ hud/osd.hpp                         |  19 +++
+ hud/osd_frame.cpp                   |  25 ++-
+ hud/osd_keys.cpp                    |  10 +-
+ hud/osd_menu_rows.cpp               |  30 +++-
+ hud/osd_radio.cpp                   |   1 +
+ hud/osd_video.cpp                   |   3 +
+ tools/test/analog_receiver_test.cpp |   5 +-
+ 19 files changed, 441 insertions(+), 12 deletions(-)
+ create mode 100644 hud/hud_analog.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5d07b63..5e4a604 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,7 +232,7 @@ kestrel_module(hud FOLDERS hud icons DEPS bsp render msp display platform dvr re
+             hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp
+             hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp
+             hud/osd_channel.cpp hud/osd.cpp hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp
+-            hud/hud_menu.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
++            hud/hud_menu.cpp hud/hud_analog.cpp hud/vec_icons.cpp hud/bg_video.cpp hud/link_view.cpp
+     LIBS kg_version ${GFX_LIBRARIES} ${CAIRO_LIBRARIES} ${DRM_LIBRARIES} ${FFMPEG_LIBRARIES})
+ kestrel_module(web FOLDERS web DEPS hud
+     SOURCES web/webstream.cpp web/test_api.cpp)
+diff --git a/analog/receiver.cpp b/analog/receiver.cpp
+index b7a74e6..b4d8883 100644
+--- a/analog/receiver.cpp
++++ b/analog/receiver.cpp
+@@ -191,9 +191,16 @@ void Receiver::set_analog(bool on) {
+         publish([](gnd::AnalogState& s) { snprintf(s.error, sizeof s.error, "NOT INSTALLED"); });
+         return;
+     }
+-    if (on) publish([](gnd::AnalogState& s) { s.error[0] = 0; });
+-    if (on && !want_) asked_us_ = get_time_us();
++    if (on == want_) return;
++    if (on) asked_us_ = get_time_us();
+     want_ = on;
++    // Said at once: the HD link takes a moment to let go of the radio, the
++    // session (run) publishes only after that. Asked back before the session
++    // began: it never was.
++    publish([&](gnd::AnalogState& s) {
++        if (on) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; }
++        else s.mode = in_run_ ? gnd::ANALOG_LEAVING : gnd::ANALOG_OFF;
++    });
+ }
+ 
+ void Receiver::tune(int mhz) {
+@@ -840,7 +847,7 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+     if (failed.empty()) {
+         running_ = true;
+         apply_settings();
+-        publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ON; s.error[0] = 0; });
++        publish([this](gnd::AnalogState& s) { s.mode = want_ ? gnd::ANALOG_ON : gnd::ANALOG_LEAVING; s.error[0] = 0; });
+         printf("analog: receiving (%s, %s): radio reloaded in %.1f s, receiver started in %.1f s, %.1f s since it was asked for\n",
+                lowest_delay_ ? "lowest delay: lines as they come" : low_delay_ ? "LOW DELAY" : "whole fields",
+                st.sample_path ? "DMA stream" : "CPU path", radio_s, since(t1), since(asked_us));
+@@ -892,6 +899,8 @@ void Receiver::run(const std::atomic<bool>& stop) {
+     // Leaving analog: the screen's mode back to what the HD link's camera gets
+     // (DrmDevice::check_follow_camera; g_camera_rows_race).
+     struct NoRace { ~NoRace() { g_camera_rows_race.store(0, std::memory_order_relaxed); } } no_race;
++    in_run_ = true;
++    struct Out { std::atomic<bool>& b; ~Out() { b = false; } } out{in_run_};
+     const uint64_t asked_us = asked_us_ ? asked_us_.load() : get_time_us();
+     publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; s.error[0] = 0; });
+     printf("analog: entering analog mode (%d MHz)\n", settings_.get(setting::analog_freq_mhz));
+@@ -916,9 +925,10 @@ void Receiver::run(const std::atomic<bool>& stop) {
+             if (want_ && !stop) publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_ENTERING; });
+         }
+     }
+-    want_ = false;
++    // (Asked for once more while it was on its way back: run_radio starts it again.)
++    if (error[0]) want_ = false;
+     publish([&](gnd::AnalogState& s) {
+-        s.mode = gnd::ANALOG_OFF;
++        s.mode = want_ && !stop ? gnd::ANALOG_ENTERING : gnd::ANALOG_OFF;
+         s.search_active = false;
+         s.locked = false;
+         s.quality = 0;
+diff --git a/analog/receiver.hpp b/analog/receiver.hpp
+index 53470d4..fb15fc8 100644
+--- a/analog/receiver.hpp
++++ b/analog/receiver.hpp
+@@ -132,6 +132,7 @@ private:
+     gnd::AnalogState st_;
+     std::atomic<uint32_t> version_{0};
+     std::atomic<bool> want_{false};
++    std::atomic<bool> in_run_{false};    // the radio thread is in run()
+     std::atomic<bool> running_{false};   // the engine is up: its setters may be called (engine())
+     std::recursive_mutex engine_m_;
+     // The bench log's: the figures at the last line, the first picture.
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index f848c5a..8485386 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -84,7 +84,7 @@ add_library(kg_hud STATIC hud/gallery.cpp hud/gallery_stats.cpp hud/osd_gallery.
+     hud/osd_images.cpp hud/osd_frame.cpp hud/osd_video.cpp hud/osd_radio.cpp hud/osd_menu_rows.cpp hud/osd_keys.cpp
+     hud/osd_games.cpp hud/osd_assist.cpp hud/osd_guided.cpp hud/osd_air_prompt.cpp hud/osd_tilt_prompt.cpp hud/osd_night.cpp hud/hud_idle.cpp hud/hud_boot.cpp hud/hud_greeting.cpp hud/hud_race_page.cpp hud/hud_lang_ui.cpp hud/hud_strip.cpp
+     hud/hud_detect.cpp hud/signal_border.cpp hud/hud_arena.cpp hud/hud_betaflight.cpp hud/osd_channel.cpp hud/osd.cpp
+-    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp
++    hud/hud_canopy.cpp hud/hud_pandora.cpp hud/hud_styles.cpp hud/hud_fx.cpp hud/menu_de.cpp hud/hud_lock.cpp hud/hud_theme.cpp hud/hud_menu.cpp hud/hud_analog.cpp
+     hud/vec_icons.cpp hud/bg_video_none.cpp hud/link_view.cpp app/game_runner.cpp)
+ target_link_libraries(kg_hud PUBLIC kg_version kg_bsp kg_render kg_msp kg_display kg_platform kg_dvr kg_region
+     ${CAIRO_LIBRARIES})
+diff --git a/hud/hud_analog.cpp b/hud/hud_analog.cpp
+new file mode 100644
+index 0000000..a435c62
+--- /dev/null
++++ b/hud/hud_analog.cpp
+@@ -0,0 +1,229 @@
++// The HUD while the receiver is ANALOG (RADIO > Receiver): the channel, the
++// signal, the antenna, the standard and the VRX's own battery, beside the 4:3
++// picture. Nothing from the HD link or the air unit: neither is there, and
++// what they said last is old.
++//
++// An analog video signal carries no telemetry: the aircraft's battery and
++// attitude are what its own OSD draws into the picture.
++#include "base/card_thread.hpp"
++#include "hud/osd_detail.hpp"
++#include "system/gnd/analog_channels.hpp"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++
++namespace {
++constexpr int kStandards[3] = {0, 2, 1};                             // the row's order in the part's values
++const char* const kStandardNames[3] = {"AUTO", "PAL", "NTSC"};
++const char* const kAntennaNames[3] = {"AUTO", "A", "B"};
++}  // namespace
++
++bool OSD::analog_box() const { return parts_.analog && analog_.installed; }
++
++// The rows as the receiver has them.
++void OSD::analog_seed_menu() {
++    menu_an_rx = analog_on_.load() ? 1 : 0;
++    int b = 0, c = 0;
++    if (gnd::find_analog_channel(analog_.freq_mhz, b, c)) { menu_an_band = b; menu_an_ch = c; }
++    menu_an_ant = std::clamp(analog_.ant_mode, 0, 2);
++    for (int i = 0; i < 3; i++) if (kStandards[i] == analog_.standard) menu_an_std = i;
++}
++
++void OSD::analog_value(int id, char* out, size_t cap) const {
++    const gnd::AnalogBand& b = gnd::kAnalogBands[std::clamp(menu_an_band, 0, gnd::kAnalogBandCount - 1)];
++    switch (id) {
++    case kRfReceiver: snprintf(out, cap, "< %s >", menu_an_rx ? "ANALOG" : "HD"); break;
++    case kRfAnBand:   snprintf(out, cap, "< %c  %s >", b.letter, b.name); break;
++    case kRfAnChan:   snprintf(out, cap, "< %c%d  %d MHz >", b.letter, menu_an_ch + 1, b.mhz[menu_an_ch & 7]); break;
++    case kRfAnAnt:    snprintf(out, cap, "< %s >", kAntennaNames[std::clamp(menu_an_ant, 0, 2)]); break;
++    case kRfAnStd:    snprintf(out, cap, "< %s >", kStandardNames[std::clamp(menu_an_std, 0, 2)]); break;
++    default: break;
++    }
++}
++
++void OSD::analog_step(int id, int dir) {
++    switch (id) {
++    case kRfReceiver: menu_an_rx = menu_an_rx ? 0 : 1; break;
++    case kRfAnBand:   menu_an_band = menu_step(menu_an_band, dir, gnd::kAnalogBandCount); break;
++    case kRfAnChan:   menu_an_ch = menu_step(menu_an_ch, dir, 8); break;
++    case kRfAnAnt:    menu_an_ant = menu_step(menu_an_ant, dir, 3); break;
++    case kRfAnStd:    menu_an_std = menu_step(menu_an_std, dir, 3); break;
++    default: break;
++    }
++}
++
++void OSD::analog_say(const char* key) {
++    analog_msg_ = key;
++    analog_msg_until_us_ = get_time_us() + 8000000ULL;
++    render_requested = true;
++}
++
++// Enter on one of the rows. Under osd_mutex, as the key handler.
++void OSD::analog_enter(int id) {
++    if (!parts_.analog) return;
++    gnd::Analog& a = *parts_.analog;
++    switch (id) {
++    case kRfReceiver:
++        if (menu_an_rx == (analog_on_.load() ? 1 : 0)) break;
++        if (menu_an_rx) {
++            // Not in flight, and not under a recording. Armed as the flight
++            // controller said it last: a craft gone quiet armed counts for 30 s.
++            const bool armed = arm_seen_ == 1 && analog_armed_us_ && get_time_us() - analog_armed_us_ < 30000000ULL;
++            const char* no = armed ? "DISARM FIRST" : DvrRecorder::instance().is_recording() ? "STOP RECORDING FIRST" : nullptr;
++            if (no) {
++                menu_an_rx = 0;
++                analog_say(no);
++                printf("menu: analog receiver refused: %s\n", no);
++                break;
++            }
++            printf("menu: receiver ANALOG\n");
++            a.set_analog(true);
++        } else {
++            // Always possible. A recording ends first, on a thread of its own:
++            // it writes the file out, and the way back must not wait for that.
++            printf("menu: receiver HD\n");
++            if (DvrRecorder::instance().is_recording())
++                std::thread([] { base::ordinary_thread(); DvrRecorder::instance().stop_if_recording(); }).detach();
++            a.set_analog(false);
++        }
++        menu_open = false;
++        menu_focus = 0;
++        ui_stage_ = 0;
++        break;
++    case kRfAnBand:
++    case kRfAnChan: {
++        const int mhz = gnd::analog_channel_mhz(menu_an_band, menu_an_ch);
++        printf("menu: analog channel %c%d, %d MHz\n", gnd::kAnalogBands[menu_an_band].letter, menu_an_ch + 1, mhz);
++        if (mhz) a.tune(mhz);
++        break;
++    }
++    case kRfAnAnt:
++        printf("menu: analog antenna %s\n", kAntennaNames[menu_an_ant]);
++        a.set_antenna(menu_an_ant);
++        break;
++    case kRfAnStd:
++        printf("menu: analog standard %s\n", kStandardNames[menu_an_std]);
++        a.set_standard(kStandards[menu_an_std]);
++        break;
++    default: break;
++    }
++}
++
++// Under osd_mutex, from sync_radio: the receiver's state, and what a switch
++// from one to the other changes in the HUD.
++void OSD::analog_sync() {
++    if (!parts_.analog) return;
++    const std::string error = analog_.error;
++    analog_ = parts_.analog->state();
++    if (analog_.error[0] && error != analog_.error) analog_say(analog_.error);
++    const bool on = analog_.mode != gnd::ANALOG_OFF;
++    if (on == analog_on_.load()) return;
++    analog_on_ = on;
++    // What Betaflight said last is of the other receiver's aircraft.
++    msp_osd.reset_screen();
++    // A recording holds the screen: the camera's own stream is the HD link's.
++    DvrRecorder::instance().set_screen_mode(on || dvr_screen);
++    memset(menu_dirty, 0, sizeof menu_dirty);
++    analog_seed_menu();
++    const std::vector<int> tabs = ui_side_tabs(0);
++    if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) ui_side_tab_[0] = menu_tab = 1;
++    if (menu_tab == 1) menu_index = 0;
++    if (menu_focus == 2) menu_focus = 1;
++    if (menu_open) menu_refresh_options();
++    render_requested = true;
++}
++
++void OSD::draw_analog(Frame& f) {
++    int px, py, pw, ph;
++    dev->picture_rect(f.screen_w, f.screen_h, px, py, pw, ph);
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f;
++    const float amber[3] = {1.0f, 0.72f, 0.15f}, red[3] = {1.0f, 0.30f, 0.25f};
++    pthread_mutex_lock(&osd_mutex);
++    const gnd::AnalogState a = analog_;
++    pthread_mutex_unlock(&osd_mutex);
++    px_begin(f.screen_w, f.screen_h, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++
++    if (a.mode != gnd::ANALOG_ON) {
++        const char* what = tr(a.mode == gnd::ANALOG_LEAVING ? "HD STARTING" : "ANALOG STARTING");
++        const float cx = px + pw * 0.5f, cy = py + ph * 0.5f, w = px_text_w(what, 44 * u) + 120 * u;
++        px_fill(cx - w * 0.5f, cy - 60 * u, w, 120 * u, T.ground, 0.85f);
++        px_text(what, cx, cy + 15 * u, 44 * u, 1, T.text, 1.0f);
++        px_flush();
++        return;
++    }
++
++    // The bars beside the 4:3 picture are 240 of 1920 wide at 16:9.
++    const float bar = 208 * u, l = px + 16 * u, r = px + pw - 16 * u - bar;
++    char t[48];
++    auto label = [&](const char* s, float x, float y) { px_text(s, x + 14 * u, y, 22 * u, 0, T.quiet, 0.95f); };
++    auto value = [&](const char* s, float x, float y, const float* c) { px_text(s, x + 14 * u, y, 36 * u, 0, c, 1.0f); };
++
++    float y = py + 330 * u;
++    px_fill(l, y - 34 * u, bar, 430 * u, T.ground, 0.60f);
++    int b = 0, c = 0;
++    label(tr("Channel"), l, y);
++    if (gnd::find_analog_channel(a.freq_mhz, b, c)) snprintf(t, sizeof t, "%c%d", gnd::kAnalogBands[b].letter, c + 1);
++    else snprintf(t, sizeof t, "--");
++    value(t, l, y + 42 * u, T.text);
++    snprintf(t, sizeof t, "%d MHz", a.freq_mhz);
++    px_text(t, l + 14 * u, y + 76 * u, 24 * u, 0, T.text, 0.85f);
++
++    y += 130 * u;
++    label(tr("Signal"), l, y);
++    const float* sc = !a.locked ? T.quiet : a.quality >= 45 ? T.data : a.quality >= 20 ? amber : red;
++    if (a.locked) snprintf(t, sizeof t, "%d %%", a.quality); else snprintf(t, sizeof t, "%s", tr("NO PICTURE"));
++    px_text(t, l + 14 * u, y + 42 * u, a.locked ? 36 * u : 26 * u, 0, a.locked ? sc : amber, 1.0f);
++    px_fill(l + 14 * u, y + 58 * u, bar - 28 * u, 10 * u, T.quiet, 0.35f);
++    if (a.locked) px_fill(l + 14 * u, y + 58 * u, (bar - 28 * u) * std::clamp(a.quality, 0, 100) / 100.0f, 10 * u, sc, 1.0f);
++    if (a.locked) {
++        snprintf(t, sizeof t, "C/N %.0f dB", a.cn_db);
++        px_text(t, l + 14 * u, y + 98 * u, 22 * u, 0, T.text, 0.85f);
++    }
++
++    y += 150 * u;
++    label(tr("Antenna"), l, y);
++    if (a.ant_mode == 0) snprintf(t, sizeof t, "AUTO %c", a.antenna ? 'B' : 'A');
++    else snprintf(t, sizeof t, "%s", kAntennaNames[std::clamp(a.ant_mode, 0, 2)]);
++    value(t, l, y + 42 * u, T.text);
++    snprintf(t, sizeof t, "%s", a.locked ? (a.pal ? "PAL" : "NTSC") : kStandardNames[a.standard == 1 ? 2 : a.standard == 2 ? 1 : 0]);
++    px_text(t, l + 14 * u, y + 90 * u, 26 * u, 0, T.text, 0.85f);
++
++    // The VRX's own battery, with the warnings it has in HD.
++    BfTelem none;
++    const Supply sup = supply_track(none, vrx_volts_cached_, false);
++    if (vrx_volts_cached_ > 2.0f) {
++        const float ry = py + 330 * u;
++        px_fill(r, ry - 34 * u, bar, 130 * u, T.ground, 0.60f);
++        label(tr("VRX Battery"), r, ry);
++        const float* vc = sup.vrx_stage == 2 ? red : sup.vrx_stage == 1 ? amber : T.text;
++        snprintf(t, sizeof t, "%.1f V", vrx_volts_cached_);
++        value(t, r, ry + 42 * u, vc);
++        if (sup.vrx_cell > 0) {
++            snprintf(t, sizeof t, "%.2f V", sup.vrx_cell);
++            px_text(t, r + 14 * u, ry + 76 * u, 24 * u, 0, vc, 0.85f);
++        }
++    }
++    px_flush();
++}
++
++// A refused or failed switch, whichever receiver runs: along the top, 8 s.
++void OSD::draw_analog_note(Frame& f) {
++    pthread_mutex_lock(&osd_mutex);
++    const std::string msg = analog_msg_until_us_ > get_time_us() ? analog_msg_ : std::string();
++    pthread_mutex_unlock(&osd_mutex);
++    if (msg.empty()) return;
++    int px, py, pw, ph;
++    dev->picture_rect(f.screen_w, f.screen_h, px, py, pw, ph);
++    const HudTheme& T = hud_theme_current();
++    const float u = ph / 1080.0f, amber[3] = {1.0f, 0.72f, 0.15f};
++    px_begin(f.screen_w, f.screen_h, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
++    const char* s = tr(msg.c_str());
++    const float w = std::min((float)pw, px_text_w(s, 34 * u) + 80 * u), x = px + (pw - w) * 0.5f, y = py + 26 * u;
++    px_fill(x, y, w, 70 * u, T.ground, 0.95f);
++    px_fill(x, y + 66 * u, w, 4 * u, amber, 1.0f);
++    px_text(s, px + pw * 0.5f, y + 47 * u, 34 * u, 1, amber, 1.0f);
++    px_flush();
++}
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 2f8a7c1..531f2c6 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -282,3 +282,23 @@
+     {"CRASH", "CRASH"},
+     {"Block: Crash Replay", "Block: Crash-Video"},
+     {"After a crash the last 10 seconds play by themselves in a small picture, over and over until you arm. In every HUD style; Crash Assistant must be ON. HIDDEN: nothing is kept in flight either. MOVE: the arrows move it, OK keeps the place.", "Nach einem Crash laufen die letzten 10 Sekunden von selbst in einem kleinen Bild, immer wieder, bis du armst. In jedem HUD-Stil; der Crash-Assistent muss AN sein. AUS: Es wird auch im Flug nichts mitgeschnitten. VERSCHIEBEN: Die Pfeile bewegen es, OK behält den Platz."},
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "Empfänger"},
++    {"Band", "Band"},
++    {"Antenna", "Antenne"},
++    {"Signal", "Signal"},
++    {"VRX Battery", "VRX-Akku"},
++    {"Video Standard", "Videonorm"},
++    {"NO PICTURE", "KEIN BILD"},
++    {"ANALOG STARTING", "ANALOG STARTET"},
++    {"HD STARTING", "HD STARTET"},
++    {"STOP RECORDING FIRST", "ERST AUFNAHME BEENDEN"},
++    {"ANALOG FAILED TWICE", "ANALOG ZWEIMAL FEHLGESCHLAGEN - ZURÜCK ZU HD"},
++    {"ANALOG DID NOT START", "ANALOG STARTET NICHT"},
++    {"RADIO DID NOT COME BACK", "HD-FUNK KOMMT NICHT ZURÜCK - VRX AUS- UND EINSCHALTEN"},
++    {"NOT INSTALLED", "NICHT INSTALLIERT"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: die digitale Air Unit. ANALOG: dieser VRX als analoger 5,8-GHz-Empfänger (Test: nur auf der Werkbank). Enter schaltet um: Der Funk startet neu, das Bild ist nach einigen Sekunden da. Nicht im gearmten Zustand und nicht während einer Aufnahme. Nach dem Einschalten ist der VRX immer in HD."},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "Das Band des analogen Senders. Enter stellt den unten gezeigten Kanal in diesem Band ein."},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "Der Kanal des analogen Senders in diesem Band. Enter stellt ihn ein."},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: Der Empfänger nimmt laufend die bessere der beiden Antennen. A oder B: nur diese."},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Die Videonorm der Kamera. AUTO erkennt sie selbst. PAL oder NTSC: nur diese."},
+diff --git a/hud/lang_en.inc b/hud/lang_en.inc
+index 7210608..dea69a5 100644
+--- a/hud/lang_en.inc
++++ b/hud/lang_en.inc
+@@ -120,3 +120,6 @@
+     {"BESTE MINUTE", "BEST MINUTE"},
+     {"gesamt", "all"},
+     {"NEU!", "NEW!"},
++    // The analog receiver (RADIO > Receiver)
++    {"ANALOG FAILED TWICE", "ANALOG FAILED TWICE - BACK TO HD"},
++    {"RADIO DID NOT COME BACK", "HD RADIO DID NOT COME BACK - SWITCH THE VRX OFF AND ON"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 705471a..6df9ac4 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -584,3 +584,23 @@
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La página del asistente de choque: el último choque de esta sesión, la lectura de la caja negra, la repetición y el buscador de dron."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Pone en la unidad aérea, por el enlace, el programa aéreo con el que se compiló este VRX: desarmado, sin cable. Solo se envía el programa, se comprueba, y solo se conserva cuando el VRX ha recibido imagen con él; el anterior se queda para poder volver. La primera vez, la unidad aérea necesita PandoraOS Air 1.12 del Patcher (las anteriores lo rechazan). En cada arranque el VRX pregunta por sí solo si la unidad aérea está desactualizada. La unidad aérea se reinicia una vez."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Vuelve al programa aéreo anterior a la última actualización (guardado en la unidad aérea). Desarmado; la unidad aérea se reinicia."},
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "Receptor"},
++    {"Band", "Banda"},
++    {"Antenna", "Antena"},
++    {"Signal", "Señal"},
++    {"VRX Battery", "Batería VRX"},
++    {"Video Standard", "Norma de vídeo"},
++    {"NO PICTURE", "SIN IMAGEN"},
++    {"ANALOG STARTING", "INICIANDO ANALÓGICO"},
++    {"HD STARTING", "INICIANDO HD"},
++    {"STOP RECORDING FIRST", "DETÉN PRIMERO LA GRABACIÓN"},
++    {"ANALOG FAILED TWICE", "ANALÓGICO FALLÓ DOS VECES: VUELTA A HD"},
++    {"ANALOG DID NOT START", "EL ANALÓGICO NO ARRANCÓ"},
++    {"RADIO DID NOT COME BACK", "LA RADIO HD NO VOLVIÓ: APAGA Y ENCIENDE EL VRX"},
++    {"NOT INSTALLED", "NO INSTALADO"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: la unidad aérea digital. ANALOG: este VRX como receptor analógico de 5,8 GHz (prueba: solo en el banco). Enter cambia: la radio se reinicia y la imagen llega en unos segundos. No con el dron armado ni durante una grabación. Al encender, el VRX siempre está en HD."},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La banda del transmisor analógico. Enter sintoniza el canal de abajo en esta banda."},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "El canal del transmisor analógico en esta banda. Enter lo sintoniza."},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: el receptor toma en todo momento la mejor de las dos antenas. A o B: solo esa."},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "La norma de vídeo de la cámara. AUTO la detecta sola. PAL o NTSC: solo esa."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 112f3dd..febee11 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -584,3 +584,23 @@
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "La pagina dell'assistente schianto: l'ultimo schianto di questa sessione, la scatola nera letta, il replay e Trova drone."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installa sull'unità aerea, via radio, il programma Air con cui è stato creato questo VRX: disarmato, senza cavo. Viene trasferito solo il programma, verificato, e viene mantenuto solo quando il VRX ne ha ricevuto l'immagine; quello precedente resta, per poter tornare indietro. La prima volta l'unità aerea richiede PandoraOS Air 1.12 dal Patcher (le versioni precedenti lo rifiutano). A ogni avvio il VRX chiede da solo se l'unità aerea non è aggiornata. L'unità aerea si riavvia una volta."},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "Torna al programma Air di prima dell'ultimo aggiornamento (conservato sull'unità aerea). Disarmato; l'unità aerea si riavvia."},
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "Ricevitore"},
++    {"Band", "Banda"},
++    {"Antenna", "Antenna"},
++    {"Signal", "Segnale"},
++    {"VRX Battery", "Batteria VRX"},
++    {"Video Standard", "Standard video"},
++    {"NO PICTURE", "NESSUNA IMMAGINE"},
++    {"ANALOG STARTING", "AVVIO ANALOGICO"},
++    {"HD STARTING", "AVVIO HD"},
++    {"STOP RECORDING FIRST", "PRIMA FERMA LA REGISTRAZIONE"},
++    {"ANALOG FAILED TWICE", "ANALOGICO FALLITO DUE VOLTE: RITORNO A HD"},
++    {"ANALOG DID NOT START", "ANALOGICO NON AVVIATO"},
++    {"RADIO DID NOT COME BACK", "LA RADIO HD NON È TORNATA: SPEGNI E RIACCENDI IL VRX"},
++    {"NOT INSTALLED", "NON INSTALLATO"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD: l'unità aerea digitale. ANALOG: questo VRX come ricevitore analogico a 5,8 GHz (prova: solo sul banco). Enter cambia: la radio si riavvia e l'immagine arriva dopo qualche secondo. Non da armato né durante una registrazione. All'accensione il VRX è sempre in HD."},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "La banda del trasmettitore analogico. Enter sintonizza il canale mostrato sotto in questa banda."},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "Il canale del trasmettitore analogico in questa banda. Enter lo sintonizza."},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: il ricevitore prende sempre la migliore delle due antenne. A o B: solo quella."},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Lo standard video della telecamera. AUTO lo riconosce da solo. PAL o NTSC: solo quello."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 0926478..e1790df 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -585,3 +585,23 @@
+     {"The crash assistant's page: the last crash of this session, the black box read out, the replay and the drone finder.", "クラッシュアシスタントのページ：今回のセッションの最後のクラッシュ、読み出したブラックボックス、再生、ドローン探索。"},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "この VRX に組み込まれたエアプログラムを、リンク経由でエアユニットに書き込みます：ディスアーム中、ケーブル不要。送るのはプログラムだけで、検証され、VRX がそのプログラムで映像を受け取れて初めて確定します。以前のものは残り、元に戻せます。初回はエアユニットに Patcher で入れた PandoraOS Air 1.12 が必要です（古いものは受け付けません）。エアユニットが古い場合、VRX は起動のたびに自動で確認を出します。エアユニットは 1 回再起動します。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "前回の更新より前のエアプログラムに戻します（エアユニットに保存済み）。ディスアーム中のみ。エアユニットは再起動します。"},
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "受信機"},
++    {"Band", "バンド"},
++    {"Antenna", "アンテナ"},
++    {"Signal", "信号"},
++    {"VRX Battery", "VRX バッテリー"},
++    {"Video Standard", "映像方式"},
++    {"NO PICTURE", "映像なし"},
++    {"ANALOG STARTING", "アナログ起動中"},
++    {"HD STARTING", "HD 起動中"},
++    {"STOP RECORDING FIRST", "先に録画を停止"},
++    {"ANALOG FAILED TWICE", "アナログが2回失敗 - HD に戻ります"},
++    {"ANALOG DID NOT START", "アナログを起動できません"},
++    {"RADIO DID NOT COME BACK", "HD 無線が復帰しません - VRX の電源を入れ直してください"},
++    {"NOT INSTALLED", "未インストール"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD：デジタルのエアユニット。ANALOG：この VRX を 5.8 GHz アナログ受信機として使います（テスト：机上のみ）。Enter で切り替え：無線が再起動し、数秒後に映像が出ます。アーム中と録画中は切り替えできません。電源を入れた直後は常に HD です。"},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "アナログ送信機のバンド。Enter で、下のチャンネルをこのバンドで受信します。"},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "このバンドでのアナログ送信機のチャンネル。Enter で受信します。"},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：2 本のアンテナのうち良い方を常に使います。A または B：その 1 本だけ。"},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "カメラの映像方式。AUTO は自動で判別します。PAL または NTSC：その方式だけ。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index dab8972..2473992 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -585,3 +585,23 @@
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "通过链路将此 VRX 构建时附带的天空端程序装入天空端：需上锁，无需线缆。只传输程序并进行校验，VRX 用它收到画面后才会保留；之前的程序仍保留，可以恢复。首次使用时，天空端需要由 Patcher 刷入的 PandoraOS Air 1.12（更旧的版本会拒绝）。天空端版本过旧时，VRX 每次启动都会自动询问。天空端会重启一次。"},
+     {"Back to the air program before the last update (kept on the air unit). Disarmed; the air unit restarts.", "恢复到上次更新前的天空端程序（保存在天空端）。需上锁；天空端会重启。"},
+     {"Tricks & Rennen", "花式与竞速"},   // 1.12: the menu section
++    // The analog receiver (RADIO > Receiver)
++    {"Receiver", "接收机"},
++    {"Band", "频段"},
++    {"Antenna", "天线"},
++    {"Signal", "信号"},
++    {"VRX Battery", "VRX 电池"},
++    {"Video Standard", "视频制式"},
++    {"NO PICTURE", "无图像"},
++    {"ANALOG STARTING", "正在启动模拟接收"},
++    {"HD STARTING", "正在启动 HD"},
++    {"STOP RECORDING FIRST", "请先停止录制"},
++    {"ANALOG FAILED TWICE", "模拟接收两次失败 - 返回 HD"},
++    {"ANALOG DID NOT START", "模拟接收未能启动"},
++    {"RADIO DID NOT COME BACK", "HD 无线未恢复 - 请将 VRX 关机再开机"},
++    {"NOT INSTALLED", "未安装"},
++    {"HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). Enter switches: the radio starts anew, the picture is there after a few seconds. Not while armed or recording. After switching on, the VRX is always in HD.", "HD：数字天空端。ANALOG：将此 VRX 用作 5.8 GHz 模拟接收机（测试：仅限台架）。按 Enter 切换：无线重新启动，几秒后出现图像。解锁或录制时不能切换。开机后 VRX 始终处于 HD。"},
++    {"The analog transmitter's band. Enter tunes to the channel shown below in this band.", "模拟图传的频段。按 Enter 调到该频段中下方显示的频道。"},
++    {"The analog transmitter's channel in this band. Enter tunes to it.", "模拟图传在该频段中的频道。按 Enter 调到该频道。"},
++    {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：接收机始终选用两根天线中较好的一根。A 或 B：只用该天线。"},
++    {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "摄像头的视频制式。AUTO 自动识别。PAL 或 NTSC：只用该制式。"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 1942865..4e55ef5 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -45,6 +45,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+     parts_.air_unit.watch(&hud_wake_);
+     parts_.camera.watch(&hud_wake_);
+     parts_.fc.watch(&hud_wake_);
++    if (parts_.analog) { parts_.analog->watch(&hud_wake_); analog_ = parts_.analog->state(); }
+     // PandoraOS: a picture's missing strips (VIDEO > Missing Slices GREY).
+     kg::grey_slices().wake_ctx = this;
+     kg::grey_slices().wake_fn = [](void* c) { static_cast<OSD*>(c)->signal_render(prof::kWakeLink); };
+@@ -227,6 +228,7 @@ void OSD::on_flip() {
+ }
+ 
+ OSD::~OSD() {
++    if (parts_.analog) parts_.analog->watch(nullptr);
+     kg::grey_slices().wake_fn = nullptr;
+     dev->set_flip_hook(nullptr, nullptr);
+     canvas_->bind_thread();   // the images go here, what it draws with with the canvas
+@@ -436,6 +438,7 @@ uint64_t OSD::next_render_interval_us() {
+     if (clip_wants_frame_.load(std::memory_order_relaxed)) return 50000;   // 1.12.2-t7: the crash replay's pictures
+ 
+     uint64_t us = (uint64_t)refresh_frequency_ms * 1000;    // idle: 1 s
++    if (analog_on_.load()) us = std::min<uint64_t>(us, 500000);   // the signal, as often as it is published
+     // (The HUD moving with the craft asks for frames itself while its spring
+     // is settling - see render_frame.)
+     // Connected: figures, freshness and stall detection (the red rails come
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index ff0ec8a..e3b2ab4 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -649,6 +649,23 @@ class OSD : public display::VideoListener {
+         int menu_ar_preset = 1;    // PandoraOS 1.4: RADIO > Profile, kArPresetLabels (applied on Enter)
+         int menu_preset_applied_ = 1;   // the profile in force (kArPresetCustom: the rows are shown)
+         int menu_smooth = 1;       // PandoraOS 1.4: RADIO > Smoothing (display::setting::video_smooth)
++        // The analog receiver (hud_analog.cpp): RADIO > Receiver and, while it
++        // is ANALOG, its rows - the only ones RADIO has then. The values are
++        // the menu's, told to the receiver on Enter.
++        enum AnalogRow { kRfReceiver = 30, kRfAnBand, kRfAnChan, kRfAnAnt, kRfAnStd };
++        int menu_an_rx = 0, menu_an_band = 0, menu_an_ch = 0, menu_an_ant = 0, menu_an_std = 0;
++        gnd::AnalogState analog_;                   // under osd_mutex (sync_radio)
++        std::atomic<bool> analog_on_{false};        // analog, or on the way there or back
++        uint64_t analog_armed_us_ = 0;              // the flight controller last said armed
++        std::string analog_msg_;                    // why a switch was refused or failed (a key of tr())
++        uint64_t analog_msg_until_us_ = 0;
++        bool analog_box() const;                    // this box can have it
++        void analog_seed_menu();
++        void analog_value(int id, char* out, size_t cap) const;
++        void analog_step(int id, int dir);
++        void analog_enter(int id);
++        void analog_say(const char* key);
++        void analog_sync();
+         int preset_match() const;  // the profile the rows are set to, or kArPresetCustom
+         int menu_ar_profile = 1;   // RADIO > Link Profile: 0 LOW LATENCY, 1 BALANCED, 2 QUALITY (Open8030)
+         int menu_cam_ev       = 3;  // index into kEvSteps below (3 = 0.0 EV)
+@@ -1432,6 +1449,8 @@ class OSD : public display::VideoListener {
+         void draw_canopy(Frame& f);              // hud_canopy.cpp
+         void draw_betaflight(Frame& f);          // hud_betaflight.cpp
+         void draw_menu(Frame& f);                // hud_menu.cpp
++        void draw_analog(Frame& f);              // hud_analog.cpp: the HUD while the receiver is ANALOG
++        void draw_analog_note(Frame& f);
+         // Video link warning level for this frame: 0 fine, 1 amber, 2 red.
+         // Worse levels land at once; a better one has to hold before the
+         // warning steps down, so a link hovering on a threshold does not
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index a621f00..0ff1e89 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -24,6 +24,25 @@ void OSD::render_frame() {
+     if (!frame_begin(f)) { crash_clip_keep(); return; }   // the gallery took the frame
+     frame_take(f);
+     frame_video(f);
++    if (analog_on_) {
++        // The analog receiver: its own HUD, and of the shared ones only the
++        // clock with REC and the menu. The link is none (frame_take's copy is
++        // HD's last word), and no HD panel has the REC.
++        f.link_copy = gnd::LinkStats();
++        f.video_active = false;
++        f.canopy_on = f.legacy_panels = false;
++        if (!DvrRecorder::instance().is_recording()) rec_started_us = 0;
++        fx_wants_frame_.store(false, std::memory_order_relaxed);
++        clip_wants_frame_.store(false, std::memory_order_relaxed);
++        link_watch_ = false;
++        frame_wings(f);
++        draw_top_strip(f);
++        draw_analog(f);
++        draw_menu(f);
++        draw_analog_note(f);
++        present_frame();
++        return;
++    }
+     draw_backdrop(f);
+     draw_idle_title(f);
+     draw_shade(f);
+@@ -41,6 +60,7 @@ void OSD::render_frame() {
+     draw_link_edge(f);
+     draw_menu(f);
+     draw_overlays12(f);            // PandoraOS 1.2: the pilot's name, the first language
++    draw_analog_note(f);           // a switch to analog refused or failed
+     if (gallery_capture_) gallery_capture_frame(f.screen_w, f.screen_h);   // before the swap
+     present_frame();
+     // 1.12.3: the crash replay's picture after the frame has gone out, in the time left until the next
+@@ -243,8 +263,9 @@ void OSD::frame_timers() {
+         render_requested = true;
+     }
+     if (arm >= 0) arm_seen_ = arm;
++    if (arm == 1) analog_armed_us_ = get_time_us();
+     kg::web_link().touch(arm_seen_, osd_vars.radio_link.state == 2, ui_lang(), get_time_us() / 1000);   // 1.12.2-t7
+-    assist_flight(telem, link_snap.state);   // PandoraOS 1.12.2-t2: the crash assistant, whatever is drawn
++    if (!analog_on_) assist_flight(telem, link_snap.state);   // PandoraOS 1.12.2-t2: the crash assistant, whatever is drawn
+     // PandoraOS 1.8.1: Betaflight's own OSD menu came up (most likely by
+     // accident from the Stick Menu: yaw left is BACK here, pitch up is UP,
+     // and with the throttle in the middle the two together open Betaflight's
+@@ -369,7 +390,7 @@ void OSD::frame_timers() {
+         hal::say(recording_now ? "rec_on" : "rec_off", 1);   // PandoraOS 1.9.1
+     }
+     // PandoraOS 1.3: the recording's subtitles and GPS track (dvr/sidecars).
+-    if (dvr::Sidecars::instance().active()) {
++    if (dvr::Sidecars::instance().active() && !analog_on_) {   // analog: no telemetry, not the last flight's
+         dvr::SideTelem st;
+         st.have_pack_v = telem.have_pack_v; st.pack_v = telem.pack_v;
+         st.have_cell_v = telem.have_cell_v; st.cell_v = telem.cell_v;
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 1457112..a0ede81 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -323,6 +323,11 @@ void OSD::handle_key(int key) {
+                  menu_preset_applied_ = (saved == kArPresetCustom) ? kArPresetCustom : m;
+                  menu_ar_preset = menu_preset_applied_;
+              }
++             analog_seed_menu();
++             if (analog_on_) {
++                 const std::vector<int> tabs = ui_side_tabs(0);
++                 if (std::find(tabs.begin(), tabs.end(), menu_tab) == tabs.end()) { ui_side_tab_[0] = menu_tab = 1; menu_index = 0; }
++             }
+              menu_refresh_options();      // seeded: work out what row 0 shows
+         }
+         render_requested = true;
+@@ -582,6 +587,9 @@ void OSD::handle_key(int key) {
+                         case 5:
+                             chan_open();
+                             break;
++                        case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
++                            analog_enter(rfi[menu_index].second);
++                            break;
+                         case 18:     // 1.1.5: Antenna Check, over the video with the menu closed
+                             ant_open_ = true;
+                             ant_snr_.clear(); ant_a_.clear(); ant_b_.clear();
+@@ -770,7 +778,7 @@ void OSD::handle_key(int key) {
+                     // dvr_screen.mp4 and had nothing to do with the REC button.
+                     dvr_screen = menu_dvr_source > 0;
+                     settings_.set(dvr::setting::dvr_screen, dvr_screen);
+-                    DvrRecorder::instance().set_screen_mode(dvr_screen);
++                    DvrRecorder::instance().set_screen_mode(dvr_screen || analog_on_);   // (analog has only the screen)
+                 }
+             } else if (menu_tab == kTabPlay) {   // 1.12: TRICKS & RACE
+                 if (menu_index == kPlayScores) assist_menu_enter("Highscores");
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index c451a9d..a2052ce 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -18,6 +18,11 @@
+ 
+ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+     std::vector<std::pair<const char*, int>> v;
++    // ANALOG: the receiver's own rows. HD: the way there comes last in both
++    // lists below, where it moves no other row.
++    if (analog_on_)
++        return {{"Receiver", kRfReceiver}, {"Band", kRfAnBand}, {"Channel", kRfAnChan},
++                {"Antenna", kRfAnAnt}, {"Video Standard", kRfAnStd}};
+     // Unlinked: binding is the only thing this tab can do, and the only time
+     // it makes sense - it is how an air unit becomes associated in the first
+     // place. Linked: an air unit is already associated, so Bind is hidden and
+@@ -33,6 +38,7 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+         v.push_back({"TX Power Mode", 16});
+         v.push_back({"TX Power", 1});
+         v.push_back({"Radio Retries", 20});   // PandoraOS: greyed until linked
++        if (analog_box()) v.push_back({"Receiver", kRfReceiver});
+         return v;
+     }
+     // Channel opens the channel page. Channel Hop (id 7) was the other half of
+@@ -91,6 +97,7 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
+         v.push_back({"Smoothing", 24});
+     }
+     v.push_back({"Auto Standby", 8});
++    if (analog_box()) v.push_back({"Receiver", kRfReceiver});
+     return v;
+ }
+ 
+@@ -873,6 +880,18 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+                     "Each block the air radio has to send again takes the link one MCS "
+                     "lower at once, and it climbs back only after 5 s without one: steadier "
+                     "latency, less bitrate. OFF, the default: the MCS follows the signal."}); break;
++                case kRfReceiver: items.push_back({it.first, 1,
++                    "HD: the digital air unit. ANALOG: this VRX as a 5.8 GHz analog receiver (test: on the bench only). "
++                    "Enter switches: the radio starts anew, the picture is there after a few seconds. "
++                    "Not while armed or recording. After switching on, the VRX is always in HD."}); break;
++                case kRfAnBand: items.push_back({it.first, 1,
++                    "The analog transmitter's band. Enter tunes to the channel shown below in this band."}); break;
++                case kRfAnChan: items.push_back({it.first, 1,
++                    "The analog transmitter's channel in this band. Enter tunes to it."}); break;
++                case kRfAnAnt: items.push_back({it.first, 1,
++                    "AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one."}); break;
++                case kRfAnStd: items.push_back({it.first, 1,
++                    "The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one."}); break;
+                 default: items.push_back({it.first, 1}); break;
+             }
+         }
+@@ -1180,7 +1199,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         for (auto& it : items) {
+             if (it.type == 2) continue;
+             const bool air_row = air_tab ||
+-                (tab == 1 && it.label && (!strcmp(it.label, "Channel") || !strcmp(it.label, "TX Power Mode") ||
++                (tab == 1 && !analog_on_ && it.label && (!strcmp(it.label, "Channel") || !strcmp(it.label, "TX Power Mode") ||
+                                           !strcmp(it.label, "TX Power") || !strcmp(it.label, "Radio Retries")));
+             if (!air_row) continue;
+             it.type = 0;
+@@ -1582,6 +1601,9 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                case 22: if (kg::encprof_link().air.load()) menu_ar_heal = menu_step(menu_ar_heal, dir, kArHealCount); break;
+                case 23: menu_ar_preset = menu_step(menu_ar_preset, dir, kArPresetCount); break;
+                case 24: menu_smooth = menu_smooth ? 0 : 1; break;   // applied on Enter
++               case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
++                   analog_step(rfi[menu_index].second, dir);           // applied on Enter
++                   break;
+                default: break;
+            }
+        }
+@@ -2117,6 +2139,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 case 24:    // PandoraOS 1.4: Smoothing
+                     snprintf(val_buf, cap, "< %s >", menu_de(menu_smooth ? "ON" : "OFF"));
+                     break;
++                case kRfReceiver: case kRfAnBand: case kRfAnChan: case kRfAnAnt: case kRfAnStd:
++                    analog_value(rfi[i].second, val_buf, cap);
++                    break;
+                 default: break;
+             }
+         }
+@@ -2397,6 +2422,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+ // The sections each blade holds, as menu_tab numbers, in the order its tabs
+ // are listed. VIDEO is the air unit's camera and needs a link to reach.
+ std::vector<int> OSD::ui_side_tabs(int) const {
++    // Analog: the air unit's sections, the HUD's (styles made of HD's figures)
++    // and TRICKS & RACE have nothing to show.
++    if (analog_on_) return { 1, 3, +kTabDvr, +kTabSystem };
+     // PandoraOS: one menu, every section in the rail. Air unit sections stay
+     // listed without a link; their rows are greyed (menu_items).
+     // 1.12: TRICKS & RACE right after HUD - what PandoraOS has that nothing else has.
+diff --git a/hud/osd_radio.cpp b/hud/osd_radio.cpp
+index 5f9a4a1..9a36b15 100644
+--- a/hud/osd_radio.cpp
++++ b/hud/osd_radio.cpp
+@@ -53,6 +53,7 @@ void OSD::sync_radio() {
+ 
+     // Each version before its state: a newer state is never taken as seen.
+     radio_synced_ = parts_.radio.version() + parts_.air_radio.version() + parts_.encoder.version();
++    if (parts_.analog) { radio_synced_ += parts_.analog->version(); analog_sync(); }
+     air_synced_ = parts_.air_unit.version() + parts_.camera.version();
+     const gnd::RadioState rs = parts_.radio.state();
+     osd_vars.radio_link = rs.link;
+diff --git a/hud/osd_video.cpp b/hud/osd_video.cpp
+index fd6e119..9fdc234 100644
+--- a/hud/osd_video.cpp
++++ b/hud/osd_video.cpp
+@@ -367,6 +367,9 @@ bool OSD::video_decoding() {
+ // The renderer, every picture. Live video takes no lock here: only the
+ // reveal (the idle screen still up) needs osd_mutex.
+ void OSD::notify_video_frame(bool is_keyframe) {
++    // An analog field is no sign of an air unit: the start screen, the lock and
++    // the freshness of HD's picture stay as they are until HD is back.
++    if (analog_on_.load(std::memory_order_relaxed)) return;
+     uint64_t now = get_time_us();
+     // The frames that change what the HUD shows: video coming back after a
+     // stall (the lock screen, stale-picture dimming and the red rails all key
+diff --git a/tools/test/analog_receiver_test.cpp b/tools/test/analog_receiver_test.cpp
+index 2864e4c..05bc7ad 100644
+--- a/tools/test/analog_receiver_test.cpp
++++ b/tools/test/analog_receiver_test.cpp
+@@ -456,7 +456,10 @@ int main() {
+         analog::Receiver r(s, nullptr, false, u);
+         analog::ReceiverTest t(r);
+         r.set_analog(true);
+-        CHECK(r.wants_analog());
++        CHECK(r.wants_analog() && r.state().mode == gnd::ANALOG_ENTERING);   // said at once
++        r.set_analog(false);                                                 // and taken back before it began
++        CHECK(!r.wants_analog() && r.state().mode == gnd::ANALOG_OFF);
++        r.set_analog(true);
+         std::atomic<bool> stop{false};
+         r.run(stop);
+         CHECK(!r.wants_analog() && r.state().mode == gnd::ANALOG_OFF);
+-- 
+2.43.0
+

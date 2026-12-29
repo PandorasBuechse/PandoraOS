@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:16:38 +0100
+Subject: [PATCH 182/198] guided test: the smooth picture's question stays
+ through a stop, Camera Sync is judged over the whole part
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 13 ++++++++-----
+ tools/test/guided_test_test.cpp |  7 ++++++-
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 6e13741..63552b6 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -402,8 +402,9 @@ private:
+     void smooth(const In& in, bool armed, double s) {
+         // A gap of up to 1.5 s is a stutter and stays counted (base/hitch.hpp, kAwayUs); in.picture is off
+         // from 0.3 s on. Only a longer one is a drone without power.
+-        if (in.picture || !(sub_ == 1 || sub_ == 2)) smooth_seen_ = in.now;
+-        const bool gone = sub_ == 1 || sub_ == 2 ? in.now - smooth_seen_ > 1200000ULL : !in.picture;
++        // The question at the end needs no picture: what was counted stays.
++        if (in.picture) smooth_seen_ = in.now;
++        const bool gone = sub_ != 3 && in.now - smooth_seen_ > 1200000ULL;
+         if (armed || gone) { hitch_count = 0; smooth_mode = -1; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
+         constexpr double kSettle = 4, kCount = 40, kPart = kSettle + kCount;    // (a change of Smoothing does not count)
+         switch (sub_) {
+@@ -419,12 +420,13 @@ private:
+             sub_ == 1 ? count("Teil 1: Hand vor der Kamera bewegen, aufs Bild achten: %d", "Part 1: move your hand in front of the camera, watch the picture: %d", kPart - s)
+                       : count("Teil 2: weiter bewegen, aufs Bild achten: %d", "Part 2: keep moving it, watch the picture: %d", kPart - s);
+             bar = (float)(((sub_ - 1) * kPart + s) / (2 * kPart));
+-            if (s < kSettle) { hitch_count = 0; break; }
++            if (s < kSettle) { hitch_count = 0; sync_n_ = sync_held_n_ = 0; break; }
++            sync_n_++; sync_held_n_ += in.sync_held;
+             if (s < kPart || !in.picture) { hitch_count = sub_; break; }     // (a gap is counted when it is over)
+             Smooth& h = smooth_[sub_ - 1];
+-            h = {in.hitches, in.hitch_ms, in.skipped, in.shown, in.sync_held};
++            h = {in.hitches, in.hitch_ms, in.skipped, in.shown, sync_held_n_ * 10 >= sync_n_ * 9};     // held for nine tenths of it: the two compare
+             printf("guided test: smooth picture: Smoothing %s: %u gaps from 30 ms on in %.0f s, the longest %u ms, %u pictures shown, %u never shown, Camera Sync %s\n",
+-                   sub_ == 1 ? "ON" : "STEADY", h.n, kCount, h.ms, h.shown, h.skipped, in.sync_held ? "holding" : "NOT holding (both parts are the same then)");
++                   sub_ == 1 ? "ON" : "STEADY", h.n, kCount, h.ms, h.shown, h.skipped, h.held ? "held" : "did NOT hold for long enough (both parts are the same then)");
+             hitch_count = 0;
+             if (sub_ == 2) smooth_mode = -1;
+             go(sub_ + 1, in);
+@@ -636,6 +638,7 @@ private:
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+     unsigned worst_ = 0;
++    unsigned sync_n_ = 0, sync_held_n_ = 0;     // kSmooth: the frames of a part, and those with Camera Sync holding
+     uint64_t smooth_seen_ = 0;                  // kSmooth: the picture last there
+     struct Smooth { unsigned n = 0, ms = 0, skipped = 0, shown = 0; bool held = false; } smooth_[2];   // Smoothing ON, STEADY
+     uint64_t light_ = 0, lost_ = 0, bad_ = 0;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 3a75fe2..e6992d1 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -154,7 +154,12 @@ int main() {
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(5); g.key(true); go(92); CHECK(g.line.find("Camera Sync did not hold") != std::string::npos);
+-      in.picture = false; go(2); in.picture = true; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
++      in.picture = false; go(1); CHECK(g.line.find("Stutters part 1") == 0); go(5); CHECK(g.line.find("Stutters part 1") == 0); in.picture = true;   // the question stays, whatever the picture does
++      in.arm = 1; go(0.1); in.arm = 0; go(4); g.key(true); in.sync_held = true; go(10); in.sync_held = false; go(30); in.sync_held = true; go(53);
++      CHECK(g.line.find("Camera Sync did not hold") != std::string::npos);     // gone for most of a part, back at its end
++      in.arm = 1; go(0.1); in.arm = 0; go(4); g.key(true); go(43); in.sync_held = false; go(2); in.sync_held = true; go(47);
++      CHECK(g.line.find("Stutters part 1") == 0 && g.line.find("Camera Sync") == std::string::npos);    // gone for a moment only
++      in.arm = 1; go(0.1); in.arm = 0; in.sync_held = false; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       go(5); g.key(true); go(60); CHECK(g.smooth_mode == 2); g.key(false); go(0.1); CHECK(g.smooth_mode == -1 && !g.hitch_count && g.results()[GuidedTest::kSmooth] == 's'); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+-- 
+2.43.0
+

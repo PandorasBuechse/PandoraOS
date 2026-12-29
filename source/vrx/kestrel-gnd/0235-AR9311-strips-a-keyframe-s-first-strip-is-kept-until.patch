@@ -1,0 +1,333 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:31:17 +0100
+Subject: [PATCH 235/245] AR9311 strips: a keyframe's first strip is kept until
+ the count is known
+
+A picture's strip count comes with its last strip. When the very first strip
+seen was a keyframe's, its thread threw it away for want of a count, yet
+still took the strip's stream for begun: the decoder was then given the next
+strip, without parameter sets, and held it for good. Noticed after 0.5 s, the
+next keyframe asked for up to 1.5 s later: no picture for 2 s after the link
+came up (SteadyDigital with a P1 Air on the bench; the same code on the P1 HD
+VRX, Nano, VR04 and Ascent VRX).
+
+The strip is now kept until the count comes (150 ms at most). Dropping
+strips and waiting for the next keyframe are one step everywhere; what comes
+while the strips before are being put away is no longer lost either.
+wave5_start_test plays the decoder device and checks what each one begins with.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                  |   4 +
+ cmake/ascent.cmake              |   3 +
+ hal/artosyn/wave5_strips.cpp    |  41 +++++----
+ hal/artosyn/wave5_strips.hpp    |   6 +-
+ tools/test/wave5_start_test.cpp | 142 ++++++++++++++++++++++++++++++++
+ 5 files changed, 177 insertions(+), 19 deletions(-)
+ create mode 100644 tools/test/wave5_start_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 93b17d6..0208353 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -421,6 +421,10 @@ if(KESTREL_TESTS)
+         target_include_directories(${_t} PRIVATE ${CMAKE_SOURCE_DIR})
+         add_test(NAME ${_t} COMMAND ${_t})
+     endforeach()
++    add_executable(wave5_start_test tools/test/wave5_start_test.cpp hal/artosyn/wave5_strips.cpp base/ltrace.cpp)   # the AR9311 receivers' strips, started on a keyframe
++    target_include_directories(wave5_start_test PRIVATE ${CMAKE_SOURCE_DIR})
++    target_link_libraries(wave5_start_test PRIVATE pthread)
++    add_test(NAME wave5_start_test COMMAND wave5_start_test)
+     add_executable(race_sim_test tools/test/race_sim_test.cpp race/track.cpp race/race_core.cpp race/dead_reckon.cpp race/race_mode.cpp race/flight_est.cpp)   # 1.12: virtual race
+     target_include_directories(race_sim_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME race_sim_test COMMAND race_sim_test)
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 6c51791..93e6e1d 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -113,6 +113,9 @@ if(KESTREL_TESTS)
+     add_executable(wave5_strips_test tools/test/wave5_strips_test.cpp)
+     target_link_libraries(wave5_strips_test PRIVATE kg_hal)
+     add_test(NAME wave5_strips COMMAND wave5_strips_test)
++    add_executable(wave5_start_test tools/test/wave5_start_test.cpp)
++    target_link_libraries(wave5_start_test PRIVATE kg_hal)
++    add_test(NAME wave5_start COMMAND wave5_start_test)
+     add_executable(ge2d_compositor_test tools/test/ge2d_compositor_test.cpp)
+     target_link_libraries(ge2d_compositor_test PRIVATE kg_hal)
+     add_test(NAME ge2d_compositor COMMAND ge2d_compositor_test)
+diff --git a/hal/artosyn/wave5_strips.cpp b/hal/artosyn/wave5_strips.cpp
+index 0e417ef..6bb2390 100644
+--- a/hal/artosyn/wave5_strips.cpp
++++ b/hal/artosyn/wave5_strips.cpp
+@@ -183,8 +183,7 @@ void Wave5Strips::feed(int k, const uint8_t* data, int len, int64_t pts, uint64_
+         std::lock_guard<std::mutex> lk(mtx_);
+         if (quit_) return;
+         if (playing) {
+-            in_[k].packets.clear();
+-            in_[k].ready = false;
++            in_[k].drop();
+             const bool first = !paused_;
+             paused_ = true;
+             if (first) stop_req_ = true;
+@@ -224,8 +223,7 @@ void Wave5Strips::feed(int k, const uint8_t* data, int len, int64_t pts, uint64_
+         const uint64_t now = get_time_us();
+         const uint64_t age = in.packets.empty() ? 0 : now - in.packets.front().timing.decode_start_us;
+         if (in.packets.size() >= kPendingPackets || bytes > kPendingBytes || age > kPendingAgeUs) {
+-            in.packets.clear();
+-            in.ready = false;
++            in.drop();
+             if (!key) return;
+         }
+         p.pts = pts;
+@@ -258,18 +256,15 @@ void Wave5Strips::close_dev(Dev& d) {
+     d = Dev();
+ }
+ 
+-void Wave5Strips::teardown(bool for_good, bool exiting) {
++void Wave5Strips::teardown(bool for_good, bool exiting, bool keep_input) {
+     for (Dev& d : dev_) close_dev(d);
+     // The screen lets go of the pictures from these buffers first (a picture
+     // it shows holds its buffer), then the buffers go.
+     if (!slot_.empty() && !exiting) out_->request_flush();
+     free_slots();
+-    {
++    if (!keep_input) {
+         std::lock_guard<std::mutex> lk(mtx_);
+-        for (In& in : in_) {
+-            in.packets.clear();
+-            in.ready = false;
+-        }
++        for (In& in : in_) in.drop();
+     }
+     n_ = ov_ = 0;
+     clean_ = false;
+@@ -903,6 +898,14 @@ void Wave5Strips::run() {
+             stop = stop_req_;
+             dropped = drop_req_;
+             stop_req_ = drop_req_ = false;
++            if (stop) {
++                // The strips up to the stop are gone, their keyframes too, and
++                // so is their count: here, with the request, not after the
++                // decoders have closed (50 ms) - what comes meanwhile is the
++                // next strips' beginning.
++                seen_n_ = 0;
++                for (In& in : in_) in.drop();
++            }
+             n = seen_n_;
+             ov = seen_ov_;
+             for (const In& in : in_) any = any || !in.packets.empty();
+@@ -911,12 +914,9 @@ void Wave5Strips::run() {
+         const uint64_t now = get_time_us();
+         if (stop) {
+             if (active_) {
+-                teardown(true);
++                teardown(true, false, true);
+                 printf("strips: whole pictures again - the whole-picture decoder has the hardware back\n");
+             }
+-            std::lock_guard<std::mutex> lk(mtx_);
+-            seen_n_ = 0;
+-            for (In& in : in_) in.packets.clear();
+             continue;
+         }
+         if (dropped)
+@@ -931,9 +931,15 @@ void Wave5Strips::run() {
+                 begin();
+             } else {
+                 if (any && n < 2) {
+-                    // No count yet: nothing of these strips kept.
++                    // No count yet: it comes with the picture's last strip, a
++                    // few ms after its first. The first strip may well be a
++                    // keyframe's, so it is kept until then: dropped, its
++                    // decoder got the strips after it, which it cannot start
++                    // from. Without a count for longer, wait for a keyframe.
+                     std::lock_guard<std::mutex> lk(mtx_);
+-                    for (In& in : in_) in.packets.clear();
++                    for (In& in : in_)
++                        if (!in.packets.empty() && now > in.packets.front().timing.decode_start_us + kPendingAgeUs)
++                            in.drop();
+                 }
+                 pollfd pf{wake_fd_, POLLIN, 0};
+                 poll(&pf, 1, 50);
+@@ -973,8 +979,7 @@ void Wave5Strips::run() {
+                 fprintf(stderr, "strips: strip %d's decoder found no stream start in 0.5 s - opened again\n", k);
+                 close_dev(d);
+                 std::lock_guard<std::mutex> lk(mtx_);
+-                in_[k].packets.clear();
+-                in_[k].ready = false;
++                in_[k].drop();
+             }
+         }
+         if (n_ && slot_.empty()) setup();
+diff --git a/hal/artosyn/wave5_strips.hpp b/hal/artosyn/wave5_strips.hpp
+index 3bcff6a..7bcb6dd 100644
+--- a/hal/artosyn/wave5_strips.hpp
++++ b/hal/artosyn/wave5_strips.hpp
+@@ -101,6 +101,9 @@ private:
+         std::deque<Packet> packets;
+         std::array<std::vector<uint8_t>, 3> params;
+         bool ready = false;   // a keyframe in: what follows decodes
++        // Never the packets alone: what follows them needs them, and the
++        // decoder would start on a strip without its parameter sets.
++        void drop() { packets.clear(); ready = false; }
+     };
+     // A strip's decoder (the thread's).
+     struct Dev {
+@@ -142,7 +145,8 @@ private:
+ 
+     void run();
+     void begin();
+-    void teardown(bool for_good, bool exiting = false);
++    // keep_input: what has come since the stop is the next strips' (run()).
++    void teardown(bool for_good, bool exiting = false, bool keep_input = false);
+     bool open_dev(int k);
+     void close_dev(Dev& d);
+     void boot_feed(int k);
+diff --git a/tools/test/wave5_start_test.cpp b/tools/test/wave5_start_test.cpp
+new file mode 100644
+index 0000000..a722910
+--- /dev/null
++++ b/tools/test/wave5_start_test.cpp
+@@ -0,0 +1,142 @@
++// The strips' beginning (hal/artosyn/wave5_strips), against a decoder device
++// played by this test's own ioctl: whatever comes first, and while the
++// receiver is still busy, each strip's decoder must be given its parameter
++// sets and a keyframe first. A decoder that starts on another strip holds it
++// for good; the receiver noticed after 0.5 s and then waited for the next
++// keyframe: no picture for 2 s (SteadyDigital with a P1 Air on the bench).
++#include "hal/artosyn/wave5_strips.hpp"
++#include "base/time_util.h"
++#include <cerrno>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <linux/videodev2.h>
++#include <map>
++#include <mutex>
++#include <string>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d (%s): %s\n", __LINE__, now_testing, #c); } } while (0)
++static const char* now_testing = "";
++static std::mutex m;
++static std::map<int, int> fed;   // by decoder: 0 nothing yet, 1 began with its sets and a keyframe, 2 with anything else
++static int good, bad;
++
++// Every decoder: one compressed buffer, never done with it, never a picture.
++extern "C" int ioctl(int fd, unsigned long op, ...) noexcept {
++    va_list ap;
++    va_start(ap, op);
++    void* arg = va_arg(ap, void*);
++    va_end(ap);
++    std::lock_guard<std::mutex> lk(m);
++    if (op == VIDIOC_SUBSCRIBE_EVENT) { fed[fd] = 0; return 0; }
++    if (op == VIDIOC_S_FMT || op == VIDIOC_REQBUFS || op == VIDIOC_STREAMON || op == VIDIOC_STREAMOFF) return 0;
++    auto* b = static_cast<v4l2_buffer*>(arg);
++    if (op == VIDIOC_QUERYBUF) {
++        b->m.planes[0].length = 512 * 1024;
++        b->m.planes[0].m.mem_offset = 0;
++        return 0;
++    }
++    if (op == VIDIOC_QBUF && b->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
++        unsigned char d[20] = {};
++        if (pread(fd, d, sizeof(d), 0) < 0) return -1;
++        // The test's NALs are 5 bytes each: VPS, SPS, PPS, then the slice.
++        const bool ok = b->m.planes[0].bytesused >= 20 && d[4] >> 1 == 32 && d[9] >> 1 == 33 && d[14] >> 1 == 34 &&
++                        d[19] >> 1 == 19;
++        if (!fed[fd]) { fed[fd] = ok ? 1 : 2; ++(ok ? good : bad); }
++        return 0;
++    }
++    errno = op == VIDIOC_DQEVENT ? ENOENT : EAGAIN;
++    return -1;
++}
++
++struct Sink final : hal::FrameSink {
++    void queue_frame(std::shared_ptr<DecodedUnit>) override {}
++    void request_flush() override {}
++};
++
++struct Bench {
++    std::string path;
++    std::unique_ptr<hal::Wave5Strips> s;
++    std::unique_ptr<Vdec> dec[2];
++    bool asked = false;   // a keyframe would have been asked for
++    Bench() {
++        char name[] = "/tmp/wave5_start_XXXXXX";
++        const int fd = mkstemp(name);
++        if (fd < 0 || ftruncate(fd, 1 << 20)) std::abort();
++        close(fd);
++        path = name;
++        good = bad = 0;
++        s.reset(new hal::Wave5Strips(VideoCodec::H265, path, std::make_shared<Sink>(),
++                                     {[](bool) {}, [] { return true; }, {}}));
++        for (int k = 0; k < 2; k++) dec[k] = s->decoder(k);
++        usleep(10000);
++    }
++    ~Bench() {
++        s.reset();
++        unlink(path.c_str());
++    }
++    // As the radio's thread: the header, then - only a keyframe while the
++    // decoder wants one - the slice, a keyframe's sets in front of it.
++    void strip(int64_t pic, int k, bool key) {
++        s->arriving(k, pic, k == 1, 16);
++        if (!key && !dec[k]->keyframe_in()) { asked = true; return; }
++        auto nal = [&](unsigned char type) {
++            unsigned char d[5] = {0, 0, 0, 1, (unsigned char)(type << 1)};
++            dec[k]->feed_packet_to_decoder(d, sizeof(d), pic, get_time_us(), type, 0, 0, type == 19);
++        };
++        if (key)
++            for (unsigned char t : {32, 33, 34}) nal(t);
++        nal(key ? 19 : 1);
++    }
++    void picture(int64_t pic, bool key) {
++        strip(pic, 0, key);
++        usleep(8000);
++        strip(pic, 1, key);
++        usleep(8000);
++    }
++};
++
++int main() {
++    {
++        now_testing = "the first strip seen is a keyframe's";
++        Bench b;
++        b.picture(0, true);
++        for (int i = 1; i < 6; i++) b.picture(i, false);
++        std::lock_guard<std::mutex> lk(m);
++        CHECK(good == 2 && bad == 0 && !b.asked);
++    }
++    {
++        now_testing = "a keyframe while the strips before are being put away";
++        Bench b;
++        b.picture(0, true);
++        for (int i = 1; i < 4; i++) b.picture(i, false);
++        b.s->stopped();
++        usleep(10000);
++        { std::lock_guard<std::mutex> lk(m); good = bad = 0; }
++        b.picture(10, true);
++        for (int i = 11; i < 20; i++) b.picture(i, false);
++        std::lock_guard<std::mutex> lk(m);
++        CHECK(good == 2 && bad == 0 && !b.asked);
++    }
++    {
++        now_testing = "no count for long: from the next keyframe";
++        Bench b;
++        b.strip(0, 0, true);
++        usleep(300000);
++        CHECK(!b.dec[0]->keyframe_in());
++        for (int i = 20; i < 23; i++) b.picture(i, false);
++        CHECK(b.asked);
++        { std::lock_guard<std::mutex> lk(m); CHECK(good == 0 && bad == 0); }
++        b.picture(23, true);
++        for (int i = 24; i < 28; i++) b.picture(i, false);
++        std::lock_guard<std::mutex> lk(m);
++        CHECK(good == 2 && bad == 0);
++    }
++    if (fails) return 1;
++    std::puts("wave5 start: every strip's decoder begins with its parameter sets and a keyframe, none asked for twice");
++    return 0;
++}

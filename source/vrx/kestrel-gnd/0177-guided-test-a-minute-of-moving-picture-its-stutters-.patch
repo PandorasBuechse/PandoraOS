@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:27:16 +0100
+Subject: [PATCH 177/198] guided test: a minute of moving picture, its stutters
+ counted
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 42 ++++++++++++++++--
+ hud/osd.hpp                     |  4 +-
+ hud/osd_guided.cpp              |  3 ++
+ tools/test/guided_test_test.cpp | 78 +++++++++++++++++++--------------
+ 4 files changed, 87 insertions(+), 40 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 6432a1a..2c3d1ac 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -19,7 +19,7 @@ namespace hud {
+ 
+ class GuidedTest {
+ public:
+-    enum Step { kProps, kConnect, kAirUp, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kGates, kUsbCam, kDark, kPower, kCheck, kFly, kPack,
++    enum Step { kProps, kConnect, kAirUp, kArm, kRearm, kTurtle, kCrash, kKnock, kRecOff, kRecOn, kPhone, kSmooth, kGates, kUsbCam, kDark, kPower, kCheck, kFly, kPack,
+                 kAnSwitch, kAnPic, kAnChan, kAnLong, kAnCut, kAnBack, kSteps };
+     static constexpr uint64_t kS = 1000000, kHideUs = 60 * kS, kFlyUs = 100 * kS, kPhaseUs = 20 * kS;
+ 
+@@ -43,6 +43,7 @@ public:
+         int  an_mode = 0;                       // the analog receiver (gnd::AnalogMode): 0 HD, 1 starting, 2 it runs, 3 on the way back
+         bool an_locked = false, an_can_hold = false, an_error = false, an_here = false;   // here: this VRX has it
+         int  an_mhz = 0, an_ant = 0;            // tuned to; 0 AUTO, 1 A, 2 B
++        unsigned hitches = 0, hitch_ms = 0;     // since hitch_count went up: the picture stood for 30 ms or more, the longest (base/hitch.hpp)
+         double file_s = -2;                     // kCheck: the recording's length; -1 not readable, -2 not looked yet
+     };
+     // What the VRX has to do for a step.
+@@ -50,6 +51,7 @@ public:
+     bool clip_off = false;                      // the flight's half without the replay's pictures
+     bool gates = false;                         // a race's gates on the screen
+     int  gate_count = 0;                        // the screen's frames counted: 1 without the gates, 2 with them
++    bool hitch_count = false;                   // the picture's gaps counted
+     int  usb_cam = -1;                          // the USB camera for now: 0 off, 1 on, -1 the pilot's own
+     int  usb_count = 0;                         // the screen's frames counted: 1 without the camera, 2 with it open
+     int  rec_req = 0;                           // 1 start, 2 stop (taken by the caller)
+@@ -76,7 +78,7 @@ public:
+     bool flying() const { return step_ == kFly && sub_ > 0; }
+     static const char* name(int s) {
+         static const char* n[] = {"props", "connect", "air update", "first arm", "second arm", "turtle", "crash replay", "knock and rearm",
+-                                  "auto record off", "auto record on", "phone sound", "race gates", "USB camera", "dark picture", "power cut", "file after power cut", "flight", "new pack",
++                                  "auto record off", "auto record on", "phone sound", "smooth picture", "race gates", "USB camera", "dark picture", "power cut", "file after power cut", "flight", "new pack",
+                                   "HD and analog by turns", "analog picture", "analog channel and antennas", "analog for ten minutes", "power cut in analog", "HD after the power cut"};
+         return s >= 0 && s < kSteps ? n[s] : "";
+     }
+@@ -115,6 +117,7 @@ public:
+             if (step_ == kProps || props_) { for (int i = step_; i < kPhone; ++i) res_[i] = 's'; step_ = kPhone; props_ = false; }   // the props stay on: all that arms on the bench is left out
+             if (step_ == kArm) { res_[kArm] = 's'; step_ = kRearm; }            // without the first arming the second one tells nothing
+             if (step_ == kGates && sub_ == 2) { bad("Renntore sehen nicht gut aus", "The race gates do not look right", in); return; }
++            if (step_ == kSmooth && sub_ == 2) { bad("Bild ist nicht flüssig", "The picture is not smooth", in); return; }
+             if (step_ == kUsbCam && sub_ == 3) { bad("USB-Kamera sieht nicht gut aus", "The USB camera does not look right", in); return; }
+             if (step_ == kDark && sub_ == 2) { bad("Bild im Dunkeln sieht nicht gut aus", "The dark picture does not look right", in); return; }
+             if (step_ == kAnBack && !cut_) { bad("Kein HD-Bild nach dem Stromausfall in ANALOG", "No HD picture after the power cut in ANALOG", in); return; }
+@@ -151,7 +154,7 @@ private:
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+         if (r == 'f' && step_ >= kAnSwitch) { analog = 0; an_ant = 0; }         // from HD again
+-        auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = false;
++        auto_rec = usb_cam = -1; usb_count = gate_count = 0; clip_off = gates = hitch_count = false;
+         printf("guided test: %d %s: %s%s%s\n", step_ + 1, name(step_), r == 'o' ? "ok" : r == 'f' ? "FAILED" : "left out", r == 'f' ? " - " : "", r == 'f' ? why.c_str() : "");
+         line = said_; mood = said_bad_ ? 2 : 1; title(); shown_ = visible(in); if (!shown_) line.clear();
+     }
+@@ -269,6 +272,7 @@ private:
+             else { asks_ = true; say("Sehen die Tore gut aus? OK = ja, ZURÜCK = nein", "Do the gates look right? OK = yes, BACK = no"); if (ok_) slow_ ? bad("Renntore kosten Bilder im HUD", "The race gates cost the HUD frames", in) : good(in); }
+             break;
+         case kUsbCam: usb(in, armed, s); break;
++        case kSmooth: smooth(in, armed, s); break;
+         case kAirUp:                            // the page that asks comes by itself; OK there is its own
+             if (in.air_up == 1 && in.picture) { if (pic_us_ && in.now > pic_us_ + 3 * kS) good(in); else say("Kurz warten", "One moment"); }
+             else if (in.air_up == 2) { say("Air Unit wird aktualisiert, Akku anlassen", "The air unit is being updated, leave the battery on"); at_ = in.now; }
+@@ -389,6 +393,36 @@ private:
+         }
+     }
+ 
++    // A minute of moving picture on the bench: its gaps from 30 ms on are counted, each has its line in
++    // the log. One a pilot sees (60 ms), or more than six short ones, is not good.
++    void smooth(const In& in, bool armed, double s) {
++        if (armed || !in.picture) { hitch_count = false; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
++        switch (sub_) {
++        case 0:
++            hitch_count = false;
++            if (s < 3) { say("Bild flüssig? Kurz warten", "Smooth picture? One moment"); break; }
++            asks_ = true;
++            say("Bild flüssig? Gleich 60 Sekunden die Hand vor der Kamera bewegen. OK drücken", "Smooth picture? Move your hand in front of the camera for 60 seconds. Press OK");
++            if (ok_) { hitch_count = true; go(1, in); }
++            break;
++        case 1:
++            count("Hand vor der Kamera bewegen, aufs Bild achten: %d", "Move your hand in front of the camera, watch the picture: %d", 60 - s); bar = (float)(s / 60);
++            if (s > 60) { n_ = in.hitches; long_ = in.hitch_ms; hitch_count = false; go(2, in);
++                printf("guided test: smooth picture: %u gaps from 30 ms on in 60 s, the longest %u ms\n", n_, long_); }
++            break;
++        case 2: {
++            char b[200];
++            if (n_) snprintf(b, sizeof b, tx("%u Ruckler, längster %u ms. War es für dich flüssig? OK = ja, ZURÜCK = nein", "%u stutters, the longest %u ms. Smooth to you? OK = yes, BACK = no"), n_, long_);
++            else snprintf(b, sizeof b, "%s", tx("Kein Ruckler gemessen. War es für dich flüssig? OK = ja, ZURÜCK = nein", "No stutter measured. Smooth to you? OK = yes, BACK = no"));
++            asks_ = true; line = b;
++            if (!ok_) break;
++            if (n_ <= 6 && long_ < 60) { good(in); break; }
++            snprintf(b, sizeof b, tx("%u Ruckler gemessen, längster %u ms", "%u stutters measured, the longest %u ms"), n_, long_);
++            end('f', b, in);
++            break; }
++        }
++    }
++
+     // Nothing armed, props on or off. Counted without the camera first, then with it open.
+     void usb(const In& in, bool armed, double s) {
+         usb_count = 0;
+@@ -580,7 +614,7 @@ private:
+     int step_ = 0, sub_ = 0;
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+-    unsigned worst_ = 0;
++    unsigned worst_ = 0, n_ = 0, long_ = 0;
+     uint64_t light_ = 0, lost_ = 0, bad_ = 0;
+     int turns_ = 0;
+     std::string said_;
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 7ebe914..d5df55a 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1408,7 +1408,7 @@ class OSD : public display::VideoListener {
+         bool guided_key(int key);
+         void draw_guided(Frame& f);
+         // 1.12.4-t1: only what is new in it
+-        hud::GuidedTest guided_{true, 1u << hud::GuidedTest::kConnect | 1u << hud::GuidedTest::kAirUp | 1u << hud::GuidedTest::kGates | 1u << hud::GuidedTest::kUsbCam | 1u << hud::GuidedTest::kDark | 0x3fu << hud::GuidedTest::kAnSwitch};
++        hud::GuidedTest guided_{true, 1u << hud::GuidedTest::kConnect | 1u << hud::GuidedTest::kAirUp | 1u << hud::GuidedTest::kSmooth | 1u << hud::GuidedTest::kGates | 1u << hud::GuidedTest::kUsbCam | 1u << hud::GuidedTest::kDark | 0x3fu << hud::GuidedTest::kAnSwitch};
+         int guided_analog_ = -1, guided_an_mhz_ = 0, guided_an_ant_ = 0;
+         bool guided_loaded_ = false;
+         int  guided_auto_was_ = -1, guided_rec_was_ = -1;      // the pilot's own Auto Record and Crash Recording meanwhile
+@@ -1418,7 +1418,7 @@ class OSD : public display::VideoListener {
+         struct GuidedHalf { uint64_t n = 0, us = 0, late = 0, max = 0; } guided_half_[2], guided_usb_[2];   // with the replay's pictures, without; the USB camera: without, with
+         uint64_t guided_usb_us_ = 0;
+         int guided_usb_cam_ = -1;
+-        bool guided_flying_ = false;
++        bool guided_flying_ = false, guided_hitch_was_ = false;
+         bool guided_gates_ = false;                            // the race gates' step
+         uint64_t guided_gate_us_ = 0;
+         GuidedHalf guided_gate_[2];
+diff --git a/hud/osd_guided.cpp b/hud/osd_guided.cpp
+index 36055a7..c45a268 100644
+--- a/hud/osd_guided.cpp
++++ b/hud/osd_guided.cpp
+@@ -57,6 +57,9 @@ void OSD::guided_step(const BfTelem& telem) {
+     in.an_mode = analog_.mode; in.an_locked = analog_.locked; in.an_can_hold = analog_.can_hold_antenna;
+     in.an_error = analog_.error[0] != 0; in.an_mhz = analog_.freq_mhz; in.an_ant = analog_.ant_mode;
+     if (analog_on_) { in.picture = false; in.arm = 0; }            // the HD link is away: its last word counts for nothing
++    if (guided_.hitch_count && !guided_hitch_was_) hitch_.reset_window();
++    guided_hitch_was_ = guided_.hitch_count;
++    in.hitches = hitch_.hitches; in.hitch_ms = (hitch_.longest_us + 500) / 1000;
+     in.usb = (int)dvr::UsbCamera::instance().state();
+     if (guided_.usb_count) {                     // the screen's frames, without the camera and with it
+         GuidedHalf& h = guided_usb_[guided_.usb_count - 1];
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 2fa5af7..825c816 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -7,7 +7,7 @@
+ using hud::GuidedTest; using hud::CrashClip;
+ static int bad = 0;
+ #define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); bad++; } } while (0)
+-enum Fault { kNone, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbNoReturn, kGatesSlow, kUsbUgly, kDarkLong, kDarkUgly, kAnDead, kAnNoHd, kAnUgly, kAnNoB, kAnFades, kAnBoots };
++enum Fault { kNone, kStutters, kOneLong, kUnsmooth, kNoAnim, kAnimAgain, kNoClip, kClipStays, kRecAnyway, kNoRec, kRecOn, kFileBad, kSlowPilot, kNoTurtle, kNoAnimPack, kBadGates, kUsbFails, kUsbSlow, kUsbStays, kUsbNoReturn, kGatesSlow, kUsbUgly, kDarkLong, kDarkUgly, kAnDead, kAnNoHd, kAnUgly, kAnNoB, kAnFades, kAnBoots };
+ struct Bench {
+     GuidedTest g{false}; CrashClip c; CrashClip::In ci; GuidedTest::In in;
+     Fault f; uint64_t t = 5000000, act = 0, arm_t = 0, dis_t = 0; bool power = false, used = false, armed = false, tsw = false, turtle = false, rec = false, rec_auto = false, want_new = false, moving = false;
+@@ -27,7 +27,7 @@ struct Bench {
+         if (g.flying() && !has("Plug")) { if (armed && t > arm_t + 100000 && !g.line.empty()) shown_fly++; if (!armed && t > act + 1000000 && !flown) { arm(true); flown = t; } else if (armed && t > flown + 110000000) arm(false); return; }
+         if (g.step() == GuidedTest::kPack && armed && g.line.empty()) { if (t > arm_t + 8000000) arm(false); return; }   // the second flight: nothing shown
+         if (t < act) return;
+-        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUsbUgly && has("Smooth")) && !(f == kDarkUgly && has("Still dark")) && !(f == kAnUgly && has("Analog picture good")));
++        if (has("Press OK") || has("press OK") || has("OK = yes")) g.key(!(f == kBadGates && has("gates")) && !(f == kUnsmooth && has("Smooth to you")) && !(f == kUsbUgly && has("Smooth")) && !(f == kDarkUgly && has("Still dark")) && !(f == kAnUgly && has("Analog picture good")));
+         else if (has("Lights off")) { in.exp_us = f == kDarkLong ? 8888 : 6000; g.key(true); }
+         else if (has("then OK")) { vtx = has("5769") ? 5769 : 5843; g.key(true); }
+         else if (has("Disarm")) { if (armed) { arm(false); act = t + 300000; if (!has("unplug")) dis_only = true; return; } if (has("switch off")) tsw = false; if (has("stop rec")) rec = false; if (has("unplug") ) plug(false); if (has("arm again")) { } }
+@@ -40,6 +40,7 @@ struct Bench {
+         else if (has("knock") || has("Knock")) { if (in.hit_us < arm_t) in.hit_us = t; }
+         else if (has("Arm") || has("Now arm")) arm(true);
+     }
++    bool hc_was = false; uint64_t hc_t = 0;
+     bool usb_dev = false; uint64_t usb_on = 0, usb_t = 0; int saw = 0, gsaw = 0, usb_ons = 0;
+     int slow = 0; uint64_t flown = 0; bool dis_only = false;
+     bool run(double max_s) {
+@@ -66,6 +67,8 @@ struct Bench {
+             in.an_ant = g.an_ant;
+             in.an_locked = in.an_mode == 2 && vtx && vtx == in.an_mhz && !(f == kAnNoB && in.an_ant == 2) && !(f == kAnFades && g.step() == GuidedTest::kAnLong && t / 1000000 % 20 == 0);
+             if (in.an_mode != 0 || (f == kAnNoHd && an_t)) { in.picture = false; in.arm = 0; }
++            if (g.hitch_count && !hc_was) hc_t = t;
++            hc_was = g.hitch_count; if (hc_was) { in.hitches = f == kStutters ? (unsigned)((t - hc_t) / 5000000) : f == kOneLong ? t > hc_t + 30000000 : 2; in.hitch_ms = f == kOneLong ? 84 : 33; }
+             g.run(in); g.save = false;
+             if (g.step() == GuidedTest::kCheck && !cut && g.line.find("CUT") != std::string::npos) return false;
+             if (g.done()) return true;
+@@ -85,42 +88,42 @@ struct Bench {
+     }
+ };
+ int main() {
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooooos-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooooo-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
+-    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooooof-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
+-    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "oooooooooooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "oooooooooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+-    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "oooooooooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooooos-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 's'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "oooooooooooooooooo-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }
++    { Bench b(kNoAnimPack); b.g.restore(GuidedTest::kPack, "ooooooooooooooooof-------"); b.plug(true); const std::string r = b.all(); CHECK(r[GuidedTest::kPack] == 'f'); }   // flown, not ok: still a verdict
++    { Bench b(kNone); const std::string r = b.all(); CHECK(r == "ooooooooooooooooooooooooo"); CHECK(b.g.done()); CHECK(b.shown_fly == 0); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kSlowPilot); const std::string r = b.all(); CHECK(r == "ooooooooooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
++    { Bench b(kNone); b.own_auto = true; const std::string r = b.all(); CHECK(r == "ooooooooooooooooooooooooo"); if (bad) printf("%s\n", r.c_str()); }
+     struct { Fault f; int step; } T[] = {{kNoAnim, GuidedTest::kArm}, {kAnimAgain, GuidedTest::kRearm}, {kNoTurtle, GuidedTest::kTurtle}, {kNoClip, GuidedTest::kCrash}, {kClipStays, GuidedTest::kCrash},
+-        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates},
++        {kRecAnyway, GuidedTest::kRecOff}, {kNoRec, GuidedTest::kRecOn}, {kRecOn, GuidedTest::kRecOn}, {kFileBad, GuidedTest::kCheck}, {kBadGates, GuidedTest::kGates}, {kStutters, GuidedTest::kSmooth}, {kOneLong, GuidedTest::kSmooth}, {kUnsmooth, GuidedTest::kSmooth},
+         {kUsbFails, GuidedTest::kUsbCam}, {kUsbSlow, GuidedTest::kUsbCam}, {kUsbStays, GuidedTest::kUsbCam}, {kUsbUgly, GuidedTest::kUsbCam}, {kUsbNoReturn, GuidedTest::kUsbCam}, {kGatesSlow, GuidedTest::kGates}, {kDarkLong, GuidedTest::kDark}, {kDarkUgly, GuidedTest::kDark}, {kAnDead, GuidedTest::kAnSwitch}, {kAnNoHd, GuidedTest::kAnSwitch}, {kAnUgly, GuidedTest::kAnPic},
+         {kAnNoB, GuidedTest::kAnChan}, {kAnFades, GuidedTest::kAnLong}, {kAnBoots, GuidedTest::kAnBack}};
+     for (int own = 0; own < 2; ++own) for (auto& x : T) { Bench b(x.f); b.own_auto = own; const std::string r = b.all(); if (r[x.step] != 'f') { printf("FAILED fault %d not named: %s\n", x.f, r.c_str()); bad++; } }
+     { GuidedTest g(false); GuidedTest::In in; std::string l;     // BACK all the way, and nothing shown in a flight begun at any step
+       for (uint64_t t = 1000000; !g.done() && t < 900000000; t += 16667) { in.now = t; g.run(in); g.key(false); }
+-      CHECK(g.done()); CHECK(std::string(g.results()) == "ssssssssssssssssssssssss"); }
++      CHECK(g.done()); CHECK(std::string(g.results()) == "sssssssssssssssssssssssss"); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; int n = 0;
+       for (uint64_t t = 1000000; t < 200000000; t += 16667) { in.now = t; g.run(in); if (t > 62000000 && !g.line.empty()) n++; } CHECK(n == 0); }
+     { Bench b(kNone); b.g.key(false); GuidedTest::In in; in.now = 1; b.g.run(in); b.g.key(false);      // BACK first: the flying part only, never armed on the bench
+-      for (int i = 0; i < 400 && b.g.step() < GuidedTest::kGates; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kGates);
+-      const std::string r = b.all(); CHECK(r == "sssssssssssooooooooooooo"); if (r != "sssssssssssooooooooooooo") printf("%s\n", r.c_str()); }
+-    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "oooo--------------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "oooooooooooo------------");      // BACK in the recording stops it
++      for (int i = 0; i < 400 && b.g.step() < GuidedTest::kSmooth; ++i) { in.now += 16667; b.g.run(in); } CHECK(b.g.step() == GuidedTest::kSmooth);
++      const std::string r = b.all(); CHECK(r == "sssssssssssoooooooooooooo"); if (r != "sssssssssssoooooooooooooo") printf("%s\n", r.c_str()); }
++    { GuidedTest g(false); g.restore(GuidedTest::kRearm, "oooo---------------------"); CHECK(g.step() == GuidedTest::kArm && g.results()[GuidedTest::kArm] == '-'); }   // restarted in step 4: from step 3
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPower, "ooooooooooooo------------");      // BACK in the recording stops it
+       uint64_t t = 1000000; for (; t < 3000000; t += 16667) { in.now = t; g.run(in); if (g.rec_req == 1) { in.recording = true; g.rec_req = 0; } }
+       CHECK(in.recording); CHECK(g.key(false)); in.now = t; g.run(in); CHECK(g.rec_req == 2); }
+     { GuidedTest g; g.restore(99, "x"); CHECK(g.step() == 0); g.restore(5, "ooo"); CHECK(g.step() == 0); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "ooooosoooooooooofooooooo");   // done before: offered for a minute
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSteps, "ooooosooooooooooofooooooo");   // done before: offered for a minute
+       uint64_t t = 1000000; for (; t < 5000000; t += 16667) { in.now = t; g.run(in); }
+-      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("17") != std::string::npos);
++      CHECK(!g.done() && g.wants_keys() && g.line.find("once more") != std::string::npos && g.head.find("18") != std::string::npos);
+       GuidedTest h = g; h.key(false); h.run(in); CHECK(h.done()); in.now += 16667; h.run(in); CHECK(h.line.empty() && !h.wants_keys());
+       h = g; for (uint64_t u = t; u < 70000000; u += 16667) { in.now = u; h.run(in); } CHECK(h.done() && h.line.empty());
+-      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "------------------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "oooooo------------------");      // slow: unplugged 50 s after arming
++      in.now = t; g.key(true); g.run(in); CHECK(g.step() == 0 && g.save && std::string(g.results()) == "-------------------------"); in.now += 16667; g.run(in); CHECK(g.line.find("Props off") != std::string::npos); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kCrash, "oooooo-------------------");      // slow: unplugged 50 s after arming
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; in.still = false; g.run(in); } };
+       go(1); CHECK(g.line.find("props still off") != std::string::npos); g.key(true); go(2); in.arm = 1; go(50); in.picture = false; go(2.8); in.clip = true; go(30); CHECK(g.line.find("Plug the battery in") != std::string::npos && g.wants_keys()); }
+     // Step 3 left out: step 4 with it (it would take the first arming for the second one).
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      in.air_up = 1; go(0.1); g.key(true); go(20); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "oooss-------------------"); }
++      in.air_up = 1; go(0.1); g.key(true); go(20); CHECK(g.step() == GuidedTest::kArm); g.key(false); go(4); CHECK(g.step() == GuidedTest::kTurtle); CHECK(std::string(g.results()) == "oooss--------------------"); }
+     // After a restart in any step that arms on the bench: the props are asked for first, arming does nothing; BACK leaves the bench out.
+     for (int st = 0; st < GuidedTest::kSteps; ++st) for (int back = 0; back < 2; ++back) {
+         GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(st, std::string(st, 'o') + std::string(GuidedTest::kSteps - st, '-'));
+@@ -128,28 +131,35 @@ int main() {
+         go(5); const bool ask = g.line.find("props still off") != std::string::npos; CHECK(ask == (st >= GuidedTest::kArm && st <= GuidedTest::kPhone));
+         if (!ask) continue;
+         const int at = g.step(); g.key(!back); go(4); CHECK(g.line.find("props still off") == std::string::npos);
+-        if (back) { CHECK(g.step() == GuidedTest::kGates); CHECK(std::string(g.results()).substr(at, GuidedTest::kGates - at) == std::string(GuidedTest::kGates - at, 's')); CHECK(std::string(g.results()).substr(0, at) == std::string(at, 'o')); }
++        if (back) { CHECK(g.step() == GuidedTest::kSmooth); CHECK(std::string(g.results()).substr(at, GuidedTest::kSmooth - at) == std::string(GuidedTest::kSmooth - at, 's')); CHECK(std::string(g.results()).substr(0, at) == std::string(at, 'o')); }
+         else CHECK(g.step() == at); }
+     // The new pack: a drop of the picture is none; armed early, the animation still counts, and is missed when it is not there.
+     for (int early = 0; early < 2; ++early) for (int anim = 0; anim < 2; ++anim) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "ooooooooooooooooo-------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kPack, "oooooooooooooooooo-------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(3); in.picture = false; go(1.5); in.picture = true; go(6); CHECK(g.line.find("Unplug") != std::string::npos);
+         in.picture = false; go(4); CHECK(g.line.find("full battery") != std::string::npos); in.picture = true; go(early ? 2 : 6);
+         in.arm = 1; in.anim = anim; go(1.8); in.anim = false; go(5); CHECK(g.line.empty()); in.arm = 0; go(0.1); CHECK(g.results()[GuidedTest::kPack] == (anim ? 'o' : 'f')); }
++    // The smooth picture: counted for a minute only, disarmed only, begun again when the picture went; a few short gaps are good.
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
++      uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(5); CHECK(!g.hitch_count && g.line.find("Press OK") != std::string::npos); g.key(true); go(20); CHECK(g.hitch_count); in.picture = false; go(1); CHECK(!g.hitch_count);
++      in.picture = true; go(4); g.key(true); go(30); CHECK(g.hitch_count); in.arm = 1; go(1); CHECK(!g.hitch_count); in.arm = 0; go(4); g.key(true); go(59); CHECK(g.hitch_count);
++      in.hitches = 6; in.hitch_ms = 59; go(2); CHECK(!g.hitch_count && g.line == "6 stutters, the longest 59 ms. Smooth to you? OK = yes, BACK = no");
++      g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kSmooth] == 'o'); go(7); CHECK(g.step() == GuidedTest::kGates); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "ooooooooooo-------------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 1; g.restore(GuidedTest::kGates, "oooooooooooo-------------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(1); CHECK(!g.gates && !g.gate_count); in.arm = 0; go(5); CHECK(!g.gates && g.gate_count == 1); go(8); CHECK(g.gates && g.gate_count == 2);
+         if (how == 2) { g.key(false); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == 's'); continue; }
+         in.picture = false; go(1); CHECK(!g.gates); in.picture = true; go(25); CHECK(g.gates && !g.gate_count && g.line.find("look right") != std::string::npos);
+         g.key(how == 0); go(0.1); CHECK(!g.gates && g.results()[GuidedTest::kGates] == (how == 0 ? 'o' : 'f')); go(7); CHECK(g.step() == GuidedTest::kUsbCam); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "ooooooooooo-------------");
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.shows_gates = false; g.restore(GuidedTest::kGates, "oooooooooooo-------------");
+       for (uint64_t t = 1000000; t < 9000000; t += 16667) { in.now = t; g.run(in); CHECK(!g.gates); } CHECK(g.results()[GuidedTest::kGates] == 's' && g.step() == GuidedTest::kUsbCam); }
+     // The camera is the pilot's own again after its step, however that ends, and nothing is counted then.
+     for (int how = 0; how < 4; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kUsbCam, "oooooooooooo------------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kUsbCam, "ooooooooooooo------------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(5); CHECK(g.usb_cam == 0 && g.usb_count == 1); go(5); CHECK(g.usb_cam == 1 && g.usb_count == 0); in.usb = 2; go(45); CHECK(g.line.find("No device yet") != std::string::npos);
+         if (how == 0) g.key(false);
+@@ -161,13 +171,13 @@ int main() {
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); in.picture = true; go(8); CHECK(g.step() == GuidedTest::kGates && g.head == "TEST 2/3");
+       in.gates_slow = true; go(25); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kGates] == 'f'); go(7); CHECK(g.step() == GuidedTest::kUsbCam && g.head == "TEST 3/3");
+-      g.key(false); go(3); CHECK(g.head.find("NOT OK: 2") != std::string::npos && std::string(g.results()) == "sosssssssssfssssssssssss"); in.now = t; go(62); g.key(true); go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.own_race = true; g.restore(GuidedTest::kGates, "ooooooooooo-------------");   // the pilot's own race first off
++      g.key(false); go(3); CHECK(g.head.find("NOT OK: 2") != std::string::npos && std::string(g.results()) == "sossssssssssfssssssssssss"); in.now = t; go(62); g.key(true); go(0.1); CHECK(g.step() == GuidedTest::kConnect && g.head == "TEST 1/3"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.own_race = true; g.restore(GuidedTest::kGates, "oooooooooooo-------------");   // the pilot's own race first off
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(30); CHECK(!g.gates && !g.gate_count && g.line.find("own race") != std::string::npos); in.own_race = false; go(12); CHECK(g.gates); }
+     // The air update: waits for the page and the update, however long; an air unit it cannot be sent to is no fault.
+     for (int how = 0; how < 3; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAirUp, "oo----------------------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAirUp, "oo-----------------------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         in.air_up = how == 2 ? -1 : 0; go(5); CHECK(g.line.find("about to be asked") != std::string::npos);
+         if (how == 2) { go(11); CHECK(g.results()[GuidedTest::kAirUp] == 's'); continue; }
+@@ -175,22 +185,22 @@ int main() {
+         in.air_up = 2; go(40); CHECK(g.line.find("being updated") != std::string::npos); in.picture = false; go(10); CHECK(g.step() == GuidedTest::kAirUp); in.air_up = 1; in.picture = true; go(4); CHECK(g.results()[GuidedTest::kAirUp] == 'o'); }
+     // The dark picture: light in between starts it again; the cap off or no word of the exposure leaves it out.
+     for (int how = 0; how < 4; ++how) {
+-        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.exp_cap = how == 1 ? 0 : 4000; in.exp_us = how == 2 ? 0 : 900; g.restore(GuidedTest::kDark, "ooooooooooooo-----------");
++        GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.exp_cap = how == 1 ? 0 : 4000; in.exp_us = how == 2 ? 0 : 900; g.restore(GuidedTest::kDark, "oooooooooooooo-----------");
+         uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+         go(22); if (how == 1 || how == 2) { CHECK(g.results()[GuidedTest::kDark] == 's'); continue; }
+         CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(1); CHECK(g.line.find("Still too light") != std::string::npos); in.exp_us = 4000; go(10); CHECK(g.line.find("Lights off") != std::string::npos); g.key(true); go(5); CHECK(g.line.find("Keep it that dark") != std::string::npos); in.exp_us = 900; go(1); CHECK(g.line.find("Lights off") != std::string::npos);
+         in.exp_us = how == 3 ? 8888 : 6000; go(1); g.key(true); go(19); if (how == 3) { CHECK(g.results()[GuidedTest::kDark] == 'f'); continue; }
+         CHECK(g.line.find("picture usable") != std::string::npos); g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kDark] == 'o'); }
+     // Analog left out whichever way: the receiver is asked back to HD, and what needs the transmitter goes with its first step.
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.an_here = true; g.restore(GuidedTest::kAnPic, "ooooooooooooooooooo-----");
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.an_here = true; g.restore(GuidedTest::kAnPic, "oooooooooooooooooooo-----");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+-      go(3); g.key(false); go(3); CHECK(g.step() == GuidedTest::kAnCut && std::string(g.results()) == "ooooooooooooooooooosss--"); CHECK(g.analog == 1); in.an_mode = 2; go(1); g.key(false); go(3); CHECK(g.analog == 0 && std::string(g.results()) == "ooooooooooooooooooosssss"); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = in.an_here = true; in.arm = 0; g.restore(GuidedTest::kAnCut, "oooooooooooooooooooooo--");   // BACK at "cut the power now": to HD, and once more is no power cut
++      go(3); g.key(false); go(3); CHECK(g.step() == GuidedTest::kAnCut && std::string(g.results()) == "oooooooooooooooooooosss--"); CHECK(g.analog == 1); in.an_mode = 2; go(1); g.key(false); go(3); CHECK(g.analog == 0 && std::string(g.results()) == "oooooooooooooooooooosssss"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = in.an_here = true; in.arm = 0; g.restore(GuidedTest::kAnCut, "ooooooooooooooooooooooo--");   // BACK at "cut the power now": to HD, and once more is no power cut
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(1); in.an_mode = 2; go(6); CHECK(g.analog == 1 && g.line.find("CUT THE VRX") != std::string::npos); g.key(false); go(3); CHECK(g.analog == 0 && g.results()[GuidedTest::kAnBack] == 's'); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAnSwitch, "oooooooooooooooooo------");   // no receiver in the build
+-      for (uint64_t t = 1000000; t < 60000000; t += 16667) { in.now = t; g.run(in); CHECK(g.analog != 1); } CHECK(std::string(g.results()) == "oooooooooooooooooossssss"); }
+-    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.recording = in.an_here = true; g.restore(GuidedTest::kAnSwitch, "oooooooooooooooooo------");   // never under a recording
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kAnSwitch, "ooooooooooooooooooo------");   // no receiver in the build
++      for (uint64_t t = 1000000; t < 60000000; t += 16667) { in.now = t; g.run(in); CHECK(g.analog != 1); } CHECK(std::string(g.results()) == "ooooooooooooooooooossssss"); }
++    { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; in.recording = in.an_here = true; g.restore(GuidedTest::kAnSwitch, "ooooooooooooooooooo------");   // never under a recording
+       for (uint64_t t = 1000000; t < 20000000; t += 16667) { in.now = t; g.run(in); CHECK(g.analog != 1); } CHECK(g.line.find("stop recording") != std::string::npos); }
+     printf(bad ? "guided_test_test: %d FAILED\n" : "guided_test_test: all passed\n", bad);
+     return bad != 0;
+-- 
+2.43.0
+

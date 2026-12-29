@@ -1,0 +1,534 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 08:35:46 +0100
+Subject: [PATCH 244/245] Von Hand gesetzte Werte bleiben beim Neustart: alte
+ Profile ziehen nur einmal um
+
+Fehler der Beta 4: ar8030_load_policy stellte bei jedem Start um, was unter dem
+gespeicherten Namen eines Profils wie dessen alter Wert aussah. Wer eine
+Einzelzeile aenderte, hatte im Menue CUSTOM, in der Datei aber weiter den Namen
+des Profils: Radio Retries 3 wurde nach dem Neustart wieder 6, ebenso OFF bei
+LATENCY, LOW und Link Profile QUALITY bei QUALITY, 10 MHz bei RANGE.
+
+- Merker preset_v: die Umstellung laeuft einmal je Einstellungsdatei, und nur,
+  wenn alle acht Zeilen dem alten Profil entsprechen.
+- Sicherung auf der Karte: ihr eigener Merker zaehlt. Eine alte ohne Merker wird
+  einmal umgestellt, eine neue bleibt, wie sie ist.
+- Eine Einzelzeile von Hand speichert CUSTOM (link_preset 5), sobald kein Profil
+  mehr passt: Menue, Datei und Handy-Seite sagen dasselbe.
+
+Tests: ar8030_policy_test (gegen d6a0cf0: Fehler 50), neu hud_preset, der den
+Weg im echten Menue geht (gegen d6a0cf0: 6 Fehler, jetzt keiner).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/main.cpp                      |   3 +-
+ app/pandora_ascent_main.cpp       |   2 +-
+ cmake/pandora_soft.cmake          |   2 +
+ hud/osd.hpp                       |   1 +
+ hud/osd_keys.cpp                  |  18 ++++
+ radio/ar8030_policy.hpp           |  96 ++++++++++++--------
+ radio/settings.hpp                |   1 +
+ tools/test/ar8030_policy_test.cpp | 142 ++++++++++++++++++++----------
+ tools/test/hud_preset.inc         |  49 +++++++++++
+ tools/test/hud_shot.cpp           |   2 +
+ 10 files changed, 229 insertions(+), 87 deletions(-)
+ create mode 100644 tools/test/hud_preset.inc
+
+diff --git a/app/main.cpp b/app/main.cpp
+index e607296..ef8fe48 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -38,6 +38,7 @@
+ #include "system/gnd/video_system.hpp"
+ #include "platform/platform.hpp"
+ #include "radio/ar8030_sky.hpp"
++#include "radio/ar8030_policy.hpp"
+ #include "radio/bb_watchdog.hpp"
+ #include "radio/model.hpp"
+ #include "radio/settings.hpp"
+@@ -95,7 +96,7 @@ int main(int argc, char **argv)
+ 		const char* kCopy = "/media/dvr/PandoraOS/settings-backup.yaml";
+ 		if (!g_settings.get(hud::setting::settings_restored)) {
+ 			if (Settings::on_mounted_partition("/media/dvr")) {
+-				if (!g_settings.restore_from(kCopy)) printf("settings: no copy on the card to take back\n");
++				if (!ar8030_restore_settings(g_settings, kCopy)) printf("settings: no copy on the card to take back\n");
+ 				g_settings.set(hud::setting::settings_restored, 1);
+ 			} else {
+ 				printf("settings: no card mounted - the copy, if any, is taken back at a start with the card in\n");
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index 3073a5b..076b0e4 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -291,7 +291,7 @@ static int run(int argc, char** argv) {
+     if (g_settings.get(hud::setting::settings_backup)) {
+         const std::string copy = dvr::card_dir() + "/PandoraOS/settings-backup.yaml";
+         if (!g_settings.get(hud::setting::settings_restored) && Settings::on_mounted_partition(dvr::card_dir())) {
+-            if (!g_settings.restore_from(copy)) printf("settings: no copy on the card to take back\n");
++            if (!ar8030_restore_settings(g_settings, copy)) printf("settings: no copy on the card to take back\n");
+             g_settings.set(hud::setting::settings_restored, 1);
+         }
+         g_settings.mirror_to(copy);
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index a30a808..a218d45 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -114,6 +114,8 @@ if(KESTREL_TESTS)
+         add_test(NAME card_dir COMMAND card_dir_test)
+         add_test(NAME hud_check COMMAND hud_shot ${CMAKE_BINARY_DIR} canopy)
+         set_tests_properties(hud_check PROPERTIES ENVIRONMENT "HUD_CHECK=1;HUD_DEMO=1;HUD_NO_EDGE=1")
++        add_test(NAME hud_preset COMMAND hud_shot ${CMAKE_BINARY_DIR} canopy)
++        set_tests_properties(hud_preset PROPERTIES ENVIRONMENT "HUD_PRESET=1;HUD_NO_EDGE=1")
+     endif()
+     if(KESTREL_HAL STREQUAL "ar9311")   # run under qemu with the runtime's libraries
+         target_link_options(hud_shot PRIVATE -Wl,-rpath-link,${PANDORA_SYSROOT}/usr/lib -Wl,-rpath-link,${PANDORA_SYSROOT}/lib)
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 4ad5c28..9e1023a 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1589,6 +1589,7 @@ class OSD : public display::VideoListener {
+         // from the button thread, and the status bar's figures from each frame.
+         void web_preset(int p);
+         void apply_link_preset(int p);
++        void preset_by_hand();   // after a single row of the profile was set
+         void web_status_publish(const CanopyIn& in);
+         struct Supply { bool have_cell; int stage, vrx_stage; float vrx_cell; };
+         Supply supply_track(BfTelem& bf, float vrx_volts, bool have_aircraft);   // 1.12.2-t7 (hud_pandora.cpp)
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index 74eee18..22747f7 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -583,6 +583,7 @@ void OSD::handle_key(int key) {
+                         kg::base_layer().want = menu_grey == 3;   // 1.4: the air unit sends the base layer
+                         if (menu_grey != 3) kg::base_layer().clear();
+                         if (menu_grey == 1) kg::grey_slices().mask = 0;
++                        preset_by_hand();
+                         break;
+                     // PandoraOS 1.3: Temporal Layers - saved, and told to an air
+                     // unit that takes it (tlayer=1) by the link's stats pass.
+@@ -646,6 +647,7 @@ void OSD::handle_key(int key) {
+                                 printf("menu: radio retries %d chosen (the air unit's radio runs %d)%s\n",
+                                        kg::retx_count_of(menu_ar_retx), kg::retx_link().now.load(),
+                                        need ? " - POWER THE AIR UNIT UP AGAIN to apply it" : "");
++                                preset_by_hand();
+                             }
+                             break;
+                         case 8:
+@@ -659,10 +661,12 @@ void OSD::handle_key(int key) {
+                         case 11:
+                             // Saved and sent to the air unit; again at every link-up.
+                             asked_.bw = parts_.radio.set_max_bandwidth(kArMaxBwVals[menu_ar_maxbw]);
++                            preset_by_hand();
+                             break;
+                         case 12:
+                             // Saved and sent to the radio now; again after every link-up.
+                             asked_.frame = parts_.radio.set_frame(kArFrameVals[menu_ar_frame]);
++                            preset_by_hand();
+                             break;
+                         case 14:
+                             // Saved and sent to our radio now; again after every link-up.
+@@ -679,17 +683,20 @@ void OSD::handle_key(int key) {
+                         case 17:
+                             // Saved; a change restarts the radio with that config.
+                             asked_.profile = parts_.radio.set_link_profile(menu_ar_profile);
++                            preset_by_hand();
+                             break;
+                         case 21:   // PandoraOS 1.4: Encoder Profile - saved, the stats pass sends it (prof=1)
+                             if (kg::encprof_link().air.load()) {
+                                 settings_.set(radio::setting::enc_profile, menu_ar_encprof);
+                                 kg::encprof_link().profile = menu_ar_encprof;
++                                preset_by_hand();
+                             }
+                             break;
+                         case 22:   // PandoraOS 1.4: Heal Speed
+                             if (kg::encprof_link().air.load()) {
+                                 settings_.set(radio::setting::heal_speed, menu_ar_heal);
+                                 kg::encprof_link().heal = menu_ar_heal;
++                                preset_by_hand();
+                             }
+                             break;
+                         case 23: {  // PandoraOS 1.4 (test 12): Profile - everything for the picture at once
+@@ -709,6 +716,7 @@ void OSD::handle_key(int key) {
+                             settings_.set(display::setting::video_smooth, menu_smooth);
+                             g_video_smooth.store(menu_smooth, std::memory_order_relaxed);
+                             printf("menu: smoothing %s\n", menu_smooth == 2 ? "steady" : menu_smooth ? "on" : "off");
++                            preset_by_hand();
+                             break;
+                         case 9:
+                             // Bind. Parked for the RX thread - the menu runs on the
+@@ -904,6 +912,16 @@ void OSD::format_card_enter() {
+     printf("menu: DVR > Format Card: %s\n", started.text.c_str());
+ }
+ 
++// A row of the profile set by hand: off every profile the file says CUSTOM too,
++// as the menu does (the phone page shows the saved one). A row put back to
++// what it was before saves nothing; CUSTOM once saved stays until a profile is
++// chosen again.
++void OSD::preset_by_hand() {
++    if (preset_match() != kArPresetCustom) return;
++    settings_.set(radio::setting::link_preset, kArPresetCustom);
++    menu_preset_applied_ = menu_ar_preset = kArPresetCustom;
++}
++
+ // PandoraOS 1.4 (test 12): RADIO > Profile - everything for the picture at once.
+ // 1.7.1: its own function, for the menu's row and the phone page (web_preset).
+ // The OSD's lock held, sync_radio() done; p is no CUSTOM.
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 4246f7c..52942b9 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -11,13 +11,64 @@
+ #include "radio/settings.hpp"
+ #include "base/latency_guard.hpp"
+ 
++// Saved profiles whose values changed (hud/osd_detail.hpp, kLinkPresets) move
++// along, once per settings file: preset_v says it is done, and nothing here
++// touches a value after that. Up to 1.12.5 Beta 4 a row changed by hand left the
++// profile's name in the file (CUSTOM was saved only when picked), so the name
++// alone does not tell. Only a file with every row as the old profile had
++// it moves; one that differs anywhere (the menu shows CUSTOM) was set by hand.
++// Not in the shipped kestrel-gnd.yaml, on purpose: the patcher writes its
++// catalogue's values over that file, which may be the old ones.
++inline void ar8030_move_presets(Settings& settings, int min_bw_mhz) {
++    using namespace radio::setting;
++    // PandoraOS 1.5.3: BALANCED ran LOW (2) and got 3 retries, once.
++    if (settings.get(retx_v2) != 1) {
++        if (settings.get(radio_retries) == 1 && settings.get(link_preset) == 1)
++            settings.set(radio_retries, kg::kRetxDefault);
++        settings.set(retx_v2, 1);
++    }
++    if (settings.get(preset_v) >= 1) return;
++    struct Row { int profile, bw, frame, enc, heal, retx, smooth, slices; };
++    static const Row kOld[] = {      // up to 1.12.5 Beta 3
++        { 0, 40, 2, 0, 1, 2, 0, 3 },    // LATENCY
++        { 1, 40, 2, 0, 1, 3, 1, 3 },    // BALANCED
++        { 2, 40, 2, 1, 0, 1, 1, 3 },    // QUALITY
++        { 3, 10, 0, 2, 2, 0, 1, 3 },    // RANGE
++    };
++    const int p = settings.get(link_preset);
++    if (p >= 0 && p <= 3) {
++        const Row& o = kOld[p];
++        // Smoothing is the display's setting (display/settings.hpp), read here as saved.
++        const int smooth = settings.get(Setting<int>{"video_smooth", 1});
++        if (settings.get(ar8030_link_profile) == o.profile && settings.get(ar8030_max_bw_mhz) == o.bw &&
++            settings.get(ar8030_frame_mode) == o.frame && settings.get(enc_profile) == o.enc &&
++            settings.get(heal_speed) == o.heal && settings.get(radio_retries) == o.retx &&
++            smooth == o.smooth && settings.get(missing_slices) == o.slices) {
++            if (p == 0) settings.set(radio_retries, 3);   // OFF ran as 4 on the air unit
++            if (p == 1) settings.set(radio_retries, 4);   // 6 retries (3)
++            if (p == 2) { settings.set(radio_retries, 4); settings.set(ar8030_link_profile, 1); }   // 6 (2); MCS 8 at 40 MHz
++            if (p == 3 && min_bw_mhz > o.bw) settings.set(ar8030_max_bw_mhz, min_bw_mhz);   // the VRX Pro's radio starts at 20 MHz
++        }
++    }
++    settings.set(preset_v, 1);
++}
++
++// The settings' copy on the card taken back (Settings::restore_from). Its own
++// marks count, not this file's: a start without the card has set them here
++// already, and an older version's copy, which has none, is still to be moved.
++inline bool ar8030_restore_settings(Settings& settings, const std::string& copy) {
++    using namespace radio::setting;
++    const int presets = settings.get(preset_v), retx = settings.get(retx_v2);
++    settings.set(preset_v, 0);
++    settings.set(retx_v2, 0);
++    if (settings.restore_from(copy)) return true;
++    settings.set(preset_v, presets);
++    settings.set(retx_v2, retx);
++    return false;
++}
++
+ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int default_bw_mhz = 40, int min_bw_mhz = 0) {
+-    // Profile RANGE says 10 MHz; a radio that starts at 20 (the VRX Pro's) runs
+-    // that. Saved with 10, by an older version or the patcher, it moves along;
+-    // a width set by hand is saved as CUSTOM and stays.
+-    if (min_bw_mhz > 10 && settings.get(radio::setting::link_preset) == 3 &&
+-        settings.get(radio::setting::ar8030_max_bw_mhz) == 10)
+-        settings.set(radio::setting::ar8030_max_bw_mhz, min_bw_mhz);
++    ar8030_move_presets(settings, min_bw_mhz);
+     const int bw = settings.get(Setting<int>{radio::setting::ar8030_max_bw_mhz.key, default_bw_mhz});
+     cfg.max_bw_mhz = ar_maxbw_valid(bw) ? bw : default_bw_mhz;
+     const int mcs = settings.get(radio::setting::ar8030_max_mcs);
+@@ -26,11 +77,6 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     cfg.chan_hop = settings.get(radio::setting::ar8030_chan_hop) == 1 ? 1 : 0;
+     const int fixed = settings.get(radio::setting::ar8030_chan_mhz);
+     cfg.chan_fixed_mhz = fixed >= 2000 && fixed <= 7000 ? fixed : 0;
+-    // Profile QUALITY uses the radio's profile 1 (hud/osd_detail.hpp,
+-    // kLinkPresets): saved with 2, by an older version or the patcher, it moves
+-    // along. One set by hand is saved as CUSTOM and stays.
+-    if (settings.get(radio::setting::link_preset) == 2 && settings.get(radio::setting::ar8030_link_profile) == 2)
+-        settings.set(radio::setting::ar8030_link_profile, 1);
+     // RADIO > Link Profile: the radio config's profile sent at link-up
+     // (out of range: BALANCED).
+     const int profile = settings.get(radio::setting::ar8030_link_profile);
+@@ -51,33 +97,7 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     }
+     { const int ms = settings.get(radio::setting::missing_slices); kg::grey_slices().want = (ms >= 1 && ms <= 3) ? ms : 0; kg::base_layer().want = ms == 3; }   // 1.4: 3 REPAIR
+     {
+-        int r = settings.get(radio::setting::radio_retries);
+-        // PandoraOS 1.5.3: BALANCED runs 3 retries (it ran LOW, 2): a VRX
+-        // saved with BALANCED and LOW moves along with it, once.
+-        if (r == 1 && settings.get(radio::setting::link_preset) == 1 &&
+-            settings.get(radio::setting::retx_v2) != 1) {
+-            r = kg::kRetxDefault;
+-            settings.set(radio::setting::radio_retries, r);
+-        }
+-        if (settings.get(radio::setting::retx_v2) != 1) settings.set(radio::setting::retx_v2, 1);
+-        // Profile LATENCY said OFF (0), which the air unit's radio runs as 4: it
+-        // says 3 now. Saved with OFF, by an older version or the patcher, it
+-        // moves along; OFF set by hand is saved as CUSTOM and stays.
+-        if (r == 2 && settings.get(radio::setting::link_preset) == 0) {
+-            r = 3;
+-            settings.set(radio::setting::radio_retries, r);
+-        }
+-        // Profile BALANCED runs 6 (it ran 3): saved with 3 it moves along; 3 set
+-        // by hand is saved as CUSTOM and stays.
+-        if (r == 3 && settings.get(radio::setting::link_preset) == 1) {
+-            r = 4;
+-            settings.set(radio::setting::radio_retries, r);
+-        }
+-        // Profile QUALITY runs 6 (it ran LOW, 2): saved with LOW it moves along.
+-        if (r == 1 && settings.get(radio::setting::link_preset) == 2) {
+-            r = 4;
+-            settings.set(radio::setting::radio_retries, r);
+-        }
++        const int r = settings.get(radio::setting::radio_retries);
+         kg::retx_link().want = r >= 0 && r < kg::kRetxLevels ? r : kg::kRetxDefault;
+     }
+     kg::latency_guard().set_user_cap(settings.get(radio::setting::ar8030_max_kbps));
+diff --git a/radio/settings.hpp b/radio/settings.hpp
+index a2624c3..cc77921 100644
+--- a/radio/settings.hpp
++++ b/radio/settings.hpp
+@@ -30,6 +30,7 @@ inline constexpr Setting<int> enc_profile{"enc_profile", 0};
+ inline constexpr Setting<int> heal_speed{"heal_speed", 0};
+ // PandoraOS 1.4 (test 12): RADIO > Profile (kArPresetLabels; 5 CUSTOM). -1: none chosen yet.
+ inline constexpr Setting<int> link_preset{"link_preset", -1};
++inline constexpr Setting<int> preset_v{"preset_v", 0};   // 1: the profiles' new values of 1.12.5 Beta 4 taken over (radio/ar8030_policy.hpp)
+ inline constexpr Setting<int> missing_slices{"missing_slices", 2};
+ // PandoraOS 1.7.3: the camera sharpness the patcher chose for the air unit
+ // (its preset, catalogue "Kamera-Schärfe"): sent once, at the next link, to
+diff --git a/tools/test/ar8030_policy_test.cpp b/tools/test/ar8030_policy_test.cpp
+index d5b7be4..1af75c1 100644
+--- a/tools/test/ar8030_policy_test.cpp
++++ b/tools/test/ar8030_policy_test.cpp
+@@ -66,53 +66,101 @@ int main() {
+         if (ar_maxbw_ask(10, [&](int) { n++; return -7; }, used) != -7 || used != 10 || n != 1) return 24;
+         if (ar_maxbw_ask(5, [](int) { return -22; }, used) != -22 || used != 40) return 25;   // ends
+     }
+-    // RANGE saved with 10 MHz: 20 on a radio that starts there (the VRX Pro's),
+-    // 10 on the others. A width set by hand (CUSTOM, or no profile) stays.
+-    for (const int least : {20, 0}) for (const int preset : {3, 5, -1}) {
+-        Settings old;
+-        if (preset >= 0) old.set(radio::setting::link_preset, preset);
+-        old.set(radio::setting::ar8030_max_bw_mhz, 10);
+-        ar8030_load_policy(cfg, old, 40, least);
+-        const int want = preset == 3 && least == 20 ? 20 : 10;
+-        if (cfg.max_bw_mhz != want || old.get(radio::setting::ar8030_max_bw_mhz) != want) return 30;
+-    }
+-    // QUALITY saved with the radio's profile 2 runs 1; set by hand it stays 2.
+-    for (const int preset : {2, 5, -1}) {
+-        Settings old;
+-        if (preset >= 0) old.set(radio::setting::link_preset, preset);
+-        old.set(radio::setting::ar8030_link_profile, 2);
+-        ar8030_load_policy(cfg, old);
+-        const int want = preset == 2 ? 1 : 2;
+-        if (cfg.link_profile != want || old.get(radio::setting::ar8030_link_profile) != want) return 31;
+-    }
+-    // LATENCY saved with retries OFF runs 3; set by hand it stays OFF.
+-    for (const int preset : {0, 5, -1}) {
+-        Settings old;
+-        if (preset >= 0) old.set(radio::setting::link_preset, preset);
+-        old.set(radio::setting::radio_retries, 2);
+-        ar8030_load_policy(cfg, old);
+-        const int want = preset == 0 ? 3 : 2;
+-        if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 32;
+-    }
+-    // QUALITY saved with LOW runs 6 retries (level 4); set by hand it stays LOW.
+-    for (const int preset : {2, 5, -1}) {
+-        Settings old;
+-        if (preset >= 0) old.set(radio::setting::link_preset, preset);
+-        old.set(radio::setting::radio_retries, 1);
+-        ar8030_load_policy(cfg, old);
+-        const int want = preset == 2 ? 4 : 1;
+-        if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 33;
+-    }
+-    // BALANCED saved with 3 (or, older, LOW) runs 6 retries (level 4), and stays
+-    // there at the next start; 3 set by hand stays 3.
+-    for (const int preset : {1, 5, -1}) for (const int saved : {3, 1}) {
+-        Settings old;
+-        if (preset >= 0) old.set(radio::setting::link_preset, preset);
+-        old.set(radio::setting::radio_retries, saved);
+-        const int want = preset == 1 ? 4 : saved;
+-        for (int start = 0; start < 2; start++) {
+-            ar8030_load_policy(cfg, old);
+-            if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 34;
++    // The profiles' new values: taken over once, by files that hold the old
++    // profile whole; what was set by hand stays, at every start.
++    {
++        using namespace radio::setting;
++        constexpr Setting<int> smooth{"video_smooth", 1};
++        const int kOld[4][8] = { { 0, 40, 2, 0, 1, 2, 0, 3 }, { 1, 40, 2, 0, 1, 3, 1, 3 },
++                                 { 2, 40, 2, 1, 0, 1, 1, 3 }, { 3, 10, 0, 2, 2, 0, 1, 3 } };
++        const int kNew[4][3] = { { 0, 40, 3 }, { 1, 40, 4 }, { 1, 40, 4 }, { 3, 20, 0 } };   // profile, width, retries
++        auto fill = [&](Settings& s, int preset, const int* v) {
++            s.set(link_preset, preset); s.set(ar8030_link_profile, v[0]); s.set(ar8030_max_bw_mhz, v[1]);
++            s.set(ar8030_frame_mode, v[2]); s.set(enc_profile, v[3]); s.set(heal_speed, v[4]);
++            s.set(radio_retries, v[5]); s.set(smooth, v[6]); s.set(missing_slices, v[7]); s.set(retx_v2, 1);
++        };
++        // Loaded, saved and in force: profile, width, retries.
++        auto is = [&](Settings& s, int least, int prof, int bw, int retx) {
++            ar8030_load_policy(cfg, s, 40, least);
++            return cfg.link_profile == prof && cfg.max_bw_mhz == bw && kg::retx_link().want.load() == retx &&
++                   s.get(ar8030_link_profile) == prof && s.get(ar8030_max_bw_mhz) == bw && s.get(radio_retries) == retx;
++        };
++        for (int p = 0; p < 4; p++) {
++            const int* o = kOld[p]; const int* n = kNew[p];
++            // An older version's file, or the patcher's: moved, and again at no start.
++            Settings a; fill(a, p, o);
++            for (int start = 0; start < 3; start++) if (!is(a, 20, n[0], n[1], n[2])) return 40 + p;
++            // Then the old values by hand (after another row, so the menu lists them): kept.
++            a.set(missing_slices, 2);
++            a.set(ar8030_link_profile, o[0]); a.set(ar8030_max_bw_mhz, o[1]); a.set(radio_retries, o[5]);
++            for (int start = 0; start < 3; start++) if (!is(a, 20, o[0], o[1], o[5])) return 50 + p;
++            // ...also with that other row back.
++            a.set(missing_slices, 3);
++            if (!is(a, 20, o[0], o[1], o[5])) return 60 + p;
++            // By hand before the update: one row off the profile, the name still saved. Kept.
++            Settings b; fill(b, p, o); b.set(missing_slices, 2);
++            for (int start = 0; start < 2; start++) if (!is(b, 20, o[0], o[1], o[5])) return 70 + p;
++            // The report of 2026-12-26: one row by hand, saved, the VRX off and on
++        // (the file read anew) - with the profile's name still in the file, and
++        // with CUSTOM saved, as the menu does since. Each start twice.
++        for (const int saved_as : {p, 5}) {
++            const Setting<int> row[3] = { radio_retries, ar8030_link_profile, ar8030_max_bw_mhz };
++            const int by_hand[3] = { o[5], o[0], o[1] };
++            for (int r = 0; r < 3; r++) {
++                char f[] = "/tmp/kestrel-row-XXXXXX";
++                const int h = mkstemp(f);
++                if (h < 0) return 94;
++                close(h);
++                { Settings s; s.load(f); fill(s, p, o); ar8030_load_policy(cfg, s, 40, 20); s.flush(); }
++                { Settings s; s.load(f); ar8030_load_policy(cfg, s, 40, 20);
++                  s.set(missing_slices, 2); s.set(row[r], by_hand[r]); s.set(link_preset, saved_as); s.flush(); }
++                bool kept = true;
++                for (int start = 0; start < 2; start++) {
++                    Settings s; s.load(f);
++                    ar8030_load_policy(cfg, s, 40, 20);
++                    const int in_force[3] = { kg::retx_link().want.load(), cfg.link_profile, cfg.max_bw_mhz };
++                    kept = kept && s.get(row[r]) == by_hand[r] && in_force[r] == by_hand[r] && s.get(link_preset) == saved_as;
++                    s.flush();
++                }
++                unlink(f);
++                if (!kept) return 100 + 10 * p + r;
++            }
++        }
++        // CUSTOM picked in the menu or the patcher. Kept.
++            Settings c; fill(c, 5, o);
++            if (!is(c, 20, o[0], o[1], o[5])) return 80 + p;
++        }
++        // RANGE on a box whose radio takes 10 MHz stays there.
++        { Settings s; fill(s, 3, kOld[3]); if (!is(s, 0, 3, 10, 0)) return 90; }
++        // As shipped (the new values, no mark), then 3 retries by hand.
++        {
++            Settings s; fill(s, 1, kOld[1]); s.set(radio_retries, 4);
++            if (!is(s, 20, 1, 40, 4)) return 91;
++            s.set(missing_slices, 2); s.set(radio_retries, 3);
++            if (!is(s, 20, 1, 40, 3)) return 92;
++        }
++        // Before 1.5.3: BALANCED with LOW, both steps at once.
++        { Settings s; fill(s, 1, kOld[1]); s.set(radio_retries, 1); s.set(retx_v2, 0); if (!is(s, 20, 1, 40, 4)) return 93; }
++        // The copy on the card, taken back at the first start or a later one
++        // (this file already marked): an older version's is moved, a newer
++        // one's stays as it is. No copy: this file's marks stay.
++        for (const bool later : {false, true}) for (const bool newer : {false, true}) {
++            char f[] = "/tmp/kestrel-copy-XXXXXX";
++            const int h = mkstemp(f);
++            if (h < 0) return 94;
++            close(h);
++            {
++                Settings from; from.load(f); fill(from, 1, kOld[1]);
++                if (newer) from.set(preset_v, 1);
++                from.flush();
++            }
++            Settings s; fill(s, 1, kOld[1]); s.set(radio_retries, 4);
++            if (later && !is(s, 20, 1, 40, 4)) return 95;
++            const bool got = ar8030_restore_settings(s, f);
++            unlink(f);
++            for (int start = 0; start < 2; start++) if (!got || !is(s, 20, 1, 40, newer ? 3 : 4)) return newer ? 97 : 96;
++            s.set(radio_retries, 3);
++            if (ar8030_restore_settings(s, f) || !is(s, 20, 1, 40, 3)) return 98;
+         }
+     }
+     std::puts("Persisted radio policy restored and validated");
+diff --git a/tools/test/hud_preset.inc b/tools/test/hud_preset.inc
+new file mode 100644
+index 0000000..db77851
+--- /dev/null
++++ b/tools/test/hud_preset.inc
+@@ -0,0 +1,49 @@
++    // HUD_PRESET=1: a profile, one of its rows by hand in the menu, the VRX off and
++    // on: the rows stay, and menu and file both say CUSTOM. 0 when all of it holds.
++    if (getenv("HUD_PRESET")) {
++        const int kUp = 0x101, kDown = 0x102, kRight = 0x103, kLeft = 0x104, kOk = 13;
++        using namespace radio::setting;
++        int bad = 0;
++        auto ok = [&](bool good, const std::string& what) { printf("%s %s\n", good ? "ok  " : "BAD ", what.c_str()); fflush(stdout); bad += !good; };
++        static const struct { const char* name; int profile, enc, heal, retries, smooth, steps, by_hand; } kP[3] = {
++            { "LATENCY", 0, 0, 1, 3, 0, 2, 2 }, { "BALANCED", 1, 0, 1, 4, 1, 1, 3 }, { "QUALITY", 1, 1, 0, 4, 1, 2, 1 } };
++        osd.test_language(1);
++        kg::retx_link().air = true; kg::retx_link().ext = true; kg::encprof_link().air = true;
++        r.st.radio_fw = 1; r.st.max_bw_mhz = 40; r.st.frame_mode = 2;
++        Ar8030Config cfg;
++        auto row = [&](int tab, const char* name) {   // the menu closed and opened again, on that row
++            for (int i = 0; i < 6 && osd.test_menu_open(); i++) r.key(OSD::kKeyBack, 60);
++            r.key(kOk, 60);
++            for (int i = 0; i < 12 && osd.test_menu_tab() != tab; i++) r.key(kUp, 60);
++            r.key(kRight, 60);
++            for (int i = 0; i < 40 && !osd.test_menu_row(name); i++) r.key(kDown, 60);
++            return osd.test_menu_row(name);
++        };
++        for (int p = 0; p < 3; p++) {
++            const std::string n = kP[p].name;
++            settings.set(link_preset, p); settings.set(ar8030_link_profile, kP[p].profile); settings.set(ar8030_max_bw_mhz, 40);
++            settings.set(ar8030_frame_mode, 2); settings.set(enc_profile, kP[p].enc); settings.set(heal_speed, kP[p].heal);
++            settings.set(radio_retries, kP[p].retries); settings.set(display::setting::video_smooth, kP[p].smooth); settings.set(missing_slices, 3);
++            kg::encprof_link().profile = kP[p].enc; kg::encprof_link().heal = kP[p].heal; g_video_smooth = kP[p].smooth;
++            kg::retx_link().now = 6;
++            r.st.link_profile = kP[p].profile; r.publish();
++            ar8030_load_policy(cfg, settings, 40, 20);
++            ok(row(1, "Profile") && !row(1, "Radio Retries"), n + ": its single rows are not listed");
++            // Looked at and left as it is: still the profile.
++            ok(row(0, "Missing Slices"), n + ": Missing Slices is there");
++            r.key(kOk, 60); r.key(kOk, 60);
++            ok(settings.get(link_preset) == p, n + ": a row left as it is keeps the profile");
++            r.key(kOk, 60); r.key(kLeft, 60); r.key(kOk, 60);
++            ok(settings.get(missing_slices) != 3, n + ": Missing Slices changed by hand");
++            ok(settings.get(link_preset) == 5, n + ": the file says CUSTOM, as the menu does");
++            ok(row(1, "Radio Retries"), n + ": Radio Retries is listed");
++            r.key(kOk, 60); for (int i = 0; i < kP[p].steps; i++) r.key(kLeft, 60); r.key(kOk, 60);
++            ok(settings.get(radio_retries) == kP[p].by_hand, n + ": Radio Retries by hand");
++            const int slices = settings.get(missing_slices);
++            for (int i = 0; i < 2; i++) ar8030_load_policy(cfg, settings, 40, 20);   // the VRX off and on, twice
++            ok(settings.get(radio_retries) == kP[p].by_hand && kg::retx_link().want.load() == kP[p].by_hand && settings.get(missing_slices) == slices,
++               n + ": both rows as set by hand after a restart");
++        }
++        printf(bad ? "HUD_PRESET: %d BAD\n" : "HUD_PRESET: all good\n", bad);
++        return bad != 0;
++    }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 9613514..cac73c5 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -1,3 +1,4 @@
++#include "radio/ar8030_policy.hpp"
+ #include "tools/test/inav_screens.hpp"
+ #include "base/kf_watch.hpp"
+ #include "base/grey_slices.hpp"
+@@ -669,6 +670,7 @@ int main(int argc, char** argv) {
+     if (getenv("HUD_BF_BLOCKED")) osd.test_bf_menu_blocked();   // 1.8.1: its gesture, kept shut
+ #include "hud_run.inc"
+ #include "hud_check.inc"
++#include "hud_preset.inc"
+     // HUD_STYLE_SUMS: every style's picture as a sum, and the drawing thread's time for a frame - to compare
+     // before and after a change to how the HUD is drawn.
+     if (const char* sums = getenv("HUD_STYLE_SUMS")) {   // "all", or "9,12"

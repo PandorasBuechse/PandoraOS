@@ -1,0 +1,460 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:13:35 +0100
+Subject: [PATCH 229/233] =?UTF-8?q?SteadyDigital=20und=20Draco:=20Draco-Ta?=
+ =?UTF-8?q?sten,=20Ger=C3=A4tename,=20h=C3=B6chstens=2060=20Hz,=20Paketwer?=
+ =?UTF-8?q?kzeug?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Nie auf einem echten Gerät gelaufen. sqfs.py stammt aus dem Zweig des P1 AIO und kann jetzt auch gzip.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ bsp/ascent_panel.hpp                      |  12 ++
+ bsp/board.cpp                             |  20 +++-
+ bsp/bsp.hpp                               |   7 ++
+ display/ar9311_screen.cpp                 |   4 +
+ platform/ascent_panel.cpp                 |  20 ++--
+ tools/p1-aio/sqfs.py                      | 132 ++++++++++++++++++++++
+ tools/p1-sky/pack_sky.py                  |  92 +++++++++++++++
+ tools/test/ascent_panel_test.cpp          |  17 +++
+ 8 files changed, 294 insertions(+), 10 deletions(-)
+ create mode 100644 tools/p1-aio/sqfs.py
+ create mode 100644 tools/p1-sky/pack_sky.py
+
+diff --git a/bsp/ascent_panel.hpp b/bsp/ascent_panel.hpp
+index 6d2fb79..9ce1f9d 100644
+--- a/bsp/ascent_panel.hpp
++++ b/bsp/ascent_panel.hpp
+@@ -68,6 +68,18 @@ constexpr Button buttons[] = {{KEY_WPS_BUTTON, Key::Link}, {KEY_ENTER, Key::Rec}
+                               {KEY_ESC, Key::OkBack}};
+ } // namespace steadydigital
+ 
++// PandoraOS: HGLRC Draco VRX: eight GPIO keys, the SteadyDigital's way (one
++// polled evdev device), but a record and a back key of their own: nothing is
++// tap/hold, the d-pad centre is OK. No beeper. From fpvOS's device tree
++// (hglrc-draco.dts); never run on a real unit.
++namespace draco {
++constexpr const char *compatible = "hglrc,draco-vrx";
++constexpr const char *keys_device = "draco-keys";
++constexpr steadydigital::Button buttons[] = {{KEY_CONNECT, Key::Link}, {KEY_RECORD, Key::Rec}, {KEY_UP, Key::Up},
++                                             {KEY_DOWN, Key::Down},    {KEY_LEFT, Key::Left},  {KEY_RIGHT, Key::Right},
++                                             {KEY_ENTER, Key::Ok},     {KEY_BACK, Key::Back}};
++} // namespace draco
++
+ inline bool direction(Key key) {
+     return key == Key::Up || key == Key::Down || key == Key::Left || key == Key::Right;
+ }
+diff --git a/bsp/board.cpp b/bsp/board.cpp
+index 7ec75fc..9d517db 100644
+--- a/bsp/board.cpp
++++ b/bsp/board.cpp
+@@ -19,6 +19,20 @@ const Board &board() {
+ #endif
+ }
+ 
++AscentUnit ascent_unit(const char *path) {
++    char buf[512] = {};
++    size_t n = 0;
++    if (FILE *f = fopen(path, "rb")) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
++    auto has = [&](const char *want) {
++        const size_t l = strlen(want) + 1;   // a whole name, with its NUL
++        for (size_t i = 0; i + l <= n; ++i) if ((!i || !buf[i - 1]) && !memcmp(buf + i, want, l)) return true;
++        return false;
++    };
++    if (has("skyzone,steadydigital")) return AscentUnit::SteadyDigital;
++    if (has("hglrc,draco-vrx")) return AscentUnit::Draco;
++    return AscentUnit::Gnd485;
++}
++
+ const char *box_label() {
+ #if KESTREL_BOARD_P1GOGGLE
+     // One image, three units: the device tree's compatible names it (a whole
+@@ -39,7 +53,11 @@ const char *box_label() {
+     }();
+     return label;
+ #elif KESTREL_BOARD_ASCENT
+-    return "ASCENT VRX";
++    switch (ascent_unit()) {
++        case AscentUnit::SteadyDigital: return "STEADYDIGITAL";
++        case AscentUnit::Draco: return "DRACO VRX";
++        default: return "ASCENT VRX";
++    }
+ #else
+     return "ASCENT VRX PRO";
+ #endif
+diff --git a/bsp/bsp.hpp b/bsp/bsp.hpp
+index 3ad297f..a46baf1 100644
+--- a/bsp/bsp.hpp
++++ b/bsp/bsp.hpp
+@@ -85,6 +85,13 @@ const Board &p1_goggle();
+ // The box this build is for (KESTREL_BOARD).
+ const Board &board();
+ 
++// One "ascent" build, three units: the device tree's compatible names it.
++enum class AscentUnit { Gnd485, SteadyDigital, Draco };
++AscentUnit ascent_unit(const char *compatible_file = "/proc/device-tree/compatible");
++// The highest screen refresh to offer. fpvOS saw 720p120 corrupt every scaled
++// picture and 720p100 half grey on the SteadyDigital; the Draco has its parts.
++constexpr int ascent_hz_max(AscentUnit u) { return u == AscentUnit::Gnd485 ? 120 : 60; }
++
+ // PandoraOS: the box's name on the screen ("ASCENT VRX PRO", "ASCENT VRX",
+ // and for the BETAFPV P1 ground image, which runs on three units, the unit's
+ // own: "VR04 HD", "VR04 HD PRO" or "P1 HD VRX", from its device tree).
+diff --git a/display/ar9311_screen.cpp b/display/ar9311_screen.cpp
+index 422871e..401e3ab 100644
+--- a/display/ar9311_screen.cpp
++++ b/display/ar9311_screen.cpp
+@@ -1,6 +1,8 @@
+ #include <algorithm>
+ #include <atomic>
+ // Native AR9311: independent DMA-BUF video and ARGB UI planes, blended by VO.
++#include "bsp/bsp.hpp"
++#include "kestrel_gnd_features.h"
+ #include "display/ar9311_screen.hpp"
+ #include "display/ascent_kms_mode.hpp"
+ #include "display/clock_lock.hpp"
+@@ -754,7 +756,9 @@ class Ar9311Screen final : public PlaneScreen {
+             // PandoraOS 1.12.3-p1t4: a connected screen whose EDID names none of
+             // the modes (fpvOS saw it on the P1 Nano): 1080p60 is tried all the
+             // same - ending here only started the program again and again.
++            const int hz_max=KESTREL_BOARD_ASCENT ? bsp::ascent_hz_max(bsp::ascent_unit()) : 120;
+             for(const bool blind:{false,true}) for(const auto mode:ascent_modes) {
++                if(mode.hz>hz_max) continue;
+                 if(blind && (!supported_modes_.empty() || c.connection!=1 || !(mode==AscentMode{1080,60}))) continue;
+                 auto candidate=ascent_kms_mode(mode);
+                 const bool advertised=std::any_of(modes.begin(),modes.begin()+c.count_modes,[&](const auto& edid) {
+diff --git a/platform/ascent_panel.cpp b/platform/ascent_panel.cpp
+index d146853..f58de44 100644
+--- a/platform/ascent_panel.cpp
++++ b/platform/ascent_panel.cpp
+@@ -73,14 +73,14 @@ bool key_down(const unsigned long *bits, unsigned code) {
+     const unsigned width = 8 * sizeof(unsigned long);
+     return (bits[code / width] >> (code % width)) & 1;
+ }
+-// The SteadyDigital's keys, one at a time as the Gnd485's ADC reports its
+-// own: the first held in the board's order wins.
+-PanelKey steadydigital_key(int fd, bool &ok) {
++// The SteadyDigital's (the Draco's) keys, one at a time as the Gnd485's ADC
++// reports its own: the first held in the board's order wins.
++template <size_t N> PanelKey evdev_key(int fd, const board::steadydigital::Button (&buttons)[N], bool &ok) {
+     unsigned long bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
+     ok = ioctl(fd, EVIOCGKEY(sizeof(bits)), bits) >= 0;
+     if (!ok)
+         return PanelKey::None;
+-    for (const auto &button : board::steadydigital::buttons)
++    for (const auto &button : buttons)
+         if (key_down(bits, button.code))
+             return button.key;
+     return PanelKey::None;
+@@ -133,7 +133,7 @@ struct Pwm {
+ struct AscentPanel::Impl {
+     Fd adc, gpio, keys;
+     Pwm pwm;
+-    bool pwm_ready = false;
++    bool pwm_ready = false, draco = false;
+     std::mutex mutex;
+     std::condition_variable wake;
+     bool stop = false;
+@@ -141,14 +141,15 @@ struct AscentPanel::Impl {
+     std::optional<PanelTone> tone;
+     std::thread inputs, sound;
+     Impl() {
+-        if (board_is(board::steadydigital::compatible)) {
+-            keys.value = open_evdev(board::steadydigital::keys_device);
++        draco = board_is(board::draco::compatible);
++        if (draco || board_is(board::steadydigital::compatible)) {
++            keys.value = open_evdev(draco ? board::draco::keys_device : board::steadydigital::keys_device);
+             // Another kestrel-gnd holding the keys gets them, as with the ADC.
+             if (keys.value >= 0 && flock(keys.value, LOCK_EX | LOCK_NB) != 0) {
+                 close(keys.value);
+                 keys.value = -1;
+             }
+-            printf("panel: SteadyDigital keys=%s\n", keys.value >= 0 ? "ready" : "unavailable");
++            printf("panel: %s keys=%s\n", draco ? "Draco" : "SteadyDigital", keys.value >= 0 ? "ready" : "unavailable");
+         } else if (!board_is(board::gnd485::compatible)) {
+             printf("panel: no front panel known for this board\n");
+         } else {
+@@ -222,7 +223,8 @@ struct AscentPanel::Impl {
+             }
+             if (keys.value >= 0) {
+                 bool ok = false;
+-                const PanelKey key = steadydigital_key(keys.value, ok);
++                const PanelKey key = draco ? evdev_key(keys.value, board::draco::buttons, ok)
++                                           : evdev_key(keys.value, board::steadydigital::buttons, ok);
+                 report(ok, keys_failed, "keys");
+                 push(gpio_keys.sample(key, ok, now_ms()));
+             }
+diff --git a/tools/p1-aio/sqfs.py b/tools/p1-aio/sqfs.py
+new file mode 100644
+index 0000000..84bd2bd
+--- /dev/null
++++ b/tools/p1-aio/sqfs.py
+@@ -0,0 +1,132 @@
++"""Replace regular files in a squashfs 4.0 image without touching one byte of its data region.
++
++The result is: a new superblock (96 bytes) + the base image's bytes 96..inode_table_start + our tail. The tail holds
++only our files' blocks and the tables (names, sizes, places). So the tail can be given out on its own, and whoever has
++the base image puts the rest together by copying: no compressor has to give the same bytes again (the patcher, in Go).
++The tables are stored uncompressed (a squashfs may do that per block): their places are then known in advance.
++The replaced files' old blocks stay in the image, unused."""
++import lzma, stat, struct, zlib
++NONE = 0xffffffff
++SB = '<4sIIIIHHHHHHQQQQQQQQ'
++BASE = 16                                     # type, mode, uid, gid (u16), mtime, inode number (u32)
++
++# a block's compressor, by the superblock's number: gzip (1; fpvOS's receivers) or XZ (4; the P1 AIO)
++UNPACK = {1: zlib.decompress, 4: lzma.decompress}
++unpack = lzma.decompress                      # set by Image
++
++def _meta(b, at, end):
++    """A metadata region as (bytes, {place of a block on disk, from `at`: its place in the bytes})."""
++    out, where, o = b'', {}, at
++    while o < end:
++        h, = struct.unpack_from('<H', b, o); n = h & 0x7fff; d = b[o + 2:o + 2 + n]
++        where[o - at] = len(out); out += d if h & 0x8000 else unpack(d); o += 2 + n
++    where[o - at] = len(out)
++    return out, where
++
++def _table(b, start, count, size):
++    """An indexed table (fragments, export, ids): its entries' bytes, and where its first block starts."""
++    blocks = -(-count * size // 8192); ix = struct.unpack_from(f'<{blocks}Q', b, start) if blocks else ()
++    return b''.join(_meta(b, i, i + 2 + (struct.unpack_from('<H', b, i)[0] & 0x7fff))[0] for i in ix), ix[0] if ix else start
++
++def _place(o): return o // 8192 * 8194, o % 8192
++def _raw(d): return b''.join(struct.pack('<H', 0x8000 | len(d[i:i + 8192])) + d[i:i + 8192] for i in range(0, len(d), 8192))
++
++class Image:
++    def __init__(self, b):
++        self.b = b; v = struct.unpack_from(SB, b)
++        (magic, self.inodes, self.time, self.bs, self.frags, comp, self.log, self.flags, self.ids, major, minor, self.root,
++         self.used, self.t_id, self.t_xattr, self.t_inode, self.t_dir, self.t_frag, self.t_export) = v
++        assert magic == b'hsqs' and comp in UNPACK and (major, minor) == (4, 0) and self.used <= len(b), 'not a gzip or XZ squashfs 4.0'
++        global unpack; self.comp = comp; unpack = UNPACK[comp]
++        assert self.t_xattr == 2**64 - 1, 'extended attributes are not handled'
++        self.frag, f0 = _table(b, self.t_frag, self.frags, 16)
++        self.export = self.t_export != 2**64 - 1; e0 = self.t_export
++        if self.export: self.exp, e0 = _table(b, self.t_export, self.inodes, 8)
++        self.idt, i0 = _table(b, self.t_id, self.ids, 4)
++        self.it, self.iw = _meta(b, self.t_inode, self.t_dir)
++        self.dt, self.dw = _meta(b, self.t_dir, f0 if self.frags else self.t_frag)
++        self.node, o = {}, 0                    # inode number: [type, header, body, place in the table]
++        for _ in range(self.inodes):
++            t, = struct.unpack_from('<H', self.it, o); n, = struct.unpack_from('<I', self.it, o + 12); p = o + BASE
++            if t == 1: size = 16
++            elif t in (2, 9):
++                sz, fr = ((struct.unpack_from('<I', self.it, p + 12)[0], struct.unpack_from('<I', self.it, p + 4)[0]) if t == 2 else
++                          (struct.unpack_from('<Q', self.it, p + 8)[0], struct.unpack_from('<I', self.it, p + 28)[0]))
++                size = (16 if t == 2 else 40) + 4 * (sz // self.bs if fr != NONE else -(-sz // self.bs))
++            elif t == 3: size = 8 + struct.unpack_from('<I', self.it, p + 4)[0]
++            elif t in (4, 5): size = 8
++            elif t in (6, 7): size = 4
++            else: raise AssertionError(f'inode type {t} is not handled')
++            assert n not in self.node; self.node[n] = [t, self.it[o:p], self.it[p:p + size], o]; o = p + size
++        assert o == len(self.it), 'inode table'
++        self.at = {x[3]: n for n, x in self.node.items()}
++        self.rootn = self.at[self.iw[self.root >> 16] + (self.root & 0xffff)]
++        self.dirs = {n: self._list(x[2]) for n, x in self.node.items() if x[0] == 1}
++        self.path = {}; self._walk(self.rootn, '')
++    def _list(self, body):
++        start, _, size, off, _ = struct.unpack('<IIHHI', body); o = self.dw[start] + off; end = o + size - 3; out = []
++        while o < end:
++            count, ist, num = struct.unpack_from('<III', self.dt, o); o += 12
++            for _ in range(count + 1):
++                io, delta, t, ln = struct.unpack_from('<HhHH', self.dt, o); name = self.dt[o + 8:o + 9 + ln]; o += 9 + ln
++                n = self.at[self.iw[ist] + io]; assert n == num + delta; out.append((name, n, t))
++        assert o == max(end, self.dw[start] + off); return out
++    def _walk(self, n, p):
++        for name, c, _ in self.dirs[n]:
++            q = p + name.decode(); assert q not in self.path; self.path[q] = c
++            if c in self.dirs: self._walk(c, q + '/')
++    def read(self, path):
++        t, h, body, _ = self.node[self.path[path]]; assert t == 2, path
++        start, fr, off, size = struct.unpack_from('<IIII', body); out, o = b'', start
++        for w in struct.unpack(f'<{(len(body) - 16) // 4}I', body[16:]):
++            n = w & 0xffffff; d = self.b[o:o + n]; o += n
++            out += bytes(min(self.bs, size - len(out))) if not n else d if w & 1 << 24 else UNPACK[self.comp](d)
++        if fr != NONE:
++            s, w, _ = struct.unpack_from('<QII', self.frag, fr * 16); d = self.b[s:s + (w & 0xffffff)]
++            out += (d if w & 1 << 24 else UNPACK[self.comp](d))[off:off + size - len(out)]
++        assert len(out) == size; return out
++
++def replace(base, new):
++    """{path: content} into the image `base`: (superblock, the length of the data region kept, tail)."""
++    im = Image(base); keep = im.t_inode; blocks = b''
++    F = [{'id': lzma.FILTER_LZMA2, 'preset': 9 | lzma.PRESET_EXTREME, 'dict_size': im.bs}]
++    for path, d in new.items():
++        x = im.node[im.path[path]]; assert x[0] == 2 and list(im.path.values()).count(im.path[path]) == 1, ('not a plain file with one name', path)
++        start, words = keep + len(blocks), []
++        for i in range(0, len(d), im.bs):
++            raw = d[i:i + im.bs]; c = zlib.compress(raw, 9) if im.comp == 1 else lzma.compress(raw, lzma.FORMAT_XZ, lzma.CHECK_CRC32, filters=F)
++            c, w = (c, len(c)) if len(c) < len(raw) else (raw, len(raw) | 1 << 24); blocks += c; words.append(w)
++        x[2] = struct.pack(f'<IIII{len(words)}I', start, NONE, 0, len(d), *words)
++    order = sorted(im.node, key=lambda n: im.node[n][3]); pos, o = {}, 0     # the inodes' new places
++    for n in order: pos[n] = o; o += BASE + len(im.node[n][2])
++    dt = b''
++    for n in order:                                                         # the directories, their inodes to follow
++        if n not in im.dirs: continue
++        at, listing, group = len(dt), b'', []
++        def flush():
++            nonlocal listing, group
++            if not group: return
++            num = im_num = group[0][1]
++            listing += struct.pack('<III', len(group) - 1, _place(pos[im_num])[0], num)
++            for name, c, t in group: listing += struct.pack('<HhHH', _place(pos[c])[1], c - num, t, len(name) - 1) + name
++            group = []
++        for e in im.dirs[n]:
++            if group and (_place(pos[e[1]])[0] != _place(pos[group[0][1]])[0] or len(group) == 256 or not -32768 <= e[1] - group[0][1] < 32768): flush()
++            group.append(e)
++        flush(); dt += listing; _, nl, _, _, par = struct.unpack('<IIHHI', im.node[n][2]); s, off = _place(at)
++        im.node[n][2] = struct.pack('<IIHHI', s, nl, len(listing) + 3, off, par)
++    it = b''.join(im.node[n][1] + im.node[n][2] for n in order); assert len(it) == o
++    ref = lambda n: _place(pos[n])[0] << 16 | _place(pos[n])[1]
++    tail = blocks; t_inode = keep + len(tail); tail += _raw(it); t_dir = keep + len(tail); tail += _raw(dt)
++    def table(d):
++        nonlocal tail
++        a = keep + len(tail); tail += _raw(d); s = keep + len(tail)
++        tail += b''.join(struct.pack('<Q', a + i // 8192 * 8194) for i in range(0, len(d), 8192)); return s
++    t_frag = table(im.frag); t_export = 2**64 - 1
++    if im.export: t_export = table(b''.join(struct.pack('<Q', ref(n)) for n in range(1, im.inodes + 1)))
++    t_id = table(im.idt); used = keep + len(tail); tail += bytes(-used % 4096)
++    # flags: inodes, fragments' table and ids are stored uncompressed now; only a note for tools, readers look at each block
++    sb = struct.pack(SB, b'hsqs', im.inodes, im.time, im.bs, im.frags, im.comp, im.log, im.flags, im.ids, 4, 0, ref(im.rootn), used, t_id, im.t_xattr, t_inode, t_dir, t_frag, t_export)
++    return sb, keep, tail
++
++def join(base, sb, keep, tail): return sb + base[96:keep] + tail
+diff --git a/tools/p1-sky/pack_sky.py b/tools/p1-sky/pack_sky.py
+new file mode 100644
+index 0000000..04a0582
+--- /dev/null
++++ b/tools/p1-sky/pack_sky.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""pack_sky.py steadydigital|draco KESTREL_GND RUNTIME_DIR VERSION BASE.fwu OUT_DIR [NOT_PUBLIC_DIR]
++
++PandoraOS for the Skyzone SteadyDigital and the HGLRC Draco VRX: our program, open libraries and fonts put into fpvOS's
++public bundle for the unit, in place of its receiver program. Kernel, device tree, updater, radio firmware, the unit's own power table and
++all of fpvOS's scripts stay fpvOS's. Writes OUT_DIR/PandoraOS-VERSION-NAME.pandora-p1 (our part only) and, into
++NOT_PUBLIC_DIR, the finished .fwu (it holds parts of others: never on GitHub). The patcher's way back is assemble().
++
++NEVER RUN ON A REAL UNIT. With a BASE that is not fpvOS's public one (the test bench's stand-in) the part is written
++as "-ersatz": no patcher takes it."""
++import sys; sys.dont_write_bytecode = True
++import hashlib, importlib.util, io, json, os, shutil, struct, subprocess, tempfile, zipfile, zlib
++H = os.path.dirname(os.path.abspath(__file__))
++_s = importlib.util.spec_from_file_location('sqfs', os.path.join(H, '../p1-aio/sqfs.py')); sqfs = importlib.util.module_from_spec(_s); _s.loader.exec_module(sqfs)
++sha = lambda b: hashlib.sha256(b).hexdigest()
++# size and SHA-256 of the bases: as GitHub names them for the release, the files themselves were not looked at yet
++UNITS = {'steadydigital': dict(board=21316, tree='skyzone-steadydigital.dtb', end='SteadyDigital', maker='Skyzone SteadyDigital', kernel=b'fpvOS SteadyDigital recovery', compatible=b'skyzone,steadydigital\0',
++             base=('fpvos-steadydigital-2026.12.beta1.fwu', 20326171, '1e63c4c690cf51c46fe6a8f776e012d1ffde0051c96f5363201c94ffd601ed64')),
++         'draco': dict(board=1146241871, tree='hglrc-draco.dtb', end='Draco', maker='HGLRC Draco VRX', kernel=b'fpvOS Draco recovery', compatible=b'hglrc,draco-vrx\0',
++             base=('fpvos-draco-2026.12.beta1.fwu', 20269174, '97336ca3a43fd931f0339f3ee68235170d46420df3de32a9528e5a094caf14bb'))}
++LIMITS, BUNDLE = (6291456, 61440, 25165824), 33554432      # fpvOS backends/<unit>/profile.json
++RUNTIME, SUM = 'usr/share/kestrel/runtime.squashfs', 'usr/share/kestrel/runtime.sha256'
++def names(u): return 'kernel.img', u['tree'], 'rootfs.squashfs'
++def split(b, u):
++    magic, v, board, size, n = struct.unpack_from('<8sIIII', b)
++    assert (magic, v, board, size, n) == (b'FPVOSUP1', 1, u['board'], len(b), 3), f'not a bundle for the {u["maker"]}'
++    assert zlib.crc32(b[:508] + bytes(4)) == struct.unpack_from('<I', b, 508)[0], 'header CRC'
++    out, o = [], 512
++    for i, name in enumerate(names(u)):
++        nm, l, h, f = struct.unpack_from('<32sI64sI', b, 96 + 104 * i); d = b[o:o + l]; o += l
++        assert nm.rstrip(b'\0').decode() == name and sha(d) == h.decode() and f == 0, name; out.append(d)
++    assert o == len(b) and out[0][96:].startswith(u['kernel'] + b'\0') and u['compatible'] in out[1], 'kernel or device tree of another unit'
++    return out
++def bundle(label, secs, u):
++    lab = label.encode(); assert 0 < len(lab) < 64
++    for n, d, l in zip(names(u), secs, LIMITS): assert 0 < len(d) <= l, f'TOO BIG: {n} is {len(d)} bytes, the unit takes {l}'
++    h = bytearray(512); size = 512 + sum(map(len, secs)); assert size <= BUNDLE
++    struct.pack_into('<8sIIII64s', h, 0, b'FPVOSUP1', 1, u['board'], size, 3, lab)
++    for i, (n, d) in enumerate(zip(names(u), secs)): struct.pack_into('<32sI64sI', h, 96 + 104 * i, n.encode(), len(d), sha(d).encode(), 0)
++    struct.pack_into('<I', h, 508, zlib.crc32(h)); return bytes(h) + b''.join(secs)
++def assemble(part, base):
++    """What the patcher does: the .pandora-p1 (bytes) and fpvOS's bundle (bytes) to the finished .fwu."""
++    z = zipfile.ZipFile(io.BytesIO(part)); m = json.loads(z.read('manifest.json')); u = UNITS[m['device']]
++    assert (m['format'], m['v']) == ('pandora-p1', 2) and (m['base']['size'], m['base']['sha256']) == (len(base), sha(base))
++    k, d, r = split(base, u); q = m['splice']; p = {}
++    for x in ('super', 'tail'): p[x] = z.read(q[x]['part']); assert (len(p[x]), sha(p[x])) == (q[x]['size'], q[x]['sha256'])
++    assert len(p['super']) == 96 and 96 < q['keep'] <= len(r)
++    out = bundle(m['label'], [k, d, p['super'] + r[96:q['keep']] + p['tail']], u)
++    assert (len(out), sha(out)) == (m['out']['size'], m['out']['sha256']); return out
++def runtime(prog, rt, version, maker):
++    """The runtime as tools/p1/pack_gnd.sh makes it, with its checks."""
++    P1 = H + '/../p1/'; T = tempfile.mkdtemp(); run = lambda *a, **k: subprocess.run(a, check=True, **k)
++    try:
++        run('python3', '-I', P1 + 'fonts.py', 'check', H + '/../..', rt + '/fonts'); run('cp', '-a', rt, T + '/rt'); shutil.copy(P1 + 'etc/fonts.conf', T + '/rt/etc/fonts/fonts.conf')
++        t = open(P1 + 'NOTICE').read().split('\n', 1); assert 'BETAFPV P1 HD VRX' in t[0]; open(T + '/rt/NOTICE', 'w').write(t[0].replace('BETAFPV P1 HD VRX', maker) + '\n' + t[1])
++        g = T + '/rt/bin/kestrel-gnd'; run('aarch64-linux-gnu-strip', '-o', g, prog); os.chmod(g, 0o755); b = open(g, 'rb').read()
++        assert version.encode() + b'\0' in b, 'the program is another version'
++        for w in (b'skyzone,steadydigital', b'hglrc,draco-vrx', b'draco-keys', b'steadydigital-keys'): assert w in b, f'the program does not know {w.decode()}: built without this unit'
++        assert b'betafpv,p1-goggle' not in b, 'the program is for the other unit'; run('python3', '-I', P1 + 'runtime_list.py', T + '/rt')
++        o = run('qemu-aarch64-static', '-cpu', 'cortex-a53', T + '/rt/lib/ld-linux-aarch64.so.1', '--library-path', T + '/rt/lib', g, '--help', capture_output=True, text=True, env=dict(os.environ, LD_BIND_NOW='1')).stdout
++        assert '--recordings DIR' in o, 'does not start on a Cortex-A53'
++        run('find', T + '/rt', '-exec', 'touch', '-h', '-d', '2026-12-25T00:00:00Z', '{}', '+')
++        run('mksquashfs', T + '/rt', T + '/r', '-comp', 'gzip', '-b', '131072', '-all-root', '-noappend', '-no-progress', '-mkfs-time', '1798156800', '-quiet', '-processors', '2', stdout=subprocess.DEVNULL)
++        return open(T + '/r', 'rb').read()
++    finally: shutil.rmtree(T)
++def main(unit, prog, rt, version, base, out, private=None):
++    u = UNITS[unit]; B = open(base, 'rb').read(); real = (os.path.basename(base), len(B), sha(B)) == u['base']
++    if not real: version += '-ersatz'; print('NOT fpvOS\'s public base bundle: a part for the test bench only')
++    label = f'PandoraOS {version}'; k, d, r = split(B, u); old = sqfs.Image(r)
++    R = runtime(prog, rt, version.removesuffix('-ersatz'), u['maker']); new = {RUNTIME: R, SUM: (sha(R) + '  runtime.squashfs\n').encode()}
++    sb, keep, tail = sqfs.replace(r, new); root = sqfs.join(r, sb, keep, tail); im = sqfs.Image(root); assert im.path == old.path
++    for p, n in old.path.items():      # every other file: the same inode, byte for byte; ours read back
++        a, b = old.node[n], im.node[n]
++        if p in new: assert im.read(p) == new[p] and a[1] == b[1], p
++        elif a[0] != 1: assert a[:3] == b[:3], p
++        else: assert a[1] == b[1] and [(x[0], x[1], x[2]) for x in old.dirs[n]] == im.dirs[n], p
++    F = bundle(label, [k, d, root], u); name = f'PandoraOS-{version}-{u["end"]}'
++    man = dict(format='pandora-p1', v=2, device=unit, version=version, label=label, name=name + '.fwu', base=dict(name=os.path.basename(base), size=len(B), sha256=sha(B)),
++        splice=dict(section='rootfs.squashfs', keep=keep, super=dict(part='parts/0', size=96, sha256=sha(sb)), tail=dict(part='parts/1', size=len(tail), sha256=sha(tail))),
++        files=[dict(path=p, size=len(c), sha256=sha(c), base_sha256=sha(old.read(p))) for p, c in new.items()], remove=[], out=dict(size=len(F), sha256=sha(F)))
++    f = io.BytesIO()
++    with zipfile.ZipFile(f, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
++        for n, c in (('manifest.json', (json.dumps(man, indent=1) + '\n').encode()), ('parts/0', sb), ('parts/1', tail)):
++            i = zipfile.ZipInfo(n, (2026, 1, 1, 0, 0, 0)); i.compress_type = zipfile.ZIP_DEFLATED; i.external_attr = 0o644 << 16; z.writestr(i, c)
++    assert assemble(f.getvalue(), B) == F
++    open(f'{out}/{name}.pandora-p1', 'wb').write(f.getvalue())
++    if private: open(f'{private}/{name}.fwu', 'wb').write(F)
++    print(f'{name}: part {len(f.getvalue())}, bundle {len(F)} (free: {BUNDLE - len(F)}), root {len(root)} (free: {LIMITS[2] - len(root)})')
++    print(sha(f.getvalue()), 'part'); print(sha(F), 'bundle')
++if __name__ == '__main__':
++    if len(sys.argv) not in (7, 8) or sys.argv[1] not in UNITS: sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff --git a/tools/test/ascent_panel_test.cpp b/tools/test/ascent_panel_test.cpp
+index 9a6dac9..fc39a65 100644
+--- a/tools/test/ascent_panel_test.cpp
++++ b/tools/test/ascent_panel_test.cpp
+@@ -1,6 +1,7 @@
+ #include "platform/panel_logic.hpp"
+ #include <cstdio>
+ #include <cstdlib>
++#include <iterator>
+ #include <vector>
+ using namespace platform;
+ void check(bool ok, const char *message) {
+@@ -179,6 +180,22 @@ int main() {
+             check(button.key == K::Link, "SteadyDigital PAIR is LINK");
+     }
+     check(tap_hold == 1, "SteadyDigital has exactly one tap/hold key");
++    // Draco: eight keys, each its own, no tap/hold.
++    namespace dr = bsp::ascent_panel::draco;
++    unsigned seen = 0;
++    for (const auto &button : dr::buttons) {
++        check(button.key != K::OkBack && button.key != K::None, "Draco has no tap/hold key");
++        check(!(seen & 1u << unsigned(button.key)), "Draco: one button a key");
++        seen |= 1u << unsigned(button.key);
++        for (const auto &other : dr::buttons)
++            check(&other == &button || other.code != button.code, "Draco: one key a button");
++        const K want = button.code == KEY_CONNECT ? K::Link : button.code == KEY_RECORD ? K::Rec
++                     : button.code == KEY_ENTER ? K::Ok : button.code == KEY_BACK ? K::Back
++                     : button.code == KEY_UP ? K::Up : button.code == KEY_DOWN ? K::Down
++                     : button.code == KEY_LEFT ? K::Left : button.code == KEY_RIGHT ? K::Right : K::None;
++        check(button.key == want, "Draco: each button is what its front says");
++    }
++    check(std::size(dr::buttons) == 8, "Draco has eight buttons");
+     puts("panel debounce, recovery, repeats, LINK, OkBack and per-board key map tests passed");
+     // 1.9.1-t2: a key that reads held for 10 s on end is stuck: ignored, the
+     // others still work, read again after 0.5 s of real idle.

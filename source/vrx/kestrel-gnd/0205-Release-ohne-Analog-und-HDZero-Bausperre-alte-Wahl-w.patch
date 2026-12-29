@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 08:56:43 +0100
+Subject: [PATCH 205/217] Release ohne Analog und HDZero: Bausperre, alte Wahl
+ wird vergessen; air_ack_check bindet wieder
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt              | 11 ++++++++++-
+ app/main.cpp                |  2 ++
+ app/pandora_ascent_main.cpp |  2 ++
+ 3 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b6f0365..8550bf2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -42,6 +42,15 @@ option(PANDORA_GUIDED_TEST "Test builds only, never a release: the hardware test
+ if(PANDORA_GUIDED_TEST)
+     add_compile_definitions(PANDORA_GUIDED_TEST)
+ endif()
++# A release ("1.13", "1.13.1-beta1") never has them, whatever a build folder used before still says:
++# only a test build ("1.13-t1") may, and the PC's builds, which carry another label.
++if(KESTREL_GND_VERSION_LABEL MATCHES "^[0-9]\\.[0-9]+(\\.[0-9]+)?(-beta[0-9]*)?$")
++    foreach(_o PANDORA_ANALOG PANDORA_HDZERO PANDORA_GUIDED_TEST)
++        if(${_o})
++            message(FATAL_ERROR "${_o}=ON in the release ${KESTREL_GND_VERSION_LABEL}: a test build is called like 1.13-t1")
++        endif()
++    endforeach()
++endif()
+ set(TARGET kestrel-gnd)
+ 
+ configure_file(kestrel_gnd_config.h.in kestrel_gnd_config.h)
+@@ -321,7 +330,7 @@ if(KESTREL_TESTS)
+     # ctest: it takes the stream as its argument) - see the source. A host
+     # check: the PC's HAL.
+     if(NOT KESTREL_HAL STREQUAL "rockchip")
+-        add_executable(air_ack_check tools/test/air_ack_check.cpp radio/bb_sdk_shim.cpp)   # 1.10.1-fs5
++        add_executable(air_ack_check tools/test/air_ack_check.cpp)   # 1.10.1-fs5 (the radio library's functions, bb_sdk_shim's too, are its own)
+         target_link_libraries(air_ack_check kg_radio kg_dvr)
+         if(AR8030_LIB)
+             set_target_properties(air_ack_check PROPERTIES ENABLE_EXPORTS ON)
+diff --git a/app/main.cpp b/app/main.cpp
+index 6c1dccf..e607296 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -35,6 +35,7 @@
+ #include "motion/tricks.hpp"
+ #include "kestrel_gnd_config.h"
+ #include "kestrel_gnd_features.h"
++#include "system/gnd/video_system.hpp"
+ #include "platform/platform.hpp"
+ #include "radio/ar8030_sky.hpp"
+ #include "radio/bb_watchdog.hpp"
+@@ -195,6 +196,7 @@ int main(int argc, char **argv)
+ 	printf("analog: receiver %s\n", analog_rx ? "available (VIDEO SYSTEM)" : "not installed");
+ #else
+ 	constexpr std::nullptr_t analog_rx = nullptr;
++	gnd::system_forget(g_settings);   // chosen in a test build before: ASCENT here, and in the next build too
+ #endif
+ 	const hud::Parts parts{radio_model.camera(), radio_model.encoder(), radio_model.air_radio(),
+ 	                       radio_model.air_unit(), radio_model.fc(), radio_model.radio(),
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index e0ceea4..8bc173a 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -50,6 +50,7 @@
+ #include "hud/osd.hpp"
+ #include "hud/settings.hpp"
+ #include "kestrel_gnd_config.h"
++#include "system/gnd/video_system.hpp"
+ #include "motion/imu_reader.hpp"
+ #include "motion/imu_stream.hpp"
+ #include "motion/tricks.hpp"
+@@ -247,6 +248,7 @@ static int run(int argc, char** argv) {
+         }
+         g_settings.mirror_to(copy);
+     }
++    gnd::system_forget(g_settings);   // ASCENT is the only system this receiver has
+     // What this receiver has no part for (OSD::box_lacks), as it is here.
+     g_settings.set(dvr::setting::dvr_screen, false);
+     g_settings.set(hud::setting::picture_scale, 100);

@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:56:59 +0100
+Subject: [PATCH 170/198] analog: the channel keeps the name it was tuned by
+ (R7 is not F8)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_analog.cpp | 15 ++++++++++++---
+ hud/osd.hpp        |  1 +
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/hud/hud_analog.cpp b/hud/hud_analog.cpp
+index 60cd6ee..6371910 100644
+--- a/hud/hud_analog.cpp
++++ b/hud/hud_analog.cpp
+@@ -22,11 +22,20 @@ const char* const kAntennaNames[3] = {"AUTO", "A", "B"};
+ 
+ bool OSD::analog_box() const { return parts_.analog && analog_.installed; }
+ 
++// Several bands share a frequency (R7 is F8): the one it was tuned by, else Raceband, else the first.
++static bool analog_name(int mhz, int was_b, int was_c, int& b, int& c) {
++    if (gnd::analog_channel_mhz(was_b, was_c) == mhz) { b = was_b; c = was_c; return mhz > 0; }
++    for (int r = 0; r < gnd::kAnalogBandCount; ++r)
++        if (gnd::kAnalogBands[r].letter == 'R')
++            for (int i = 0; i < 8; ++i) if (gnd::kAnalogBands[r].mhz[i] == mhz) { b = r; c = i; return true; }
++    return gnd::find_analog_channel(mhz, b, c);
++}
++
+ // The rows as the receiver has them.
+ void OSD::analog_seed_menu() {
+     menu_an_rx = analog_on_.load() ? 1 : 0;
+     int b = 0, c = 0;
+-    if (gnd::find_analog_channel(analog_.freq_mhz, b, c)) { menu_an_band = b; menu_an_ch = c; }
++    if (analog_name(analog_.freq_mhz, an_band_, an_ch_, b, c)) { menu_an_band = b; menu_an_ch = c; }
+     menu_an_ant = std::clamp(analog_.ant_mode, 0, 2);
+     for (int i = 0; i < 3; i++) if (kStandards[i] == analog_.standard) menu_an_std = i;
+ }
+@@ -96,7 +105,7 @@ void OSD::analog_enter(int id) {
+     case kRfAnChan: {
+         const int mhz = gnd::analog_channel_mhz(menu_an_band, menu_an_ch);
+         printf("menu: analog channel %c%d, %d MHz\n", gnd::kAnalogBands[menu_an_band].letter, menu_an_ch + 1, mhz);
+-        if (mhz) a.tune(mhz);
++        if (mhz) { an_band_ = menu_an_band; an_ch_ = menu_an_ch; a.tune(mhz); }
+         break;
+     }
+     case kRfAnAnt:
+@@ -165,7 +174,7 @@ void OSD::draw_analog(Frame& f) {
+     px_fill(l, y - 34 * u, bar, 430 * u, T.ground, 0.60f);
+     int b = 0, c = 0;
+     label(tr("Channel"), l, y);
+-    if (gnd::find_analog_channel(a.freq_mhz, b, c)) snprintf(t, sizeof t, "%c%d", gnd::kAnalogBands[b].letter, c + 1);
++    if (analog_name(a.freq_mhz, an_band_, an_ch_, b, c)) snprintf(t, sizeof t, "%c%d", gnd::kAnalogBands[b].letter, c + 1);
+     else snprintf(t, sizeof t, "--");
+     value(t, l, y + 42 * u, T.text);
+     snprintf(t, sizeof t, "%d MHz", a.freq_mhz);
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 11df42c..6039f88 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -654,6 +654,7 @@ class OSD : public display::VideoListener {
+         // the menu's, told to the receiver on Enter.
+         enum AnalogRow { kRfReceiver = 30, kRfAnBand, kRfAnChan, kRfAnAnt, kRfAnStd };
+         int menu_an_rx = 0, menu_an_band = 0, menu_an_ch = 0, menu_an_ant = 0, menu_an_std = 0;
++        int an_band_ = -1, an_ch_ = -1;             // what the pilot tuned by (a frequency can have several names)
+         gnd::AnalogState analog_;                   // under osd_mutex (sync_radio)
+         std::atomic<bool> analog_on_{false};        // analog, or on the way there or back
+         uint64_t analog_armed_us_ = 0;              // the flight controller last said armed
+-- 
+2.43.0
+

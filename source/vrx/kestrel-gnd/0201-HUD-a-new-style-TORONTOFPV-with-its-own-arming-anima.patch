@@ -1,0 +1,1532 @@
+From b77f21063c7929dc6f683a8f28ff986b162f4e36 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:02:50 +0100
+Subject: [PATCH] HUD: a new style, TORONTOFPV, with its own arming animation
+
+White, grey, black and pink, drawn from pictures made on the ground so that
+arming stays cheap on the P1 and the Ascent VRX.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/hud_arming.inc         | 254 ++++++++++++++++++++++++++++-
+ hud/hud_replay.inc         |  20 ++-
+ hud/hud_styles.cpp         | 316 ++++++++++++++++++++++++++++++++++++-
+ hud/hud_theme.cpp          |   1 +
+ hud/hud_theme.hpp          |   1 +
+ hud/lang_de.inc            |   1 +
+ hud/lang_es.inc            |   2 +
+ hud/lang_fr.inc            |   2 +
+ hud/lang_it.inc            |   2 +
+ hud/lang_ja.inc            |   2 +
+ hud/lang_zh.inc            |   2 +
+ hud/osd.cpp                |   1 +
+ hud/osd.hpp                |  20 +++
+ hud/osd_frame.cpp          |   1 +
+ hud/osd_menu_rows.cpp      |  27 +++-
+ hud/settings.hpp           |   2 +
+ render/canvas.hpp          |   8 +-
+ render/canvas_gles.cpp     |   5 +-
+ render/canvas_gles.hpp     |  17 +-
+ render/softgl.cpp          | 119 +++++++++++++-
+ render/text_cache.cpp      | 101 +++++++++++-
+ render/text_cache.hpp      |   1 +
+ tools/test/canvas_test.cpp |   2 +-
+ tools/test/hud_shot.cpp    |   9 +-
+ 24 files changed, 880 insertions(+), 36 deletions(-)
+
+diff --git a/hud/hud_arming.inc b/hud/hud_arming.inc
+index d436c56..81dde67 100644
+--- a/hud/hud_arming.inc
++++ b/hud/hud_arming.inc
+@@ -5,6 +5,7 @@
+ // middle of the picture stays clear: words stand above it, what crosses it is
+ // thin. SQUADDING QUADS has its own (SEND IT!, style_squad). Off with SYSTEM >
+ // Animations OFF.
++// 1.13: TORONTOFPV's fills the middle as SEND IT! does, for less than a second.
+ struct ArmV {
+     float t = 0;                 // seconds since the arm
+     bool link = false; float mbps = 0;
+@@ -30,7 +31,8 @@ std::string arm_typed(const std::string& s, float p) {
+ // How long each lasts (OSD::HudStyle's order is not known here: by style_*).
+ constexpr float kArmGlass = 1.6f, kArmArena = 1.8f, kArmJet = 1.8f, kArmMinimal = 1.3f, kArmRace = 1.8f, kArmKino = 1.9f,
+                 kArmRand = 1.5f, kArmCockpit = 1.7f, kArmAnalog = 1.6f, kArmArcade = 2.0f, kArmMecha = 1.9f, kArmDash = 1.6f,
+-                kArmTicker = 2.2f, kArmSticker = 1.6f, kArmTaktik = 1.8f, kArmTelem = 2.2f;
++                kArmTicker = 2.2f, kArmSticker = 1.6f, kArmTaktik = 1.8f, kArmTelem = 2.2f,
++                kArmToronto = 1.7f;
+ 
+ // GLASS: a pill opens under the top chip, a shine runs over it and a line of light out to both sides.
+ void arm_glass(Kit& k, const ArmV& v) {
+@@ -339,3 +341,253 @@ void arm_telem(Kit& k, const ArmV& v) {
+         else if (std::fmod(v.t, 0.3f) < 0.18f) k.rect(x + w - k.S(20), y, k.S(8), k.S(11), k.da, a);
+     }
+ }
++
++// TORONTOFPV: the heart. It comes up whole, beats once and bursts - a white star, its pieces, small
++// hearts all round on a field of dots - with ARMED! across it. The burst is away again within the
++// second, the word small under the time till the end.
++constexpr V2 kTfStar[34] = {{534, 0}, {328, 49}, {525, 163}, {287, 142}, {372, 272}, {214, 227}, {293, 471}, {105, 296}, {58, 502}, {-32, 273}, {-161, 453}, {-154, 248}, {-315, 334}, {-247, 180}, {-451, 223}, {-367, 114}, {-630, 94}, {-385, 0}, {-625, -94}, {-317, -98}, {-466, -231}, {-275, -200}, {-376, -398}, {-173, -278}, {-178, -500}, {-31, -265}, {55, -479}, {103, -289}, {260, -418}, {204, -217}, {427, -311}, {283, -140}, {616, -191}, {382, -57}};
++constexpr V2 kTfShard[11][8] = {{{0, 0}, {5.3, -31}, {9.3, -34.3}, {13.8, -36.5}, {18.5, -37.7}, {23.4, -38}, {28.2, -37.3}, {32.8, -35.7}},
++    {{0, 0}, {32.8, -35.7}, {37, -33.3}, {40.6, -30.1}, {43.3, -26.2}, {45.1, -21.7}, {45.9, -16.9}, {45.9, -12.1}},
++    {{0, 0}, {45.9, -12.1}, {45.2, -7.4}, {44.1, -3}, {42.5, 1.2}, {40.6, 5}, {38.6, 8.6}, {36.5, 11.8}},
++    {{0, 0}, {36.5, 11.8}, {34.3, 14.8}, {32, 17.7}, {29.8, 20.3}, {27.5, 22.9}, {25.2, 25.4}, {22.8, 27.8}},
++    {{0, 0}, {22.8, 27.8}, {20.3, 30.2}, {17.7, 32.7}, {14.9, 35.3}, {11.9, 37.9}, {8.7, 40.7}, {5.1, 43.8}},
++    {{0, 0}, {5.1, 43.8}, {0, 48}, {-3.4, 45.2}, {-7.2, 42}, {-10.6, 39.1}, {-13.7, 36.3}, {-16.6, 33.7}},
++    {{0, 0}, {-16.6, 33.7}, {-19.2, 31.2}, {-21.8, 28.8}, {-24.2, 26.4}, {-26.5, 23.9}, {-28.8, 21.4}, {-31.1, 18.8}},
++    {{0, 0}, {-31.1, 18.8}, {-33.3, 16}, {-35.6, 13.1}, {-37.7, 9.9}, {-39.8, 6.5}, {-41.8, 2.8}, {-43.5, -1.2}},
++    {{0, 0}, {-43.5, -1.2}, {-44.8, -5.5}, {-45.7, -10.1}, {-46, -14.9}, {-45.6, -19.7}, {-44.2, -24.4}, {-41.8, -28.5}},
++    {{0, 0}, {-41.8, -28.5}, {-38.5, -32.1}, {-34.6, -34.8}, {-30.1, -36.7}, {-25.3, -37.8}, {-20.5, -38}, {-15.7, -37.2}},
++    {{0, 0}, {-15.7, -37.2}, {-11.1, -35.3}, {-6.9, -32.5}, {-3.3, -28.6}, {0, -23}, {2, -26.8}, {5.3, -31}}};
++// each piece: which way, how far, how much turned
++constexpr float kTfShardWay[11][3] = {{-1.11, 12.6, -2.3}, {-0.54, 18.1, -7.8}, {0.03, 9.2, -4.3}, {0.60, 12.5, -0.5}, {1.17, 21.5, 2.5}, {1.74, 11.3, 6.6}, {2.31, 16.8, 3.1}, {2.88, 10.0, 1.6}, {3.46, 13.5, 6.6}, {4.03, 16.1, 6.8}, {4.60, 19.7, -1.9}};
++// the small ones: where, how big, 0 the accent 1 white 2 grey
++constexpr float kTfSmall[22][4] = {{246, -390, 67, 1}, {535, 208, 37, 2}, {157, -478, 46, 2}, {-685, -195, 45, 1}, {681, -252, 67, 1}, {804, -33, 35, 1}, {859, -108, 52, 1}, {-605, -378, 39, 0}, {808, 197, 70, 0}, {-340, 305, 66, 0}, {-215, 461, 65, 0}, {-658, -289, 44, 1}, {-836, -158, 40, 1}, {700, -12, 31, 0}, {847, -164, 40, 1}, {362, 301, 64, 1}, {-406, 292, 64, 2}, {-733, 110, 55, 0}, {-641, -340, 49, 2}, {-533, -337, 67, 2}, {763, -60, 51, 0}, {213, -495, 41, 2}};
++#if KESTREL_SOFT_HUD   // drawn on the CPU: what stands still costs nothing there
++constexpr bool kTfRest = true;    // arm_toronto_still
++#else
++constexpr bool kTfRest = false;
++#endif
++constexpr float kTfEm = 150;   // the word's, in board pixels
++
++// The word's three layers into a picture. image_quad reads one as cairo keeps it, blue first: the colours the other way round.
++void tf_layers(Kit& k, const std::string& word, float x, float base, float em, int align) {
++    auto turned = [](C3 c) { return C3{c.b, c.g, c.r}; };
++    const C3 col[3] = {turned(k.gr), turned(k.a2), turned(k.tx)};
++    k.da = k.a2 = {-9, -9, -9};          // no colour effect: it would stay as it is now
++    const int face[3] = {kHvBack, kHvMid, kHv};
++    for (int i = 0; i < 3; ++i) k.text(face[i], word.c_str(), x, base, em, align, col[i], 1, kNoShade);
++}
++// The word's three layers as one picture, at the size it stands in (canvas: drawing into it till end_layer).
++void tf_bake_word(render::Canvas* cv, const std::string& word, OSD::TfArt& art) {
++    constexpr float kCell = 1.6f / 64;   // text_cache's cell: 64 high for 1.6 em, the baseline 16 up, the letters from 2 on
++    bool ascii = true;
++    for (char c : word) ascii &= !(c & 0x80);
++    const float up = ascii ? 36 : 48, down = ascii ? 8 : 16;
++    float id[16] = {1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1};
++    float em = kTfEm, w;
++    {
++        Kit m(cv, id, 960, 540, 1, 1);   // two units a board pixel: a unit a pixel of the picture
++        w = m.width(kHv, word.c_str(), em);
++        if (w > 940) { em *= 940 / w; w = 940; }
++    }
++    const float px = 2 * em;
++    art.w = w / px + 10 * kCell; art.h = (up + down) * kCell; art.under = down * kCell;
++    const int iw = (int)std::ceil(art.w * px), ih = (int)std::ceil(art.h * px);
++    if (!cv->begin_layer(art.word, iw, ih)) { cv->free_image(art.word); art.word = 0; return; }
++    cv->blend_over();
++    id[0] = 2.0f / iw; id[5] = 2.0f / ih;
++    Kit k(cv, id, 960, 540, 1, 1);
++    tf_layers(k, word, -iw * 0.5f, -ih * 0.5f + art.under * px, em, 0);
++}
++// kTfRest: the same askew as it stands, pixel for pixel, its middle where the word turns.
++void tf_bake_pose(render::Canvas* cv, const std::string& word, float em, float deg, render::ImageId& pic, int& pw, int& ph) {
++    float id[16] = {1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1};
++    float w;
++    {
++        Kit m(cv, id, 960, 540, 1, 1);
++        w = m.width(kHv, word.c_str(), em);
++        if (w > 940) { em *= 940 / w; w = 940; }
++    }
++    pw = ((int)(w + 0.11f * 2 * em + 40) + 1) & ~1;
++    ph = ((int)(1.45f * 2 * em + 0.105f * w) + 1) & ~1;
++    if (!cv->begin_layer(pic, pw, ph)) { cv->free_image(pic); pic = 0; return; }
++    cv->blend_over();
++    id[0] = 2.0f / pw; id[5] = 2.0f / ph;
++    Kit k(cv, id, 960, 540, 1, 1);
++    k.rot(0, 0, deg);
++    tf_layers(k, word, 0, -k.S(em * 0.36f), em, 1);
++}
++
++// The halftone: a ring of dots, thinner outwards; none behind the star nor on the cards. White: tinted when drawn.
++// image_quad reads pixels blue first, as cairo has them.
++void tf_bake_dots(render::Canvas* cv, OSD::TfArt& art) {
++    constexpr int W = 1920, H = 1080;
++    std::vector<uint32_t> px((size_t)W * H, 0u);
++    const C3 da = c3(hud_theme_current().accent), c0 = kTfRest ? C3{0.85f * da.r, 0.85f * da.g, 0.85f * da.b} : kWhiteC;
++    const float a0 = kTfRest ? 0.85f : 1.0f;
++    const float c = std::cos(rad(30)), s = std::sin(rad(30)), st = 25.0f;
++    for (int j = -60; j <= 60; ++j) for (int i = -60; i <= 60; ++i) {
++        const float x = st * (i * c - j * s), y = st * (i * s + j * c);
++        const float q = std::sqrt(x * x / (980.0f * 980.0f) + y * y / (620.0f * 620.0f));
++        if (q > 0.94f || std::fabs(x) > 948 || y < -508 || y > 548 || (y > 215 && std::fabs(x) > 395) ||
++            (y < -350 && (std::fabs(x) < 345 || std::fabs(x) > 580)) || x * x / (400.0f * 400.0f) + y * y / (300.0f * 300.0f) < 1) continue;
++        const float r = 7.4f, cx = 960 + x, cy = 520 + y, a = std::min(1.0f, (1.0f - q) / 0.55f);
++        for (int v = std::max(0, (int)(cy - r - 1)); v <= std::min(H - 1, (int)(cy + r + 1)); ++v)
++            for (int u = std::max(0, (int)(cx - r - 1)); u <= std::min(W - 1, (int)(cx + r + 1)); ++u) {
++                const float in = r + 0.5f - std::hypot(u + 0.5f - cx, v + 0.5f - cy);
++                if (in <= 0) continue;
++                const float al = 255 * a * std::min(1.0f, in);
++                auto b = [&](float f, int at) { return (uint32_t)(al * f + 0.5f) << at; };
++                // (kTfRest: in its colour and upside down, as a layer is)
++                px[(size_t)(kTfRest ? H - 1 - v : v) * W + u] = b(a0, 24) | b(c0.r, 16) | b(c0.g, 8) | b(c0.b, 0);
++                art.cell[v / 128][u / 128] = 1;
++            }
++    }
++    art.dots = cv->make_image(W, H, px.data());
++}
++
++// The star about cx, cy at sc of its size (u: a pixel of the 1920 x 1080 drawing).
++void tf_star(Kit& k, float cx, float cy, float u, float sc) {
++    const float g = 4.5f * u * std::min(1.0f, sc * sc * 1.5f);
++    k.fill(tf_shape(kTfStar, 34, cx + 25 * u, cy - 25 * u, u * sc, g), k.gr);
++    k.fill(tf_shape(kTfStar, 34, cx, cy, u * sc, g), k.gr);
++    k.fill(tf_shape(kTfStar, 34, cx, cy, u * sc, -g), k.tx);
++    k.fill(tf_shape(kTfStarIn, 30, cx, cy, u * sc, g), k.gr);
++    k.fill(tf_shape(kTfStarIn, 30, cx, cy, u * sc, -g), k.da);
++}
++// The heart's pieces, e of their way out; away 0..1: flying off.
++void tf_shards(Kit& k, float cx, float cy, float u, float e, float away, float a) {
++    const float hy = cy + 14 * u, hs = 4.9f * u;
++    for (int m = 0; m < 2; ++m)
++        for (int i = 0; i < 11; ++i) {
++            const float* w = kTfShardWay[i];
++            const float x = cx + hs * w[1] * e * std::cos(w[0]) + (m ? 0 : 11 * u), y = hy - hs * w[1] * e * std::sin(w[0]) - (m ? 0 : 11 * u);
++            const float deg = w[2] * (1.0f + 6.0f * away);
++            const C3 c = i % 5 == 2 ? k.qu : i % 5 == 4 ? k.gr : k.tx;
++            k.fill(tf_shape(kTfShard[i], 8, x, y, hs, 5 * u, deg), k.gr, a);
++            if (m) k.fill(tf_shape(kTfShard[i], 8, x, y, hs, -5 * u, deg), c, a);
++        }
++}
++// The whole heart, sc of its size.
++void tf_whole(Kit& k, float cx, float cy, float u, float sc) {
++    const float hy = cy + 14 * u, s = 4.9f * u * sc;
++    k.fill(tf_shape(kTfHeart, kTfHeartN, cx + 14 * u, hy - 14 * u, s, 9 * u), k.gr);
++    k.fill(tf_shape(kTfHeart, kTfHeartN, cx, hy, s, 9 * u), k.gr);
++    k.fill(tf_shape(kTfHeart, kTfHeartN, cx, hy, s, -9 * u), k.da);
++}
++void tf_smalls(Kit& k, float cx, float cy, float u, float e, float a) {
++    for (const auto& h : kTfSmall) {
++        const C3 c = h[3] == 0 ? k.da : h[3] == 1 ? k.tx : k.qu;
++        const float w = h[2] * std::min(1.0f, e);
++        if (e > 0.2f) tf_heart(k, cx + u * h[0] * e, cy - u * h[1] * e, w * 0.5f, w * 0.045f, w * 0.045f, c, a);
++    }
++}
++void tf_word(Kit& k, const OSD::TfArt& art, float x, float grow, float up, float a) {
++    const char* s = tr("ARMED!");
++    const float w0 = k.width(kHv, s, kTfEm) / k.S(1), em0 = w0 > 470 ? kTfEm * 470 / w0 : kTfEm;
++    const float em = (em0 + (54 - em0) * up) * grow, my = k.yC(280) + (k.yT(118) - k.yC(280)) * up, base = my - k.S(em * 0.36f);
++    k.rot(0, my, 6 - 2 * up);
++    if (up < 1 && art.word)
++        k.image(art.word, x - k.width(kHv, s, em) * 0.5f, base - k.S(em * art.under), k.S(em * art.w), k.S(em * art.h), kWhiteC, a, 0, 1, 1, 0);   // a layer: its first row the lowest
++    else
++        tf_text(k, s, x, base, em, 1, k.tx, a);
++    k.rot_off();
++}
++
++// kTfRest: the star, the pieces of the heart and the small ones into the halftone's picture.
++constexpr int kTfHalfW = 760, kTfHalfH = 600;
++void tf_bake_burst(render::Canvas* cv, OSD::TfArt& art) {
++    // big: over the halftone, with the small hearts. Else the star at half its size, alone.
++    auto draw = [&](int w, int h, bool big) {
++        cv->blend_over();
++        const float id[16] = {2.0f / w, 0, 0, 0,  0, 2.0f / h, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1};
++        Kit k(cv, id, 960, 540, 1, 1);        // draws at the end of this
++        for (C3* c : {&k.tx, &k.da, &k.gr, &k.qu, &k.a2}) std::swap(c->r, c->b);   // as tf_layers
++        const float y = big ? 20 : 0, z = big ? 1 : 0.5f;
++        tf_star(k, 0, y, 1, z);
++        tf_shards(k, 0, y, z, 1.05f, 0, 1);
++        if (big) tf_smalls(k, 0, y, 1, 1.05f, 1);
++    };
++    if (cv->begin_layer(art.half, kTfHalfW, kTfHalfH)) draw(kTfHalfW, kTfHalfH, false);
++    else { cv->free_image(art.half); art.half = 0; }
++    if (!art.dots || !cv->begin_layer(art.dots, 1920, 1080, false, true)) { cv->free_image(art.dots); art.dots = 0; return; }
++    draw(1920, 1080, true);
++    // the cells they reach (the halftone's are noted)
++    auto reach = [&](float x0, float y0, float x1, float y1) {
++        for (int y = std::max(0, (int)y0 / 128); y <= std::min(OSD::TfArt::kRows - 1, (int)y1 / 128); ++y)
++            for (int x = std::max(0, (int)x0 / 128); x <= std::min(OSD::TfArt::kCols - 1, (int)x1 / 128); ++x) art.cell[y][x] = 1;
++    };
++    for (const auto& h : kTfSmall) reach(960 + h[0] * 1.05f - h[2] * 0.4f, 520 + h[1] * 1.05f - h[2] * 0.4f, 960 + h[0] * 1.05f + h[2] * 0.4f, 520 + h[1] * 1.05f + h[2] * 0.4f);
++    for (int i = 0; i < 34; ++i) {   // along each side of the star, and in to its middle
++        const V2 &p = kTfStar[i], &q = kTfStar[(i + 1) % 34];
++        for (int j = 0; j < 8; ++j) for (int m = 1; m <= 8; ++m) {
++            const float x = 960 + (p.x + (q.x - p.x) * j / 8) * m / 8, y = 520 + (p.y + (q.y - p.y) * j / 8) * m / 8;
++            reach(x - 8, y - 8, x + 34, y + 34);
++        }
++    }
++}
++
++// The same on the CPU-drawn HUD, as a comic does it: a few poses, each standing till the next. The burst is one
++// picture, laid down as it is; smaller, drawn. Only a new pose costs anything.
++void arm_toronto_still(Kit& k, const ArmV& v, const OSD::TfArt& art) {
++    const float t = v.t, u = k.S(0.5f), cy = k.yC(260);
++    if (t < 0.13f) tf_whole(k, 0, cy, u, t < 0.05f ? 1.35f : 1.05f);
++    else if (t >= 0.19f && t < 0.72f && art.dots) {
++        // by the cells with something in them; what has nothing of the star a frame later and gone a frame sooner
++        const bool all = t >= 0.225f && t < 0.68f;
++        auto in = [&](int x, int y) { return art.cell[y][x] && (all || (x >= 4 && x <= 10) || (y >= 2 && y <= 5 && x >= 2 && x <= 12)); };
++        for (int x = 0; x < OSD::TfArt::kCols; ++x)
++            for (int y = 0, n; y < OSD::TfArt::kRows; y += std::max(1, n)) {
++                for (n = 0; y + n < OSD::TfArt::kRows && in(x, y + n); ++n) {}
++                if (!n) continue;
++                const float x0 = x * 128.0f, y0 = y * 128.0f, y1 = std::min(1080.0f, (y + n) * 128.0f);
++                k.image(art.dots, u * (x0 - 960), cy - u * (y1 - 520), u * 128, u * (y1 - y0), kWhiteC, 1, x0 / 1920, 1 - y0 / 1080, (x0 + 128) / 1920, 1 - y1 / 1080);
++            }
++    }
++    else if (const float sc = t < 0.19f ? 0.5f : t < 0.72f ? 1 : t < 0.80f ? 0.5f : 0; sc > 0) {
++        if (sc == 0.5f && art.half) k.image(art.half, -u * kTfHalfW * 0.5f, cy - u * kTfHalfH * 0.5f, u * kTfHalfW, u * kTfHalfH, kWhiteC, 1, 0, 1, 1, 0);
++        else { tf_star(k, 0, cy, u, sc); tf_shards(k, 0, cy, u * sc, 1.05f, 0, 1); }
++    }
++    if (t >= 0.68f && t < 1.3f) tf_smalls(k, 0, cy, u, 1.05f, t < 1.1f ? 1.0f : 0.5f);
++    // the word a moment after, and out of the way when the star has gone: not all in one frame
++    if (t >= 0.24f) {
++        const float q = std::floor(arm_p(t, 0.80f, 0.12f) * 3 + 0.99f) / 3, up = q * q * (3 - 2 * q);
++        const float a = t < 1.5f ? 1.0f : t < 1.6f ? 0.66f : 0.33f, my = k.yC(280) + (k.yT(118) - k.yC(280)) * up;
++        const bool small = up >= 1 && art.mini;
++        if (small || art.pose) {
++            // on its way: the big one, smaller
++            const float z = small ? 1 : 1 + ((float)art.mw / art.pw - 1) * up;
++            const float w = u * z * (small ? art.mw : art.pw), h = u * z * (small ? art.mh : art.ph);
++            k.image(small ? art.mini : art.pose, -w * 0.5f, my - h * 0.5f, w, h, kWhiteC, a, 0, 1, 1, 0);
++        } else tf_word(k, art, 0, 1, up, a);
++    }
++}
++
++void arm_toronto(Kit& k, const ArmV& v, const OSD::TfArt& art) {
++    const float t = v.t, u = k.S(0.5f), cx = 0, cy = k.yC(260);   // u: a pixel of the 1920 x 1080 drawing
++    if (t >= kArmToronto) return;
++    if (kTfRest) { arm_toronto_still(k, v, art); return; }
++    const float gone = arm_p(t, 0.70f, 0.30f), away = gone * gone;
++    // the dots, cell by cell from the middle outwards
++    if (const float a = 0.85f * std::min(1.0f, t / 0.08f) * (1.0f - arm_p(t, 0.55f, 0.35f)); a > 0.01f && art.dots) {
++        const float head = 1.15f * ease_out(t / 0.35f);
++        for (int y = 0; y < OSD::TfArt::kRows; ++y) for (int x = 0; x < OSD::TfArt::kCols; ++x) {
++            if (!art.cell[y][x]) continue;
++            const float x0 = x * 128.0f, y0 = y * 128.0f, y1 = std::min(1080.0f, y0 + 128), mx = x0 + 64 - 960, my = (y0 + y1) * 0.5f - 520;
++            const float g = std::clamp((head - std::sqrt(mx * mx / (980.0f * 980.0f) + my * my / (620.0f * 620.0f))) * 5.0f, 0.0f, 1.0f);
++            k.image(art.dots, cx + u * (x0 - 960), cy - u * (y1 - 520), u * 128, u * (y1 - y0), k.da, a * g, x0 / 1920, y0 / 1080, (x0 + 128) / 1920, y1 / 1080);
++        }
++    }
++    // the star behind it: it falls in on itself, no veil over the picture
++    if (t > 0.13f && gone < 1) {
++        const float p = t - 0.13f;
++        tf_star(k, cx, cy, u, (1.0f - std::exp(-13.0f * p) * std::cos(15.0f * p)) * (1.0f - away));
++    }
++    // the heart, in one piece till it bursts
++    if (t < 0.16f) tf_whole(k, cx, cy, u, 1.0f + 0.9f * std::exp(-22.0f * t) + 0.16f * smooth(0.08f, 0.16f, t));
++    else if (gone < 1) tf_shards(k, cx, cy, u, ease_out((t - 0.16f) / 0.22f) + 0.25f * (t - 0.16f) + 5.0f * away, away, 1.0f - gone * gone * gone);
++    // the small hearts
++    if (t > 0.18f && t < 1.35f) tf_smalls(k, cx, cy, u, ease_out((t - 0.18f) / 0.45f) + 0.10f * (t - 0.18f), 1.0f - arm_p(t, 1.0f, 0.35f));
++    // the word: slammed on, then out of the way
++    if (t > 0.20f)
++        tf_word(k, art, k.S(4) * sq_shake(t - 0.20f), std::min(1.4f, sq_slam(t - 0.20f)), smooth(0.66f, 0.92f, t), arm_env(t, kArmToronto, 0.25f));
++}
+diff --git a/hud/hud_replay.inc b/hud/hud_replay.inc
+index 4051f9d..d17aedb 100644
+--- a/hud/hud_replay.inc
++++ b/hud/hud_replay.inc
+@@ -25,7 +25,7 @@ struct ClipLook {
+ };
+ // OSD::HudStyle's order (private there; checked in draw_crash_clip).
+ enum { kClipOff = 0, kClipGlass, kClipArena, kClipArenaFull, kClipJet, kClipMinimal, kClipRace, kClipKino, kClipRand, kClipCockpit,
+-       kClipAnalog, kClipArcade, kClipMecha, kClipDash, kClipTicker, kClipSticker, kClipTaktik, kClipTelem, kClipSquad };
++       kClipAnalog, kClipArcade, kClipMecha, kClipDash, kClipTicker, kClipSticker, kClipTaktik, kClipTelem, kClipSquad, kClipToronto };
+ 
+ ClipLook clip_look(int style, const ClipBox& R, float p, const Kit& k) {
+     ClipLook L{R.x, R.y, R.x + R.w, R.y + R.h};
+@@ -59,6 +59,7 @@ ClipLook clip_look(int style, const ClipBox& R, float p, const Kit& k) {
+         case kClipTaktik:  wipe(p); break;                                              // behind the sweep
+         case kClipTelem:   L.y0 = L.y1 - R.h * p; break;                                // line by line
+         case kClipSquad:   { L.cut = false; const float s = 1 + 1.3f * (1 - e); grow(s, s); L.a *= std::min(1.0f, p * 3); break; }
++        case kClipToronto: { L.cut = false; const float s = 1 + 0.9f * (1 - e) * std::cos(p * 5); grow(s, s); L.rot = -3 * (R.ex < 0 ? -1.0f : 1.0f); L.a *= std::min(1.0f, p * 4); break; }
+         default:           L.a *= p; break;                                             // MINIMAL, HUD OFF
+     }
+     return L;
+@@ -186,6 +187,16 @@ void clip_frame(Kit& k, int style, const ClipBox& R, const ClipLook& L, float p,
+             box(x + s, y, w, h, b, k.da, a); box(x + s - b, y - b, w + 2 * b, h + 2 * b, k.S(2), kBlackC, a);
+             break;
+         }
++        case kClipToronto: {                                   // a card of its own: white, rimmed, its shadow beside it, a heart on the corner
++            const float b = k.S(5), r = k.S(2), o = b + r, d = k.S(7);
++            k.rot(R.cx(), R.cy(), L.rot);
++            k.rect(x + w + o, y - o - d, d, h + 2 * o, k.gr, a); k.rect(x - o + d, y - o - d, w + 2 * o - d, d, k.gr, a);
++            k.rect(x + w + o, y - o - d + r, d - r, h + 2 * o - 2 * r, k.da, a); k.rect(x - o + d + r, y - o - d + r, w + 2 * o - d - r, d - r, k.da, a);
++            box(x, y, w, h, o, k.gr, a); box(x + 0, y, w, h, b, k.tx, a); box(x, y, w, h, k.S(1.2f), k.gr, a);
++            tf_heart(k, x - k.S(1), y + h + k.S(1), 30 * (0.94f + 0.06f * std::sin(t * 7)), 3, 2.5f, k.da, a, -10);
++            k.rot_off();
++            break;
++        }
+         default: box(x, y, w, h, k.S(1), k.tx, 0.55f * a); break;
+     }
+ }
+@@ -194,11 +205,12 @@ void clip_frame(Kit& k, int style, const ClipBox& R, const ClipLook& L, float p,
+ void clip_caption(Kit& k, int style, const ClipBox& R, const ClipLook& L, const hud::CrashClip::Pic& pic, float p) {
+     if (p < 0.8f) return;
+     const int face = style == kClipArcade ? kPress : style == kClipAnalog ? kVt : style == kClipTaktik ? kOps :
+-                     style == kClipTicker || style == kClipTelem ? kMono : style == kClipSticker || style == kClipSquad ? kBang :
++                     style == kClipTicker || style == kClipTelem ? kMono : style == kClipSticker || style == kClipSquad ? kBang : style == kClipToronto ? kHv :
+                      style == kClipRace || style == kClipRand || style == kClipCockpit || style == kClipMecha || style == kClipDash ? kDisp : kSans;
+     const float em = face == kPress ? 8.0f : face == kVt ? 16.0f : 11.0f, a = (p - 0.8f) / 0.2f;
+     const bool above = R.y - k.S(30) < -k.fh;
+-    const float x = R.x + L.dx, bar = above ? R.y + R.h + k.S(12) : R.y - k.S(14), base = above ? bar + k.S(7) : bar - k.S(14);
++    const float x = R.x + L.dx, low = style == kClipToronto ? k.S(13) : 0.0f,   // under its shadow
++                bar = above ? R.y + R.h + k.S(12) + low : R.y - k.S(14) - low, base = above ? bar + k.S(7) : bar - k.S(14);
+     const float f = pic.len > 0 ? pic.at / pic.len : 0;
+     k.rect(x, bar, R.w, k.S(3), k.gr, 0.6f * a);
+     k.rect(x, bar, R.w * f, k.S(3), pic.held ? kRedW : k.da, a);
+@@ -349,7 +361,7 @@ void OSD::test_clip_place(const char* at, bool edit) {
+ 
+ // ---- what is shown -----------------------------------------------------------------------
+ void OSD::draw_crash_clip(Frame& f) {
+-    static_assert(kClipGlass == (int)kHudCanopy && kClipKino == (int)kHudKino && kClipSquad == (int)kHudSquad, "the styles' order");
++    static_assert(kClipGlass == (int)kHudCanopy && kClipKino == (int)kHudKino && kClipSquad == (int)kHudSquad && kClipToronto == (int)kHudToronto, "the styles' order");
+     const uint64_t now = get_time_us();
+     const bool edit = hud_edit_el_ == hudlayout::kReplay;
+     const bool up = clip_.showing(), want = edit || (up && !f.is_menu_open && !bf_cms_);
+diff --git a/hud/hud_styles.cpp b/hud/hud_styles.cpp
+index 51266a7..0e6856c 100644
+--- a/hud/hud_styles.cpp
++++ b/hud/hud_styles.cpp
+@@ -42,7 +42,8 @@ constexpr C3 kBlackC{0.0f, 0.0f, 0.0f};
+ inline C3 c3(const float* v) { return {v[0], v[1], v[2]}; }
+ 
+ // The faces (text_cache.cpp's marker bytes).
+-enum Face { kDot = -1, kSans = 0, kMono = 1, kDisp = 2, kVt = 3, kPress = 4, kBang = 5, kOps = 6 };   // kDot: a drawn dot (the faces have no U+25CF)
++enum Face { kDot = -1, kSans = 0, kMono = 1, kDisp = 2, kVt = 3, kPress = 4, kBang = 5, kOps = 6,
++            kHv = 7, kHvBack = 8, kHvMid = 14 };   // 1.12.5: TORONTOFPV's, in three layers (tf_text);   // kDot: a drawn dot (the faces have no U+25CF)
+ // How a string stands off the picture.
+ enum Shade { kNoShade = 0, kSoft, kOutline, kHard };
+ 
+@@ -223,6 +224,18 @@ public:
+         for (int i = 0; i < n; ++i) p.push_back({cx + r * std::cos(2 * kPi * i / n), cy + r * std::sin(2 * kPi * i / n)});
+         fill(p, c, a);
+     }
++    // One of many small discs (a halftone): eight corners and the faded edge, no list of its own.
++    void dot(float cx, float cy, float r, C3 c, float a = 1.0f) {
++        static const float kC[8] = {1, 0.70711f, 0, -0.70711f, -1, -0.70711f, 0, 0.70711f}, kS[8] = {0, 0.70711f, 1, 0.70711f, 0, -0.70711f, -1, -0.70711f};
++        anc_ok_ = false;
++        const float in = std::max(0.0f, r - 0.5f * px), out = r + 0.5f * px;
++        room(16, 66);
++        const size_t o = vn_;
++        for (int i = 0; i < 8; ++i) { V2 p{cx + in * kC[i], cy + in * kS[i]}; xf(p); vtx(p, c, a); }
++        for (int i = 0; i < 8; ++i) { V2 p{cx + out * kC[i], cy + out * kS[i]}; xf(p); vtx(p, c, 0); }
++        for (size_t i = 1; i < 7; ++i) three(o, o + i, o + i + 1);
++        for (size_t i = 0; i < 8; ++i) { const size_t j = (i + 1) % 8; four(o + i, o + j, o + j + 8, o + i + 8); }
++    }
+     // A band of a ring from a0 to a1 (radians, counter-clockwise from +x).
+     void arc(float cx, float cy, float r0, float r1, float a0, float a1, C3 c, float a = 1.0f, bool caps = false) {
+         anc_ok_ = false;
+@@ -258,6 +271,24 @@ public:
+         quad(p0, p1, p2, p3, c, a0, a1, a2_, a3);
+     }
+ 
++    // A picture, tinted: over the shapes and text so far. u, v from its top left.
++    void image(render::ImageId id, float x, float y, float w, float h, C3 c, float a = 1.0f,
++               float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1) {
++        if (!id || a * dim_ <= 0.002f) return;
++        flush();
++        V2 p[4] = {{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}};
++        for (V2& q : p) xf(q);
++        const int r = hudfx::active() ? role(c) : -1;
++        if (r >= 0) {
++            float rgb[3] = {c.r, c.g, c.b}, am = 1.0f, dx = 0.0f;
++            hudfx::color(rgb, (p[0].x + p[3].x) * 0.5f / fw, (p[0].y + p[3].y) * 0.5f / fh, r, &am, &dx);
++            c = {rgb[0], rgb[1], rgb[2]};
++            a *= am;
++        }
++        const float q[] = {p[0].x, p[0].y, 0, u0, v1, p[1].x, p[1].y, 0, u1, v1, p[2].x, p[2].y, 0, u0, v0, p[3].x, p[3].y, 0, u1, v0};
++        cv_->image_quad(id, q, c.r, c.g, c.b, a * dim_);
++    }
++
+     // ---- text ---------------------------------------------------------------
+     // A string by its em in board pixels, placed on its baseline; align 0
+     // left, 1 centre, 2 right. Run through the goggle's language first.
+@@ -270,7 +301,7 @@ public:
+         const float sc = S(em) * 64.0f / 40.0f;
+         const float w = cv_->text_width(s.c_str(), sc);
+         const float x0 = align == 1 ? x - w * 0.5f : align == 2 ? x - w : x;
+-        const bool hi = S(em) / px > 42.0f;
++        const int hi = S(em) / px > 170.0f && face >= kHv ? 2 : S(em) / px > 42.0f;
+         // The colour effect, once for the whole string at its middle.
+         float fx_dx = 0.0f;
+         if (hudfx::active()) {
+@@ -339,20 +370,21 @@ public:
+         for (const Part& q : parts_) cv_->triangles_indexed(&tri_[q.v * 6], (int)q.nv, &idx_[q.i], (int)q.ni, mvp_);
+         parts_.clear();
+         v0_ = vn_ = i0_ = in_ = 0;
+-        bool hi = false;
++        int hi = 0;
++        auto finer = [&](int to) { if (to != hi) { cv_->set_text_hires(to == 1); cv_->set_text_huge(to == 2); hi = to; } };
+         for (auto& e : txt_) {
+             cv_->set_transform(e.m);
+-            if (e.hi != hi) { cv_->set_text_hires(e.hi); hi = e.hi; }
++            finer(e.hi);
+             cv_->text_quads(e.s.c_str(), &xy_[(size_t)e.at * 2], e.n, e.sc, e.rgb, e.a);
+         }
+         xy_.clear();
+-        if (hi) cv_->set_text_hires(false);
++        finer(0);
+         txt_.clear();
+         cv_->set_transform(mvp_);
+     }
+ 
+ private:
+-    struct Txt { std::string s; float sc; float rgb[3]; float a; math::Mat4 m; bool hi; int at, n; };   // at, n: its places in xy_
++    struct Txt { std::string s; float sc; float rgb[3]; float a; math::Mat4 m; int hi; int at, n; };   // at, n: its places in xy_
+     void xf(V2& v) const {
+         const float x = A_[0] * v.x + A_[2] * v.y + A_[4], y = A_[1] * v.x + A_[3] * v.y + A_[5];
+         v.x = x; v.y = y;
+@@ -2121,6 +2153,215 @@ void tricks_squad(Kit& k, const TrickV& v) {
+     }
+ }
+ 
++// ============================================================================
++// 1.12.5: TORONTOFPV - for TorontoFPV, in four colours: white, grey, black and
++// pink (DISPLAY > Accent: EXPLODING HEART; the menu sets it with the style). Cards set askew
++// with thick black rims and a shadow beside them, tall heavy figures, hearts for the battery.
++// ============================================================================
++constexpr V2 kTfHeart[30] = {{0, 48}, {-17.1, 33.3}, {-30, 20.1}, {-39, 7.9}, {-44.3, -3.6}, {-46, -15}, {-44.7, -23.2}, {-41, -29.6}, {-35.6, -34.2}, {-29.1, -37}, {-22, -38}, {-16.3, -37.3}, {-11.1, -35.3}, {-6.6, -32.2}, {-2.9, -28}, {0, -23}, {2.9, -28}, {6.6, -32.2}, {11.1, -35.3}, {16.3, -37.3}, {22, -38}, {29.1, -37}, {35.6, -34.2}, {41, -29.6}, {44.7, -23.2}, {46, -15}, {44.3, -3.6}, {39, 7.9}, {30, 20.1}, {17.1, 33.3}};
++constexpr V2 kTfStarIn[30] = {{414, 0}, {256, 44}, {339, 121}, {233, 136}, {237, 211}, {134, 186}, {145, 357}, {26, 196}, {-44, 338}, {-85, 209}, {-179, 249}, {-175, 156}, {-360, 209}, {-243, 87}, {-438, 74}, {-250, 0}, {-376, -64}, {-226, -81}, {-339, -197}, {-195, -173}, {-215, -298}, {-88, -216}, {-42, -321}, {29, -224}, {113, -279}, {129, -178}, {295, -262}, {227, -132}, {373, -133}, {241, -41}};
++constexpr int kTfHeartN = 30;
++
++// What reads on a card of that colour.
++C3 tf_on(const Kit& k, C3 c) { return 0.30f * c.r + 0.59f * c.g + 0.11f * c.b > 0.52f ? k.gr : k.tx; }
++
++// A string of TORONTOFPV's letters. One with figures in it goes a letter at a time: each is made once and
++// kept, where the whole string would be made new - three pictures - with every other figure.
++float tf_run(Kit& k, int face, const char* s, float x, float base, float em, int align, C3 c, float a) {
++    if (!std::strpbrk(s, "0123456789")) return k.text(face, s, x, base, em, align, c, a, kNoShade);
++    s = tr(s);
++    const float w = k.width(face, s, em);
++    x -= align == 1 ? w * 0.5f : align == 2 ? w : 0;
++    for (const char* p = s; *p;) {
++        char ch[5] = {0};
++        int n = 0;
++        do ch[n++] = *p++; while (n < 4 && ((unsigned char)*p & 0xC0) == 0x80);
++        x += *ch == ' ' ? k.width(face, ch, em) : k.text(face, ch, x, base, em, 0, c, a, kNoShade);
++    }
++    return w;
++}
++// The figures: the letters, the coloured copy that shows under them, the black of both.
++float tf_text(Kit& k, const char* s, float x, float base, float em, int align, C3 fill, float a = 1.0f) {
++    tf_run(k, kHvBack, s, x, base, em, align, k.gr, a);
++    tf_run(k, kHvMid, s, x, base, em, align, k.a2, a);
++    return tf_run(k, kHv, s, x, base, em, align, fill, a);
++}
++// Plain, no wider than max (board pixels; 0: as it comes).
++float tf_plain(Kit& k, const char* s, float x, float base, float em, int align, C3 c, float a = 1.0f, float max = 0) {
++    if (max > 0) { const float w = k.width(kHv, s, em) / k.S(1); if (w > max) em *= max / w; }
++    return tf_run(k, kHv, s, x, base, em, align, c, a);
++}
++// n points (y down, in units of s) round cx, cy, turned by deg clockwise and grown by g all round.
++std::vector<V2> tf_shape(const V2* p, int n, float cx, float cy, float s, float g, float deg = 0) {
++    std::vector<V2> o((size_t)n);
++    const float c = std::cos(rad(deg)), q = std::sin(rad(deg));
++    for (int i = 0; i < n; ++i) o[i] = {cx + s * (p[i].x * c - p[i].y * q), cy - s * (p[i].x * q + p[i].y * c)};
++    if (g == 0) return o;
++    float area = 0;
++    for (int i = 0; i < n; ++i) { const V2 &u = o[i], &v = o[(i + 1) % n]; area += u.x * v.y - v.x * u.y; }
++    if (area < 0) g = -g;
++    std::vector<V2> r((size_t)n);
++    for (int i = 0; i < n; ++i) {
++        const V2 &u = o[(i + n - 1) % n], &b = o[i], &v = o[(i + 1) % n];
++        auto nrm = [](V2 e) { const float l = std::sqrt(e.x * e.x + e.y * e.y); return l > 0 ? V2{e.y / l, -e.x / l} : V2{0, 0}; };
++        const V2 n0 = nrm({b.x - u.x, b.y - u.y}), n1 = nrm({v.x - b.x, v.y - b.y});
++        const float d = std::max(0.35f, 1.0f + n0.x * n1.x + n0.y * n1.y);   // mitred, the sharpest cut short
++        r[i] = {b.x + g * (n0.x + n1.x) / d, b.y + g * (n0.y + n1.y) / d};
++    }
++    return r;
++}
++// A heart, w wide (board pixels, as the rest), its rim r thick, the shadow d down to the right.
++void tf_heart(Kit& k, float cx, float cy, float w, float r, float d, C3 fill, float a = 1.0f, float deg = 0) {
++    const float s = k.S(w / 100.0f);
++    if (d > 0) k.fill(tf_shape(kTfHeart, kTfHeartN, cx + k.S(d), cy - k.S(d), s, k.S(r * 0.5f), deg), k.gr, a);
++    k.fill(tf_shape(kTfHeart, kTfHeartN, cx, cy, s, k.S(r * 0.5f), deg), k.gr, a);
++    k.fill(tf_shape(kTfHeart, kTfHeartN, cx, cy, s, -k.S(r * 0.5f), deg), fill, a);
++}
++// A card from its top left corner, turned by deg clockwise about it; the transform stays till rot_off().
++struct TfCard {
++    Kit& k; float x, y;
++    float X(float m) const { return x + k.S(m); }
++    float Y(float m) const { return y - k.S(m); }
++};
++TfCard tf_card(Kit& k, float x, float y, float w, float h, float deg, C3 fill, C3 shadow, float d = 7, float a = 1.0f, float r = 8) {
++    k.rot(x, y, -deg);
++    auto box = [&](float o, float g, C3 c) { k.rrect(x + k.S(o - g), y - k.S(o + h + g), k.S(w + 2 * g), k.S(h + 2 * g), k.S(r + g), c, a); };
++    box(d, 2.0f, k.gr); box(d, -1.5f, shadow);
++    box(0, 2.0f, k.gr); box(0, -2.0f, fill);
++    return {k, x, y};
++}
++
++void style_toronto(Kit& k, const Dat& d) {
++    const C3 tx = k.tx, da = k.da, qu = k.qu, gr = k.gr;
++    // ---- the flight mode ----
++    {
++        const C3 bg = mode_col(d, da);
++        const float w = std::clamp(k.width(kHv, d.mode.c_str(), 28) / k.S(1) + 40.0f, 105.0f, 210.0f);
++        const TfCard c = tf_card(k, k.xL(30), k.yT(29), w, 42, -4, bg, tx, 5);
++        tf_plain(k, d.mode.c_str(), c.X(w * 0.5f), c.Y(31), 28, 1, tf_on(k, bg), 1.0f, w - 16);
++        k.rot_off();
++    }
++    // ---- the time, recording beside it ----
++    const std::string tm = d.timer ? d.tstr : std::string("--:--");
++    k.rot(0, k.yT(45), 2);
++    const float tw = tf_text(k, tm.c_str(), 0, k.yT(71), 60, 1, tx) / k.S(1);
++    k.rot_off();
++    if (d.rec || !d.rec_fail.empty()) {
++        const bool bad = !d.rec_fail.empty();
++        const char* s = bad ? d.rec_fail.c_str() : "REC";
++        const float w = k.width(kHv, s, bad ? 15 : 20) / k.S(1) + (bad ? 16 : 34);
++        const float x = k.S(std::max(100.0f, tw * 0.5f + 33.0f)), y = k.yT(31);
++        k.rot(x, y, -5);
++        k.rrect(x - k.S(2.5f), y - k.S(31.5f), k.S(w + 5), k.S(34), k.S(6.5f), tx);
++        k.rrect(x, y - k.S(29), k.S(w), k.S(29), k.S(4), bad ? kRedW : gr);
++        if (!bad) k.disc(x + k.S(14), y - k.S(14.5f), k.S(5.5f), da, d.rec_lit ? 1.0f : 0.25f);
++        tf_plain(k, s, x + k.S(bad ? 8 : 25), y - k.S(bad ? 20 : 22), bad ? 15 : 20, 0, tx);
++        k.rot_off();
++    }
++    // ---- the hottest part ----
++    if (d.hot >= 0) {
++        const Dat::Temp& t = d.t[d.hot];
++        const C3 bg = lvl_col(t.lvl, tx), on = tf_on(k, bg);
++        const TfCard c = tf_card(k, k.xR(780), k.yT(28), 140, 42, 4, bg, t.lvl ? tx : da, 5);
++        tf_plain(k, !std::strcmp(t.lbl, "AIR") ? "VTX" : t.lbl, c.X(13), c.Y(30), 23, 0, t.lvl ? on : qu);
++        tf_plain(k, fmt("%.0f%s", t.c, kDeg).c_str(), c.X(127), c.Y(31), 28, 2, on);
++        k.rot_off();
++    }
++    // ---- the battery: a heart a quarter ----
++    {
++        const bool warn = d.stage > 0;
++        const C3 bg = d.stage == 2 ? (d.flash ? tx : kRedW) : d.stage == 1 ? kAmberW : tx, on = tf_on(k, bg);
++        const C3 ht = !warn ? da : d.stage == 2 && !d.flash ? tx : d.stage == 2 ? kRedW : gr;
++        const TfCard c = tf_card(k, k.xL(28), k.yB(385), 235, 118, -3, bg, d.stage == 2 ? (d.flash ? kRedW : tx) : warn ? gr : da);
++        tf_plain(k, "AKKU", c.X(13), c.Y(24), 18, 0, warn ? on : qu, 1.0f, 104);
++        const int full = d.bok ? (int)std::lround(d.bfrac * 4) : 0;
++        for (int i = 0; i < 4; ++i)
++            tf_heart(k, c.X(135.5f + i * 25), c.Y(17), 21, 2.3f, 1.9f, i < full ? ht : bg);
++        if (d.stage == 2) {   // the last one broken
++            const float x = c.X(135.5f), y = c.Y(17);
++            k.polyline({{x - k.S(1), y + k.S(6)}, {x + k.S(2.5f), y + k.S(2)}, {x - k.S(2.5f), y - k.S(2.5f)}, {x + k.S(0.5f), y - k.S(9)}}, k.S(2.2f), gr);
++        }
++        const float w = tf_text(k, cell_txt(d).c_str(), c.X(11), c.Y(83), 64, 0, tx) / k.S(1);
++        std::string unit = tr("V/ZELLE");
++        if (const size_t at = unit.find('/'); at != std::string::npos) unit.replace(at, 1, " / ");
++        tf_plain(k, unit.c_str(), c.X(11 + w + 13), c.Y(82), 20, 0, on, 1.0f, 235 - 11 - w - 13 - 10);
++        k.rect(c.X(11.75f), c.Y(108.25f), k.S(211.5f), k.S(14.5f), gr);
++        k.rect(c.X(14.25f), c.Y(105.75f), k.S(206.5f), k.S(9.5f), warn ? bg : qu);
++        if (d.bok && d.bfrac > 0.01f) {
++            const float f = 206.5f * d.bfrac;
++            k.rect(c.X(14.25f), c.Y(105.75f), k.S(f), k.S(9.5f), ht);
++            if (d.bfrac < 0.98f) k.rect(c.X(14.25f + f), c.Y(105.75f), k.S(2.5f), k.S(9.5f), gr);
++        }
++        k.rot_off();
++    }
++    // ---- the link, on black ----
++    {
++        const bool bad = d.lw == 2 || d.frozen, weak = d.lw == 1 && !bad;
++        const C3 bg = bad ? kRedW : weak ? kAmberW : gr, on = bad ? tx : tf_on(k, bg);
++        const TfCard c = tf_card(k, k.xR(695), k.yB(380), 220, 110, 3, bg, bad || weak ? gr : tx);
++        tf_plain(k, "LINK", c.X(13), c.Y(25), 18, 0, bad || weak ? on : qu);
++        const std::string r = d.lat ? fmt("%.0f MS", d.lat_ms) : d.snr >= 0 ? fmt("%.0f DB", d.snr) : std::string();
++        tf_plain(k, r.c_str(), c.X(205), c.Y(25), 18, 2, bad || weak ? on : da);
++        if (d.frozen) {
++            const char* s = tr("KEIN BILD");
++            const float w = k.width(kHv, s, 44) / k.S(1);
++            tf_text(k, s, c.X(13), c.Y(66), w > 190 ? 44 * 190 / w : 44, 0, tx);
++        } else {
++            const float w = tf_text(k, mbps_txt(d).c_str(), c.X(11), c.Y(68), 48, 0, tx) / k.S(1);
++            tf_plain(k, "MBIT/S", c.X(std::max(113.0f, 11 + w + 14)), c.Y(67), 19, 0, on);
++        }
++        const int lit = d.link ? (int)std::lround(d.q * 9) : 0;
++        for (int i = 0; i < 9; ++i)
++            k.rect(c.X(14 + i * 21.5f), c.Y(96), k.S(15.5f), k.S(20), i < lit ? (bad || weak ? on : da) : qu, i < lit || !(bad || weak) ? 1.0f : 0.5f);
++        k.rot_off();
++    }
++}
++
++// The points on a black card under the mode; a trick on a burst, its points on a tag.
++void tricks_toronto(Kit& k, const TrickV& v) {
++    if (v.counter) {
++        const std::string n = fmt("%d", v.points), x = v.combo > 1 ? fmt("x%d", v.combo) : std::string();
++        const float nw = k.width(kHv, n.c_str(), 22) / k.S(1), lw = k.width(kHv, "TRICKS", 14) / k.S(1), w = lw + nw + 32;
++        if (!x.empty()) {
++            const float xw = k.width(kHv, x.c_str(), 20) / k.S(1) + 18;
++            const TfCard c = tf_card(k, k.xL(33 + w + 6), k.yT(90), xw, 27, 5, k.da, k.tx, 3, 1.0f, 5);
++            tf_plain(k, x.c_str(), c.X(xw * 0.5f), c.Y(21), 20, 1, tf_on(k, k.da));
++            k.rot_off();
++        }
++        const TfCard c = tf_card(k, k.xL(33), k.yT(88), w, 30, -3, k.gr, k.tx, 4, 1.0f, 6);
++        tf_plain(k, "TRICKS", c.X(11), c.Y(20.5f), 14, 0, k.qu);
++        tf_plain(k, n.c_str(), c.X(w - 11), c.Y(23), 22, 2, k.tx);
++        k.rot_off();
++    }
++    if (const TrickPopV* p = newest(v)) {
++        const float a = sq_fade(p->age, 1.7f, 0.4f), sc = sq_slam(p->age * 1.2f), e = 36 * sc;
++        const float cx = k.S(205) + k.S(6) * sq_shake(p->age), cy = k.yC(178);
++        const std::string t = p->name + "!", pts = plus(p->pts);
++        const float w = k.width(kHv, t.c_str(), e) / k.S(1);
++        // the burst of the arm's heart, as wide as the name asks
++        std::vector<V2> b(30);
++        const float sx = (w * 0.5f + 34) / 330.0f, sy = (e * 0.5f + 26) / 260.0f;
++        for (int i = 0; i < 30; ++i) b[i] = {kTfStarIn[i].x * sx, kTfStarIn[i].y * sy};
++        k.fill(tf_shape(b.data(), 30, cx + k.S(6), cy - k.S(6), k.S(1), k.S(2.5f)), k.gr, a);
++        k.fill(tf_shape(b.data(), 30, cx, cy, k.S(1), k.S(2.5f)), k.gr, a);
++        k.fill(tf_shape(b.data(), 30, cx, cy, k.S(1), 0), k.da, a);
++        k.rot(cx, cy, 5);
++        tf_text(k, t.c_str(), cx, cy - k.S(e * 0.36f), e, 1, k.tx, a);
++        k.rot_off();
++        const float tw = k.width(kHv, pts.c_str(), 22) / k.S(1) + 20;
++        const TfCard c = tf_card(k, cx + k.S(w * 0.5f - 6), cy - k.S(e * 0.5f + 4), tw, 29, 5, k.tx, k.gr, 3, a, 5);
++        tf_plain(k, pts.c_str(), c.X(tw * 0.5f), c.Y(22), 22, 1, k.gr, a);
++        k.rot_off();
++        if (p->combo > 1 || p->first) {
++            const std::string s = p->first ? std::string(tr(kFirst)) : fmt("COMBO x%d", p->combo);
++            const float sw = k.width(kHv, s.c_str(), 17) / k.S(1) + 18;
++            const TfCard q = tf_card(k, cx - k.S(w * 0.5f + 20), cy + k.S(e * 0.5f + 26), sw, 24, -6, k.gr, k.tx, 3, a, 5);
++            tf_plain(k, s.c_str(), q.X(sw * 0.5f), q.Y(18), 17, 1, k.tx, a);
++            k.rot_off();
++        }
++    }
++}
++
+ }  // namespace
+ 
+ void OSD::test_hud_fx(int e) { hudfx::set(e, 1, 0); }
+@@ -2263,6 +2504,10 @@ void OSD::draw_hud_style(const StyleIn& si) {
+             if (an.arm_age >= 0 || an.disarm_age >= 0 || an.low_age >= 0 || an.warn_age >= 0) signal_render(prof::kWakeAnim);
+             break;
+         }
++        case kHudToronto:
++            style_toronto(k, d);
++            tf_ground_ = d.arm != 1;
++            break;
+         case kHudTaktik: style_taktik(k, d); break;
+         case kHudTelem: {
+             // 30 s of each figure, four a second; -1 where there was none.
+@@ -2349,6 +2594,7 @@ void OSD::draw_tricks(const CanopyIn& in, const float* mvp, float dim) {
+             case kHudTicker: tricks_ticker(k, v); break;
+             case kHudSticker: tricks_sticker(k, v); break;
+             case kHudSquad: tricks_squad(k, v); break;
++            case kHudToronto: tricks_toronto(k, v); break;
+             case kHudTaktik: tricks_taktik(k, v); break;
+             case kHudTelem: tricks_telem(k, v); break;
+             default: break;
+@@ -2715,6 +2961,7 @@ void race_frame(Kit& k, const RaceLook& L, float cx, float cy, float w, float h,
+             k.rect(x1 - l, y1 - tw, l, tw, rim, a); k.rect(x1 - tw, y0, tw, h, rim, a); k.rect(x1 - l, y0, l, tw, rim, a);
+             break;
+         }
++        case 6: tf_card(k, cx - w * 0.5f, cy + h * 0.5f, w / k.S(1), h / k.S(1), 0, k.gr, rim, 4, a, 6); break;
+         default: break;
+     }
+ }
+@@ -2813,6 +3060,61 @@ float OSD::arm_anim_age(float upto) const {
+     return a < upto ? a : -1.0f;
+ }
+ 
++// At the end of a frame on the ground: the next piece of what TORONTOFPV's arm and figures are drawn with.
++void OSD::tf_prepare() {
++    const uint64_t now = get_time_us();
++    // Another style, or in the air: given back (there is little memory on the smaller boxes). Made again after the landing.
++    if (hud_style != kHudToronto || anim_level_ <= 0 || (!tf_ground_ && now - tf_ground_us_ > 4000000ULL && arm_anim_age(2.3f) < 0)) {
++        if (tf_art_.word || tf_art_.pose || tf_art_.dots) { canvas_->free_image(tf_art_.word); canvas_->free_image(tf_art_.dots); canvas_->free_image(tf_art_.pose); canvas_->free_image(tf_art_.mini); canvas_->free_image(tf_art_.half); tf_art_ = TfArt(); tf_ready_ = 0; }
++        return;
++    }
++    if (!tf_ground_) return;
++    tf_ground_us_ = now;
++    tf_ground_ = false;   // the next frame says it again
++    static const char kLayer[3] = {(char)kHvBack, (char)kHvMid, (char)kHv};
++    const std::string word = tr("ARMED!"), key = word + fmt("/%d", hud_theme_idx);
++    if (tf_art_.key != key) {
++        const unsigned n = tf_ready_++;
++        if (n < 3) {
++            canvas_->set_text_huge(true);
++            canvas_->cache_text((kLayer[n] + word).c_str());
++            canvas_->set_text_huge(false);
++            return;
++        }
++        tf_ready_ = 0;
++        canvas_->unclip();
++        if (!kTfRest) tf_bake_word(canvas_.get(), word, tf_art_);
++        else {
++            tf_bake_pose(canvas_.get(), word, kTfEm, 6, tf_art_.pose, tf_art_.pw, tf_art_.ph);
++            tf_bake_pose(canvas_.get(), word, 54, 4, tf_art_.mini, tf_art_.mw, tf_art_.mh);
++        }
++        const display::Mode m = dev->mode();
++        canvas_->end_layer(m.w, m.h);
++        canvas_->drop_text_huge();
++        if (kTfRest) { canvas_->free_image(tf_art_.dots); tf_art_.dots = 0; }   // the star is in it, in these colours
++        tf_art_.key = key;
++        tf_art_.tries = 0;
++        return;
++    }
++    if (!tf_art_.dots && tf_art_.tries < 3) {   // no room for it: not again and again
++        ++tf_art_.tries;
++        tf_bake_dots(canvas_.get(), tf_art_);
++        if (kTfRest) {
++            canvas_->unclip();
++            tf_bake_burst(canvas_.get(), tf_art_);
++            const display::Mode m = dev->mode();
++            canvas_->end_layer(m.w, m.h);
++        }
++        return;
++    }
++    // the letters the figures are made of, and the word at its small size: made once, then kept warm
++    static const char kSet[] = "0123456789.:-";
++    const unsigned n = tf_ready_++ % (3 * sizeof(kSet));
++    canvas_->set_text_hires(true);
++    canvas_->cache_text((kLayer[n % 3] + (n / 3 < sizeof(kSet) - 1 ? std::string(1, kSet[n / 3]) : word)).c_str());
++    canvas_->set_text_hires(false);
++}
++
+ void OSD::draw_arming(const CanopyIn& in, const float* mvp, float dim) {
+     if (dim <= 0.004f || anim_level_ <= 0 || !in.link_up) return;
+     const float t = arm_anim_age(2.3f);
+@@ -2839,6 +3141,7 @@ void OSD::draw_arming(const CanopyIn& in, const float* mvp, float dim) {
+             case kHudDash: arm_dash(k, v); break;
+             case kHudTicker: arm_ticker(k, v); break;
+             case kHudSticker: arm_sticker(k, v); break;
++            case kHudToronto: arm_toronto(k, v, tf_art_); break;
+             case kHudTaktik: arm_taktik(k, v); break;
+             case kHudTelem: arm_telem(k, v); break;
+             default: break;                       // SQUADDING QUADS: SEND IT! (style_squad)
+@@ -2882,6 +3185,7 @@ void OSD::draw_race(const CanopyIn& in, const float* mvp, float dim) {
+             case kHudArcade: L = {kPress, kPress, 4, kHard, 112}; break;     // under TIME
+             case kHudMecha: L = {kOps, kSans, 2, kNoShade}; break;
+             case kHudSticker: case kHudSquad: L = {kBang, kBang, 3, kOutline, 92}; break;
++            case kHudToronto: L = {kHv, kDisp, 6, kNoShade, 112}; break;       // under its big timer
+             case kHudJet: case kHudCockpit: case kHudAnalog: case kHudTaktik: L = {kMono, kMono, 5, kSoft, 112}; break;   // under the heading tape
+             default: break;
+         }
+diff --git a/hud/hud_theme.cpp b/hud/hud_theme.cpp
+index 8678dbf..5281383 100644
+--- a/hud/hud_theme.cpp
++++ b/hud/hud_theme.cpp
+@@ -64,6 +64,7 @@ const HudTheme kThemes[] = {
+ };
+ 
+ constexpr int kCount = (int)(sizeof(kThemes) / sizeof(kThemes[0]));
++static_assert(kCount > kHudThemeHeart, "EXPLODING HEART");
+ int g_current = 0;
+ 
+ }  // namespace
+diff --git a/hud/hud_theme.hpp b/hud/hud_theme.hpp
+index b74df93..e0e68bf 100644
+--- a/hud/hud_theme.hpp
++++ b/hud/hud_theme.hpp
+@@ -29,3 +29,4 @@ int              hud_theme_count();
+ const HudTheme&  hud_theme_at(int i);
+ const HudTheme&  hud_theme_current();
+ void             hud_theme_set(int i);
++constexpr int    kHudThemeHeart = 6;   // EXPLODING HEART (1.13: the TORONTOFPV style's)
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 37f622b..e10baaa 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -311,3 +311,4 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NEUE AIR-VERSION WIRD GEPRÜFT. BITTE NOCH NICHT FLIEGEN."},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "AIR UNIT STARTET GLEICH NEU. NICHT FLIEGEN."},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "DIE AIR UNIT HAT WIEDER DIE ALTE VERSION. BITTE UPDATE WIEDERHOLEN."},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Vier Farben: Weiß, Grau, Schwarz und Pink. Mit diesem Stil stellt sich DISPLAY > Akzentfarbe auf EXPLODING HEART; bei einem anderen Stil kommen deine Farben zurück. Jede andere Akzentfarbe geht hier auch."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 5c07f2c..9a4209f 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -616,3 +616,5 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "PROBANDO LA NUEVA VERSIÓN DE LA AIR UNIT. NO VUELES TODAVÍA."},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "LA AIR UNIT SE VA A REINICIAR. NO VUELES."},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT HA VUELTO A LA VERSIÓN ANTERIOR. REPITE LA ACTUALIZACIÓN."},
++    {"ARMED!", "¡ARMADO!"},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Cuatro colores: blanco, gris, negro y rosa. Al elegir este estilo, Pantalla > Acento pasa a EXPLODING HEART; con otro estilo vuelven tus colores. También puedes usarlo con cualquier otro acento."},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index faac9aa..d50338c 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -618,3 +618,5 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NOUVELLE VERSION AIR À L'ESSAI. NE DÉCOLLE PAS ENCORE."},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "L'AIR UNIT VA REDÉMARRER. NE VOLE PAS."},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "L'AIR UNIT EST REVENUE À L'ANCIENNE VERSION. REFAIS LA MISE À JOUR."},
++    {"ARMED!", "ARMÉ !"},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quatre couleurs : blanc, gris, noir et rose. Avec ce style, Écran > Accent passe sur EXPLODING HEART ; avec un autre style, tes couleurs reviennent. Tout autre accent convient aussi."},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 3163583..3fb5499 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -616,3 +616,5 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NUOVA VERSIONE AIR IN PROVA. NON DECOLLARE ANCORA."},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "LA AIR UNIT STA PER RIAVVIARSI. NON VOLARE."},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT È TORNATA ALLA VERSIONE PRECEDENTE. RIPETI L'AGGIORNAMENTO."},
++    {"ARMED!", "ARMATO!"},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "Quattro colori: bianco, grigio, nero e rosa. Con questo stile Display > Accento passa a EXPLODING HEART; con un altro stile tornano i tuoi colori. Va bene anche qualsiasi altro accento."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 485cbfb..bba5005 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -617,3 +617,5 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "エアの新しいバージョンを確認中です。まだ飛ばさないでください。"},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "エアユニットがまもなく再起動します。飛ばさないでください。"},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "エアユニットは前のバージョンに戻りました。もう一度更新してください。"},
++    {"ARMED!", "アーム！"},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、グレー、黒、ピンクの4色です。このスタイルを選ぶと、ディスプレイ > アクセントが EXPLODING HEART になります。別のスタイルにすると元の色に戻ります。ほかのアクセントでも使えます。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index a6474fd..5407780 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -617,3 +617,5 @@
+     {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "正在试运行天空端新版本，请先不要起飞。"},
+     {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "天空端即将重启，请不要起飞。"},
+     {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "天空端已恢复到旧版本，请重新更新。"},
++    {"ARMED!", "已解锁！"},
++    {"Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING HEART; with another style your colours come back. Any other accent works here too.", "白、灰、黑、粉四种颜色。选择此样式时，显示 > 强调色会设为 EXPLODING HEART；换成其他样式后恢复原来的颜色。这里也可以使用其他强调色。"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index 1b318d9..b4b7645 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -246,6 +246,7 @@ OSD::~OSD() {
+     canvas_->free_image(clip_ext_tex_);
+     canvas_->free_image(live_ext_tex_);
+     crash_clip_release();
++    canvas_->free_image(tf_art_.word); canvas_->free_image(tf_art_.dots); canvas_->free_image(tf_art_.pose); canvas_->free_image(tf_art_.mini); canvas_->free_image(tf_art_.half);
+     canvas_->free_image(gallery_snap_tex_);
+     for (auto& th : gallery_thumbs_) canvas_->free_image(th.second.tex);
+     if (bg_player_) { bg_player_->stop(); delete bg_player_; bg_player_ = nullptr; }
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 89bd552..9cf65bf 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -418,11 +418,13 @@ class OSD : public display::VideoListener {
+                         kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog,
+                         kHudArcade, kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem,
+                         kHudSquad,      // 1.10-sq: SQUADDING QUADS
++                        kHudToronto,    // 1.13: TORONTOFPV
+                         kHudStyleCount };
+         // A style drawn by draw_pandora_hud: GLASS or one of the 1.8 styles.
+         static bool hud_style_pandora(int st) { return st == kHudCanopy || (st >= kHudJet && st < kHudStyleCount); }
+         // The next style in the menu's order (osd_menu_rows.cpp).
+         int hud_style_step(int cur, int dir) const;
++        void hud_style_theme(int from, int to);   // 1.13: TORONTOFPV brings its colours along
+         int  hud_style = kHudCanopy;
+         int  menu_hud_style = kHudCanopy;
+         // Betaflight's own OSD canvas, drawn whole over whichever style is on.
+@@ -1303,6 +1305,24 @@ class OSD : public display::VideoListener {
+         };
+         void draw_hud_style(const StyleIn& si);
+         bool hud_demo_ = false;                    // hud_shot: the styles with sample values
++    public:
++        // TORONTOFPV's arm, its costly parts as pictures made on the ground, a piece a frame (tf_prepare):
++        // the word in its three layers as one, the halftone; at the take-off they are only placed.
++        struct TfArt {
++            static constexpr int kCols = 15, kRows = 9;   // the halftone's cells, 128 pixels of the 1920 x 1080 drawing
++            render::ImageId word = 0, dots = 0, pose = 0, mini = 0, half = 0;   // CPU-drawn HUD: the word as it stands, big and small; the star at half its size
++            float w = 0, h = 0, under = 0;                // the word's picture, in ems; what of it is under the baseline
++            int pw = 0, ph = 0, mw = 0, mh = 0;           // their sizes, pixels of the drawing
++            int tries = 0;
++            uint8_t cell[kRows][kCols] = {};              // 1: dots in it
++            std::string key;                              // the word and the colours it was made for
++        };
++    private:
++        TfArt tf_art_;
++        unsigned tf_ready_ = 0;
++        bool tf_ground_ = false;                          // the style on, not armed: time for it
++        uint64_t tf_ground_us_ = 0;                       // when that was last so
++        void tf_prepare();
+         std::vector<float> tl_hist_[6];            // TELEMETRY: 30 s of latency, VRX temp, cell, Mbit/s, VTX temp, FC temp
+         uint64_t tl_last_us_ = 0;
+         // 1.10-sq: SQUADDING QUADS' calls - when the arm, the disarm and the battery's red line came
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index b386e67..a114912 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -69,6 +69,7 @@ void OSD::render_frame() {
+     // 1.12.3: the crash replay's picture after the frame has gone out, in the time left until the next
+     // one. Before it was drawn it cost the frame its 2.8 ms: 57 instead of 61 a second (1.12.2-t19).
+     crash_clip_keep();
++    tf_prepare();                  // 1.13: what TORONTOFPV's arm is made of
+ }
+ 
+ bool OSD::frame_begin(Frame& f) {
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index 66b95f1..ce7ffe7 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -169,13 +169,32 @@ int OSD::menu_step_zone(int row, int dir) {
+ int OSD::hud_style_step(int cur, int dir) const {
+     static const int kHudStyleOrder[] = {
+         kHudOff, kHudCanopy, kHudJet, kHudMinimal, kHudRace, kHudKino, kHudRand, kHudCockpit, kHudAnalog, kHudArcade,
+-        kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem, kHudSquad, kHudArena, kHudArenaFull};
++        kHudMecha, kHudDash, kHudTicker, kHudSticker, kHudTaktik, kHudTelem, kHudSquad, kHudToronto, kHudArena, kHudArenaFull};
+     static_assert(sizeof(kHudStyleOrder) / sizeof(kHudStyleOrder[0]) == kHudStyleCount, "every style listed once");
+     int pos = 0;
+     for (int i = 0; i < kHudStyleCount; i++) if (kHudStyleOrder[i] == cur) pos = i;
+     return kHudStyleOrder[menu_step(pos, dir, kHudStyleCount)];
+ }
+ 
++// 1.13: choosing TORONTOFPV sets EXPLODING HEART too, the colours it is drawn in; leaving it brings
++// the ones before back - unless DISPLAY > Accent was changed meanwhile: that choice stays.
++void OSD::hud_style_theme(int from, int to) {
++    if ((from == kHudToronto) == (to == kHudToronto)) return;
++    int t = hud_theme_idx;
++    if (to == kHudToronto) {
++        settings_.set(hud::setting::hud_theme_before, t);
++        t = kHudThemeHeart;
++    } else {
++        const int b = settings_.get(hud::setting::hud_theme_before);
++        settings_.set(hud::setting::hud_theme_before, -1);
++        if (t != kHudThemeHeart || b < 0 || b >= hud_theme_count()) return;
++        t = b;
++    }
++    hud_theme_idx = menu_hud_theme = t;
++    hud_theme_set(t);
++    settings_.set(hud::setting::hud_theme, t);
++}
++
+ int OSD::menu_step(int v, int dir, int n) const {
+     if (n <= 1) return 0;
+     if (menu_stepping_) {
+@@ -591,6 +610,9 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+         wifi = wifi_ap_describe();
+         return wifi.c_str();
+     }
++    if (tab == 2 && i == kHudRowStyle && menu_hud_style == kHudToronto)
++        return "Four colours: white, grey, black and pink. Choosing this style sets DISPLAY > Accent to EXPLODING "
++               "HEART; with another style your colours come back. Any other accent works here too.";
+     if (tab == 2 && i == kHudRowStyle && menu_hud_style >= kHudJet)
+         return "Colours: DISPLAY > Accent, moving ones DISPLAY > Color Effect. The HUD EDITOR moves "
+                "GLASS's blocks only. Without GPS, speed and heading stay empty; the horizon (JET) comes "
+@@ -1675,6 +1697,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+         if (hud_row(menu_index) == kHudRowStyle) {
+             menu_hud_style = hud_style_step(menu_hud_style, dir);
+             if (!menu_stepping_) {
++                hud_style_theme(hud_style, menu_hud_style);
+                 hud_style = menu_hud_style;
+                 settings_.set(hud::setting::hud_overlay, hud_style);
+             }
+@@ -2220,7 +2243,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+             if (hud_row(i) == kHudRowStyle) {
+                 static const char* kStyleLabels[kHudStyleCount] = { "OFF", "GLASS", "ARENA", "ARENA FULL",
+                     "JET", "MINIMAL", "RACE", "CINEMA", "EDGE", "COCKPIT", "ANALOG", "ARCADE", "MECHA",
+-                    "DASHBOARD", "TICKER", "STICKER", "TACTICAL", "TELEMETRY", "SQUADDING QUADS" };
++                    "DASHBOARD", "TICKER", "STICKER", "TACTICAL", "TELEMETRY", "SQUADDING QUADS", "TORONTOFPV" };
+                 int m = (menu_hud_style >= 0 && menu_hud_style < kHudStyleCount) ? menu_hud_style : 0;
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index c996895..484766d 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -24,6 +24,8 @@ inline constexpr Setting<int> highlight_clips{"highlight_clips", 1};
+ inline constexpr Setting<int> hud_detail{"hud_detail", 2};   // older: 0 MINIMAL 1 MEDIUM 2 FULL
+ inline constexpr Setting<int> hud_style{"hud_style", 1};     // older: 0 LEGACY 1 CANOPY
+ inline constexpr Setting<int> hud_theme{"hud_theme", 0};
++// 1.13: the accent before the TORONTOFPV style brought EXPLODING HEART, for when it is left (-1: none).
++inline constexpr Setting<int> hud_theme_before{"hud_theme_before", -1};
+ // PandoraOS 1.8: DISPLAY > Color Effect (hud/hud_fx.hpp), its speed (0 SLOW
+ // 1 MEDIUM 2 FAST) and in flight (0 RUNS, 1 CALM: fades out while armed).
+ inline constexpr Setting<int> hud_fx{"hud_fx", 0};
+diff --git a/render/canvas.hpp b/render/canvas.hpp
+index 71f9527..4b9bf2f 100644
+--- a/render/canvas.hpp
++++ b/render/canvas.hpp
+@@ -96,8 +96,9 @@ public:
+     // Drawing goes into `image` (made if 0, w x h) instead of the frame,
+     // cleared first - a layer kept between frames; false if it cannot be.
+     // end_layer(): to the frame again, w x h.
+-    // small: 16 bits a pixel and no alpha (the crash replay's pictures).
+-    virtual bool begin_layer(ImageId& image, int w, int h, bool small = false) = 0;
++    // small: 16 bits a pixel and no alpha (the crash replay's pictures). keep: over what the image,
++    // of that size, holds already (its first row the lowest).
++    virtual bool begin_layer(ImageId& image, int w, int h, bool small = false, bool keep = false) = 0;
+     virtual void end_layer(int w, int h) = 0;
+     // What was drawn goes to the GPU now, not with the next frame (nothing waits for it).
+     virtual void submit() {}
+@@ -197,6 +198,9 @@ public:
+     // Text drawn until this is cleared comes from a cache rendered at twice
+     // the cell's resolution, for figures shown large (PandoraOS battery).
+     virtual void set_text_hires(bool) {}
++    // 1.13: from one finer still, of three strings (cache_text goes into it too meanwhile).
++    virtual void set_text_huge(bool) {}
++    virtual void drop_text_huge() {}   // those three given back
+     // PandoraOS 1.9.1: poly() calls between these go to the GPU as one draw
+     // (in order; anything else drawn in between flushes them first).
+     virtual void begin_batch() {}
+diff --git a/render/canvas_gles.cpp b/render/canvas_gles.cpp
+index f5990fb..7fad4b4 100644
+--- a/render/canvas_gles.cpp
++++ b/render/canvas_gles.cpp
+@@ -265,14 +265,14 @@ bool CanvasGles::snapshot(ImageId& image, int w, int h) {
+ }
+ 
+ // A framebuffer with the image as its colour.
+-bool CanvasGles::begin_layer(ImageId& image, int w, int h, bool small) {
++bool CanvasGles::begin_layer(ImageId& image, int w, int h, bool small, bool keep) {
+     flush_batch();
+     if (!layer_fbo_) glGenFramebuffers(1, &layer_fbo_);
+     if (!image) glGenTextures(1, &image);
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, image);
+     auto& size = layer_size_[image];
+-    if (size.first != w || size.second != h) {
++    if (!keep && (size.first != w || size.second != h)) {
+ #if !KESTREL_SOFT_HUD
+         if (small) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, nullptr);
+         else
+@@ -289,6 +289,7 @@ bool CanvasGles::begin_layer(ImageId& image, int w, int h, bool small) {
+     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+     glViewport(0, 0, w, h);
++    if (keep) return true;
+     glClearColor(0, 0, 0, 0);
+     glClear(GL_COLOR_BUFFER_BIT);
+     return true;
+diff --git a/render/canvas_gles.hpp b/render/canvas_gles.hpp
+index 7263f62..fcf19fb 100644
+--- a/render/canvas_gles.hpp
++++ b/render/canvas_gles.hpp
+@@ -20,8 +20,10 @@ public:
+ 
+     void bind_thread() override;
+     void init() override;
+-    void cache_text(const char* text) override { text_.ensure(text); }
++    void cache_text(const char* text) override { cache_for(0).ensure(text); }
+     void set_text_hires(bool on) override { hires_ = on; }
++    void set_text_huge(bool on) override { huge_ = on; }
++    void drop_text_huge() override { text_huge_.clear(); }
+     void begin_batch() override;
+     void end_batch() override;
+     bool mesh(const float* xyrgba, int n) override;
+@@ -45,7 +47,7 @@ public:
+     void video_quad(ImageId video, const float* v, const float* mvp, float warp_t) override;
+     void image_warp_quad(ImageId image, const float* v, const float* mvp, float warp_t) override;
+     bool snapshot(ImageId& image, int w, int h) override;
+-    bool begin_layer(ImageId& image, int w, int h, bool small = false) override;
++    bool begin_layer(ImageId& image, int w, int h, bool small = false, bool keep = false) override;
+     void end_layer(int w, int h) override;
+     void submit() override;
+     void copy_quad(ImageId image, const float* v, const float* mvp, float alpha, bool replace = false) override;
+@@ -99,7 +101,14 @@ private:
+     Gles2d gl_;
+     TextCache text_;
+     TextCache text_hi_{2, 48};   // text drawn while set_text_hires(true)
+-    bool hires_ = false;
++    // 1.13: and what fills a third of the screen for a moment (TORONTOFPV's arm): a few strings, five times
++    // the cell - three where the HUD is drawn on the CPU and memory is short.
++#if KESTREL_SOFT_HUD
++    TextCache text_huge_{3, 3};
++#else
++    TextCache text_huge_{5, 3};
++#endif
++    bool hires_ = false, huge_ = false;
+     // PandoraOS 1.9.1: batched polygons for triangles() - x y, r g b a
+     // (premultiplied) a vertex; the transform they were drawn under.
+     bool batch_ = false;
+@@ -107,7 +116,7 @@ private:
+     float mvp_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+     std::vector<float> bv_;
+     void flush_batch();
+-    TextCache& cache_for(float) { return hires_ ? text_hi_ : text_; }
++    TextCache& cache_for(float) { return huge_ ? text_huge_ : hires_ ? text_hi_ : text_; }
+     float feather_ = 0.0f;
+     GLuint layer_fbo_ = 0;                          // begin_layer's
+     std::map<ImageId, std::pair<int, int>> layer_size_;   // each layer image's, as last allocated
+diff --git a/render/softgl.cpp b/render/softgl.cpp
+index 254e6bd..f41b76f 100644
+--- a/render/softgl.cpp
++++ b/render/softgl.cpp
+@@ -121,6 +121,8 @@ struct Cmd {
+     // tile wholly inside one shows nothing of what was drawn before.
+     struct Cover { uint32_t at; Box box; };
+     std::vector<Cover> covers;
++    // A picture laid down as it is, a texel a pixel (find_blit): the pixel (x, y) is its texel (x + ox, y * dir + oy).
++    struct Blit { bool on = false; Box box{0, 0, 0, 0}; int ox = 0, oy = 0, dir = 1; } blit;
+ };
+ 
+ // ---- state -----------------------------------------------------------------------
+@@ -155,8 +157,16 @@ State& S() { static State s; return s; }
+ inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+ // A window coordinate to whole pixels, far off-screen ones (a vertex just in
+ // front of the eye) and NaN kept inside int.
+-inline int ifloor(double v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::floor(v); }
+-inline int iceil(double v) { return v != v ? 0 : v < -1e8f ? -100000000 : v > 1e8f ? 100000000 : (int)std::ceil(v); }
++inline int ifloor(double v) {
++    if (!(v >= -1e8 && v <= 1e8)) return v != v ? 0 : v < 0 ? -100000000 : 100000000;
++    const int i = (int)v;   // without a call to floor(): several of these for every row of every triangle
++    return i - (v < i);
++}
++inline int iceil(double v) {
++    if (!(v >= -1e8 && v <= 1e8)) return v != v ? 0 : v < 0 ? -100000000 : 100000000;
++    const int i = (int)v;
++    return i + (v > i);
++}
+ inline uint32_t to8(float v) { return (uint32_t)(clamp01(v) * 255.0f + 0.5f); }
+ 
+ inline uint64_t mix(uint64_t h, uint64_t v) {
+@@ -344,6 +354,12 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+         return e;
+     };
+     const Edge E[3] = {edge(B.x, B.y, C.x, C.y), edge(C.x, C.y, A.x, A.y), edge(A.x, A.y, B.x, B.y)};
++    // Wholly outside one of its edges (a tile beside a long thin triangle): nothing here. A quarter of a
++    // pixel to spare, so that what the rows below would fill is never left out.
++    for (const Edge& e : E) {
++        const double x = e.A > 0 ? maxx + 0.75 : minx + 0.25, y = e.B > 0 ? maxy + 0.75 : miny + 0.25;
++        if (e.A * x + e.B * y + e.C < 0) return;
++    }
+     const float inv = 1.0f / area;
+     const float wa = A.iw, wb = B.iw, wc = C.iw;
+     const bool affine = wa == wb && wb == wc;
+@@ -365,6 +381,10 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+     const float dl0 = E[0].A * inv, dl1 = E[1].A * inv, dl2 = E[2].A * inv;
+     const float kfade = p.alpha;
+     const float tint[4] = {p.color[0] * p.alpha, p.color[1] * p.alpha, p.color[2] * p.alpha, p.color[3] * p.alpha};
++    // Path::Text: the fade the same all over; no colour nor fade at all; the last texel and what it came to.
++    const bool even = A.v.a == B.v.a && B.v.a == C.v.a;
++    const bool as_is = even && A.v.a == 1 && tint[0] == 1 && tint[1] == 1 && tint[2] == 1 && tint[3] == 1;
++    uint32_t last_tex = 0, last_w = 0;
+     uint64_t shaded = 0;
+     for (int y = miny; y <= maxy; ++y) {
+         const float py = y + 0.5f;
+@@ -438,6 +458,39 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+                 float va = A.v.a * q0 + B.v.a * q1 + C.v.a * q2;
+                 const float dva = A.v.a * s0 + B.v.a * s1 + C.v.a * s2;
+                 const uint32_t* base = tx.px->data();
++                if (!tx.repeat_s && !tx.repeat_t && even && tx.w < 16384 && tx.h < 16384) {
++                    // The same in whole numbers, 16 bits under a texel; what is alike beside each other worked out once.
++                    const float K = 65536.0f;
++                    const int right = tx.w * 65536 - 32768, top = tx.h * 65536 - 32768;
++                    int64_t fx = (int64_t)((double)(u * tw - 0.5f) * K), fy = (int64_t)((double)(v * th - 0.5f) * K);
++                    const int64_t dx = (int64_t)(du * tw * K), dy = (int64_t)(dv * th * K);
++                    for (int i = 0; i < m; ++i, fx += dx, fy += dy) {
++                        const int px = (int)std::min<int64_t>(std::max<int64_t>(fx, -32768), right), py2 = (int)std::min<int64_t>(std::max<int64_t>(fy, -32768), top);
++                        const int xa = px >> 16, ya = py2 >> 16;
++                        const int x0 = std::max(xa, 0), x1 = std::min(xa + 1, tx.w - 1);
++                        const uint32_t* row0 = base + (size_t)std::max(ya, 0) * tx.w;
++                        const uint32_t* row1 = base + (size_t)std::min(ya + 1, tx.h - 1) * tx.w;
++                        const uint32_t pa = row0[x0], pb = row0[x1], pc = row1[x0], pd = row1[x1];
++                        uint32_t tex = pa;
++                        if (((pa ^ pb) | (pa ^ pc) | (pa ^ pd)) != 0) {
++                            const uint32_t ax8 = ((uint32_t)(px & 0xffff) * 255) >> 16, ay8 = ((uint32_t)(py2 & 0xffff) * 255) >> 16;
++                            tex = lerp2(lerp2(pa, pb, ax8), lerp2(pc, pd, ax8), ay8);
++                        }
++                        if (tex == 0) continue;
++                        if (tex != last_tex) {
++                            last_tex = tex;
++                            uint32_t R = (tex >> 16) & 255, G = (tex >> 8) & 255, Bc = tex & 255, Al = tex >> 24;
++                            if (!as_is) {
++                                const float k = A.v.a;
++                                R = std::min(255u, (uint32_t)(R * tint[0] * k + 0.5f)); G = std::min(255u, (uint32_t)(G * tint[1] * k + 0.5f));
++                                Bc = std::min(255u, (uint32_t)(Bc * tint[2] * k + 0.5f)); Al = std::min(255u, (uint32_t)(Al * tint[3] * k + 0.5f));
++                            }
++                            last_w = t.screen ? (Al << 24 | R << 16 | G << 8 | Bc) : (Al << 24 | Bc << 16 | G << 8 | R);
++                        }
++                        dd[i] = blend ? over(last_w, dd[i]) : last_w;
++                    }
++                    break;
++                }
+                 for (int i = 0; i < m; ++i, u += du, v += dv, va += dva) {
+                     float uu = u, vv = v;
+                     if (!tx.repeat_s) uu = clamp01(uu);
+@@ -490,7 +543,26 @@ void fill(const Cmd& c, const Win* in, const Target& t, const Box& clip) {
+     S().shaded.fetch_add(shaded, std::memory_order_relaxed);
+ }
+ 
++// A picture's rows, over what is there - or, on a tile with nothing yet, in place of the clearing.
++void lay(const Cmd& c, const Target& t, const Box& clip, bool fresh) {
++    const Cmd::Blit& q = c.blit;
++    const Box b{std::max(clip.x0, q.box.x0), std::max(clip.y0, q.box.y0), std::min(clip.x1, q.box.x1), std::min(clip.y1, q.box.y1)};
++    const int n = b.x1 - b.x0;
++    if (n <= 0) return;
++    for (int y = b.y0; y < b.y1; ++y) {
++        const uint32_t* from = c.tex.px->data() + (size_t)(y * q.dir + q.oy) * c.tex.w + b.x0 + q.ox;
++        uint32_t* d = pixel(t, b.x0, y);
++        if (fresh) { std::copy(from, from + n, d); continue; }
++        for (int i = 0; i < n; ++i) {
++            const uint32_t w = from[i];
++            if (w >> 24 == 255) d[i] = w; else if (w) d[i] = over(w, d[i]);
++        }
++    }
++    if (b.y1 > b.y0) S().shaded.fetch_add((uint64_t)n * (b.y1 - b.y0), std::memory_order_relaxed);
++}
++
+ void run(const Cmd& c, const Target& t, const Box& clip, size_t from = 0) {
++    if (c.blit.on) { lay(c, t, clip, false); return; }
+     const Box b{std::max(clip.x0, c.clip.x0), std::max(clip.y0, c.clip.y0),
+                 std::min(clip.x1, c.clip.x1), std::min(clip.y1, c.clip.y1)};
+     if (b.x0 >= b.x1 || b.y0 >= b.y1) return;
+@@ -617,6 +689,42 @@ void find_covers(Cmd& c) {
+     }
+ }
+ 
++// Whether a draw is a whole picture as it is, level and a texel a pixel, with no colour nor fade over it (Cmd::blit).
++void find_blit(Cmd& c) {
++    const Uniforms& u = c.u;
++    if (u.kind != Kind::Main || !u.is_text || u.use_shading || !c.blend || c.tris.size() != 6 || !c.tex.valid() ||
++        c.tex.repeat_s || c.tex.repeat_t || u.alpha != 1 || u.color[0] != 1 || u.color[1] != 1 || u.color[2] != 1 || u.color[3] != 1) return;
++    const Win* w = c.tris.data();
++    float x0 = w[0].x, x1 = x0, y0 = w[0].y, y1 = y0, v0 = w[0].v.v, v1 = v0;   // v0, v1: at y0, y1
++    for (int k = 1; k < 6; ++k) {
++        if (w[k].x < x0) x0 = w[k].x;
++        if (w[k].x > x1) x1 = w[k].x;
++        if (w[k].y < y0) { y0 = w[k].y; v0 = w[k].v.v; }
++        if (w[k].y > y1) { y1 = w[k].y; v1 = w[k].v.v; }
++    }
++    const float e = 0.02f, tw = (float)c.tex.w, th = (float)c.tex.h;
++    if (x1 - x0 < softgl::kTile || y1 - y0 < softgl::kTile) return;
++    const int dir = v1 > v0 ? 1 : -1;
++    const float ox = std::round(w[0].v.u * tw - w[0].x), oy = std::round(w[0].v.v * th - dir * w[0].y);
++    int at = 0;
++    for (int k = 0; k < 6; ++k) {
++        const bool r = w[k].x > x1 - e, l = w[k].x < x0 + e, o = w[k].y > y1 - e, n = w[k].y < y0 + e;
++        if (!(r || l) || !(o || n) || w[k].v.a != 1 || std::fabs(w[k].v.u * tw - w[k].x - ox) > e || std::fabs(w[k].v.v * th - dir * w[k].y - oy) > e) return;
++        at |= 1 << (r + 2 * o);
++    }
++    if (at != 15) return;
++    Cmd::Blit q;
++    q.box = Box{std::max(c.clip.x0, (int)std::lround(x0)), std::max(c.clip.y0, (int)std::lround(y0)),
++                std::min(c.clip.x1, (int)std::lround(x1)), std::min(c.clip.y1, (int)std::lround(y1))};
++    q.ox = (int)ox; q.dir = dir; q.oy = (int)oy - (dir < 0 ? 1 : 0);
++    if (q.box.x0 >= q.box.x1 || q.box.y0 >= q.box.y1) return;
++    auto in = [](int a, int n) { return a >= 0 && a < n; };
++    if (!in(q.box.x0 + q.ox, c.tex.w) || !in(q.box.x1 - 1 + q.ox, c.tex.w) ||
++        !in(q.box.y0 * dir + q.oy, c.tex.h) || !in((q.box.y1 - 1) * dir + q.oy, c.tex.h)) return;
++    q.on = true;
++    c.blit = q;
++}
++
+ // Each tile whose digest changed, cleared and drawn again; the frame stays
+ // recorded (a later read draws nothing more).
+ void frame_draw() {
+@@ -648,6 +756,11 @@ void frame_draw() {
+                 if (q.x0 <= b.x0 && q.y0 <= b.y0 && q.x1 >= b.x1 && q.y1 >= b.y1) { covered = true; first = k; from = c.covers[v].at; }
+             }
+         }
++        if (!covered && !cmds.empty()) {
++            const Cmd& c = s.cmds[cmds[0]];
++            const Box& q = c.blit.box;
++            if (c.blit.on && q.x0 <= b.x0 && q.y0 <= b.y0 && q.x1 >= b.x1 && q.y1 >= b.y1) { lay(c, t, b, true); covered = true; first = 1; }
++        }
+         if (!covered)
+             for (int y = b.y0; y < b.y1; ++y) std::fill(pixel(t, b.x0, y), pixel(t, b.x0, y) + (b.x1 - b.x0), 0u);
+         for (size_t k = first; k < cmds.size(); ++k) run(s.cmds[cmds[k]], t, b, k == first ? from : 0);
+@@ -1015,7 +1128,7 @@ static void finish(Cmd&& c, const Target& t, int count) {
+         if (px > 20000) fprintf(stderr, "softgl draw bbox %8ld px kind=%d text=%d n=%d\n", px, (int)c.u.kind, c.u.is_text, count);
+     }
+     static const bool nocover = getenv("SOFTGL_NOCOVER") != nullptr;   // all of it drawn (a measure)
+-    if (t.screen && !S().immediate && !nocover) find_covers(c);
++    if (t.screen && !S().immediate && !nocover) { find_covers(c); find_blit(c); }
+     submit(std::move(c), t);
+ }
+ 
+diff --git a/render/text_cache.cpp b/render/text_cache.cpp
+index baa6312..94891c6 100644
+--- a/render/text_cache.cpp
++++ b/render/text_cache.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstring>
+ #include <cairo.h>
+ 
+ #include "base/prof.hpp"
+@@ -34,6 +35,62 @@ static const char* face_for(const char*& text) {
+     if (m >= 1 && m <= 6) { text++; return has_cjk(text) ? cjk : kFaces[m]; }
+     return has_cjk(text) ? cjk : "Pandora Sans";
+ }
++// 1.13: TORONTOFPV's letters - tall, narrow and heavy. No face of ours is, so they are made from
++// DejaVu Sans Bold (on every box already): squeezed, then thickened with a pen wider than high.
++// \x07 the letters; under them, each an image of its own so that one quad does for what took
++// eighteen: \x08 their black - the rim, and the rim of two copies shifted down to the right -
++// and \x0e what shows of the coloured copy between the two.
++struct Heavy { bool on = false; int part = 0; bool cjk = false; };
++static Heavy heavy_for(const char*& text) {
++    Heavy h;
++    const char m = text[0];
++    if (m != 7 && m != 8 && m != 14) return h;
++    text++;
++    h.on = true; h.part = m; h.cjk = has_cjk(text);
++    return h;
++}
++constexpr double kHvEm = 43.2, kHvPen = 2.7, kHvShift = 2.2, kHvRim = 1.3;   // in the 64 px cell, where an em is 40
++// The letters' outline from x on; returns the advance. path false: only that.
++static double heavy_path(cairo_t* c, const char* text, const Heavy& h, double x, double y, bool path) {
++    cairo_select_font_face(c, h.cjk ? (text_cjk_japanese ? "Noto Sans JP" : "Noto Sans SC") : "DejaVu Sans",
++                           CAIRO_FONT_SLANT_NORMAL, h.cjk ? CAIRO_FONT_WEIGHT_NORMAL : CAIRO_FONT_WEIGHT_BOLD);
++    const double em = h.cjk ? 38.0 : kHvEm, sx = h.cjk ? 0.86 : 0.62, x0 = x;
++    cairo_matrix_t fm;
++    cairo_matrix_init_scale(&fm, em * sx, em);
++    cairo_set_font_matrix(c, &fm);
++    for (const char* p = text; *p;) {
++        char ch[5] = {0};
++        int n = 0;
++        do ch[n++] = *p++; while (n < 4 && ((unsigned char)*p & 0xC0) == 0x80);
++        cairo_text_extents_t e;
++        cairo_text_extents(c, ch, &e);
++        const double adv = e.x_advance + kHvPen;
++        const double cut = n == 1 && strchr(".:,!'", ch[0]) ? 0.26 * adv : 0.0;   // set closer: the squeeze leaves them their room
++        if (path) { cairo_move_to(c, x + kHvPen * 0.5 - cut * 0.5, y); cairo_text_path(c, ch); }
++        x += adv - cut;
++    }
++    return x - x0;
++}
++// The path filled and thickened, rim more all round. The path is kept.
++static void heavy_ink(cairo_t* c, double rim) {
++    cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
++    cairo_fill_preserve(c);
++    cairo_save(c);
++    cairo_scale(c, kHvPen + 2 * rim, 0.5 + 2 * rim);
++    cairo_set_line_width(c, 1.0);
++    cairo_stroke_preserve(c);
++    cairo_restore(c);
++}
++static void heavy_draw(cairo_t* c, const char* text, const Heavy& h) {
++    auto at = [&](double d, double rim) { cairo_new_path(c); heavy_path(c, text, h, 2 + d, 48 + d, true); heavy_ink(c, rim); };
++    cairo_set_source_rgba(c, 1, 1, 1, 1);
++    if (h.part == 7) { at(0, 0); return; }
++    if (h.part == 8) { at(2 * kHvShift, kHvRim); at(kHvShift, kHvRim * 0.5); at(0, kHvRim); return; }
++    at(kHvShift, 0);
++    cairo_set_operator(c, CAIRO_OPERATOR_DEST_OUT);
++    at(0, kHvRim);
++    cairo_set_operator(c, CAIRO_OPERATOR_OVER);
++}
+ static void select_face(cairo_t* c, const char* face) {
+     cairo_select_font_face(c, face, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+ }
+@@ -56,6 +113,21 @@ static cairo_t* text_measure_context() {
+     return m;
+ }
+ 
++// Its width, leaving the context as the others expect it.
++static double heavy_measure(cairo_t* m, const char* text, const Heavy& h) {
++    const double w = heavy_path(m, text, h, 0, 0, false);
++    cairo_matrix_t fm;
++    cairo_matrix_init_scale(&fm, 40.0, 40.0);
++    cairo_set_font_matrix(m, &fm);
++    return w;
++}
++
++void TextCache::clear() {
++    for (auto& e : text_cache) glDeleteTextures(1, &e.second.tex);
++    text_cache.clear();
++    bytes_ = 0;
++}
++
+ void TextCache::ensure(const char* text) {
+     // One lookup, not two: this used to count() here and operator[] again at the
+     // end. On a hit, just stamp the entry so eviction knows it is warm.
+@@ -72,11 +144,18 @@ void TextCache::ensure(const char* text) {
+         // mostly transparent pixels: 512 KB per string. Measure first, then
+         // make the surface just wide enough (the glyphs start at x = 2).
+         const char* key = text;
+-        const char* face = face_for(text);
++        const Heavy heavy = heavy_for(text);
++        const char* face = heavy.on ? "Pandora Sans" : face_for(text);
+         cairo_t* measure = text_measure_context();
+-        select_face(measure, face);
+         cairo_text_extents_t ext;
+-        cairo_text_extents(measure, text, &ext);
++        if (heavy.on) {
++            memset(&ext, 0, sizeof(ext));
++            ext.x_advance = ext.width = heavy_measure(measure, text, heavy);
++            ext.width += 2 * kHvShift + 2;   // its shadow
++        } else {
++            select_face(measure, face);
++            cairo_text_extents(measure, text, &ext);
++        }
+         double right = std::max(ext.x_advance, ext.x_bearing + ext.width);
+         int w = ((int)std::ceil(2.0 + right) + 4 + 15) & ~15;   // 2 px lead-in, 4 px margin, 16-aligned
+         if (w < 16)   w = 16;
+@@ -108,11 +187,16 @@ void TextCache::ensure(const char* text) {
+         cairo_set_font_matrix(cr, &font_matrix);
+         
+         cairo_text_extents_t extents;
+-        cairo_text_extents(cr, text, &extents);
++        if (heavy.on) {
++            extents = ext;
++            heavy_draw(cr, text, heavy);
++        } else {
++            cairo_text_extents(cr, text, &extents);
+ 
+-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
+-        cairo_move_to(cr, 2, 48); 
+-        cairo_show_text(cr, text);
++            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
++            cairo_move_to(cr, 2, 48);
++            cairo_show_text(cr, text);
++        }
+         
+         cairo_destroy(cr);
+         unsigned char* data = cairo_image_surface_get_data(surface);
+@@ -166,8 +250,9 @@ float TextCache::width(const char* text, float scale) {
+     // rendered - the menu's word wrap tries many strings it never draws.
+     auto it = text_cache.find(text);
+     if (it != text_cache.end()) return (it->second.text_w / 64.0f) * scale;
+-    const char* face = face_for(text);
+     cairo_t* m = text_measure_context();
++    if (const Heavy h = heavy_for(text); h.on) return ((float)heavy_measure(m, text, h) / 64.0f) * scale;
++    const char* face = face_for(text);
+     select_face(m, face);
+     cairo_text_extents_t ext;
+     cairo_text_extents(m, text, &ext);
+diff --git a/render/text_cache.hpp b/render/text_cache.hpp
+index 7f507e0..a0e2f63 100644
+--- a/render/text_cache.hpp
++++ b/render/text_cache.hpp
+@@ -32,6 +32,7 @@ public:
+         uint64_t last_used = 0;
+     };
+ 
++    void clear();
+     // Renders `text` into the cache if it is not there yet.
+     void ensure(const char* text);
+     // The entry for `text`, rendered first if need be; null if it can't be.
+diff --git a/tools/test/canvas_test.cpp b/tools/test/canvas_test.cpp
+index 523f0cc..4df9be7 100644
+--- a/tools/test/canvas_test.cpp
++++ b/tools/test/canvas_test.cpp
+@@ -78,7 +78,7 @@ struct Recorder : render::Canvas {
+     void video_quad(render::ImageId, const float*, const float*, float) override {}
+     void image_warp_quad(render::ImageId, const float*, const float*, float) override {}
+     bool snapshot(render::ImageId&, int, int) override { return false; }
+-    bool begin_layer(render::ImageId&, int, int, bool) override { return false; }
++    bool begin_layer(render::ImageId&, int, int, bool, bool) override { return false; }
+     void end_layer(int, int) override {}
+     void copy_quad(render::ImageId, const float*, const float*, float, bool) override {}
+     void triangles(const float*, int, const float*, bool strip) override { flag = strip; }
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index b3a0561..1b95769 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -93,6 +93,7 @@ namespace {
+ std::vector<uint8_t> g_pixels;   // the last frame, RGBA, top row first
+ int g_w = 0, g_h = 0;
+ bool g_want = false;
++clock_t g_drawn = 0;             // the CPU time when the last frame was drawn, before it is read back
+ // 1.10-sq: the voice prompts a clip asks for, by its frame (says.txt beside the frames)
+ static const int* g_say_frame = nullptr;
+ static FILE* g_say_log = nullptr;
+@@ -379,7 +380,7 @@ int main(int argc, char** argv) {
+     // PandoraOS 1.8: the styles after ARENA FULL by name too (OSD::HudStyle's order).
+     static const char* const kNames[] = {"off", "canopy", "arena", "arena_full", "jet", "minimal", "race", "kino", "rand",
+                                          "cockpit", "analog", "arcade", "mecha", "dashboard", "ticker", "sticker",
+-                                         "taktik", "telemetrie", "squad"};
++                                         "taktik", "telemetrie", "squad", "torontofpv"};
+     int overlay = -1;
+     for (int i = 0; i < (int)(sizeof(kNames) / sizeof(kNames[0])); ++i) if (style == kNames[i]) overlay = i;
+     if (overlay < 0) { fprintf(stderr, "unknown style %s\n", style.c_str()); return 2; }
+@@ -443,6 +444,8 @@ int main(int argc, char** argv) {
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {
+         if (!g_want) return;
++        glFinish();
++        g_drawn = clock();
+         g_w = w; g_h = h;
+         std::vector<uint8_t> raw((size_t)w * h * 4);
+         glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
+@@ -602,7 +605,7 @@ int main(int argc, char** argv) {
+         const std::string want = std::string(",") + sums + ",";
+         osd.test_hud_demo(true);
+         r.video(2500);
+-        for (int st = 1; st <= 17; ++st) {
++        for (int st = 1; st <= 19; ++st) {
+             if (want != ",all," && want.find("," + std::to_string(st) + ",") == std::string::npos) continue;
+             osd.test_hud_style(st);
+             for (int i = 0; i < 30; ++i) { osd.test_hud_demo_time(5.0f + 0.04f * i, 1); osd.test_frame(); }
+@@ -770,7 +773,7 @@ int main(int argc, char** argv) {
+                     const clock_t b0 = clock();   // the CPU's: the test's clock is made up
+                     g_want = true; osd.test_frame(); g_want = false;
+                     if (getenv("HUD_CLIP_MS"))   // 1.12.2-t6: what each frame of the clip costs
+-                        printf("ms %d %.2f\n", frame, (clock() - b0) * 1000.0 / CLOCKS_PER_SEC);
++                        printf("ms %d %.2f %.2f\n", frame, (clock() - b0) * 1000.0 / CLOCKS_PER_SEC, (g_drawn - b0) * 1000.0 / CLOCKS_PER_SEC);   // with the read-back, without
+                     char path[512]; snprintf(path, sizeof(path), "%s/%05d.png", dir, frame++);
+                     if (!skip_png) write_png(path);
+                 }
+-- 
+2.43.0
+

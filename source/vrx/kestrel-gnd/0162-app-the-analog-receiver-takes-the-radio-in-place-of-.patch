@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:10:09 +0100
+Subject: [PATCH 162/198] app: the analog receiver takes the radio in place of
+ the HD link when asked for; its picture 4:3; the screen let go of the other
+ receiver's pictures at each switch
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ analog/receiver.cpp | 12 ++++-----
+ analog/receiver.hpp | 10 +++++---
+ app/main.cpp        | 15 +++++++++--
+ app/wiring.cpp      | 62 ++++++++++++++++++++++++++++++++++++++++-----
+ app/wiring.hpp      |  7 +++--
+ display/drm.cpp     | 16 ++++++++++++
+ hud/parts.hpp       |  2 ++
+ 7 files changed, 104 insertions(+), 20 deletions(-)
+
+diff --git a/analog/receiver.cpp b/analog/receiver.cpp
+index 4a69975..b7a74e6 100644
+--- a/analog/receiver.cpp
++++ b/analog/receiver.cpp
+@@ -479,7 +479,7 @@ int Receiver::free_buffer() const {
+ uint64_t Receiver::queue(int b, int vis, bool complete, uint64_t pts, bool early, uint64_t rows_in_us) {
+     auto du = std::make_shared<DecodedUnit>();
+     const uint64_t now = get_time_us();
+-    du->pts = pts ? pts : ++seq_;
++    du->pts = pts == kPtsZero ? 0 : pts ? pts : ++seq_;
+     du->width = kCols;
+     du->height = (uint32_t)vis;
+     du->recv_ts = du->dec_start_ts = du->dec_end_ts = now;
+@@ -747,12 +747,13 @@ void Receiver::poll_engine() {
+     });
+ }
+ 
+-void Receiver::queue_black() {
++void Receiver::clear_screen(bool leaving) {
++    sink_->request_flush();
+     const int b = free_buffer();
+     if (b < 0) return;
+     memset(bufs_[b].map, 16, (size_t)pitch_ * kRows);
+     memset(bufs_[b].map + (size_t)pitch_ * kRows, 128, (size_t)pitch_ * kRows / 2);
+-    queue(b, kRows, true);
++    queue(b, kRows, true, leaving ? kPtsZero : 0);
+ }
+ 
+ namespace {
+@@ -872,8 +873,7 @@ std::string Receiver::session(const std::atomic<bool>& stop, bool standard, uint
+     g_rx = nullptr;
+     // The engine turned its client's heartbeat off (its echoes cost stream time).
+     arlink_set_heartbeat(120);
+-    sink_->request_flush();   // the pictures in flight let go of our buffers
+-    queue_black();            // no old analog picture until HD's comes
++    clear_screen(true);   // the pictures in flight let go of our buffers; no old analog picture until HD's comes
+     // kestrel-gnd stopping (S70kestrel stop: SIGINT, kill -9 6 s later): the
+     // system put back now, the radio's reload (bb_only.sh, seconds) left to
+     // finish on its own - the rest of the shutdown (the recording closed, the
+@@ -901,7 +901,7 @@ void Receiver::run(const std::atomic<bool>& stop) {
+         fprintf(stderr, "analog: no picture buffers: staying in HD\n");
+         error = "ANALOG DID NOT START";
+     } else {
+-        queue_black();   // no old HD picture behind the messages
++        clear_screen(false);   // no old HD picture behind the messages
+         Retry retry;
+         while (want_ && !stop) {
+             uint64_t ran_us = 0;
+diff --git a/analog/receiver.hpp b/analog/receiver.hpp
+index f4c5bf5..53470d4 100644
+--- a/analog/receiver.hpp
++++ b/analog/receiver.hpp
+@@ -61,8 +61,11 @@ public:
+     // (the engine's threads take theirs from it, then set their own).
+     bool wants_analog() const { return want_.load(); }
+     void run(const std::atomic<bool>& stop);
+-    // PandoraOS: a display that shows nothing old: one black picture.
+-    void queue_black();
++    // PandoraOS: what the display still holds of the other receiver's pictures
++    // let go, and one black picture up. leaving: numbered 0, below any of the
++    // HD stream's that follow (the renderer drops a picture older than the one
++    // it shows).
++    void clear_screen(bool leaving);
+ 
+     // The engine's callbacks (C), forwarded here.
+     void on_field(const uint8_t* luma, int lines, int pal, double line_us = 0);
+@@ -83,7 +86,8 @@ private:
+     bool make_buffers();
+     void free_buffers();
+     int free_buffer() const;
+-    // pts 0: the next one; early: a field put up as its rows come (LOW
++    static constexpr uint64_t kPtsZero = ~0ull;
++    // pts 0: the next one (kPtsZero: number 0); early: a field put up as its rows come (LOW
+     // DELAY), its whole one following with the same pts; rows_in_us: when
+     // its last row was written (0: now).
+     uint64_t queue(int b, int vis, bool complete, uint64_t pts = 0, bool early = false, uint64_t rows_in_us = 0);
+diff --git a/app/main.cpp b/app/main.cpp
+index 917b740..87df861 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "analog/receiver.hpp"
+ #include "app/input.hpp"
+ #include "app/options.hpp"
+ #include "app/signals.hpp"
+@@ -31,6 +32,7 @@
+ #include "hud/settings.hpp"
+ #include "motion/tricks.hpp"
+ #include "kestrel_gnd_config.h"
++#include "kestrel_gnd_features.h"
+ #include "platform/platform.hpp"
+ #include "radio/ar8030_sky.hpp"
+ #include "radio/bb_watchdog.hpp"
+@@ -180,9 +182,17 @@ int main(int argc, char **argv)
+ 	// The radio's model, which implements the parts the radio carries, never
+ 	// freed: the HUD and the web view may call them after the radio has stopped.
+ 	radio::Model& radio_model = *new radio::Model(g_settings);
++	// The analog receiver (analog/): only on the VRX Pro and only with its
++	// radio image in the rootfs. Whole fields, whatever the render mode.
++	// Never freed, as the model: the HUD holds it.
++	analog::Receiver* analog_rx = nullptr;
++	const bool analog_box = KESTREL_BOARD_VRXPRO != 0;
++	if (analog_box && dev && !g_disable_gl && analog::installed())
++		analog_rx = new analog::Receiver(g_settings, dev.get(), false);
++	printf("analog: receiver %s\n", analog_rx ? "available (RADIO > Receiver); this start is in HD" : "not installed");
+ 	const hud::Parts parts{radio_model.camera(), radio_model.encoder(), radio_model.air_radio(),
+ 	                       radio_model.air_unit(), radio_model.fc(), radio_model.radio(),
+-	                       radio_model.timing()};
++	                       radio_model.timing(), analog_rx};
+ 	input_set_radio(&radio_model.radio());
+ 
+ 	std::shared_ptr<OSD> osd;
+@@ -216,6 +226,7 @@ int main(int argc, char **argv)
+ 		renderer = platform::make_presenter(dev, render_mode, g_settings, on_frame_size, osd, &signal_stop,
+ 		                                    console_stats);
+ 		vdec = platform::make_decoder(codec, decoder_name, renderer, dev, &signal_stop);
++		if (analog_rx) analog_rx->set_sink(renderer);
+ 	}
+ 
+     // 2. Start Video/UI threads IMMEDIATELY
+@@ -352,7 +363,7 @@ int main(int argc, char **argv)
+ 		strip_joiner = [renderer, dev] { return platform::make_strip_joiner(renderer, dev); };
+ 	}
+ 	run_radio(radio_model, ar_cfg, g_settings, codec, vdec, osd, &signal_stop, o.ar8030_slot, o.ar8030_port,
+-	          std::move(strip_decoder), std::move(strip_joiner));
++	          std::move(strip_decoder), std::move(strip_joiner), analog_rx);
+ 
+ 	////////////////////////////////////////////// MPI CLEANUP
+ 	bb_watchdog_stop();   // a deliberate exit is not a wedge
+diff --git a/app/wiring.cpp b/app/wiring.cpp
+index 7e74bac..f6faff7 100644
+--- a/app/wiring.cpp
++++ b/app/wiring.cpp
+@@ -1,5 +1,7 @@
+ #include "app/wiring.hpp"
+ 
++#include "analog/receiver.hpp"
++#include "base/time_util.h"
+ #include "dvr/dvr_sink.hpp"
+ #include "dvr/dvr.hpp"
+ #include "dvr/sidecars.hpp"
+@@ -7,17 +9,36 @@
+ #include "hud/osd.hpp"
+ #include "motion/imu_reader.hpp"
+ #include "radio/ar8030_link.hpp"
++#include "radio/bb_watchdog.hpp"
+ #include "radio/model.hpp"
+ 
+-void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
+-               const VideoCodec& codec, std::shared_ptr<Vdec> vdec,
+-               std::shared_ptr<OSD> osd, std::atomic<bool>* stop, int slot, int port,
+-               radio::StripVideo::MakeDecoder strip_decoder,
+-               std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner) {
++#include <cstdio>
++#include <thread>
++#include <unistd.h>
++
++namespace {
++
++// One HD session: the AR8030 link until stop, or until analog is asked for.
++// The link watches a stop of its own, set from either.
++void run_hd(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
++            const VideoCodec& codec, std::shared_ptr<Vdec> vdec,
++            std::shared_ptr<OSD> osd, std::atomic<bool>* stop, int slot, int port,
++            const radio::StripVideo::MakeDecoder& strip_decoder,
++            const std::function<std::unique_ptr<hal::StripJoiner>()>& strip_joiner,
++            analog::Receiver* analog) {
++    std::atomic<bool> hd_stop{false};
++    // Without an analog receiver the link has the program's stop itself, as always.
++    std::thread watch;
++    if (analog) watch = std::thread([&] {
++        while (!hd_stop) {
++            if (*stop || analog->wants_analog()) hd_stop = true;
++            else usleep(50000);
++        }
++    });
+     // The radio: the AR8030, reporting to its model, writing its streams.
+-    auto link = std::make_shared<Ar8030Link>(model, cfg, settings, codec, vdec, stop, "127.0.0.1", 50000,
++    auto link = std::make_shared<Ar8030Link>(model, cfg, settings, codec, vdec, analog ? &hd_stop : stop, "127.0.0.1", 50000,
+                                              slot, port);
+-    if (strip_decoder && strip_joiner) link->set_strips(std::move(strip_decoder), std::move(strip_joiner));
++    if (strip_decoder && strip_joiner) link->set_strips(strip_decoder, strip_joiner);
+     // What reads it besides the HUD (which watched its parts when it was
+     // made): the air unit's IMU samples, and the recording, a video sink -
+     // each on a thread of its own.
+@@ -27,8 +48,35 @@ void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
+     DvrSink dvr_sink(codec, DvrRecorder::instance(), [osd] { return osd && osd->is_dvr_screen_enabled(); });
+     link->add_video_sink(&dvr_sink);
+     link->run();
++    const uint64_t t0 = get_time_us();
+     // Stopped: its threads joined (the destructor), then its readers here let go.
+     link.reset();
+     motion::ImuStream::get().set_sink(nullptr);
+     imu.reset();
++    hd_stop = true;
++    if (watch.joinable()) watch.join();
++    if (analog && !*stop) printf("analog: the HD link let go of the radio in %.1f s\n", (double)(get_time_us() - t0) / 1e6);
++}
++
++}  // namespace
++
++void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
++               const VideoCodec& codec, std::shared_ptr<Vdec> vdec,
++               std::shared_ptr<OSD> osd, std::atomic<bool>* stop, int slot, int port,
++               radio::StripVideo::MakeDecoder strip_decoder,
++               std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner,
++               analog::Receiver* analog) {
++    do {
++        if (analog && analog->wants_analog()) {
++            // The HD link has closed the radio: the analog session reloads it
++            // with the analog image, and with its own firmware on the way back.
++            // The bring-up watchdog watches the HD link only: not meanwhile.
++            model.link_state(0);
++            bb_watchdog_suspend(true);
++            analog->run(*stop);
++            bb_watchdog_suspend(false);
++            continue;
++        }
++        run_hd(model, cfg, settings, codec, vdec, osd, stop, slot, port, strip_decoder, strip_joiner, analog);
++    } while (analog && !*stop);
+ }
+diff --git a/app/wiring.hpp b/app/wiring.hpp
+index e4b472d..35f2b80 100644
+--- a/app/wiring.hpp
++++ b/app/wiring.hpp
+@@ -16,12 +16,15 @@ class Vdec;
+ class OSD;
+ struct Ar8030Config;
+ namespace radio { class Model; }
++namespace analog { class Receiver; }
+ 
+ // Runs the radio on this thread until stop is set. strip_decoder and
+ // strip_joiner: what strips are decoded and joined with (none: the air unit
+-// is not asked for strips).
++// is not asked for strips). analog: the analog receiver, which has the radio
++// instead of the HD link while it is asked for (null: HD only).
+ void run_radio(radio::Model& model, const Ar8030Config& cfg, Settings& settings,
+                const VideoCodec& codec, std::shared_ptr<Vdec> vdec,
+                std::shared_ptr<OSD> osd, std::atomic<bool>* stop, int slot, int port,
+                radio::StripVideo::MakeDecoder strip_decoder = nullptr,
+-               std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner = nullptr);
++               std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner = nullptr,
++               analog::Receiver* analog = nullptr);
+diff --git a/display/drm.cpp b/display/drm.cpp
+index 26a123a..9a5c676 100644
+--- a/display/drm.cpp
++++ b/display/drm.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include "display/drm.hpp"
+ #include "display/settings.hpp"
++#include "hal/analog_view.hpp"
+ #include "hal/plane_rules.hpp"
+ #include "base/ltrace.hpp"
+ #include "base/restart.hpp"
+@@ -1189,6 +1190,21 @@ void DrmDevice::video_geometry(const Tile& tile, int &dx, int &dy, int &dw, int
+     sx = 0; sy = 0; sw = (int)video_frm_width; sh = (int)video_frm_height;
+     const hal::PlaneRules &pr = hal::plane_rules();
+     const int a = pr.align;
++    // The analog picture is 4:3 (kestrel-gnd): in a 4:3 part of the rectangle
++    // (0), or filling its width with top and bottom cut (2, ZOOM); 1 stretches
++    // it. Not in a gallery tile, which places the picture itself.
++    const int aspect = hal::g_analog_aspect.load(std::memory_order_relaxed);
++    if (!tile.active && (aspect == 0 || aspect == 2) && 3 * dw > 4 * dh && sh >= 4 * a) {
++        if (aspect == 0) {
++            const int w43 = pr.down(dh * 4 / 3);
++            dx += pr.down((dw - w43) / 2);
++            dw = w43;
++        } else {
++            const int keep = pr.down((int)((int64_t)sh * 4 * dh / (3 * (int64_t)dw)));
++            sy = pr.down((sh - keep) / 2);
++            sh = std::max(a, keep);
++        }
++    }
+     if (!tile.active || tile.w < a || tile.h < a || sw < a || sh < a) return;
+ 
+     int x0, y0, x1, y1;
+diff --git a/hud/parts.hpp b/hud/parts.hpp
+index b83049f..0654d66 100644
+--- a/hud/parts.hpp
++++ b/hud/parts.hpp
+@@ -7,6 +7,7 @@
+ #include "system/air/fc.hpp"
+ #include "system/air/radio.hpp"
+ #include "system/air/unit.hpp"
++#include "system/gnd/analog.hpp"
+ #include "system/gnd/radio.hpp"
+ #include "system/gnd/timing.hpp"
+ 
+@@ -20,6 +21,7 @@ struct Parts {
+     air::Fc& fc;
+     gnd::Radio& radio;
+     gnd::Timing& timing;
++    gnd::Analog* analog = nullptr;   // the analog receiver; null where the box cannot have one
+ };
+ 
+ }  // namespace hud
+-- 
+2.43.0
+

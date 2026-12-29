@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:04:54 +0100
+Subject: [PATCH 190/198] tools/p1: the P1 packages from this tree - fonts cut
+ to the texts and checked, the runtime's files listed with their licences, the
+ HUD styles' fonts
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/p1/NOTICE          |  18 +++++++
+ tools/p1/etc/fonts.conf  |  10 ++++
+ tools/p1/fonts.py        | 101 +++++++++++++++++++++++++++++++++++++++
+ tools/p1/newc.py         |  29 +++++++++++
+ tools/p1/pack.py         |  67 ++++++++++++++++++++++++++
+ tools/p1/pack_air.sh     |   8 ++++
+ tools/p1/pack_gnd.sh     |  16 +++++++
+ tools/p1/runtime_list.py |  54 +++++++++++++++++++++
+ tools/p1/toolchain.cmake |  10 ++++
+ tools/p1/unfwu.py        |   7 +++
+ 10 files changed, 320 insertions(+)
+ create mode 100644 tools/p1/NOTICE
+ create mode 100644 tools/p1/etc/fonts.conf
+ create mode 100755 tools/p1/fonts.py
+ create mode 100644 tools/p1/newc.py
+ create mode 100644 tools/p1/pack.py
+ create mode 100755 tools/p1/pack_air.sh
+ create mode 100755 tools/p1/pack_gnd.sh
+ create mode 100755 tools/p1/runtime_list.py
+ create mode 100644 tools/p1/toolchain.cmake
+ create mode 100644 tools/p1/unfwu.py
+
+diff --git a/tools/p1/NOTICE b/tools/p1/NOTICE
+new file mode 100644
+index 0000000..83332c1
+--- /dev/null
++++ b/tools/p1/NOTICE
+@@ -0,0 +1,18 @@
++PandoraOS for the BETAFPV P1 HD VRX - the runtime (/opt/kestrel)
++
++bin/kestrel-gnd   PandoraOS (a fork of kestrel-gnd from fpvOS by gehee, GPL v3)
++                  with the radio library ar_libre (GPL v2 or later); the
++                  radio's firmware is Open8030 (mh1412 and contributors, MIT).
++lib/              glibc (LGPL 2.1), libstdc++ and libgcc_s (GPL 3 with the GCC
++                  runtime exception), cairo (LGPL 2.1 / MPL 1.1), pixman (MIT),
++                  FreeType (FreeType licence), fontconfig (MIT), expat (MIT),
++                  libpng (libpng licence), zlib (zlib licence), brotli (MIT),
++                  bzip2 (bzip2 licence), libX11, libXext, libXrender, libXau,
++                  libXdmcp and libxcb (MIT), libbsd and libmd (BSD) - the
++                  arm64 packages of Ubuntu 24.04, stripped; their sources are
++                  in Ubuntu's archive (https://packages.ubuntu.com/noble/).
++fonts/            Pandora Display, Pandora Sans and Pandora Mono (renamed from
++                  Chakra Petch and Share Tech Mono, SIL OFL 1.1), Chakra Petch
++                  SemiBold, VT323, Press Start 2P, Bangers, Black Ops One
++                  (SIL OFL 1.1), DejaVu Sans (DejaVu licence), Noto
++                  Sans SC and JP cut down to the menu's characters (SIL OFL 1.1).
+diff --git a/tools/p1/etc/fonts.conf b/tools/p1/etc/fonts.conf
+new file mode 100644
+index 0000000..2732f98
+--- /dev/null
++++ b/tools/p1/etc/fonts.conf
+@@ -0,0 +1,10 @@
++<?xml version="1.0"?>
++<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
++<!-- PandoraOS (Ascent VRX): the HUD's fonts, in the runtime. -->
++<fontconfig>
++  <dir>/opt/kestrel/fonts</dir>
++  <cachedir>/run/kestrel-gnd/fontconfig</cachedir>
++  <config><rescan><int>0</int></rescan></config>
++  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
++  <alias><family>monospace</family><prefer><family>Pandora Mono</family></prefer></alias>
++</fontconfig>
+diff --git a/tools/p1/fonts.py b/tools/p1/fonts.py
+new file mode 100755
+index 0000000..abc8035
+--- /dev/null
++++ b/tools/p1/fonts.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""The P1's fonts: only the characters the texts need (the whole Noto CJK does not fit in its flash and memory).
++
++fonts.py make SOURCES NOTO_DIR OUT_DIR   cut NotoSansSC/JP-Medium.otf down to the texts of this source tree
++fonts.py check SOURCES FONT_DIR          ends with 1 when a text has a character its font lacks (before each packing)
++
++Which font a text is drawn with is render/text_cache.cpp's face_for(): a text with a CJK character
++goes to Noto Sans SC or JP as a whole, any other to the Pandora faces; nothing falls back per character."""
++import glob, os, re, subprocess, sys
++
++DIRS = 'analog app base dvr hal hud motion msp platform race radio region render system'.split()
++LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
++COMMENT = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'|//[^\n]*|/\*.*?\*/', re.S)
++ESC = re.compile(rb'\\(x[0-9a-fA-F]+|[0-7]{1,3}|.)', re.S)
++PLAIN = {b'n': b'\n', b't': b'\t', b'r': b'\r', b'0': b'\0'}
++
++
++def one(m):
++    e = m[1]
++    if e[:1] == b'x': return bytes([int(e[1:], 16) & 255])
++    if e[:1] in b'01234567': return bytes([int(e, 8) & 255])
++    return PLAIN.get(e, e)
++
++
++def texts(path):
++    """The string literals of a source file, neighbours joined as the compiler joins them."""
++    src = COMMENT.sub(lambda m: m[0] if m[0][0] in '"\'' else ' ', open(path, encoding='utf-8', errors='replace').read())
++    out, run, end = [], b'', None
++    for m in LITERAL.finditer(src):
++        if end is not None and src[end:m.start()].strip(): out.append(run); run = b''
++        run += ESC.sub(one, m[1].encode()); end = m.end()
++    out.append(run)
++    return [t.decode('utf-8', 'ignore') for t in out if t]
++
++
++def cjk(t): return any(0x3000 <= ord(c) <= 0xFFFF for c in t)       # has_cjk(): lead bytes E3..EF
++def drawn(t): return {c for c in t if ord(c) >= 0x20 and ord(c) != 0x7f and not 0xE000 <= ord(c) <= 0xF8FF and c not in '\ufeff\ufffd'}
++
++
++def collect(root):
++    lang, code = {}, []
++    for d in DIRS:
++        for p in glob.glob(os.path.join(root, d, '**', '*'), recursive=True):
++            if not p.endswith(('.cpp', '.hpp', '.inc', '.h', '.c')): continue
++            m = re.fullmatch(r'lang_(\w+)\.inc', os.path.basename(p))
++            (lang.setdefault(m[1], []) if m else code).extend(texts(p))
++    assert {'zh', 'ja', 'fr', 'es', 'it', 'de', 'en'} <= set(lang) and len(lang['zh']) > 500, 'not the source tree'
++    return lang, code
++
++
++def cmap(p):
++    from fontTools.ttLib import TTFont
++    return set(map(chr, TTFont(p).getBestCmap()))
++
++
++NOTO = {'zh': 'NotoSansSC-Medium.otf', 'ja': 'NotoSansJP-Medium.otf'}
++
++
++def wanted(lang, code, l):
++    s = set()
++    for t in lang[l] + code: s |= drawn(t)
++    # what may stand beside it in one text: numbers, names, the kana for what a pilot types
++    return s | set(map(chr, range(0x20, 0x7f))) | set(map(chr, range(0xa0, 0x180))) | set(map(chr, range(0x3000, 0x3100))) | set('–—…•×°±²µ→←↑↓')
++
++
++def make(root, noto, out):
++    lang, code = collect(root)
++    for l, f in NOTO.items():
++        s = wanted(lang, code, l) & cmap(os.path.join(noto, f))
++        t = os.path.join(out, f + '.txt'); open(t, 'w', encoding='utf-8').write(''.join(sorted(s)))
++        subprocess.run([sys.executable, '-m', 'fontTools.subset', os.path.join(noto, f), '--text-file=' + t, '--output-file=' + os.path.join(out, f),
++                        '--name-IDs=*', '--notdef-outline', '--no-recalc-timestamp'], check=True)
++        os.remove(t); print(f, len(s), 'characters,', os.path.getsize(os.path.join(out, f)), 'bytes')
++
++
++def check(root, fonts):
++    lang, code = collect(root)
++    have = {f: cmap(os.path.join(fonts, f)) for f in
++            (*NOTO.values(), 'PandoraSans.ttf', 'PandoraMono.ttf', 'PandoraDisplay.ttf', 'VT323-Regular.ttf', 'PressStart2P-Regular.ttf', 'Bangers-Regular.ttf', 'BlackOpsOne-Regular.ttf')}
++    bad = []
++    for l, ts in lang.items():
++        for t in ts:
++            if cjk(t): faces = [NOTO.get(l) or NOTO['zh']] if l in NOTO else list(NOTO.values())
++            else: faces = ['PandoraSans.ttf']
++            for f in faces:
++                miss = drawn(t) - have[f]
++                if miss: bad.append((l, f, ''.join(sorted(miss)), t[:60]))
++    for t in code:   # a CJK text in the code itself is drawn with either
++        if cjk(t):
++            for f in list(NOTO.values())[:1 if '语言 · 言語' in t else 2]:   # that one is always drawn with SC (hud_lang_ui.cpp)
++                miss = {c for c in drawn(t) if ord(c) >= 0x3000} - have[f]
++                if miss: bad.append(('code', f, ''.join(sorted(miss)), t[:60]))
++    for b in bad: print('MISSING', *b, sep=' | ')
++    print(sum(map(len, lang.values())) + len(code), 'texts checked,', len(bad), 'with a character missing')
++    return 1 if bad else 0
++
++
++if __name__ == '__main__':
++    if len(sys.argv) == 5 and sys.argv[1] == 'make': make(*sys.argv[2:])
++    elif len(sys.argv) == 4 and sys.argv[1] == 'check': sys.exit(check(*sys.argv[2:]))
++    else: sys.exit(__doc__)
+diff --git a/tools/p1/newc.py b/tools/p1/newc.py
+new file mode 100644
+index 0000000..7587cfc
+--- /dev/null
++++ b/tools/p1/newc.py
+@@ -0,0 +1,29 @@
++"""newc cpio: read all entries / write them back; unchanged entries stay as they were."""
++import os,struct
++F='ino mode uid gid nlink mtime size maj min rmaj rmin nlen check'.split()
++def read(b):
++    o=0; out=[]
++    while True:
++        assert b[o:o+6]==b'070701',(o,b[o:o+6])
++        h={k:int(b[o+6+8*i:o+14+8*i],16) for i,k in enumerate(F)}
++        n=b[o+110:o+110+h['nlen']-1].decode(); s=(o+110+h['nlen']+3)&~3; d=b[s:s+h['size']]; o=(s+h['size']+3)&~3
++        if n=='TRAILER!!!': return out,h
++        out.append([n,h,d])
++def write(ents,tr):
++    r=bytearray()
++    for n,h,d in ents+[['TRAILER!!!',tr,b'']]:
++        h=dict(h,size=len(d),nlen=len(n.encode())+1)
++        r+=b'070701'+b''.join(b'%08X'%h[k] for k in F)+n.encode()+b'\0'; r+=b'\0'*(-len(r)%4); r+=d; r+=b'\0'*(-len(r)%4)
++    r+=b'\0'*(-len(r)%512); return bytes(r)
++if __name__=='__main__':
++    import sys,gzip,stat
++    b=open(sys.argv[1],'rb').read()
++    if b[:4]==b'\x27\x05\x19\x56': b=b[64:]
++    if b[:2]==b'\x1f\x8b': b=gzip.decompress(b)
++    e,t=read(b); w=write(e,t); print(len(e),'entries, raw',len(b),'same when written back:',w==b, len(w))
++    for n,h,d in e:
++        p=os.path.normpath(os.path.join(sys.argv[2],n)); assert p.startswith(os.path.normpath(sys.argv[2]))
++        m=h['mode']
++        if stat.S_ISDIR(m): os.makedirs(p,exist_ok=True)
++        elif stat.S_ISREG(m): os.makedirs(os.path.dirname(p),exist_ok=True); open(p,'wb').write(d); os.chmod(p,m&0o755|0o600)
++        elif stat.S_ISLNK(m) and not os.path.lexists(p): os.makedirs(os.path.dirname(p),exist_ok=True); os.symlink(d.decode(),p)
+diff --git a/tools/p1/pack.py b/tools/p1/pack.py
+new file mode 100644
+index 0000000..568ef2b
+--- /dev/null
++++ b/tools/p1/pack.py
+@@ -0,0 +1,67 @@
++"""Put PandoraOS's program into fpvOS's public P1 bundle: everything else stays byte for byte."""
++import sys,struct,zlib,hashlib,gzip,stat
++import importlib.util as u
++import os
++sp=u.spec_from_file_location('newc',os.path.join(os.path.dirname(os.path.abspath(__file__)),'newc.py')); newc=u.module_from_spec(sp); sp.loader.exec_module(newc)
++what,label,base,prog,out=sys.argv[1:6]
++SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35'}[what]
++LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216)}[what]
++b=open(base,'rb').read(); assert hashlib.sha256(b).hexdigest()==SUM,'not the public base bundle'
++v,board,size,n=struct.unpack_from('<IIII',b,8); assert (v,board,n,size)==(1,LIM[0],3,len(b)); assert zlib.crc32(b[:508]+b'\0'*4)==struct.unpack_from('<I',b,508)[0]
++secs=[];o=512
++for i in range(3):
++    nm,l,h,f=struct.unpack_from('<32sI64sI',b,96+104*i); p=b[o:o+l]; o+=l; assert hashlib.sha256(p).hexdigest()==h.decode(); secs.append([nm,p,f])
++ents,tr=newc.read(gzip.decompress(secs[2][1])); d=open(prog,'rb').read()
++rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sha256':(hashlib.sha256(d).hexdigest()+'  runtime.squashfs\n').encode()},
++     'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[what]
++done=set()
++for e in ents:
++    k=e[0].lstrip('./')
++    if k in rep: assert stat.S_ISREG(e[1]['mode']) and e[1]['nlink']==1; e[2]=rep[k]; done.add(k)
++assert done==set(rep),set(rep)-done
++# PandoraOS p1t4: start-up fixes in fpvOS's scripts, and tools nothing on the unit calls left out (RAM, start, install)
++import os
++def ed(path,prs):
++    e=[x for x in ents if x[0].lstrip('./')==path]; assert len(e)==1 and stat.S_ISREG(e[0][1]['mode']) and e[0][1]['nlink']==1,path
++    t=e[0][2].decode()
++    for a,b in prs: assert t.count(a)==1,(path,a); t=t.replace(a,b)
++    e[0][2]=t.encode()
++ed('etc/init.d/S44ar9311-radio',[('[ "$i" -lt 20 ]','[ "$i" -lt 200 ]'),('\t\tsleep 1\n','\t\tsleep 0.1\n')])
++if what=='air':
++    # a radio chip that hangs is reset by the launcher (kestrel-air leaves the mark), and without
++    # factory calibration the app keeps to the low power the radio was started with
++    ed('usr/bin/kestrel-air-run',[("[ -c /dev/arlink0 ] || {",'''lost=/run/kestrel-air/radio-lost
++if [ -e "$lost" ] || { [ -d /sys/module/arlink ] && [ ! -c /dev/arlink0 ]; }; then
++    rm -f "$lost"
++    firmware=open8030.img config=open8030.json
++    [ ! -r /etc/default/ar9311-radio ] || . /etc/default/ar9311-radio
++    echo 'Radio lost: resetting its chip' >&2
++    /usr/libexec/fpvos-usb/chip-load /lib/firmware "$firmware" "$config" ||
++        echo 'Radio: the chip did not come back' >&2
++fi
++[ -c /dev/arlink0 ] || {''')])
++    ed('etc/init.d/S44ar9311-radio',[('/run/ar9311-radio/config.json "$calibration_fallback_power" || exit 1\n',
++       '/run/ar9311-radio/config.json "$calibration_fallback_power" || exit 1\n\t\t\t\techo "$calibration_fallback_power" > /run/ar9311-radio/max-dbm || exit 1\n')])
++if what=='air':   # busybox init takes a plain reboot only after every sysinit line, the sleep and the camera start included
++    ed('etc/init.d/S47radio-check',[('\t\treboot\n\t\tsleep 60   # init is on its way down: start nothing after this\n',
++       '\t\t/etc/init.d/S45settings stop; /etc/init.d/S40ar9311-usb stop\n\t\tsync; reboot -f   # now: init would first run every later start line\n\t\tsleep 60\n')])
++if what=='gnd':
++    DROP=set('e2fsck mke2fs tune2fs dumpe2fs badblocks e2undo e2freefrag e4crypt filefrag logsave mklost+found fsck e2mmpstatus modetest vbltest proptest modeprint drmdevice nandtest memtester mtd_debug ubinize ubiformat fsck.ext2 fsck.ext3 fsck.ext4 mkfs.ext2 mkfs.ext3 mkfs.ext4 e2label findfs'.split())
++    gone=[e for e in ents if os.path.dirname(e[0].lstrip('./')) in('sbin','usr/sbin','bin','usr/bin') and os.path.basename(e[0]) in DROP]
++    names={os.path.basename(e[0]) for e in gone}
++    for e in ents:   # nothing that stays may name one of them, nor be a link to one
++        if e in gone: continue
++        if stat.S_ISLNK(e[1]['mode']): assert os.path.basename(e[2].decode()) not in names,(e[0],e[2])
++        if stat.S_ISREG(e[1]['mode']) and e[2][:2]==b'#!':
++            for w in e[2].decode('utf8','replace').replace('/',' ').replace('"',' ').split(): assert w not in names,(e[0],w)
++    for e in gone: assert e[1]['nlink']==1 or all(x in gone for x in ents if x[1]['ino']==e[1]['ino'] and x[1]['nlink']>1),e[0]
++    print('left out',len(gone),sorted(names)); ents=[e for e in ents if e not in gone]
++secs[2][1]=gzip.compress(newc.write(ents,tr),9,mtime=0)
++for (nm,p,f),l in zip(secs,LIM[1]): assert 0<len(p)<=l,(nm,len(p),l)
++h=bytearray(b[:512]); lab=label.encode(); assert 0<len(lab)<64
++struct.pack_into('<I64s',h,16,512+sum(len(s[1]) for s in secs),b'')
++struct.pack_into('<IIII64s',h,8,1,board,512+sum(len(s[1]) for s in secs),3,lab)
++for i,(nm,p,f) in enumerate(secs): struct.pack_into('<32sI64sI',h,96+104*i,nm,len(p),hashlib.sha256(p).hexdigest().encode(),f)
++struct.pack_into('<I',h,508,0); struct.pack_into('<I',h,508,zlib.crc32(bytes(h)))
++r=bytes(h)+b''.join(s[1] for s in secs); assert len(r)<=LIM[2]; open(out,'wb').write(r)
++print(out,len(r),hashlib.sha256(r).hexdigest(),[len(s[1]) for s in secs])
+diff --git a/tools/p1/pack_air.sh b/tools/p1/pack_air.sh
+new file mode 100755
+index 0000000..da12c67
+--- /dev/null
++++ b/tools/p1/pack_air.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# pack_air.sh KESTREL_AIR BASE.fwu VERSION OUT_DIR - PandoraOS Air for the BETAFPV P1 Air, in fpvOS's public bundle.
++set -e
++H=$(cd "$(dirname "$0")" && pwd); BIN=$1; BASE=$2; V=$3; OUT=$4/PandoraOS-$V-P1-Air.fwu
++T=$(mktemp -d); trap 'rm -rf $T' EXIT
++aarch64-linux-gnu-strip -o $T/kestrel-air "$BIN"
++strings $T/kestrel-air | grep -qxF "pandora-$V" || { echo "the program is not version pandora-$V"; exit 1; }
++python3 -I "$H/pack.py" air "PandoraOS Air $V" "$BASE" $T/kestrel-air "$OUT"
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+new file mode 100755
+index 0000000..a48518c
+--- /dev/null
++++ b/tools/p1/pack_gnd.sh
+@@ -0,0 +1,16 @@
++#!/bin/bash
++# pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR
++# PandoraOS for the BETAFPV P1 HD VRX: fpvOS's public bundle with the receiver's runtime replaced by ours
++# (our program, open libraries, fonts). Kernel and device tree unchanged. Not packed when a text has a
++# character the fonts lack, when a library is not on the list, or when the program was built with another version.
++set -e
++H=$(cd "$(dirname "$0")" && pwd); BIN=$1; RT=$2; BASE=$3; V=$4; OUT=$5/PandoraOS-$V-P1-HD-VRX.fwu
++T=$(mktemp -d); trap 'rm -rf $T' EXIT
++python3 -I "$H/fonts.py" check "$H/../.." "$RT/fonts"
++cp -a "$RT" $T/rt; cp "$H/etc/fonts.conf" $T/rt/etc/fonts/fonts.conf; cp "$H/NOTICE" $T/rt/NOTICE
++aarch64-linux-gnu-strip -o $T/rt/bin/kestrel-gnd "$BIN"; chmod 755 $T/rt/bin/kestrel-gnd
++strings $T/rt/bin/kestrel-gnd | grep -qxF "$V" || { echo "the program is not version $V"; exit 1; }
++python3 -I "$H/runtime_list.py" $T/rt
++find $T/rt -exec touch -h -d '2026-12-23T00:00:00Z' {} +
++mksquashfs $T/rt $T/runtime.squashfs -comp gzip -b 131072 -all-root -noappend -no-progress -mkfs-time 1797984000 -quiet >/dev/null
++python3 -I "$H/pack.py" gnd "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT"
+diff --git a/tools/p1/runtime_list.py b/tools/p1/runtime_list.py
+new file mode 100755
+index 0000000..9983693
+--- /dev/null
++++ b/tools/p1/runtime_list.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++"""runtime_list.py DIR: what the P1's runtime holds, each file with where it is from and its licence.
++Ends with 1 at a file not listed here, so nothing of BETAFPV's or Artosyn's gets in by accident,
++or at a library that is not Ubuntu's own, byte for byte (stripped)."""
++import glob, os, subprocess, sys, tempfile
++
++U = 'Ubuntu 24.04 '
++LIBS = {
++    'ld-linux-aarch64.so.1': (U + 'libc6', 'LGPL 2.1'), 'libc.so.6': (U + 'libc6', 'LGPL 2.1'), 'libm.so.6': (U + 'libc6', 'LGPL 2.1'),
++    'libgcc_s.so.1': (U + 'libgcc-s1', 'GPL 3 + GCC runtime exception'), 'libstdc++.so.6': (U + 'libstdc++6', 'GPL 3 + GCC runtime exception'),
++    'libcairo.so.2': (U + 'libcairo2', 'LGPL 2.1 / MPL 1.1'), 'libpixman-1.so.0': (U + 'libpixman-1-0', 'MIT'),
++    'libfreetype.so.6': (U + 'libfreetype6', 'FreeType licence'), 'libfontconfig.so.1': (U + 'libfontconfig1', 'MIT-style'),
++    'libexpat.so.1': (U + 'libexpat1', 'MIT'), 'libpng16.so.16': (U + 'libpng16-16t64', 'libpng licence'), 'libz.so.1': (U + 'zlib1g', 'zlib licence'),
++    'libbrotlicommon.so.1': (U + 'libbrotli1', 'MIT'), 'libbrotlidec.so.1': (U + 'libbrotli1', 'MIT'), 'libbz2.so.1.0': (U + 'libbz2-1.0', 'bzip2 licence'),
++    'libX11.so.6': (U + 'libx11-6', 'MIT'), 'libXau.so.6': (U + 'libxau6', 'MIT'), 'libXdmcp.so.6': (U + 'libxdmcp6', 'MIT'),
++    'libXext.so.6': (U + 'libxext6', 'MIT'), 'libXrender.so.1': (U + 'libxrender1', 'MIT'), 'libxcb.so.1': (U + 'libxcb1', 'MIT'),
++    'libxcb-render.so.0': (U + 'libxcb-render0', 'MIT'), 'libxcb-shm.so.0': (U + 'libxcb-shm0', 'MIT'),
++    'libbsd.so.0': (U + 'libbsd0', 'BSD'), 'libmd.so.0': (U + 'libmd0', 'BSD'),
++}
++OFL = 'SIL OFL 1.1'
++FILES = {
++    'NOTICE': ('PandoraOS', 'text'), 'etc/fonts/fonts.conf': ('PandoraOS', 'GPL 3'), 'share/background.png': ('PandoraOS', 'GPL 3'),
++    'bin/kestrel-gnd': ('PandoraOS, from kestrel-gnd (fpvOS, gehee), with ar_libre', 'GPL 3; ar_libre GPL 2 or later'),
++    'fonts/PandoraSans.ttf': ('Chakra Petch, renamed', OFL), 'fonts/PandoraDisplay.ttf': ('Chakra Petch, renamed', OFL),
++    'fonts/PandoraMono.ttf': ('Share Tech Mono, renamed', OFL), 'fonts/ChakraPetch-SemiBold.ttf': ('Chakra Petch', OFL),
++    'fonts/VT323-Regular.ttf': ('VT323', OFL), 'fonts/PressStart2P-Regular.ttf': ('Press Start 2P', OFL),
++    'fonts/Bangers-Regular.ttf': ('Bangers', OFL), 'fonts/BlackOpsOne-Regular.ttf': ('Black Ops One', OFL),
++    'fonts/NotoSansSC-Medium.otf': ('Noto Sans SC, cut down (fonts.py)', OFL), 'fonts/NotoSansJP-Medium.otf': ('Noto Sans JP, cut down (fonts.py)', OFL),
++    'fonts/DejaVuSans.ttf': ('DejaVu Sans', 'DejaVu / Bitstream Vera licence'), 'fonts/DejaVuSans-Bold.ttf': ('DejaVu Sans', 'DejaVu / Bitstream Vera licence'),
++    **{'fonts/' + n: ('licence text', '-') for n in ('LICENSE-DejaVu', 'OFL-ChakraPetch.txt', 'OFL-NotoSansCJK.txt', 'OFL-ShareTechMono.txt',
++                                                    'OFL-VT323.txt', 'OFL-PressStart2P.txt', 'OFL-Bangers.txt', 'OFL-BlackOpsOne.txt')},
++}
++FILES.update({'lib/' + n: v for n, v in LIBS.items()})
++
++
++def ubuntu(path):
++    n = os.path.basename(path)
++    for d in ('/usr/aarch64-linux-gnu/lib', '/usr/lib/aarch64-linux-gnu'):
++        if os.path.exists(os.path.join(d, n)):
++            with tempfile.TemporaryDirectory() as t:
++                subprocess.run(['aarch64-linux-gnu-strip', '--strip-unneeded', '-o', t + '/x', os.path.realpath(os.path.join(d, n))], check=True)
++                return open(t + '/x', 'rb').read() == open(path, 'rb').read()
++    return False
++
++
++root = sys.argv[1]
++have = sorted(os.path.relpath(p, root) for p in glob.glob(root + '/**', recursive=True) if os.path.islink(p) or not os.path.isdir(p))
++bad = 0
++for f in have:
++    if f not in FILES or os.path.islink(os.path.join(root, f)): print('NOT ON THE LIST:', f); bad = 1; continue
++    if f.startswith('lib/') and not ubuntu(os.path.join(root, f)): print('NOT UBUNTU\'S OWN:', f); bad = 1
++    print(f'{f} | {FILES[f][0]} | {FILES[f][1]} | {os.path.getsize(os.path.join(root, f))}')
++for f in sorted(set(FILES) - set(have)): print('NOT THERE:', f); bad = 1
++sys.exit(bad)
+diff --git a/tools/p1/toolchain.cmake b/tools/p1/toolchain.cmake
+new file mode 100644
+index 0000000..76315a2
+--- /dev/null
++++ b/tools/p1/toolchain.cmake
+@@ -0,0 +1,10 @@
++set(CMAKE_SYSTEM_NAME Linux)
++set(CMAKE_SYSTEM_PROCESSOR aarch64)
++set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
++set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
++set(CMAKE_C_FLAGS_INIT "-mcpu=cortex-a53")
++set(CMAKE_CXX_FLAGS_INIT "-mcpu=cortex-a53")
++set(CMAKE_FIND_ROOT_PATH /usr/aarch64-linux-gnu /usr/lib/aarch64-linux-gnu)
++set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
++set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
++set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
+diff --git a/tools/p1/unfwu.py b/tools/p1/unfwu.py
+new file mode 100644
+index 0000000..de085a4
+--- /dev/null
++++ b/tools/p1/unfwu.py
+@@ -0,0 +1,7 @@
++import struct,sys,os,hashlib,zlib
++b=open(sys.argv[1],'rb').read(); d=sys.argv[2]
++v,board,size,n=struct.unpack_from('<IIII',b,8); print(b[:8],v,hex(board),size,len(b),n,b[24:88].split(b'\0')[0], 'crc ok', zlib.crc32(b[:508])==struct.unpack_from('<I',b,508)[0])
++o=512
++for i in range(n):
++    nm,l,h,f=struct.unpack_from('<32sI64sI',b,96+104*i); nm=nm.split(b'\0')[0].decode(); p=b[o:o+l]; o+=l
++    assert hashlib.sha256(p).hexdigest()==h.decode(); print(nm,l,f); open(os.path.join(d,os.path.basename(nm)),'wb').write(p)
+-- 
+2.43.0
+

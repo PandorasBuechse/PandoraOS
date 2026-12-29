@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 03:42:58 +0100
+Subject: [PATCH 196/198] Merge ein-stand-avrx: the Ascent VRX (without Pro)
+ out of the same tree
+
+tools/p1/fonts.py: both sides leave the subtitle texts out, the one of
+ein-stand-avrx stays.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmake/pandora_soft.cmake        |  9 ++--
+ hud/settings.hpp                |  4 +-
+ tools/p1/fonts.py               |  3 +-
+ tools/p1/make_part_avrx.py      | 96 +++++++++++++++++++++++++++++++++
+ tools/p1/pack.py                | 32 ++++++++---
+ tools/p1/pack_gnd.sh            | 21 +++++---
+ tools/package_pandora_ascent.py | 78 ---------------------------
+ 7 files changed, 143 insertions(+), 100 deletions(-)
+ create mode 100755 tools/p1/make_part_avrx.py
+ delete mode 100644 tools/package_pandora_ascent.py
+
+diff --git a/cmake/pandora_soft.cmake b/cmake/pandora_soft.cmake
+index e7c222e..4b6c7b9 100644
+--- a/cmake/pandora_soft.cmake
++++ b/cmake/pandora_soft.cmake
+@@ -5,12 +5,13 @@
+ # sound track (dvr/audio_track: the AAC encoder is FFmpeg's).
+ #
+ # Libraries: cairo (and what it needs) from pkg-config; on the Ascent VRX
+-# they are the VRX Pro sysroot's, shipped with the runtime (tools/package_ascent.py).
++# and the P1 they are Ubuntu's arm64 ones, shipped with the runtime (tools/p1/pack_gnd.sh):
++# never the VRX Pro sysroot's (Cortex-A55 code, the AR9311 is a Cortex-A53).
+ 
+ if(KESTREL_HAL STREQUAL "ar9311")
+-    # The Ascent VRX: cairo and what it needs are the VRX Pro sysroot's shared
+-    # libraries, shipped in the runtime with its own glibc loader (/opt/kestrel/lib).
+-    set(PANDORA_SYSROOT "" CACHE PATH "The VRX Pro's sysroot (its usr/lib: cairo, glibc)")
++    # cairo and what it needs are shared libraries for ARMv8.0, shipped in the
++    # runtime with its own glibc loader (/opt/kestrel/lib).
++    set(PANDORA_SYSROOT "" CACHE PATH "Where usr/lib/libcairo.so is (generic arm64)")
+     if(NOT PANDORA_SYSROOT)
+         message(FATAL_ERROR "KESTREL_SOFT_HUD on the Ascent VRX needs -DPANDORA_SYSROOT=")
+     endif()
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 1b14853..c996895 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -82,8 +82,8 @@ inline constexpr Setting<int> night_dnr_fixed{"night_dnr_fixed", 0};
+ // The pilot's name on the idle screen, under the wordmark ("" for none).
+ inline constexpr Setting<std::string> pilot_name{"pilot_name", "PandorasBuechse"};
+ // PandoraOS 1.2: menus, start screen and cards - 0 off, 1 light, 2 full.
+-// The P1 draws on the CPU: off until the pilot picks more.
+-#if KESTREL_BOARD_P1GOGGLE
++// The P1 and the Ascent VRX (without Pro) draw on the CPU: off until the pilot picks more.
++#if KESTREL_BOARD_P1GOGGLE || KESTREL_BOARD_ASCENT
+ inline constexpr int kAnimDefault = 0;
+ #else
+ inline constexpr int kAnimDefault = 2;
+diff --git a/tools/p1/fonts.py b/tools/p1/fonts.py
+index 5cea8a6..f8ba715 100755
+--- a/tools/p1/fonts.py
++++ b/tools/p1/fonts.py
+@@ -10,7 +10,6 @@ import glob, os, re, subprocess, sys
+ 
+ DIRS = 'analog app base dvr hal hud motion msp platform race radio region render system'.split()
+ LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+-WRITTEN = {'sidecars.cpp'}     # its texts go into the subtitle file, nothing draws them
+ COMMENT = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'|//[^\n]*|/\*.*?\*/', re.S)
+ ESC = re.compile(rb'\\(x[0-9a-fA-F]+|[0-7]{1,3}|.)', re.S)
+ PLAIN = {b'n': b'\n', b't': b'\t', b'r': b'\r', b'0': b'\0'}
+@@ -43,7 +42,7 @@ def collect(root):
+     for d in DIRS:
+         for p in glob.glob(os.path.join(root, d, '**', '*'), recursive=True):
+             if not p.endswith(('.cpp', '.hpp', '.inc', '.h', '.c')): continue
+-            if os.path.basename(p) in WRITTEN: continue
++            if p.endswith('dvr/sidecars.cpp'): continue   # goes into the .srt file, never on the screen
+             m = re.fullmatch(r'lang_(\w+)\.inc', os.path.basename(p))
+             (lang.setdefault(m[1], []) if m else code).extend(texts(p))
+     assert {'zh', 'ja', 'fr', 'es', 'it', 'de', 'en'} <= set(lang) and len(lang['zh']) > 500, 'not the source tree'
+diff --git a/tools/p1/make_part_avrx.py b/tools/p1/make_part_avrx.py
+new file mode 100755
+index 0000000..9fb50cd
+--- /dev/null
++++ b/tools/p1/make_part_avrx.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++"""make_part_avrx.py BASE.fwu FINISHED.fwu OUT.pandora-p1
++
++Our part of a finished package for the Caddx Ascent VRX (without Pro), as the patcher's
++tools/make-pandora-p1.py makes it for the P1 (format: P1-FORMAT.md): what pack.py changed in
++fpvOS's public package and nothing else, so no part of Caddx, Artosyn or fpvOS's programs.
++Two things differ from the P1: device "avrx", and the system (third part of the .fwu)
++is a U-Boot image: 64 bytes of header, then the gzip. The header stays the base's, but for
++the length (offset 12), the data's CRC32 (24) and last its own CRC32 (4), all big-endian.
++
++A file outside MAY stops it. At the end BASE and OUT are put together again as the patcher
++has to do it (assemble), and must give FINISHED bit for bit."""
++import sys; sys.dont_write_bytecode = True
++import gzip, hashlib, importlib.util, json, os, re, struct, zipfile, zlib
++spec = importlib.util.spec_from_file_location('newc', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'newc.py'))
++newc = importlib.util.module_from_spec(spec); spec.loader.exec_module(newc)
++
++BOARD, DEVICE, END = 485, 'avrx', '-AscentVRX'
++BASE = ('fpvos-ascent-vrx-2026.11.beta1.fwu', 19823783, 'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae')
++# our program with its open libraries, and fpvOS's own start script (GPL v3), changed by us
++MAY = {'usr/share/kestrel/runtime.squashfs', 'usr/share/kestrel/runtime.sha256', 'etc/init.d/S44ar9311-radio'}
++sha = lambda b: hashlib.sha256(b).hexdigest()
++
++
++def need(ok, why):
++    if not ok: sys.exit(f'make_part_avrx: {why}')
++
++
++def fwu(b):
++    magic, v, board, size, n, label = struct.unpack_from('<8sIIII64s', b)
++    need((magic, v, board, size, n) == (b'FPVOSUP1', 1, BOARD, len(b), 3), 'not a package for the Ascent VRX')
++    need(zlib.crc32(b[:508] + bytes(4)) == struct.unpack_from('<I', b, 508)[0], 'header CRC')
++    parts, o = [], 512
++    for i in range(3):
++        name, l, h, flags = struct.unpack_from('<32sI64sI', b, 96 + 104 * i); d = b[o:o + l]; o += l
++        need(sha(d) == h.decode(), 'a part has another checksum'); parts.append((name, d, flags))
++    u = parts[2][1]
++    need(u[:4] == bytes.fromhex('27051956') and struct.unpack_from('>I', u, 12)[0] == len(u) - 64
++         and struct.unpack_from('>I', u, 24)[0] == zlib.crc32(u[64:])
++         and struct.unpack_from('>I', u, 4)[0] == zlib.crc32(u[:4] + bytes(4) + u[8:64]), 'U-Boot header of the system')
++    return label.rstrip(b'\0').decode(), parts
++
++
++def assemble(man, part, base):
++    """What the patcher does: base package + our part -> the finished package."""
++    need((len(base), sha(base)) == (man['base']['size'], man['base']['sha256']), 'not the public base package')
++    _, parts = fwu(base); u = parts[2][1]; files, tr = newc.read(gzip.decompress(u[64:]))
++    at = {e[0]: e for e in files}; need(len(at) == len(files), 'a path twice in the base')
++    for f in man['files']:
++        e = at[f['path']]; d = part[f['part']]
++        need(sha(e[2]) == f['base_sha256'] and (len(d), sha(d)) == (f['size'], f['sha256']), f['path']); e[2] = d
++    z = gzip.compress(newc.write([e for e in files if e[0] not in set(man['remove'])], tr), 9, mtime=0)
++    h = bytearray(u[:64]); struct.pack_into('>I', h, 12, len(z)); struct.pack_into('>I', h, 24, zlib.crc32(z))
++    struct.pack_into('>I', h, 4, 0); struct.pack_into('>I', h, 4, zlib.crc32(h))
++    body = [parts[0][1], parts[1][1], bytes(h) + z]
++    o = bytearray(base[:512]); struct.pack_into('<I', o, 16, 512 + sum(map(len, body))); struct.pack_into('<64s', o, 24, man['label'].encode())
++    for i, d in enumerate(body): struct.pack_into('<I64s', o, 96 + 104 * i + 32, len(d), sha(d).encode())
++    struct.pack_into('<I', o, 508, 0); struct.pack_into('<I', o, 508, zlib.crc32(o))
++    return bytes(o) + b''.join(body)
++
++
++def main(base, done, out):
++    B, F = open(base, 'rb').read(), open(done, 'rb').read()
++    need((len(B), sha(B)) == BASE[1:], 'not the public base package')
++    _, bs = fwu(B); label, fs = fwu(F)
++    need(bs[:2] == fs[:2] and bs[2][0] == fs[2][0] and bs[2][2] == fs[2][2], 'kernel or device tree changed')
++    old_l, new_l = (newc.read(gzip.decompress(p[2][1][64:]))[0] for p in (bs, fs))
++    old, new = {e[0]: e for e in old_l}, {e[0] for e in new_l}
++    need(len(old) == len(old_l) and len(new) == len(new_l) and [e[0] for e in old_l if e[0] in new] == [e[0] for e in new_l], 'files added or moved')
++    files, parts = [], {}
++    for n, h, d in new_l:
++        o = old[n]; skip = ('size', 'nlen')
++        need({k: v for k, v in h.items() if k not in skip} == {k: v for k, v in o[1].items() if k not in skip}, f'attributes changed: {n}')
++        if d == o[2]: continue
++        need(n.removeprefix('./') in MAY, f'not on the list of what may go out: {n}')
++        need(h['mode'] >> 12 == 8 and h['nlink'] == 1, f'not an ordinary file: {n}')
++        p = f'parts/{len(parts)}'; parts[p] = d
++        files.append(dict(path=n, part=p, size=len(d), sha256=sha(d), base_sha256=sha(o[2])))
++    m = re.fullmatch(r'PandoraOS ([\w.-]+)', label); need(m, f'label {label!r}')
++    need(os.path.basename(out) == f'PandoraOS-{m[1]}{END}.pandora-p1', f'must be called PandoraOS-{m[1]}{END}.pandora-p1')
++    man = dict(format='pandora-p1', v=1, device=DEVICE, version=m[1], label=label, name=f'PandoraOS-{m[1]}{END}.fwu',
++               base=dict(name=BASE[0], size=len(B), sha256=sha(B)), files=files, remove=[e[0] for e in old_l if e[0] not in new],
++               out=dict(size=len(F), sha256=sha(F)))
++    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
++        for n, d in [('manifest.json', (json.dumps(man, indent=1, ensure_ascii=False) + '\n').encode()), *parts.items()]:
++            i = zipfile.ZipInfo(n, (2026, 1, 1, 0, 0, 0)); i.compress_type = zipfile.ZIP_DEFLATED; i.external_attr = 0o644 << 16; z.writestr(i, d)
++    with zipfile.ZipFile(out) as z:   # read back from the file, put together, compared
++        got = assemble(json.loads(z.read('manifest.json')), {n: z.read(n) for n in z.namelist()}, B)
++    if got != F: os.remove(out); need(False, 'base and part do not give the finished package')
++    print(out, os.path.getsize(out), sha(open(out, 'rb').read()))
++    print('files', [f['path'] for f in files], 'removed', len(man['remove']), 'finished', man['out'], 'put together again: the same')
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 4: sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff --git a/tools/p1/pack.py b/tools/p1/pack.py
+index 2945ec1..d752436 100644
+--- a/tools/p1/pack.py
++++ b/tools/p1/pack.py
+@@ -1,20 +1,29 @@
+-"""Put PandoraOS's program into fpvOS's public P1 bundle: everything else stays byte for byte."""
++"""Put PandoraOS's program into fpvOS's public bundle for a unit with the AR9311 (gnd: P1 HD VRX, air: P1 Air,
++avrx: Caddx Ascent VRX without Pro): everything else stays byte for byte."""
+ import sys; sys.dont_write_bytecode=True
+ import struct,zlib,hashlib,gzip,stat
+ import importlib.util as u
+ import os
+ sp=u.spec_from_file_location('newc',os.path.join(os.path.dirname(os.path.abspath(__file__)),'newc.py')); newc=u.module_from_spec(sp); sp.loader.exec_module(newc)
+ what,label,base,prog,out=sys.argv[1:6]
+-SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35'}[what]
+-LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216)}[what]
++SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35','avrx':'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae'}[what]
++# the installer's own limits (fpvOS, backends/<board>/profile.json): each part, the whole package
++LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216),
++     'avrx':(485,[6291456,393216,16777216],21757952)}[what]   # its flash bank: 21 MiB less two blocks of control records
+ b=open(base,'rb').read(); assert hashlib.sha256(b).hexdigest()==SUM,'not the public base bundle'
+ v,board,size,n=struct.unpack_from('<IIII',b,8); assert (v,board,n,size)==(1,LIM[0],3,len(b)); assert zlib.crc32(b[:508]+b'\0'*4)==struct.unpack_from('<I',b,508)[0]
+ secs=[];o=512
+ for i in range(3):
+     nm,l,h,f=struct.unpack_from('<32sI64sI',b,96+104*i); p=b[o:o+l]; o+=l; assert hashlib.sha256(p).hexdigest()==h.decode(); secs.append([nm,p,f])
++uh=b''
++if what=='avrx':   # its root is in a U-Boot image: a header of 64 bytes, then the gzip
++    uh,z=secs[2][1][:64],secs[2][1][64:]; m,hc,_,ul,_,_,dc=struct.unpack_from('>7I',uh)
++    assert (m,ul,dc,hc)==(0x27051956,len(z),zlib.crc32(z),zlib.crc32(uh[:4]+b'\0'*4+uh[8:])),'U-Boot header'
++    secs[2][1]=z
+ ents,tr=newc.read(gzip.decompress(secs[2][1])); d=open(prog,'rb').read()
++same='gnd' if what=='avrx' else what
+ rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sha256':(hashlib.sha256(d).hexdigest()+'  runtime.squashfs\n').encode()},
+-     'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[what]
++     'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[same]
+ done=set()
+ for e in ents:
+     k=e[0].lstrip('./')
+@@ -46,8 +55,9 @@ fi
+ if what=='air':   # busybox init takes a plain reboot only after every sysinit line, the sleep and the camera start included
+     ed('etc/init.d/S47radio-check',[('\t\treboot\n\t\tsleep 60   # init is on its way down: start nothing after this\n',
+        '\t\t/etc/init.d/S45settings stop; /etc/init.d/S40ar9311-usb stop\n\t\tsync; reboot -f   # now: init would first run every later start line\n\t\tsleep 60\n')])
+-if what=='gnd':
++if what in('gnd','avrx'):
+     DROP=set('e2fsck mke2fs tune2fs dumpe2fs badblocks e2undo e2freefrag e4crypt filefrag logsave mklost+found fsck e2mmpstatus modetest vbltest proptest modeprint drmdevice nandtest memtester mtd_debug ubinize ubiformat fsck.ext2 fsck.ext3 fsck.ext4 mkfs.ext2 mkfs.ext3 mkfs.ext4 e2label findfs'.split())
++    if what=='avrx': DROP.discard('memtester')   # its ar9311-platform-check calls it
+     gone=[e for e in ents if os.path.dirname(e[0].lstrip('./')) in('sbin','usr/sbin','bin','usr/bin') and os.path.basename(e[0]) in DROP]
+     names={os.path.basename(e[0]) for e in gone}
+     for e in ents:   # nothing that stays may name one of them, nor be a link to one
+@@ -58,11 +68,17 @@ if what=='gnd':
+     for e in gone: assert e[1]['nlink']==1 or all(x in gone for x in ents if x[1]['ino']==e[1]['ino'] and x[1]['nlink']>1),e[0]
+     print('left out',len(gone),sorted(names)); ents=[e for e in ents if e not in gone]
+ secs[2][1]=gzip.compress(newc.write(ents,tr),9,mtime=0)
+-for (nm,p,f),l in zip(secs,LIM[1]): assert 0<len(p)<=l,(nm,len(p),l)
++if uh:
++    z=secs[2][1]; uh=bytearray(uh); struct.pack_into('>I',uh,12,len(z)); struct.pack_into('>I',uh,24,zlib.crc32(z))
++    struct.pack_into('>I',uh,4,0); struct.pack_into('>I',uh,4,zlib.crc32(bytes(uh))); secs[2][1]=bytes(uh)+z
++for (nm,p,f),l in zip(secs,LIM[1]):
++    if not 0<len(p)<=l: sys.exit(f"TOO BIG: {nm.rstrip(bytes(1)).decode()} is {len(p)} bytes, the unit takes {l}")
++total=512+sum(len(s[1]) for s in secs)
++if total>LIM[2]: sys.exit(f"TOO BIG: the package is {total} bytes, the unit takes {LIM[2]}")
+ h=bytearray(b[:512]); lab=label.encode(); assert 0<len(lab)<64
+ struct.pack_into('<I64s',h,16,512+sum(len(s[1]) for s in secs),b'')
+ struct.pack_into('<IIII64s',h,8,1,board,512+sum(len(s[1]) for s in secs),3,lab)
+ for i,(nm,p,f) in enumerate(secs): struct.pack_into('<32sI64sI',h,96+104*i,nm,len(p),hashlib.sha256(p).hexdigest().encode(),f)
+ struct.pack_into('<I',h,508,0); struct.pack_into('<I',h,508,zlib.crc32(bytes(h)))
+-r=bytes(h)+b''.join(s[1] for s in secs); assert len(r)<=LIM[2]; open(out,'wb').write(r)
+-print(out,len(r),hashlib.sha256(r).hexdigest(),[len(s[1]) for s in secs])
++r=bytes(h)+b''.join(s[1] for s in secs); assert len(r)==total<=LIM[2]; open(out,'wb').write(r)
++print(out,len(r),hashlib.sha256(r).hexdigest(),[len(s[1]) for s in secs],'free',LIM[2]-len(r))
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+index a48518c..e300cdf 100755
+--- a/tools/p1/pack_gnd.sh
++++ b/tools/p1/pack_gnd.sh
+@@ -1,16 +1,25 @@
+ #!/bin/bash
+-# pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR
+-# PandoraOS for the BETAFPV P1 HD VRX: fpvOS's public bundle with the receiver's runtime replaced by ours
++# pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR [avrx]
++# PandoraOS for the BETAFPV P1 HD VRX, or with "avrx" for the Caddx Ascent VRX (without Pro): fpvOS's public bundle with the receiver's runtime replaced by ours
+ # (our program, open libraries, fonts). Kernel and device tree unchanged. Not packed when a text has a
+-# character the fonts lack, when a library is not on the list, or when the program was built with another version.
++# character the fonts lack, when a library is not on the list, when the program was built with another version or for
++# the other unit, when it does not start on the unit's processor (Cortex-A53, in qemu), or when it is too big.
+ set -e
+-H=$(cd "$(dirname "$0")" && pwd); BIN=$1; RT=$2; BASE=$3; V=$4; OUT=$5/PandoraOS-$V-P1-HD-VRX.fwu
++H=$(cd "$(dirname "$0")" && pwd); BIN=$1; RT=$2; BASE=$3; V=$4; DEV=${6:-gnd}
++case $DEV in
++    gnd)  NAME="BETAFPV P1 HD VRX"; OUT=$5/PandoraOS-$V-P1-HD-VRX.fwu; OTHER=caddx,ascent-gnd485 ;;
++    avrx) NAME="Caddx Ascent VRX"; OUT=$5/PandoraOS-$V-AscentVRX.fwu; OTHER=betafpv,p1-goggle ;;
++    *) echo "unknown unit $DEV"; exit 1 ;;
++esac
+ T=$(mktemp -d); trap 'rm -rf $T' EXIT
+ python3 -I "$H/fonts.py" check "$H/../.." "$RT/fonts"
+-cp -a "$RT" $T/rt; cp "$H/etc/fonts.conf" $T/rt/etc/fonts/fonts.conf; cp "$H/NOTICE" $T/rt/NOTICE
++cp -a "$RT" $T/rt; cp "$H/etc/fonts.conf" $T/rt/etc/fonts/fonts.conf; sed "1s/BETAFPV P1 HD VRX/$NAME/" "$H/NOTICE" > $T/rt/NOTICE
+ aarch64-linux-gnu-strip -o $T/rt/bin/kestrel-gnd "$BIN"; chmod 755 $T/rt/bin/kestrel-gnd
+ strings $T/rt/bin/kestrel-gnd | grep -qxF "$V" || { echo "the program is not version $V"; exit 1; }
++if strings $T/rt/bin/kestrel-gnd | grep -qF "$OTHER"; then echo "the program is for the other unit"; exit 1; fi
+ python3 -I "$H/runtime_list.py" $T/rt
++LD_BIND_NOW=1 qemu-aarch64-static -cpu cortex-a53 $T/rt/lib/ld-linux-aarch64.so.1 --library-path $T/rt/lib $T/rt/bin/kestrel-gnd --help \
++    | grep -qF -- "--recordings DIR" || { echo "does not start on a Cortex-A53"; exit 1; }
+ find $T/rt -exec touch -h -d '2026-12-23T00:00:00Z' {} +
+ mksquashfs $T/rt $T/runtime.squashfs -comp gzip -b 131072 -all-root -noappend -no-progress -mkfs-time 1797984000 -quiet >/dev/null
+-python3 -I "$H/pack.py" gnd "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT"
++python3 -I "$H/pack.py" $DEV "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT"
+diff --git a/tools/package_pandora_ascent.py b/tools/package_pandora_ascent.py
+deleted file mode 100644
+index ada7806..0000000
+--- a/tools/package_pandora_ascent.py
++++ /dev/null
+@@ -1,78 +0,0 @@
+-#!/usr/bin/env python3
+-"""PandoraOS (Ascent VRX): kestrel-gnd with the PandoraOS HUD as the runtime
+-fpvOS mounts at /opt/kestrel (runtime.squashfs).
+-
+-  bin/kestrel-gnd     dynamically linked: its loader is lib/ld-linux-aarch64.so.1
+-  lib/                glibc, libstdc++, cairo and what it needs: from a prepared runtime
+-                      built for ARMv8.0 (the P1's, p1/rt53). Not the VRX Pro sysroot's:
+-                      those are Cortex-A55 code (LSE atomics), the AR9311 is a Cortex-A53,
+-                      and 1.8-avrx3 ended with SIGILL at every start.
+-  fonts/, etc/fonts/  the HUD's fonts and fontconfig's file for them
+-  share/              the idle screen's picture
+-  NOTICE              what is in it, and under which licence
+-"""
+-import argparse
+-import os
+-import shutil
+-import subprocess
+-import tempfile
+-from pathlib import Path
+-
+-
+-def main():
+-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+-    ap.add_argument("binary", type=Path, help="kestrel-gnd (KESTREL_SOFT_HUD, ar9311)")
+-    ap.add_argument("runtime", type=Path, help="a prepared runtime: lib/, fonts/, etc/fonts/fonts.conf, share/ (the P1's)")
+-    ap.add_argument("output", type=Path)
+-    ap.add_argument("--strip", default="aarch64-linux-gnu-strip")
+-    ap.add_argument("--qemu", default="qemu-aarch64-static", help="starts the finished runtime as a Cortex-A53")
+-    a = ap.parse_args()
+-    info = subprocess.check_output(["file", "-b", str(a.binary)], text=True)
+-    if "ARM aarch64" not in info or "/opt/kestrel/lib/ld-linux-aarch64.so.1" not in info:
+-        raise SystemExit(f"{a.binary}: expected an AArch64 executable with the runtime's loader")
+-    a.output.parent.mkdir(parents=True, exist_ok=True)
+-    with tempfile.TemporaryDirectory(dir=a.output.parent) as tmp:
+-        root = Path(tmp) / "runtime"
+-        for d in ("lib", "fonts", "etc/fonts", "share"):
+-            if not (a.runtime / d).is_dir():
+-                raise SystemExit(f"missing {a.runtime / d}")
+-            shutil.copytree(a.runtime / d, root / d)
+-        for f in ("etc/fonts/fonts.conf", "share/background.png"):
+-            if not (root / f).is_file():
+-                raise SystemExit(f"missing {a.runtime / f}")
+-        (root / "bin").mkdir()
+-        shutil.copy2(a.binary, root / "bin/kestrel-gnd")
+-        subprocess.run([a.strip, str(root / "bin/kestrel-gnd")], check=True)
+-        (root / "NOTICE").write_text((a.runtime / "NOTICE").read_text().replace("BETAFPV P1 HD VRX", "Caddx Ascent VRX", 1))
+-        # Every library the binary needs is here (else it would not start on the VRX).
+-        have = set(p.name for p in (root / "lib").iterdir())
+-        todo, seen = [root / "bin/kestrel-gnd"], set()
+-        while todo:
+-            f = todo.pop()
+-            out = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", str(f)], text=True)
+-            for line in out.splitlines():
+-                if "(NEEDED)" in line:
+-                    n = line.split("[")[1].split("]")[0]
+-                    if n not in have:
+-                        raise SystemExit(f"{f.name} needs {n}, not in lib/")
+-                    if n not in seen:
+-                        seen.add(n); todo.append(root / "lib" / n)
+-        # It starts on the VRX's processor: every library loaded and set up, as a Cortex-A53.
+-        try:
+-            r = subprocess.run([a.qemu, "-cpu", "cortex-a53", str(root / "lib/ld-linux-aarch64.so.1"), "--library-path",
+-                                str(root / "lib"), str(root / "bin/kestrel-gnd"), "--help"],
+-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+-                               env={**os.environ, "LD_BIND_NOW": "1"})
+-        except FileNotFoundError:
+-            raise SystemExit(f"{a.qemu} is needed to check that the runtime starts on a Cortex-A53")
+-        if r.returncode or "--recordings DIR" not in r.stdout:
+-            raise SystemExit(f"does not start on a Cortex-A53 (exit {r.returncode}): {r.stdout[-300:]}")
+-        image = Path(tmp) / "runtime.squashfs"
+-        subprocess.run(["mksquashfs", str(root), str(image), "-comp", "gzip", "-b", "131072", "-all-root",
+-                        "-noappend", "-no-progress", "-processors", "2"], check=True, stdout=subprocess.DEVNULL)
+-        image.replace(a.output)
+-    print(f"{a.output}: {a.output.stat().st_size} bytes, libraries: {', '.join(sorted(seen))}")
+-
+-
+-if __name__ == "__main__":
+-    main()
+-- 
+2.43.0
+

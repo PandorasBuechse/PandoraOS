@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 06:15:13 +0100
+Subject: [PATCH 243/245] Profil BALANCED: 6 Funk-Wiederholungen statt 3,
+ weniger verlorene Bilder
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Wer BALANCED mit 3 gespeichert hat (auch ab Werk und vom Patcher), bekommt 6
+beim Laden; 3 von Hand (CUSTOM) bleibt. Wirkt nach dem nächsten Neustart der
+Air Unit, das Menü weist wie bisher darauf hin. Air Units ohne diese Stufe
+bekommen wie bisher LOW.
+
+Am Modell (VRX Pro, Lite+, Air 1.14, Funk 31d238f), je 3 Läufe, Median
+(kleinster-größter Wert), 3 / 6 / 12:
+  Störung, verlorene Bilder %  0,25 (0,25-0,30) / 0,00 / 0,00 (0,00-0,05)
+  Flug, verlorene Bilder %     0,87 (0,77-1,03) / 0,60 (0,53-0,80) /
+                               0,17 (0,17-0,20)
+  Flug, Lücken über 30 ms      10 (9-11) / 10 (7-10) / 8 (8-10)
+  Signalgrenze, 99 % ms        31 (29-32) / 32 (29-41) / 57 (52-62)
+  Verzögerung Median           gleich
+12 verliert am wenigsten, verzögert am Rand aber deutlich mehr.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/retx_link.hpp                |  4 ++--
+ hud/osd_detail.hpp                |  2 +-
+ radio/ar8030_policy.hpp           |  6 ++++++
+ tools/test/ar8030_policy_test.cpp | 12 ++++++++++++
+ 4 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/base/retx_link.hpp b/base/retx_link.hpp
+index 2596f88..69ab447 100644
+--- a/base/retx_link.hpp
++++ b/base/retx_link.hpp
+@@ -1,7 +1,7 @@
+ #pragma once
+ // PandoraOS: RADIO > Radio Retries between the OSD and the radio link.
+ //   Levels: 0 NORMAL (stock: 100 on the video channel), 1 LOW (2), 2 OFF (0),
+-//   and from PandoraOS Air 1.4.1 (retx_ext=1) 3: 3 (the default, BALANCED),
++//   and from PandoraOS Air 1.4.1 (retx_ext=1) 3: 3 (the default),
+ //   4: 6, 5: 12 - the air radio's video retransmissions (sky 0x48,
+ //   kestrel-air retx=1). The air unit's radio reads them only when it boots:
+ //   a change is saved there and takes effect when the air unit is powered up
+@@ -14,7 +14,7 @@
+ namespace kg {
+ 
+ inline constexpr int kRetxLevels = 6;
+-inline constexpr int kRetxDefault = 3;    // 3 retries: BALANCED's
++inline constexpr int kRetxDefault = 3;    // 3 retries: the air unit's own without a choice
+ 
+ struct RetxLink {
+     std::atomic<int> want{kRetxDefault}; // the level chosen (saved on the VRX)
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index a185803..cb9faac 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -178,7 +178,7 @@ struct LinkPreset {
+ // and runs 4, and fewer cost pictures without less lag.
+ static const LinkPreset kLinkPresets[] = {
+     { "LATENCY",        0, 40, 2, 0, 1, 3, 0, 3 },
+-    { "BALANCED",       1, 40, 2, 0, 1, 3, 1, 3 },
++    { "BALANCED",       1, 40, 2, 0, 1, 4, 1, 3 },
+     { "QUALITY",        1, 40, 2, 1, 0, 4, 1, 3 },
+     { "RANGE",          3, 10, 0, 2, 2, 0, 1, 3 },
+     { "CADDX ORIGINAL", 1, 40, 0, 0, 0, 0, 0, 2 },
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 0568be0..4246f7c 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -67,6 +67,12 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+             r = 3;
+             settings.set(radio::setting::radio_retries, r);
+         }
++        // Profile BALANCED runs 6 (it ran 3): saved with 3 it moves along; 3 set
++        // by hand is saved as CUSTOM and stays.
++        if (r == 3 && settings.get(radio::setting::link_preset) == 1) {
++            r = 4;
++            settings.set(radio::setting::radio_retries, r);
++        }
+         // Profile QUALITY runs 6 (it ran LOW, 2): saved with LOW it moves along.
+         if (r == 1 && settings.get(radio::setting::link_preset) == 2) {
+             r = 4;
+diff --git a/tools/test/ar8030_policy_test.cpp b/tools/test/ar8030_policy_test.cpp
+index 038fcf9..d5b7be4 100644
+--- a/tools/test/ar8030_policy_test.cpp
++++ b/tools/test/ar8030_policy_test.cpp
+@@ -103,5 +103,17 @@ int main() {
+         const int want = preset == 2 ? 4 : 1;
+         if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 33;
+     }
++    // BALANCED saved with 3 (or, older, LOW) runs 6 retries (level 4), and stays
++    // there at the next start; 3 set by hand stays 3.
++    for (const int preset : {1, 5, -1}) for (const int saved : {3, 1}) {
++        Settings old;
++        if (preset >= 0) old.set(radio::setting::link_preset, preset);
++        old.set(radio::setting::radio_retries, saved);
++        const int want = preset == 1 ? 4 : saved;
++        for (int start = 0; start < 2; start++) {
++            ar8030_load_policy(cfg, old);
++            if (kg::retx_link().want.load() != want || old.get(radio::setting::radio_retries) != want) return 34;
++        }
++    }
+     std::puts("Persisted radio policy restored and validated");
+ }

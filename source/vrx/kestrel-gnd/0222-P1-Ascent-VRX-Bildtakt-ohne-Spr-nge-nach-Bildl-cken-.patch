@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:31:39 +0100
+Subject: [PATCH 222/228] =?UTF-8?q?P1/Ascent=20VRX:=20Bildtakt=20ohne=20Sp?=
+ =?UTF-8?q?r=C3=BCnge=20nach=20Bildl=C3=BCcken,=20Ausgabe=20im=20Log?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Die Brücke (LT9611) sperrt neu, wenn sich der Bildtakt zu schnell ändert:
+kurz schwarzes Bild. Zwei Wege, auf denen der Regler zu schnell war:
+
+display/clock_lock.hpp: nach einer Lücke bis 3 s wurde die Verstellung
+für die ganze Lücke auf einmal nachgeholt, bis 12 ppm in einer Sekunde
+statt 4. Jetzt höchstens der Schritt einer Sekunde.
+
+display/ar9311_screen.cpp: die Rampe lief nur mit jedem neuen Bild
+weiter. Ohne Bilder kam der Rest beim nächsten HUD-Bild auf einmal.
+Jetzt läuft sie auch im Leerlauf weiter.
+
+Neue Logzeile alle 5 s, „load: screen on, black + HUD, … flips“: was auf
+dem Schirm liegt, wie viele Bilder und HUD-Bilder ankamen, ob die Ausgabe
+Bildanfänge meldet, HDMI-Stecker, Bildtakt.
+
+clock_lock_test um die kurze Lücke erweitert, läuft auch im PC-Testlauf.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  2 +-
+ app/pandora_ascent_main.cpp    |  4 +++
+ base/sys_load.cpp              | 14 +++++++++
+ base/sys_load.hpp              |  3 ++
+ display/ar9311_screen.cpp      | 57 +++++++++++++++++++++++++++++++++-
+ display/clock_lock.hpp         |  4 ++-
+ display/plane_screen.hpp       |  2 ++
+ tools/test/clock_lock_test.cpp | 14 +++++++++
+ 8 files changed, 97 insertions(+), 3 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e81e8ee..a2197b5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -414,7 +414,7 @@ if(KESTREL_TESTS)
+     add_executable(kf_watch_test tools/test/kf_watch_test.cpp)   # 1.11.1: the keyframe warning only with intra refresh
+     target_include_directories(kf_watch_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME kf_watch_test COMMAND kf_watch_test)
+-    foreach(_t ascent_panel_test p1_panel_test)   # the native panels' keys (the AR9311 build has them in cmake/ascent.cmake)
++    foreach(_t ascent_panel_test p1_panel_test clock_lock_test)   # the native panels' keys, the P1's and the Ascent VRX's screen clock (the AR9311 build has them in cmake/ascent.cmake)
+         add_executable(${_t} tools/test/${_t}.cpp)
+         target_include_directories(${_t} PRIVATE ${CMAKE_SOURCE_DIR})
+         add_test(NAME ${_t} COMMAND ${_t})
+diff --git a/app/pandora_ascent_main.cpp b/app/pandora_ascent_main.cpp
+index 99983ed..eacbd56 100644
+--- a/app/pandora_ascent_main.cpp
++++ b/app/pandora_ascent_main.cpp
+@@ -413,6 +413,10 @@ static int run(int argc, char** argv) {
+ 
+     // The threads: the screen, the decoder, the HUD, the keys.
+     std::thread screen_thread([&] { receiver.screen->run(); });
++    kg::sys_load_extra([screen = std::weak_ptr<display::PlaneScreen>(receiver.screen)] {
++        const auto s = screen.lock();
++        return s ? s->state() : std::string();
++    });
+     std::thread decoder_thread([&] { receiver.decoder->run_frame(); });
+     pthread_t tid_osd = 0, tid_btn = 0;
+     pthread_create(&tid_osd, nullptr, OSD::run_thread, osd.get());
+diff --git a/base/sys_load.cpp b/base/sys_load.cpp
+index bf89cc7..29bed74 100644
+--- a/base/sys_load.cpp
++++ b/base/sys_load.cpp
+@@ -6,7 +6,9 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <dirent.h>
++#include <functional>
+ #include <glob.h>
++#include <mutex>
+ #include <sys/resource.h>
+ #include <thread>
+ #include <time.h>
+@@ -256,6 +258,13 @@ int cpu_clock_mhz() {
+ #endif
+ }
+ 
++static std::mutex g_extra_m;
++static std::function<std::string()> g_extra;
++void sys_load_extra(std::function<std::string()> line) {
++    std::lock_guard<std::mutex> lock(g_extra_m);
++    g_extra = std::move(line);
++}
++
+ void sys_load_start() {
+     static std::atomic<bool> started{false};
+     if (started.exchange(true)) return;
+@@ -270,6 +279,11 @@ void sys_load_start() {
+             if (!l.empty()) printf("%s\n", l.c_str());
+             const std::string x = load_extras();
+             if (!x.empty()) printf("load: %s\n", x.c_str());
++            {
++                std::lock_guard<std::mutex> lock(g_extra_m);
++                const std::string e = g_extra ? g_extra() : std::string();
++                if (!e.empty()) printf("load: %s\n", e.c_str());
++            }
+             fflush(stdout);
+             prev = std::move(now);
+         }
+diff --git a/base/sys_load.hpp b/base/sys_load.hpp
+index e89ee8b..08ed6dc 100644
+--- a/base/sys_load.hpp
++++ b/base/sys_load.hpp
+@@ -6,6 +6,7 @@
+ // reads every 5 s. Before this the logs said nothing about load, so a
+ // stutter could not be put down to the CPU or ruled out.
+ #include <cstdint>
++#include <functional>
+ #include <string>
+ #include <vector>
+ 
+@@ -35,6 +36,8 @@ constexpr long kGalleryNeedsMb = 60;
+ // none; 0: not measured on this processor.
+ int cpu_clock_mhz();
+ 
++// One more line with each of these ("load: ..."), "" for none; called on the log's thread.
++void sys_load_extra(std::function<std::string()> line);
+ void sys_load_start();   // the 5 s log thread (once)
+ 
+ }  // namespace kg
+diff --git a/display/ar9311_screen.cpp b/display/ar9311_screen.cpp
+index 0629a82..422871e 100644
+--- a/display/ar9311_screen.cpp
++++ b/display/ar9311_screen.cpp
+@@ -281,6 +281,24 @@ class Ar9311Screen final : public PlaneScreen {
+     std::atomic<bool> hold_video_{false};
+     uint64_t video_updates_ = 0;
+     std::atomic<uint64_t> ui_updates_{0};
++    // For state(): the last three belong to its caller.
++    std::atomic<uint64_t> video_flips_{0}, last_flip_us_{0};
++    std::atomic<long long> trim_now_ppb_{0};
++    bool on_ = false;   // under mutex_
++    uint64_t state_flips_ = 0, state_video_ = 0, state_ui_ = 0;
++    // The kernel's last look at the plug (it polls every 10 s); reading it asks nothing of the bridge.
++    static std::string connector_status() {
++        for (int card = 0; card < 2; ++card) {
++            const std::string p = "/sys/class/drm/card" + std::to_string(card) + "-HDMI-A-1/status";
++            if (FILE *f = std::fopen(p.c_str(), "r")) {
++                char b[32] = "?";
++                if (std::fscanf(f, "%31s", b) != 1) std::snprintf(b, sizeof b, "?");
++                std::fclose(f);
++                return b;
++            }
++        }
++        return "?";
++    }
+ 
+     // Screen follows camera (display/clock_lock.hpp): the pixel clock trimmed
+     // through fpvOS's artosyn_dsi.clock_trim_ppb so pictures are ready a fixed
+@@ -340,7 +358,7 @@ class Ar9311Screen final : public PlaneScreen {
+     void write_trim(double ppm) {
+         const long long ppb = std::llround(ppm * 1000);
+         if (ppb == trim_written_ppb_) return;
+-        if (write_text(kTrimParam, std::to_string(ppb) + "\n")) trim_written_ppb_ = ppb;
++        if (write_text(kTrimParam, std::to_string(ppb) + "\n")) trim_now_ppb_ = trim_written_ppb_ = ppb;
+     }
+     // The lock moves the trim once a second; the clock gets there in a
+     // straight line over that second, a little at every refresh (a 4 ppm
+@@ -888,6 +906,34 @@ class Ar9311Screen final : public PlaneScreen {
+     uint64_t overlay_presented() const override { return ui_updates_.load(); }
+     void hold_video(bool on) override { hold_video_=on;wake_.notify_all(); }
+     bool failed() const override { return failed_.load(); }
++    // "screen on, black + HUD, ...": see PlaneScreen::state. On the log's thread; it waits for
++    // one frame start (17 ms; the kernel gives up after 3 s), the one sign of a running output
++    // while nothing new is shown.
++    std::string state() override {
++        const uint64_t now = clock_us(), flips = presented_, video = video_flips_, ui = ui_updates_, last = last_flip_us_;
++        bool on, picture;
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            on = on_ && !done_;
++            picture = video_active_;
++        }
++        const char *starts = "no";
++        if (on) {
++            drm_wait_vblank v{};
++            v.request.type = _DRM_VBLANK_RELATIVE;
++            v.request.sequence = 1;
++            if (ioctl(fd_, DRM_IOCTL_WAIT_VBLANK, &v) == 0) starts = "yes";
++            else if (errno != EBUSY) starts = "?";
++        }
++        char b[256];
++        snprintf(b, sizeof b,
++                 "screen %s, %s + HUD, %llu flips (%llu pictures, %llu HUD), last %.1f s ago, frame starts %s, HDMI %s, trim %+.1f ppm",
++                 on ? "on" : "off", picture ? "picture" : "black", (unsigned long long)(flips - state_flips_),
++                 (unsigned long long)(video - state_video_), (unsigned long long)(ui - state_ui_),
++                 last ? (now - last) / 1e6 : 0.0, starts, connector_status().c_str(), trim_now_ppb_.load() / 1000.0);
++        state_flips_ = flips; state_video_ = video; state_ui_ = ui;
++        return b;
++    }
+     void run() override {
+         Shown showing, pending;
+         int active_ui = 0, next_ui = -1;
+@@ -912,6 +958,10 @@ class Ar9311Screen final : public PlaneScreen {
+             initial.add(crtc_, {{"MODE_ID", mode_}, {"ACTIVE", 1}});
+             initial.commit(fd_, DRM_MODE_ATOMIC_ALLOW_MODESET);
+             active_ = true;
++            {
++                std::lock_guard<std::mutex> lock(mutex_);
++                on_ = true;
++            }
+             if(height_==720) {
+                 Atomic prepare;
+                 prepare.plane(primary_,crtc_.id,black_.fb,1920,1080,width_,height_);
+@@ -947,6 +997,9 @@ class Ar9311Screen final : public PlaneScreen {
+                             slots_[i] = Slot::Pending;
+                         }
+                     if (frame == showing.frame && next_ui == active_ui) {
++                        // Without pictures the flips are few: the trim's ramp goes on here,
++                        // else the next flip made the rest of it in one step.
++                        if (clock_lock_on_) write_trim(ramp_now(clock_us()));
+                         wake_.wait_for(lock, std::chrono::milliseconds(10));
+                         continue;
+                     }
+@@ -987,6 +1040,7 @@ class Ar9311Screen final : public PlaneScreen {
+                     showing = std::move(pending);
+                     pending = {};
+                     ++video_updates_;
++                    if (showing.frame) ++video_flips_;
+                 }
+                 if (next_ui != active_ui)
+                     ++ui_updates_;
+@@ -1026,6 +1080,7 @@ class Ar9311Screen final : public PlaneScreen {
+                     }
+                 }
+                 ++presented_;
++                last_flip_us_ = clock_us();
+                 wake_.notify_all();
+             }
+         } catch (const std::exception &e) {
+diff --git a/display/clock_lock.hpp b/display/clock_lock.hpp
+index 7580256..a20638a 100644
+--- a/display/clock_lock.hpp
++++ b/display/clock_lock.hpp
+@@ -89,7 +89,9 @@ class ClockLock {
+             std::copysign(std::min({c_.max_drift_ppm, room, c_.gain_per_s * std::fabs(err)}), err);
+         const double want = clamp_trim((estimated_ ? base_ : trim_) + drift);
+         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
+-        const double step = (far ? c_.slew_ppm_per_s : c_.fine_slew_ppm_per_s) * dt;
++        // One second's move at most, however long the pictures were away: the screen makes
++        // each move within a second, and 3 s worth of it at once is past what the PCR follows.
++        const double step = (far ? c_.slew_ppm_per_s : c_.fine_slew_ppm_per_s) * std::min(dt, 1.0);
+         trim_ += std::clamp(want - trim_, -step, step);
+         return trim_;
+     }
+diff --git a/display/plane_screen.hpp b/display/plane_screen.hpp
+index 6f20675..4391541 100644
+--- a/display/plane_screen.hpp
++++ b/display/plane_screen.hpp
+@@ -43,5 +43,7 @@ class PlaneScreen : public hal::FrameSink {
+     // Completed flips which replaced the UI buffer, independently of video.
+     virtual uint64_t overlay_presented() const { return 0; }
+     virtual bool failed() const = 0;
++    // The output now, for the log: what is on the screen, the flips since the last call.
++    virtual std::string state() { return {}; }
+ };
+ } // namespace display
+diff --git a/tools/test/clock_lock_test.cpp b/tools/test/clock_lock_test.cpp
+index 6ccd124..4882a13 100644
+--- a/tools/test/clock_lock_test.cpp
++++ b/tools/test/clock_lock_test.cpp
+@@ -125,6 +125,20 @@ int main() {
+     t = lock.update(10, kTarget, 16667);
+     CHECK(std::fabs(t - 100) <= 4.0001, "a gap moves the trim at most one step (%.2f)", t);
+ 
++    // Pictures away for 2.9 s, too short to start anew: still one second's move, since the
++    // screen makes it within a second (12 ppm there would make the PCR lock again: black).
++    {
++        display::ClockLock k(-360);
++        k.expect_rate(160);
++        double prev = 0, most = 0, at = 0;
++        for (int i = 0; i < 40; ++i) {
++            prev = k.trim_ppm();
++            most = std::max(most, std::fabs(k.update(at, 2000, 16667) - prev));
++            at += i % 2 ? 2.9 : 1;
++        }
++        CHECK(most <= 4.0001, "short gaps move the trim at most one step (%.2f)", most);
++    }
++
+     if (failures) std::printf("%d failure(s)\n", failures);
+     else std::printf("clock_lock: all checks passed\n");
+     return failures ? 1 : 0;

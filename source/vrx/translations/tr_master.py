@@ -1,5 +1,5 @@
 import json
-A=json.load(open('/home/claude/tr_de.json'))
+A=json.load(open('tr_de.json'))
 A[143][0]=A[143][0].replace('1.1.5','1.2.1').replace('PandoraOS 1.2 ','PandoraOS 1.2.1 '); A[143][1]=A[143][1].replace('1.1.5','1.2.1').replace('PandoraOS 1.2 ','PandoraOS 1.2.1 ')
 B=[("Language","Sprache"),
 ("The language of the goggle: menu, HUD, cards and the start screen.","Die Sprache der Brille: Menü, HUD, Karten und Startbildschirm."),
@@ -46,7 +46,7 @@ master={}
 for i,(e,g) in enumerate(A): master[f"a{i}"]={"key":e,"de":g,"en":e}
 for i,(e,g) in enumerate(B): master[f"b{i}"]={"key":e,"de":g,"en":e}
 for i,(g,e) in enumerate(C): master[f"c{i}"]={"key":g,"de":g,"en":e}
-json.dump(master,open('/home/claude/tr_master.json','w'),ensure_ascii=False,indent=0)
+json.dump(master,open('tr_master.json','w'),ensure_ascii=False,indent=0)
 if __name__=='__main__':
     for k,v in master.items():
         if k[0]!='a': print(k, v['en'])

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:35:54 +0100
+Subject: [PATCH 192/198] DVR subtitles in the goggle's language, not always
+ German
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The .srt beside a recording said "V/Zelle", "Höhe" and "KEIN SIGNAL" and
+used decimal commas whatever the language. All seven languages now, with
+the decimals each one writes (11038cd from srt-sprache, and French, whose
+words follow hud/lang_fr.inc). sidecars_test checks them, one recording
+after the other.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt               |  1 +
+ dvr/sidecars.cpp             | 32 ++++++++++++++-----
+ dvr/sidecars.hpp             |  1 +
+ hud/osd_frame.cpp            |  1 +
+ tools/test/sidecars_test.cpp | 61 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 89 insertions(+), 7 deletions(-)
+ create mode 100644 tools/test/sidecars_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 58b1977..212be5a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -345,6 +345,7 @@ if(KESTREL_TESTS)
+     kestrel_test(bus_test base)
+     kestrel_test(settings_test base)
+     kestrel_test(hevc_repair_test dvr)
++    kestrel_test(sidecars_test dvr)
+     kestrel_test(model_test radio)
+     kestrel_test(mode_pick_test)
+     kestrel_test(sky_modes_test radio)   # the modes an air unit lists (its info's modes=)
+diff --git a/dvr/sidecars.cpp b/dvr/sidecars.cpp
+index f0664dc..4816675 100644
+--- a/dvr/sidecars.cpp
++++ b/dvr/sidecars.cpp
+@@ -25,8 +25,25 @@ void srt_time(char* out, size_t cap, uint64_t us) {
+              (unsigned)(ms / 1000ULL % 60), (unsigned)(ms % 1000ULL));
+ }
+ 
+-// German decimals for what is read on the picture.
+-void comma(char* s) { for (; *s; ++s) if (*s == '.') *s = ','; }
++// What is read on the picture, in the goggle's language (SideTelem::lang, the
++// order of ui_lang()): 0 Deutsch 1 English 2 Espanol 3 Italiano 4 Chinese 5
++// Japanese 6 Francais (the words as in hud/lang_fr.inc). The table is here, not in hud/lang_*.inc: dvr does not know the HUD.
++struct SrtWords { const char* cell; const char* height; const char* no_signal; bool comma; };
++const SrtWords& srt_words(int lang) {
++    static const SrtWords k[] = {
++        {"V/Zelle", "Höhe", "KEIN SIGNAL", true},
++        {"V/cell", "Height", "NO SIGNAL", false},
++        {"V/celda", "Altura", "SIN SEÑAL", true},
++        {"V/cella", "Altezza", "NESSUN SEGNALE", true},
++        {"V/节", "高度", "无信号", false},
++        {"V/セル", "高度", "信号なし", false},
++        {"V/cellule", "Hauteur", "PAS DE SIGNAL", true},
++    };
++    constexpr int n = sizeof(k) / sizeof(k[0]);
++    return k[lang < 0 || lang >= n ? 1 : lang];
++}
++// Decimals as the language writes them.
++void decimals(char* s, const SrtWords& w) { if (w.comma) for (; *s; ++s) if (*s == '.') *s = ','; }
+ 
+ }  // namespace
+ 
+@@ -163,14 +180,15 @@ void Sidecars::run() {
+                 srt_time(a, sizeof(a), rel);
+                 srt_time(b, sizeof(b), rel + 200000ULL);
+                 text[0] = '\0';
++                const SrtWords& w = srt_words(t.lang);
+                 // Battery only with a link: without one, 1.3 test 2 wrote a stale "5,0 V".
+                 if (t.have_pack_v && t.link_up) {
+-                    if (t.have_cell_v) snprintf(line, sizeof(line), "%.1f V  %.2f V/Zelle", t.pack_v, t.cell_v);
++                    if (t.have_cell_v) snprintf(line, sizeof(line), "%.1f V  %.2f %s", t.pack_v, t.cell_v, w.cell);
+                     else snprintf(line, sizeof(line), "%.1f V", t.pack_v);
+-                    comma(line); strncat(text, line, sizeof(text) - strlen(text) - 2); strcat(text, "\n");
++                    decimals(line, w); strncat(text, line, sizeof(text) - strlen(text) - 2); strcat(text, "\n");
+                 }
+                 line[0] = '\0';
+-                if (t.have_alt) snprintf(line, sizeof(line), "H\xC3\xB6he %d m", (int)std::lround(t.alt_m));
++                if (t.have_alt) snprintf(line, sizeof(line), "%s %d m", w.height, (int)std::lround(t.alt_m));
+                 if (t.have_speed) {
+                     char sp[32];
+                     snprintf(sp, sizeof(sp), "%s%d km/h", line[0] ? "  " : "", (int)std::lround(t.speed_kmh));
+@@ -183,9 +201,9 @@ void Sidecars::run() {
+                 }
+                 if (t.link_up) {
+                     snprintf(line, sizeof(line), "SNR %.1f dB  MCS %d  %.1f Mbit/s", t.snr, t.mcs, t.rx_kbps / 1000.0);
+-                    comma(line);
++                    decimals(line, w);
+                 } else {
+-                    snprintf(line, sizeof(line), "KEIN SIGNAL");
++                    snprintf(line, sizeof(line), "%s", w.no_signal);
+                 }
+                 strncat(text, line, sizeof(text) - strlen(text) - 2); strcat(text, "\n");
+                 fprintf(srt, "%d\n%s --> %s\n%s\n", ++srt_n, a, b, text);
+diff --git a/dvr/sidecars.hpp b/dvr/sidecars.hpp
+index f6c47d3..7362460 100644
+--- a/dvr/sidecars.hpp
++++ b/dvr/sidecars.hpp
+@@ -19,6 +19,7 @@
+ namespace dvr {
+ 
+ struct SideTelem {
++    int   lang = 1;            // the subtitles' language, as ui_lang()
+     bool  have_pack_v = false; float pack_v = 0;
+     bool  have_cell_v = false; float cell_v = 0;
+     bool  have_alt = false;    float alt_m = 0;
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 31d23e6..ffdbbfe 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -396,6 +396,7 @@ void OSD::frame_timers() {
+     // PandoraOS 1.3: the recording's subtitles and GPS track (dvr/sidecars).
+     if (dvr::Sidecars::instance().active() && !analog_on_) {   // analog: no telemetry, not the last flight's
+         dvr::SideTelem st;
++        st.lang = ui_lang();
+         st.have_pack_v = telem.have_pack_v; st.pack_v = telem.pack_v;
+         st.have_cell_v = telem.have_cell_v; st.cell_v = telem.cell_v;
+         st.have_alt = telem.have_alt; st.alt_m = telem.alt_m;
+diff --git a/tools/test/sidecars_test.cpp b/tools/test/sidecars_test.cpp
+new file mode 100644
+index 0000000..95f1b47
+--- /dev/null
++++ b/tools/test/sidecars_test.cpp
+@@ -0,0 +1,61 @@
++// The recording's subtitles in each of the goggle's languages (dvr/sidecars).
++#include "dvr/sidecars.hpp"
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <thread>
++#include <unistd.h>
++
++int main() {
++    char dir[] = "/tmp/sidecars_testXXXXXX";
++    if (!mkdtemp(dir)) return 1;
++    static const struct { int lang; const char* up; const char* down; } k[] = {
++        {0, "8,1 V  4,05 V/Zelle\nHöhe 3 m\nSNR 20,4 dB  MCS 8  33,9 Mbit/s\n", "KEIN SIGNAL\n"},
++        {1, "8.1 V  4.05 V/cell\nHeight 3 m\nSNR 20.4 dB  MCS 8  33.9 Mbit/s\n", "NO SIGNAL\n"},
++        {2, "8,1 V  4,05 V/celda\nAltura 3 m\nSNR 20,4 dB  MCS 8  33,9 Mbit/s\n", "SIN SEÑAL\n"},
++        {3, "8,1 V  4,05 V/cella\nAltezza 3 m\nSNR 20,4 dB  MCS 8  33,9 Mbit/s\n", "NESSUN SEGNALE\n"},
++        {4, "8.1 V  4.05 V/节\n高度 3 m\nSNR 20.4 dB  MCS 8  33.9 Mbit/s\n", "无信号\n"},
++        {5, "8.1 V  4.05 V/セル\n高度 3 m\nSNR 20.4 dB  MCS 8  33.9 Mbit/s\n", "信号なし\n"},
++        {6, "8,1 V  4,05 V/cellule\nHauteur 3 m\nSNR 20,4 dB  MCS 8  33,9 Mbit/s\n", "PAS DE SIGNAL\n"},
++        {9, "8.1 V  4.05 V/cell\nHeight 3 m\nSNR 20.4 dB  MCS 8  33.9 Mbit/s\n", "NO SIGNAL\n"},
++    };
++    int bad = 0;
++    auto& sc = dvr::Sidecars::instance();
++    // One instance, one recording after the other: a language changed in the menu
++    // is the next recording's.
++    for (const auto& c : k) {
++        const std::string stem = std::string(dir) + "/v" + std::to_string(c.lang);
++        sc.begin(stem + ".mp4");
++        dvr::SideTelem t;
++        t.lang = c.lang;
++        t.have_pack_v = t.have_cell_v = t.have_alt = t.link_up = true;
++        t.pack_v = 8.1f; t.cell_v = 4.05f; t.alt_m = 3; t.snr = 20.4f; t.mcs = 8; t.rx_kbps = 33900;
++        std::this_thread::sleep_for(std::chrono::milliseconds(250));
++        sc.telemetry(t);
++        std::this_thread::sleep_for(std::chrono::milliseconds(250));
++        t.link_up = t.have_alt = false;
++        sc.telemetry(t);
++        sc.end();
++        // Written on a thread of its own: up to 10 s for the last line, on a busy machine.
++        std::string s;
++        const std::string last = std::string("\n") + c.down + "\n";
++        for (int i = 0; i < 200 && s.find(last) == std::string::npos; ++i) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            std::ifstream f(stem + ".srt");
++            std::stringstream ss; ss << f.rdbuf();
++            s = ss.str();
++        }
++        // A cue's times keep the comma in every language: the SRT format's own.
++        const bool ok = s.find(std::string("\n") + c.up + "\n") != std::string::npos &&
++                        s.find(last) != std::string::npos && s.rfind("1\n00:00:0", 0) == 0 && s.size() > 10 && s[10] == ',';
++        if (!ok) { bad++; printf("language %d:\n%s\n", c.lang, s.c_str()); }
++        unlink((stem + ".srt").c_str());
++    }
++    rmdir(dir);
++    printf("sidecars_test: %s\n", bad ? "FAILED" : "ok");
++    return bad ? 1 : 0;
++}
+-- 
+2.43.0
+

@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 09:53:17 +0100
+Subject: [PATCH 210/217] Nexus X5/X5S (Board-Typ 4722): kein Air-Update per
+ Funk, weder als Karte noch im Menue
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/assist.cpp              | 5 ++++-
+ hud/lang_fr_code.inc         | 1 +
+ hud/osd_assist.cpp           | 2 ++
+ radio/ar8030_link_air.cpp    | 1 +
+ radio/ar8030_link_assist.cpp | 2 +-
+ system/air/power.hpp         | 2 +-
+ tools/test/air_ver_test.cpp  | 2 ++
+ 7 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/base/assist.cpp b/base/assist.cpp
+index f20b321..af4607e 100644
+--- a/base/assist.cpp
++++ b/base/assist.cpp
+@@ -62,7 +62,7 @@ int air_ver_cmp(const std::string& a, const std::string& b) {
+ }
+ 
+ int air_prompt_kind(int air_kind, bool ours, bool takes_it) {
+-    if (air_kind == AR_AIR_P1) return 0;
++    if (air_kind == AR_AIR_P1 || air_kind == AR_AIR_NEXUS) return 0;
+     if (ours && takes_it) return 1;
+     if (air_kind != AR_AIR_LITE_PLUS) return 0;
+     return ours ? 2 : 3;
+@@ -99,6 +99,9 @@ bool air_ota_exec_here() {
+ 
+ AirOtaFile air_ota_file(int air_kind, const std::string& air_ver, bool exec_here) {
+     if (air_kind == AR_AIR_P1) return AirOtaFile::kNone;
++    // The Nexus X5 / X5S: the program the VRX carries is the Lite+'s and does not start there.
++    // Out with this line once that program is built from the nexus-aio branch, which knows board type 4722.
++    if (air_kind == AR_AIR_NEXUS) return AirOtaFile::kNone;
+     if (air_ota_takes_ours(air_ver)) return AirOtaFile::kUsual;
+     // The two releases by name: their test builds had other radio firmware beside them.
+     if (exec_here && air_kind == AR_AIR_LITE_PLUS && (air_ver == "pandora-1.9" || air_ver == "pandora-1.10.1"))
+diff --git a/hud/lang_fr_code.inc b/hud/lang_fr_code.inc
+index 2a6914f..8a0d43f 100644
+--- a/hud/lang_fr_code.inc
++++ b/hud/lang_fr_code.inc
+@@ -52,6 +52,7 @@
+     {"NO AIR FILE IN THE VRX", "PAS DE FICHIER AIR"},
+     {"NO LINK", "PAS DE LIEN"},
+     {"NOT ON THE P1", "PAS SUR LE P1"},
++    {"NOT ON THE NEXUS", "PAS SUR LE NEXUS"},
+     {"UP TO DATE", "À JOUR"},
+     {"PATCHER FIRST, ONCE", "PATCHER, UNE FOIS"},
+     {"NONE", "AUCUNE"},
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 5d8ed58..f223cb6 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -655,6 +655,7 @@ std::string OSD::assist_menu_status(const char* L) {
+         if (pv.empty()) return de ? "KEINE AIR-DATEI IM VRX" : fr("NO AIR FILE IN THE VRX");
+         if (osd_vars.radio_link.state != 2) return de ? "KEIN LINK" : fr("NO LINK");
+         if (O.air_kind.load() == AR_AIR_P1) return de ? "NICHT BEIM P1" : fr("NOT ON THE P1");
++        if (O.air_kind.load() == AR_AIR_NEXUS) return de ? "NICHT BEIM NEXUS" : fr("NOT ON THE NEXUS");
+         if (av == pv) return de ? "AKTUELL" : fr("UP TO DATE");
+         // 1.12-t7: up to Air 1.12-t4 its own check refused every real program: the Patcher, once
+         // (but for Air 1.9 and 1.10.1 on a Lite+: the EXEC file, base/assist.hpp)
+@@ -687,6 +688,7 @@ void OSD::assist_menu_enter(const char* L) {
+         if (pv.empty()) { note("KEINE AIR-DATEI IM VRX", "NO AIR FILE IN THE VRX"); return; }
+         if (osd_vars.radio_link.state != 2) { note("ERST DROHNE EINSCHALTEN", "SWITCH THE QUAD ON FIRST"); return; }
+         if (O.air_kind.load() == AR_AIR_P1) { note("NICHT BEIM P1", "NOT ON THE P1"); return; }
++        if (O.air_kind.load() == AR_AIR_NEXUS) { note("NICHT BEIM NEXUS", "NOT ON THE NEXUS"); return; }
+         if (av == pv && ph != kg::AirOtaLink::kFailed) { note("SCHON AKTUELL", "ALREADY UP TO DATE"); return; }
+         if (!O.air_ota.load() ||
+             (!av.empty() && kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here()) == kg::AirOtaFile::kNone)) {
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index c5cc4d8..9aa3cf4 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -1161,6 +1161,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+     for (const auto &e : kv)
+         if (e.first == "board") {
+             const long b = strtol(e.second.c_str(), nullptr, 10);
++            if (b == 4722) kg::air_ota_link().air_kind.store(AR_AIR_NEXUS);   // no update over the link (air_ota_file); its power levels stay as they are
+             note_air_prj(b == 472 ? AR_AIR_LITE_PLUS : b == 482 ? AR_AIR_LITE : 0, "info");
+         } else if (e.first == "model" && e.second == "BETAFPV P1 Air") {
+             note_air_prj(AR_AIR_P1, "info");   // its board type is 0: no stock number
+diff --git a/radio/ar8030_link_assist.cpp b/radio/ar8030_link_assist.cpp
+index 7025d54..e32cf18 100644
+--- a/radio/ar8030_link_assist.cpp
++++ b/radio/ar8030_link_assist.cpp
+@@ -212,7 +212,7 @@ void Ar8030Link::ota_run(int req) {
+     // The program to send.
+     // Air 1.9 and 1.10.1 on a Lite+ get the one linked at a fixed address (base/assist.hpp).
+     const std::string av = O.get_air_ver();
+-    const kg::AirOtaFile which = av.empty() ? kg::AirOtaFile::kUsual
++    const kg::AirOtaFile which = av.empty() && O.air_kind.load() != AR_AIR_NEXUS ? kg::AirOtaFile::kUsual
+                                             : kg::air_ota_file(O.air_kind.load(), av, kg::air_ota_exec_here());
+     if (which == kg::AirOtaFile::kNone) { fail("AIR UNIT: PATCHER FIRST"); return; }
+     const char* const payload = which == kg::AirOtaFile::kExec ? kg::air_ota_payload_exec() : kg::air_ota_payload();
+diff --git a/system/air/power.hpp b/system/air/power.hpp
+index 26c8969..01ccb14 100644
+--- a/system/air/power.hpp
++++ b/system/air/power.hpp
+@@ -70,7 +70,7 @@ static inline int ar_pwr_index(int mw) {
+ // What an air unit is offered, by the project number it reports (0: not yet).
+ // AR_AIR_P1 is ours and never on the wire: a P1 Air's TLV 0x11 says 0 (it has
+ // no stock project number), its kestrel-air info names it (model=).
+-enum { AR_AIR_LITE = 4, AR_AIR_RC = 6, AR_AIR_LITE_PLUS = 7, AR_AIR_P1 = 100 };
++enum { AR_AIR_LITE = 4, AR_AIR_RC = 6, AR_AIR_LITE_PLUS = 7, AR_AIR_NEXUS = 10, AR_AIR_P1 = 100 };   // 10: the Nexus X5 / X5S AIO, board type 4722
+ static const int kArPwrOfferLite[]     = { 25, 100, 101 };
+ static const int kArPwrOfferLitePlus[] = { 25, 100, 200, 500, 501 };
+ // With kestrel-air's own levels (fine 1): the fixed ones, then each with its
+diff --git a/tools/test/air_ver_test.cpp b/tools/test/air_ver_test.cpp
+index 7f1f74f..7b5f9d0 100644
+--- a/tools/test/air_ver_test.cpp
++++ b/tools/test/air_ver_test.cpp
+@@ -41,6 +41,7 @@ int main() {
+     CHECK(air_prompt_kind(0, false, false) == 0);   // a stock P1 says nothing
+     CHECK(air_prompt_kind(AR_AIR_P1, true, true) == 0);
+     CHECK(air_prompt_kind(AR_AIR_P1, true, false) == 0);
++    for (bool ours : {false, true}) for (bool takes : {false, true}) CHECK(air_prompt_kind(10, ours, takes) == 0);   // the Nexus: project number 10, no page
+     CHECK(!air_ota_takes_ours("pandora-1.10.1"));
+     CHECK(!air_ota_takes_ours("pandora-1.10.1-fs4"));
+     CHECK(!air_ota_takes_ours("pandora-1.9"));
+@@ -68,6 +69,7 @@ int main() {
+         CHECK(air_ota_file(AR_AIR_LITE_PLUS, v, true) == F::kUsual);
+         CHECK(air_ota_file(AR_AIR_LITE, v, true) == F::kUsual);
+         CHECK(air_ota_file(AR_AIR_P1, v, true) == F::kNone);
++        CHECK(air_ota_file(10, v, true) == F::kNone);   // the Nexus: the Lite+'s program does not start there
+     }
+     {   // the file itself: EXEC, 32-bit ARM, of the same version
+         const std::string p = "/tmp/air_ver_test-" + std::to_string(getpid());

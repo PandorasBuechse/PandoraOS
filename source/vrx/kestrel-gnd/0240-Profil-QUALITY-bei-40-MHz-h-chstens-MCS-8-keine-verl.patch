@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:41:16 +0100
+Subject: [PATCH 240/245] =?UTF-8?q?Profil=20QUALITY:=20bei=2040=20MHz=20h?=
+ =?UTF-8?q?=C3=B6chstens=20MCS=208,=20keine=20verlorenen=20Bilder=20mehr?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Das Funkprofil 2 erlaubt MCS 10 bei 40 MHz. Dort wird ein Teil der Blöcke
+wiederholt oder geht verloren. QUALITY benutzt jetzt Funkprofil 1, das sonst
+gleich ist (MCS 10 bei 20 MHz bleibt möglich). Wer QUALITY gespeichert hat,
+bekommt es beim Laden; ein von Hand gewähltes Funkprofil (CUSTOM) bleibt.
+
+Am Modell (VRX Pro, Lite+, Air 1.14, Funk 31d238f), je 3 Läufe, Median
+(kleinster-größter Wert), vorher / nachher:
+  ruhig  verlorene Bilder  1,59 (0,77-2,36) / 0,00 (0,00-0,00) %
+         unvollständig     2,4 (1,2-3,2) / 0,0 %
+         Datenrate         23,4 (19,2-23,8) / 22,0 (22,0-22,1) Mbit/s
+  Flug   verlorene Bilder  1,13 (1,10-1,37) / 1,30 (1,07-1,37) %, gleich
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/osd_detail.hpp                | 4 +++-
+ radio/ar8030_policy.hpp           | 5 +++++
+ tools/test/ar8030_policy_test.cpp | 9 +++++++++
+ 3 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/hud/osd_detail.hpp b/hud/osd_detail.hpp
+index 5ca54da..6585159 100644
+--- a/hud/osd_detail.hpp
++++ b/hud/osd_detail.hpp
+@@ -172,10 +172,12 @@ struct LinkPreset {
+     int smooth;    // Smoothing: 0 OFF 1 ON
+     int slices;    // Missing Slices: 0 GREY 1 PICTURE 2 NOISE 3 REPAIR
+ };
++// QUALITY runs the radio's BALANCED profile: its QUALITY one goes to MCS 10 at
++// 40 MHz, which loses pictures on a good link. All else in the two is the same.
+ static const LinkPreset kLinkPresets[] = {
+     { "LATENCY",        0, 40, 2, 0, 1, 2, 0, 3 },
+     { "BALANCED",       1, 40, 2, 0, 1, 3, 1, 3 },
+-    { "QUALITY",        2, 40, 2, 1, 0, 1, 1, 3 },
++    { "QUALITY",        1, 40, 2, 1, 0, 1, 1, 3 },
+     { "RANGE",          3, 10, 0, 2, 2, 0, 1, 3 },
+     { "CADDX ORIGINAL", 1, 40, 0, 0, 0, 0, 0, 2 },
+ };
+diff --git a/radio/ar8030_policy.hpp b/radio/ar8030_policy.hpp
+index 3e121db..3e840a7 100644
+--- a/radio/ar8030_policy.hpp
++++ b/radio/ar8030_policy.hpp
+@@ -26,6 +26,11 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
+     cfg.chan_hop = settings.get(radio::setting::ar8030_chan_hop) == 1 ? 1 : 0;
+     const int fixed = settings.get(radio::setting::ar8030_chan_mhz);
+     cfg.chan_fixed_mhz = fixed >= 2000 && fixed <= 7000 ? fixed : 0;
++    // Profile QUALITY uses the radio's profile 1 (hud/osd_detail.hpp,
++    // kLinkPresets): saved with 2, by an older version or the patcher, it moves
++    // along. One set by hand is saved as CUSTOM and stays.
++    if (settings.get(radio::setting::link_preset) == 2 && settings.get(radio::setting::ar8030_link_profile) == 2)
++        settings.set(radio::setting::ar8030_link_profile, 1);
+     // RADIO > Link Profile: the radio config's profile sent at link-up
+     // (out of range: BALANCED).
+     const int profile = settings.get(radio::setting::ar8030_link_profile);
+diff --git a/tools/test/ar8030_policy_test.cpp b/tools/test/ar8030_policy_test.cpp
+index 3f955f4..ccce0fc 100644
+--- a/tools/test/ar8030_policy_test.cpp
++++ b/tools/test/ar8030_policy_test.cpp
+@@ -76,5 +76,14 @@ int main() {
+         const int want = preset == 3 && least == 20 ? 20 : 10;
+         if (cfg.max_bw_mhz != want || old.get(radio::setting::ar8030_max_bw_mhz) != want) return 30;
+     }
++    // QUALITY saved with the radio's profile 2 runs 1; set by hand it stays 2.
++    for (const int preset : {2, 5, -1}) {
++        Settings old;
++        if (preset >= 0) old.set(radio::setting::link_preset, preset);
++        old.set(radio::setting::ar8030_link_profile, 2);
++        ar8030_load_policy(cfg, old);
++        const int want = preset == 2 ? 1 : 2;
++        if (cfg.link_profile != want || old.get(radio::setting::ar8030_link_profile) != want) return 31;
++    }
+     std::puts("Persisted radio policy restored and validated");
+ }

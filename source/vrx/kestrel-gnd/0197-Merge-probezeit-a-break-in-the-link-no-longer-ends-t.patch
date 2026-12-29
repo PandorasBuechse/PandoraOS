@@ -1,0 +1,792 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:29:31 +0100
+Subject: [PATCH 197/198] Merge probezeit: a break in the link no longer ends the trial
+ of an air update
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                |   3 +
+ base/air_trial.hpp            | 137 +++++++++++++++++++++++++++++
+ base/assist.hpp               |   3 +
+ hud/hud_lang_ui.cpp           |   1 +
+ hud/lang_de.inc               |   3 +
+ hud/lang_es.inc               |   3 +
+ hud/lang_fr.inc               |   3 +
+ hud/lang_fr_code.inc          |   1 +
+ hud/lang_it.inc               |   3 +
+ hud/lang_ja.inc               |   3 +
+ hud/lang_zh.inc               |   3 +
+ hud/osd.hpp                   |   3 +
+ hud/osd_air_prompt.cpp        |  81 ++++++++++++++++-
+ hud/osd_assist.cpp            |   3 +-
+ radio/ar8030_link_air.cpp     |   2 +
+ radio/ar8030_link_assist.cpp  |  84 ++++++++++++------
+ tools/test/air_trial_test.cpp | 159 ++++++++++++++++++++++++++++++++++
+ tools/test/hud_shot.cpp       |   6 ++
+ 18 files changed, 468 insertions(+), 33 deletions(-)
+ create mode 100644 base/air_trial.hpp
+ create mode 100644 tools/test/air_trial_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e55d8e3..c9d01b4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -415,6 +415,9 @@ if(KESTREL_TESTS)
+     add_executable(air_ver_test tools/test/air_ver_test.cpp base/assist.cpp)   # the air unit's version, and which air program it takes
+     target_include_directories(air_ver_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME air_ver_test COMMAND air_ver_test)
++    add_executable(air_trial_test tools/test/air_trial_test.cpp)   # 1.12.4: the trial of an air update, with the air unit's guard
++    target_include_directories(air_trial_test PRIVATE ${CMAKE_SOURCE_DIR})
++    add_test(NAME air_trial_test COMMAND air_trial_test)
+     add_executable(guided_test_test tools/test/guided_test_test.cpp)   # 1.12.2-t17: the test builds' guided test
+     target_include_directories(guided_test_test PRIVATE ${CMAKE_SOURCE_DIR})
+     add_test(NAME guided_test_test COMMAND guided_test_test)
+diff --git a/base/air_trial.hpp b/base/air_trial.hpp
+new file mode 100644
+index 0000000..2219289
+--- /dev/null
++++ b/base/air_trial.hpp
+@@ -0,0 +1,137 @@
++#pragma once
++// PandoraOS 1.12.4: the trial of an air update, the VRX's side: when the new
++// program may be confirmed, and what the pilot is told meanwhile. Without the
++// radio, so that a test runs it on the PC (tools/test/air_trial_test.cpp).
++//
++// The air unit runs a new program ONCE on trial. Not confirmed, its guard
++// (run-kestrel-air.sh) stops it 150 s after its start, armed or not, and the one
++// before starts again. Up to 1.12.3 one moment without a link in the 10 s of
++// the trial ended it: the picture was there, nothing said that it would go
++// 150 s later - in the air, if the pilot had taken off.
++#include <cstdint>
++#include <mutex>
++#include <string>
++
++namespace kg {
++
++// After a RESTART: true when the air unit did not hear it: its pictures came on for 8 s. One that heard it
++// is gone long before that. Asked again any sooner, the command may wait in the radio and restart the unit
++// a second time, right after it came back.
++class AirRunsOn {
++public:
++    bool on(uint64_t now, uint64_t pictures) {
++        if (!second_) { second_ = now; pics_ = pictures; return false; }
++        if (now - second_ < 1000) return false;
++        alive_ = pictures - pics_ >= 20 ? alive_ + 1 : 0;
++        second_ = now; pics_ = pictures;
++        if (alive_ < 8) return false;
++        alive_ = 0;
++        return true;
++    }
++private:
++    uint64_t second_ = 0, pics_ = 0;
++    int alive_ = 0;
++};
++
++class AirTrial {
++public:
++    // All from the moment RESTART was SENT. The air unit starts its guard later than that: it
++    // answers, waits a second, reboots, and only then runs the program. So its 150 s never end
++    // before kGuardMs here, however long the boot took and whenever the link came back.
++    static constexpr uint64_t kGuardMs = 151000;
++    static constexpr uint64_t kBackMs = 120000;          // back on trial by then, or it is not coming
++    static constexpr uint64_t kPictureMs = 10000;        // this long without a break in the link ...
++    static constexpr uint64_t kPictures = 100;           // ... and with this many pictures
++    static constexpr uint64_t kLastConfirmMs = 130000;   // no confirmation is sent after this: 21 s for the air unit to put it in place
++    enum Do { kWait, kConfirm, kDone, kOldBack, kNotBack, kNoPicture, kTooLate };
++    // What the air unit's info has said since the link last came up.
++    enum Said { kNothing, kOnTrial, kNotOnTrial };
++
++    explicit AirTrial(uint64_t restart_sent_ms) : t0_(restart_sent_ms) {}
++    // was_back: the new one has answered on trial, the 10 s count
++    bool was_back() const { return was_back_; }
++
++    // ours: the version it says is the one that was sent. pictures: counted since the start.
++    Do step(uint64_t now, bool linked, Said said, bool ours, uint64_t pictures) {
++        const uint64_t t = now - t0_;
++        if (!linked) { seen_down_ = true; since_ = other_ = 0; return over(t); }
++        if (!seen_down_) return over(t);   // it has not gone yet: still the one before
++        if (said == kNotOnTrial) {
++            since_ = 0;
++            // The answer to a confirmation lost with the link: it runs, and not on trial any more.
++            if (ours && asked_) return kDone;
++            if (!other_) other_ = now;
++            return now - other_ >= 3000 ? kOldBack : over(t);
++        }
++        other_ = 0;
++        if (said != kOnTrial || !ours) { since_ = 0; return over(t); }
++        was_back_ = true;
++        if (!since_) { since_ = now; pics_ = pictures; }
++        if (t > kLastConfirmMs) return kTooLate;
++        if (now - since_ < kPictureMs) return kWait;
++        if (pictures - pics_ < kPictures) {
++            // A link that formed again may take a part of the 10 s to its first picture: once more.
++            if (++dark_ >= 2) return kNoPicture;
++            since_ = now; pics_ = pictures;
++            return kWait;
++        }
++        asked_ = true;
++        return kConfirm;
++    }
++
++    // With every step(). True: send RESTART again, it got lost on the way: the one before runs on. Left at
++    // that, the new one would have its trial at the next power-up, at the field.
++    bool ask_again(uint64_t now, uint64_t pictures) {
++        if (seen_down_ || asks_ >= 3 || !runs_.on(now, pictures)) return false;
++        asks_++;
++        return true;
++    }
++
++private:
++    Do over(uint64_t t) const {
++        if (was_back_) return t > kLastConfirmMs ? kTooLate : kWait;
++        return t > kBackMs ? kNotBack : kWait;
++    }
++    uint64_t t0_, since_ = 0, other_ = 0, pics_ = 0;
++    AirRunsOn runs_;
++    int dark_ = 0, asks_ = 0;
++    bool seen_down_ = false, was_back_ = false, asked_ = false;
++};
++
++// What the pilot has to know, on the picture until it is no longer true.
++class AirTrialNote {
++public:
++    enum Say { kNone, kNotYet, kRestarts };   // kNotYet: on trial, don't fly yet. kRestarts: it goes back, don't fly
++    Say say() const { std::lock_guard<std::mutex> l(m_); return say_; }
++    AirTrial::Said said() const { std::lock_guard<std::mutex> l(m_); return said_; }
++    void begin() { std::lock_guard<std::mutex> l(m_); say_ = kNotYet; running_ = true; failed_ = false; }
++    void done() { std::lock_guard<std::mutex> l(m_); say_ = kNone; running_ = false; confirmed_ = true; }
++    // Not confirmed. Still running it, or not to tell: the restart is to come.
++    void fail() {
++        std::lock_guard<std::mutex> l(m_);
++        running_ = false;
++        if (said_ == AirTrial::kNotOnTrial) { say_ = kNone; failed_ = true; }
++        else say_ = kRestarts;
++    }
++    void link_gone() { std::lock_guard<std::mutex> l(m_); said_ = AirTrial::kNothing; confirmed_ = false; }
++    // The air unit's info. One on trial that nobody here waits for (this VRX was off meanwhile) goes back too.
++    void info(bool on_trial) {
++        std::lock_guard<std::mutex> l(m_);
++        said_ = on_trial ? AirTrial::kOnTrial : AirTrial::kNotOnTrial;
++        if (running_) return;
++        if (on_trial) { if (!confirmed_) say_ = kRestarts; }   // confirmed: an info from just before it
++        else if (say_ == kRestarts) { say_ = kNone; failed_ = true; }
++    }
++    // An air unit without PandoraOS Air: nothing of ours is on trial there.
++    void other_unit() { std::lock_guard<std::mutex> l(m_); if (!running_) say_ = kNone; }
++    // Once, when the one before is back: the update can be done again.
++    bool take_failed() { std::lock_guard<std::mutex> l(m_); const bool f = failed_; failed_ = false; return f; }
++
++private:
++    mutable std::mutex m_;
++    Say say_ = kNone;
++    AirTrial::Said said_ = AirTrial::kNothing;
++    bool running_ = false, confirmed_ = false, failed_ = false;
++};
++
++}  // namespace kg
+diff --git a/base/assist.hpp b/base/assist.hpp
+index f674653..9ec00ac 100644
+--- a/base/assist.hpp
++++ b/base/assist.hpp
+@@ -9,6 +9,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/air_trial.hpp"
++
+ namespace kg {
+ 
+ struct BlackBoxLink {
+@@ -37,6 +39,7 @@ struct AirOtaLink {
+     std::atomic<int> air_kind{0};      // what it is (AR_AIR_*, system/air/power.hpp), 0 not said
+     std::atomic<unsigned> exposure_us{0}, exposure_cap{0};   // the camera's now, and the longest asked for (0: not said / none)
+     std::atomic<bool> armed{false};    // HUD: the craft is armed (the update stops)
++    AirTrialNote note;                 // 1.12.4: on trial / about to go back: not to fly now
+     std::mutex mu;
+     std::string msg;                   // a short line for the menu ("", an error)
+     std::string from_ver, to_ver, air_ver, air_prev;
+diff --git a/hud/hud_lang_ui.cpp b/hud/hud_lang_ui.cpp
+index 1693764..db254ae 100644
+--- a/hud/hud_lang_ui.cpp
++++ b/hud/hud_lang_ui.cpp
+@@ -108,6 +108,7 @@ void OSD::draw_overlays12(Frame& f) {
+ #ifdef PANDORA_GUIDED_TEST
+     draw_guided(f);
+ #endif
++    draw_air_trial(f);
+     if (!name_open_ && !lang_pick_open_) return;
+     const float fw = f.frustum_w, fh = f.frustum_h;
+     canvas_->set_transform(f.mvp_c);
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 0f39860..37f622b 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -308,3 +308,6 @@
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: Der Empfänger nimmt laufend die bessere der beiden Antennen. A oder B: nur diese."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Die Videonorm der Kamera. AUTO erkennt sie selbst. PAL oder NTSC: nur diese."},
+     {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC BRAUCHT WEITERHIN EINMAL DEN PATCHER."},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NEUE AIR-VERSION WIRD GEPRÜFT. BITTE NOCH NICHT FLIEGEN."},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "AIR UNIT STARTET GLEICH NEU. NICHT FLIEGEN."},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "DIE AIR UNIT HAT WIEDER DIE ALTE VERSION. BITTE UPDATE WIEDERHOLEN."},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index d7880f4..5c07f2c 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -613,3 +613,6 @@
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: el receptor toma en todo momento la mejor de las dos antenas. A o B: solo esa."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "La norma de vídeo de la cámara. AUTO la detecta sola. PAL o NTSC: solo esa."},
+     {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC SIGUE NECESITANDO EL PATCHER UNA VEZ."},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "PROBANDO LA NUEVA VERSIÓN DE LA AIR UNIT. NO VUELES TODAVÍA."},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "LA AIR UNIT SE VA A REINICIAR. NO VUELES."},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT HA VUELTO A LA VERSIÓN ANTERIOR. REPITE LA ACTUALIZACIÓN."},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index 0f981ea..faac9aa 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -615,3 +615,6 @@
+     {"Erases the whole SD card and formats it again (exFAT). Enter, then Enter again within 5 s.", "Efface toute la carte SD et la reformate (exFAT). OK, puis encore OK dans les 5 s."},
+     {"Not on the BETAFPV P1: the games need the VRX Pro.", "Pas sur le BETAFPV P1 : il faut le VRX Pro."},
+     {"Puts the air program this VRX was built with onto the air unit, over the link: disarmed, no cable. Only the program goes, checked, and is kept only once the VRX has had its picture from it; the one before stays, to go back to. The first time, the air unit needs PandoraOS Air 1.12 from the Patcher (older ones refuse it). At each start the VRX asks by itself when the air unit is out of date. The air unit restarts once.", "Installe par le lien, sur l'air unit, le programme Air fourni avec ce VRX : désarmé, sans câble. Seul le programme est envoyé et vérifié, et il n'est gardé que si le VRX en a reçu l'image ; le précédent reste, pour y revenir. La première fois, l'air unit doit avoir PandoraOS Air 1.12 installé par le Patcher (les versions plus anciennes le refusent). À chaque démarrage, le VRX te demande lui-même si l'air unit n'est pas à jour. L'air unit redémarre une fois."},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NOUVELLE VERSION AIR À L'ESSAI. NE DÉCOLLE PAS ENCORE."},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "L'AIR UNIT VA REDÉMARRER. NE VOLE PAS."},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "L'AIR UNIT EST REVENUE À L'ANCIENNE VERSION. REFAIS LA MISE À JOUR."},
+diff --git a/hud/lang_fr_code.inc b/hud/lang_fr_code.inc
+index d978f18..2a6914f 100644
+--- a/hud/lang_fr_code.inc
++++ b/hud/lang_fr_code.inc
+@@ -86,6 +86,7 @@
+     {"KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS.", "LAISSE LE DRONE DÉSARMÉ. L'IMAGE SE COUPE UN INSTANT QUAND L'AIR UNIT REDÉMARRE."},
+     {"OK: AGAIN      BACK: CLOSE", "OK : RÉESSAYER      BACK : FERMER"},
+     {"OK / BACK: CLOSE", "OK / BACK : FERMER"},
++    {"BACK: CLOSE", "BACK : FERMER"},
+     {"BACK: CLOSE (THE UPDATE GOES ON)", "BACK : FERMER (LA MISE À JOUR CONTINUE)"},
+     // hud/hud_race_page.cpp
+     {"RACE TRACKS", "CIRCUITS"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index d6c1cfe..3163583 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -613,3 +613,6 @@
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO: il ricevitore prende sempre la migliore delle due antenne. A o B: solo quella."},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "Lo standard video della telecamera. AUTO lo riconosce da solo. PAL o NTSC: solo quello."},
+     {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC RICHIEDE ANCORA UNA VOLTA IL PATCHER."},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "NUOVA VERSIONE AIR IN PROVA. NON DECOLLARE ANCORA."},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "LA AIR UNIT STA PER RIAVVIARSI. NON VOLARE."},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "LA AIR UNIT È TORNATA ALLA VERSIONE PRECEDENTE. RIPETI L'AGGIORNAMENTO."},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 2b97237..485cbfb 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -614,3 +614,6 @@
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：2 本のアンテナのうち良い方を常に使います。A または B：その 1 本だけ。"},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "カメラの映像方式。AUTO は自動で判別します。PAL または NTSC：その方式だけ。"},
+     {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC には引き続き一度 PATCHER が必要です。"},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "エアの新しいバージョンを確認中です。まだ飛ばさないでください。"},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "エアユニットがまもなく再起動します。飛ばさないでください。"},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "エアユニットは前のバージョンに戻りました。もう一度更新してください。"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 45907e9..a6474fd 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -614,3 +614,6 @@
+     {"AUTO: the receiver takes the better of the two antennas all the time. A or B: only that one.", "AUTO：接收机始终选用两根天线中较好的一根。A 或 B：只用该天线。"},
+     {"The camera's video standard. AUTO finds out by itself. PAL or NTSC: only that one.", "摄像头的视频制式。AUTO 自动识别。PAL 或 NTSC：只用该制式。"},
+     {"RADIO FRAME SYNC STILL NEEDS THE PATCHER ONCE.", "RADIO FRAME SYNC 仍需用 PATCHER 刷一次。"},
++    {"NEW AIR VERSION ON TRIAL. DON'T FLY YET.", "正在试运行天空端新版本，请先不要起飞。"},
++    {"THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.", "天空端即将重启，请不要起飞。"},
++    {"THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN.", "天空端已恢复到旧版本，请重新更新。"},
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index aa24f0f..2cc039b 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -886,6 +886,7 @@ class OSD : public display::VideoListener {
+         int  air_prompt_kind_ = 0;           // 1 over the link, 2 the Patcher first (its update check is too old), 3 not a PandoraOS Air
+         bool air_prompt_unsure_ = false;     // the versions do not tell which is newer
+         bool air_prompt_started_ = false;
++        bool air_prompt_again_ = false, air_prompt_back_ = false;   // 1.12.4: the trial not confirmed: the card is to open, and says so
+         uint64_t air_prompt_end_us_ = 0;     // done: the page closes a little later
+         std::string air_prompt_from_, air_prompt_to_, air_prompt_off_;
+         std::string air_menu_note_;          // the menu's row: a short word after OK (ALREADY UP TO DATE)
+@@ -1403,6 +1404,7 @@ class OSD : public display::VideoListener {
+         void air_pwr_text(const gnd::LinkStats& link, char* out, size_t n) const;
+         void draw_backdrop(Frame& f);            // hud_idle.cpp
+         void draw_idle_title(Frame& f);
++        void draw_air_trial(Frame& f);     // 1.12.4 (osd_air_prompt.cpp)
+         void draw_overlays12(Frame& f);   // PandoraOS 1.2 (hud_lang_ui.cpp)
+         void draw_lat_test(Frame& f);     // PandoraOS 1.8-lat test builds (hud_lang_ui.cpp)
+         bool guided_gates_own_ = false;                        // a test build's step switched the race on (hud/osd_guided.cpp)
+@@ -1715,6 +1717,7 @@ class OSD : public display::VideoListener {
+         // 1 trick counter on, 2 the Signal Compass, 3 the crash call, 4 the
+         // crash page, 5 the highscore page, 6 ARENA's result card, 0 all put away.
+         void test_assist(int what);
++        void test_air_trial(int what);   // 1.12.4
+         void test_air_prompt(int kind, const char* from, const char* to, int phase, int percent);   // 1.12-t7
+         void test_tilt_prompt(int deg);   // 1.12-t10: -1 closes, -2 opens as it would (1.12-t12)
+         // PandoraOS 1.3, for hud_shot: a last GPS position (0,0: none), the WiFi antenna card.
+diff --git a/hud/osd_air_prompt.cpp b/hud/osd_air_prompt.cpp
+index 7f8038c..29ab411 100644
+--- a/hud/osd_air_prompt.cpp
++++ b/hud/osd_air_prompt.cpp
+@@ -36,11 +36,64 @@ void not_again(const std::string& pv) {
+     std::ofstream f(off_path(), std::ios::trunc);
+     f << pv << "\n";
+ }
++// 1.12.4: the trial of an update (base/air_trial.hpp): what to say about flying now
++const char* trial_say() {
++    switch (kg::air_ota_link().note.say()) {
++    case kg::AirTrialNote::kNotYet: return tr("NEW AIR VERSION ON TRIAL. DON'T FLY YET.");
++    case kg::AirTrialNote::kRestarts: return tr("THE AIR UNIT IS ABOUT TO RESTART. DON'T FLY.");
++    default: return nullptr;
++    }
++}
+ }  // namespace
+ 
++// 1.12.4: over the picture, on the ground and in the air, with any HUD style and with none,
++// until the air unit has confirmed or restarted. The card says it itself.
++void OSD::draw_air_trial(Frame& f) {
++    const char* line = trial_say();
++    if (!line || f.is_menu_open || assist_page_ == 4) return;
++    canvas_->set_transform(f.mvp_c);
++    canvas_->set_feather(0.0f);
++    const bool goes = kg::air_ota_link().note.say() == kg::AirTrialNote::kRestarts;
++    const float k = f.frustum_h * 2.0f / 720.0f;
++    auto X = [&](float dx) { return (dx - 640.0f) * k; };
++    auto Y = [&](float dy) { return (360.0f - dy) * k; };
++    constexpr float kCap = 0.73f * 40.0f / 64.0f, kBase = 16.0f / 64.0f;
++    auto rect = [&](float x, float y, float w, float h, float a, float r, float g, float b) {
++        canvas_->poly({{X(x), Y(y + h)}, {X(x + w), Y(y + h)}, {X(x + w), Y(y)}, {X(x), Y(y)}}, a, r, g, b);
++    };
++    float cap = 18, tw = canvas_->text_width(line, cap * k / kCap) / k;
++    if (tw > 1100) { cap *= 1100 / tw; tw = 1100; }
++    const float w = tw + 64, x0 = 640 - w * 0.5f, y0 = 168, h = 60, sc = cap * k / kCap;
++    rect(x0, y0, w, h, 0.85f, 0.02f, 0.02f, 0.05f);
++    rect(x0, y0, w, 5, 1.0f, 1.0f, goes ? 0.30f : 0.72f, goes ? 0.28f : 0.16f);
++    canvas_->text(line, X(640) - tw * k * 0.5f, Y(y0 + 41) - sc * kBase, sc, false, 1.0f, goes ? 0.45f : 0.80f, goes ? 0.42f : 0.35f);
++}
++
+ void OSD::air_prompt_track(const CanopyIn& in, uint64_t now) {
+-    if (air_prompt_done_) return;
+     kg::AirOtaLink& O = kg::air_ota_link();
++    if (air_stock_.load()) O.note.other_unit();
++    // 1.12.4: the trial was not confirmed and the one before is back: the card says so and offers it again.
++    if (O.note.take_failed()) {
++        if (O.get_air_ver() == kg::air_ota_payload_version()) O.phase.store(kg::AirOtaLink::kDone);   // confirmed after all, its answer was lost
++        else { O.phase.store(kg::AirOtaLink::kFailed); air_prompt_again_ = true; }
++    }
++    if (air_prompt_again_ && in.link_up && in.bf.arm != 1 && arm_seen_ != 1 &&
++        !(menu_open || gallery_.active() || picker_open_ || (assist_page_ && assist_page_ != 4) || finder_open_ || kg::games().running())) {
++        air_prompt_again_ = false;
++        air_prompt_done_ = true;
++        air_prompt_from_ = O.get_air_ver();
++        air_prompt_to_ = kg::air_ota_payload_version();
++        air_prompt_kind_ = 1;
++        air_prompt_unsure_ = false;
++        air_prompt_started_ = air_prompt_back_ = true;
++        air_prompt_end_us_ = 0;
++        assist_page_ = 4;
++        render_requested = true;
++        hud_wake_.poke();
++        printf("air prompt: the air unit is back on %s - the update offered again\n", air_prompt_from_.c_str());
++        return;
++    }
++    if (air_prompt_done_) return;
+     const std::string av = O.get_air_ver();
+     const bool stock = av.empty() && air_stock_.load();   // 1.12-t9: the Caddx app said its version, no PandoraOS Air
+     if (!in.link_up || (av.empty() && !stock) || osd_vars.radio_link.state != 2) { air_seen_us_ = 0; return; }
+@@ -101,10 +154,11 @@ void OSD::air_prompt_key(int key) {
+     if (air_prompt_started_ && ph == kg::AirOtaLink::kDone) { assist_page_ = 0; return; }
+     const bool busy = ph == kg::AirOtaLink::kSending || ph == kg::AirOtaLink::kChecking || ph == kg::AirOtaLink::kRestarting ||
+                       ph == kg::AirOtaLink::kWaitTrial || ph == kg::AirOtaLink::kConfirming || ph == kg::AirOtaLink::kBack;
+-    if (busy) return;
++    if (busy || O.note.say() != kg::AirTrialNote::kNone) return;
+     if (arm_seen_ == 1) return;
+     if (osd_vars.radio_link.state != 2 || kg::air_ota_payload_version().empty()) return;
+     air_prompt_started_ = true;
++    air_prompt_back_ = false;
+     air_prompt_end_us_ = 0;
+     O.request.store(1);
+     printf("air prompt: air update to %s asked for\n", air_prompt_to_.c_str());
+@@ -203,7 +257,12 @@ void OSD::render_air_prompt(int W, int H) {
+             fill(x0, y, (x1 - x0) * f, 14 * u, accent, 1.0f);
+         }
+         y += 50 * u;
+-        if (failed)
++        const char* fly = trial_say();
++        if (fly)
++            text(fly, x0, y, 28 * u, 0, failed ? red : amber, 1.0f);
++        else if (failed && air_prompt_back_)
++            text(tr("THE AIR UNIT IS BACK ON ITS OLD VERSION. PLEASE UPDATE AGAIN."), x0, y, 24 * u, 0, ink, 1.0f);
++        else if (failed)
+             text(O.get_msg().find("NOT FOR THIS") != std::string::npos
+                      ? (de ? "BITTE EINMAL MIT DEM PATCHER FLASHEN." : fr("PLEASE FLASH IT ONCE WITH THE PATCHER."))
+                      : (de ? "NOCHMAL VERSUCHEN ODER SPÄTER UNTER INFO > AIR-UPDATE." : fr("TRY AGAIN, OR LATER IN INFO > AIR UPDATE.")),
+@@ -212,7 +271,8 @@ void OSD::render_air_prompt(int W, int H) {
+             text(de ? "DIE DROHNE BLEIBT DISARMED. DAS BILD IST KURZ WEG, WENN DIE AIR UNIT NEU STARTET."
+                     : fr("KEEP THE QUAD DISARMED. THE PICTURE GOES FOR A MOMENT WHEN THE AIR UNIT RESTARTS."),
+                  x0, y, 24 * u, 0, quiet, 1.0f);
+-        foot = failed ? (de ? "OK: NOCHMAL      BACK: SCHLIESSEN" : fr("OK: AGAIN      BACK: CLOSE"))
++        foot = failed && fly ? (de ? "BACK: SCHLIESSEN" : fr("BACK: CLOSE"))
++             : failed ? (de ? "OK: NOCHMAL      BACK: SCHLIESSEN" : fr("OK: AGAIN      BACK: CLOSE"))
+              : done   ? (de ? "OK / BACK: SCHLIESSEN" : fr("OK / BACK: CLOSE"))
+                       : (de ? "BACK: SCHLIESSEN (DAS UPDATE LÄUFT WEITER)" : fr("BACK: CLOSE (THE UPDATE GOES ON)"));
+     }
+@@ -227,6 +287,7 @@ void OSD::test_air_prompt(int kind, const char* from, const char* to, int phase,
+     air_prompt_to_ = to;
+     air_prompt_unsure_ = false;
+     air_prompt_started_ = phase > 0;
++    air_prompt_back_ = false;
+     air_prompt_end_us_ = 0;
+     O.phase.store(phase > 0 ? phase : kg::AirOtaLink::kIdle);
+     O.size.store(1000);
+@@ -236,3 +297,15 @@ void OSD::test_air_prompt(int kind, const char* from, const char* to, int phase,
+     render_requested = true;
+     pthread_mutex_unlock(&osd_mutex);
+ }
++
++// hud_shot: what 0 nothing, 1 on trial, 2 goes back, 3 back (with the card).
++void OSD::test_air_trial(int what) {
++    kg::AirTrialNote& N = kg::air_ota_link().note;
++    if (what == 1) N.begin();
++    if (what == 2) { N.begin(); N.link_gone(); N.fail(); }
++    if (what == 0 || what == 3) { N.info(false); N.fail(); N.take_failed(); }
++    pthread_mutex_lock(&osd_mutex);
++    air_prompt_back_ = what == 3;
++    render_requested = true;
++    pthread_mutex_unlock(&osd_mutex);
++}
+diff --git a/hud/osd_assist.cpp b/hud/osd_assist.cpp
+index 65f5783..64ef0cc 100644
+--- a/hud/osd_assist.cpp
++++ b/hud/osd_assist.cpp
+@@ -635,6 +635,7 @@ std::string OSD::assist_menu_status(const char* L) {
+         const int ph = O.phase.load();
+         const std::string pv = kg::air_ota_payload_version();
+         const std::string av = O.get_air_ver();
++        if (O.note.say() == kg::AirTrialNote::kRestarts) return de ? "AIR STARTET NEU ..." : fr("AIR RESTARTS ...");   // 1.12.4
+         switch (ph) {
+             case kg::AirOtaLink::kSending: {
+                 const uint32_t sz = O.size.load(), h = O.have.load();
+@@ -675,7 +676,7 @@ void OSD::assist_menu_enter(const char* L) {
+     const int ph = O.phase.load();
+     const bool busy = ph == kg::AirOtaLink::kSending || ph == kg::AirOtaLink::kChecking || ph == kg::AirOtaLink::kRestarting ||
+                       ph == kg::AirOtaLink::kWaitTrial || ph == kg::AirOtaLink::kConfirming || ph == kg::AirOtaLink::kBack;
+-    if (busy) return;
++    if (busy || O.note.say() != kg::AirTrialNote::kNone) return;   // 1.12.4: about to go back
+     if (arm_seen_ == 1) { O.set_msg(ui_lang() == 0 ? "ERST DISARMEN" : fr("DISARM FIRST")); O.phase.store(kg::AirOtaLink::kFailed); return; }
+     if (!strcmp(L, "Air Update")) {
+         const std::string pv = kg::air_ota_payload_version();
+diff --git a/radio/ar8030_link_air.cpp b/radio/ar8030_link_air.cpp
+index 784f796..c5cc4d8 100644
+--- a/radio/ar8030_link_air.cpp
++++ b/radio/ar8030_link_air.cpp
+@@ -62,6 +62,7 @@ std::vector<std::string> Ar8030Link::cap_names(const AirInfo &a) {
+ }
+ 
+ void Ar8030Link::clear_air_info() {
++    kg::air_ota_link().note.link_gone();
+     {
+         std::lock_guard<bus::PiMutex> g(air_info_mtx_);
+         air_info_ = AirInfo();
+@@ -1154,6 +1155,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
+         O.air_ota.store(ota);
+         O.air_trial.store(trial);
+         O.set_air(ver, prev);
++        O.note.info(trial);
+     }
+     // Its board type (stock's: 482 Lite, 472 Lite+), which says what it is too.
+     for (const auto &e : kv)
+diff --git a/radio/ar8030_link_assist.cpp b/radio/ar8030_link_assist.cpp
+index 180d60f..3444bd1 100644
+--- a/radio/ar8030_link_assist.cpp
++++ b/radio/ar8030_link_assist.cpp
+@@ -289,7 +289,9 @@ void Ar8030Link::ota_run(int req) {
+             return;
+         }
+     }
+-    // RESTART: it comes back with the new one on trial; the HUD's side confirms.
++    // RESTART: it comes back with the new one on trial. The clock of the trial starts here
++    // (base/air_trial.hpp): the air unit's own runs from a later moment.
++    const uint64_t restart_ms = now_ms();
+     {
+         const unsigned n0 = ota_status_n_.load();
+         const uint8_t b = 4;
+@@ -297,40 +299,66 @@ void Ar8030Link::ota_run(int req) {
+         wait_status(n0, 2000);
+         if (O.air_state.load() == OTA_ERROR) { fail(O.air_err.load() == 1 ? "DISARM FIRST" : "REFUSED"); return; }
+     }
++    O.note.begin();
+     phase(kg::AirOtaLink::kRestarting);
+     printf("air update: checked and kept - the air unit restarts with it on trial\n");
+-    // Wait for it on trial: the link back, its info saying otatrial=1 and the new version.
+-    const uint64_t w0 = now_ms();
+-    bool seen_down = false;
+-    while (now_ms() - w0 < 120000 && !*should_stop) {
+-        if (link_state_.load() != 2) seen_down = true;
+-        if (seen_down && linked() && O.air_trial.load() && O.get_air_ver() == ver) break;
+-        usleep(100000);
+-    }
+-    if (!(O.air_trial.load() && O.get_air_ver() == ver)) { fail("NOT BACK WITH IT"); return; }
+-    phase(kg::AirOtaLink::kWaitTrial);
+-    // Its picture for 10 s, then confirm.
+-    const uint64_t pics0 = kg::flight_stats().pictures.load();
+-    const uint64_t v0 = now_ms();
+-    while (now_ms() - v0 < 10000) {
+-        if (!linked()) { fail("LINK LOST ON TRIAL"); return; }
+-        usleep(100000);
+-    }
+-    const uint64_t pics = kg::flight_stats().pictures.load() - pics0;
+-    if (pics < 100) { fail("NO PICTURE ON TRIAL"); return; }
+-    phase(kg::AirOtaLink::kConfirming);
+-    for (int tries = 0; tries < 3; tries++) {
++    // Its picture for 10 s without a break in the link, then confirm. A break counts them again.
++    kg::AirTrial trial(restart_ms);
++    kg::AirTrial::Do d = kg::AirTrial::kWait;
++    bool was_linked = false;
++    uint64_t pics = 0;
++    while (!*should_stop) {
++        const bool l = linked();
++        if (trial.was_back() && was_linked && !l) printf("air update: the link went on trial - its 10 s count again\n");
++        was_linked = l;
++        pics = kg::flight_stats().pictures.load();
++        d = trial.step(now_ms(), l, O.note.said(), O.get_air_ver() == ver, pics);
++        if (d == kg::AirTrial::kWait) {
++            if (O.air_state.load() != OTA_RESTARTING && !O.armed.load() && l && trial.ask_again(now_ms(), pics)) {
++                const uint8_t b = 4;
++                assist_send(kCmdOta, &b, 1);
++                printf("air update: the air unit runs on - RESTART sent again\n");
++            }
++            const int want = trial.was_back() ? kg::AirOtaLink::kWaitTrial : kg::AirOtaLink::kRestarting;
++            if (O.phase.load() != want) phase(want);
++            usleep(100000);
++            continue;
++        }
++        if (d != kg::AirTrial::kConfirm) break;
++        phase(kg::AirOtaLink::kConfirming);
+         const unsigned n0 = ota_status_n_.load();
+         const uint8_t b = 5;
+         assist_send(kCmdOta, &b, 1);
+-        if (wait_status(n0, 3000) && O.air_state.load() == OTA_DONE) {
+-            phase(kg::AirOtaLink::kDone);
+-            printf("air update: %s confirmed (%llu pictures in 10 s on trial)\n", ver.c_str(), (unsigned long long)pics);
+-            ota_busy_.store(false);
+-            return;
++        if (wait_status(n0, 3000) && O.air_state.load() == OTA_DONE) { d = kg::AirTrial::kDone; break; }
++    }
++    if (*should_stop) { ota_busy_.store(false); return; }
++    if (d == kg::AirTrial::kDone) {
++        O.note.done();
++        phase(kg::AirOtaLink::kDone);
++        printf("air update: %s confirmed %.1f s after the restart was sent\n", ver.c_str(), (now_ms() - restart_ms) / 1000.0);
++        ota_busy_.store(false);
++        return;
++    }
++    // It goes back. Not by the air unit's guard up to 150 s later, when the quad may be in the
++    // air: now, while it is on the ground (the air unit refuses this one when armed).
++    O.set_msg(d == kg::AirTrial::kNoPicture ? "NO PICTURE ON TRIAL" : d == kg::AirTrial::kTooLate ? "LINK LOST ON TRIAL" : "NOT BACK WITH IT");
++    O.note.fail();
++    phase(kg::AirOtaLink::kFailed);
++    printf("air update: %s\n", O.get_msg().c_str());
++    bool sent = false;
++    kg::AirRunsOn runs;
++    while (!*should_stop && O.note.say() == kg::AirTrialNote::kRestarts && now_ms() - restart_ms < kg::AirTrial::kGuardMs) {
++        if (linked() && O.note.said() == kg::AirTrial::kOnTrial && !O.armed.load() &&
++            (!sent || runs.on(now_ms(), kg::flight_stats().pictures.load()))) {
++            const uint8_t b = 4;
++            assist_send(kCmdOta, &b, 1);
++            sent = true;
++            runs = kg::AirRunsOn();
++            printf("air update: the air unit restarts into the one before\n");
+         }
++        usleep(100000);
+     }
+-    fail("CONFIRM NOT TAKEN");
++    ota_busy_.store(false);
+ }
+ 
+ // PandoraOS 1.8.1-t3
+diff --git a/tools/test/air_trial_test.cpp b/tools/test/air_trial_test.cpp
+new file mode 100644
+index 0000000..83d9bcc
+--- /dev/null
++++ b/tools/test/air_trial_test.cpp
+@@ -0,0 +1,159 @@
++// PandoraOS 1.12.4: the trial of an air update (base/air_trial.hpp) against an air
++// unit as run-kestrel-air.sh and ground/ota.c make it: RESTART, a boot, the new
++// program once on trial, its guard 150 s after its start, the one before after that.
++// g++ -std=c++17 -I. tools/test/air_trial_test.cpp -o /tmp/air_trial_test
++#include <cstdio>
++#include <random>
++#include <vector>
++
++#include "base/air_trial.hpp"
++
++using kg::AirTrial;
++using kg::AirTrialNote;
++static int fails = 0;
++#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++struct Gap { uint64_t from, len; };          // no link, ms after the new program's start
++struct Case {
++    uint64_t boot = 15000;                   // RESTART sent to the program's start
++    std::vector<Gap> gaps;
++    std::vector<Gap> off;                    // the air unit without power, ms after the new program's start
++    bool dies = false, mute = false, dark = false;   // the new program: ends at once, never links, no picture
++    int deaf = 0;                            // confirmations lost on the way
++    uint64_t take = 800;                     // the air unit's time to put it in place
++    bool old_rule = false;                   // up to 1.12.3: one moment without the link ends it, nothing is restarted
++};
++struct Result {
++    bool confirmed = false, half = false, said_done = false;
++    uint64_t reboot_after_fail = 0, end = 0;   // the picture going after "failed", ms
++    AirTrialNote::Say last = AirTrialNote::kNone;
++    int sent = 0;                            // reboots by us after "failed"
++};
++
++static Result run(const Case& c) {
++    Result r;
++    AirTrial T(0);
++    AirTrialNote N;
++    N.info(false); N.begin();
++    enum { kOld, kNew, kBoot } prog = kBoot;
++    uint64_t up_at = c.boot, started = 0, trial_start = 0, taking = 0, link_since = 0, pics = 0;
++    bool tried = false, pending = true, kept = false, was = true, ended = false, old_back = false, again = false;
++    uint64_t fail_ms = 0, sent = 0;
++    int deaf = c.deaf;
++    kg::AirRunsOn runs;
++    auto reboot = [&](uint64_t t, uint64_t boot, bool battery = false) {
++        if (taking) { r.half = !battery; taking = 0; }   // by the guard or by us, in the middle of putting it in place
++        prog = kBoot; up_at = t + boot;
++    };
++    for (uint64_t t = 1000; t < 420000; t += 100) {
++        // ---- the air unit ----
++        if (prog == kBoot && t >= up_at) {
++            if (pending && !tried) { tried = true; prog = kNew; trial_start = t; if (c.dies) reboot(t, 15000); }
++            else { pending = kept ? pending : false; prog = kept ? kNew : kOld; }
++            started = t;
++        }
++        for (const Gap& o : c.off) if (trial_start && t - trial_start >= o.from && t - trial_start < o.from + 100) reboot(t, o.len, true);
++        if (prog == kNew && !kept && t - trial_start >= 150000) { if (fail_ms && !r.reboot_after_fail) r.reboot_after_fail = t - fail_ms; reboot(t, 15000); }
++        if (taking && t >= taking) { taking = 0; kept = true; pending = false; if (again) { again = false; reboot(t, 15000); } }
++        bool link = prog != kBoot && t - started > 2500 && !(prog == kNew && !kept && c.mute);
++        for (const Gap& g : c.gaps) if (trial_start && t >= trial_start + g.from && t < trial_start + g.from + g.len) link = false;
++        // ---- the link, the info 700 ms after it, the picture 1.5 s after it ----
++        if (!link && was) N.link_gone();
++        if (link && !was) link_since = t;
++        if (link && t - link_since >= 700 && N.said() == AirTrial::kNothing) { N.info(prog == kNew && !kept); if (prog == kOld) old_back = true; }
++        if (link && t - link_since >= 1500 && !(prog == kNew && c.dark)) pics += 6;
++        was = link;
++        // ---- the VRX ----
++        if (ended) {
++            if (!c.old_rule && fail_ms && link && N.say() == AirTrialNote::kRestarts && N.said() == AirTrial::kOnTrial && t < AirTrial::kGuardMs && (!sent || runs.on(t, pics))) {
++                sent = t; runs = kg::AirRunsOn(); r.sent += !taking;
++                if (taking) again = true;   // the air unit takes one command after the other
++                else { if (!r.reboot_after_fail) r.reboot_after_fail = t - fail_ms; reboot(t, 15000); }
++            }
++            continue;
++        }
++        AirTrial::Do d;
++        if (c.old_rule) {
++            static uint64_t since; static uint64_t p0; static bool in;
++            if (t == 1000) in = false;
++            d = AirTrial::kWait;
++            if (!in) { if (link && N.said() == AirTrial::kOnTrial) { in = true; since = t; p0 = pics; } else if (t > 122000) d = AirTrial::kNotBack; }
++            else if (!link) d = AirTrial::kTooLate;
++            else if (t - since >= 10000) d = pics - p0 < 100 ? AirTrial::kNoPicture : AirTrial::kConfirm;
++        } else d = T.step(t, link, N.said(), prog == kNew, pics);
++        if (d == AirTrial::kWait) continue;
++        if (d == AirTrial::kConfirm) {
++            CHECK(c.old_rule || t <= AirTrial::kLastConfirmMs);
++            if (deaf > 0) { deaf--; continue; }
++            if (prog == kNew && !kept && pending && !taking) taking = t + c.take;
++            if (!link || !kept) continue;
++            d = AirTrial::kDone;
++        }
++        ended = true; r.end = t;
++        if (d == AirTrial::kDone) { r.said_done = true; N.done(); }
++        else { fail_ms = t; N.fail(); }
++    }
++    r.confirmed = kept;
++    r.last = N.say();
++    if (c.old_rule) return r;   // to compare the numbers only
++    CHECK(r.last == AirTrialNote::kNone);        // whatever happened, it is over: nobody is told "don't fly" for ever
++    CHECK(!(c.dies || c.mute || c.dark) || !r.confirmed);
++    CHECK(r.confirmed || old_back);
++    CHECK(!r.half);
++    CHECK(r.sent <= 1);                          // it heard the first one: never a second
++    CHECK(!r.said_done || r.confirmed);
++    return r;
++}
++
++int main() {
++    { Case c; Result r = run(c); CHECK(r.said_done); CHECK(r.end < 40000); }
++    for (uint64_t at = 2600; at < 14000; at += 100) {          // one break, everywhere in the trial
++        Case c; c.gaps = {{at, 900}}; CHECK(run(c).said_done);
++        c.gaps = {{at, 6000}}; CHECK(run(c).said_done);
++    }
++    { Case c; c.gaps = {{4000, 500}, {12000, 500}, {20000, 800}, {29000, 3000}, {41000, 200}}; CHECK(run(c).said_done); }
++    { Case c; for (uint64_t t = 5000; t < 300000; t += 8000) c.gaps.push_back({t, 500});   // never 10 s in one piece
++      Result r = run(c); CHECK(!r.confirmed); CHECK(r.reboot_after_fail <= 3000); }
++    { Case c; c.dies = true; Result r = run(c); CHECK(!r.confirmed); CHECK(r.end < 60000); }
++    { Case c; c.mute = true; CHECK(!run(c).confirmed); }
++    { Case c; c.dark = true; Result r = run(c); CHECK(!r.confirmed); CHECK(r.end < 60000); CHECK(r.reboot_after_fail <= 3000); }
++    { Case c; c.deaf = 3; CHECK(run(c).said_done); }
++    { Case c; c.off = {{6000, 15000}}; CHECK(!run(c).confirmed); }     // the battery off on trial: the one before
++    { Case c; c.boot = 1100; c.take = 15000; c.gaps = {{100, 116000}}; CHECK(!run(c).half); }   // a fast boot, confirmed as late as it goes
++    // RESTART lost: asked again while the one before runs on, three times at most; never once it has gone.
++    { AirTrial T(0); int asks = 0; uint64_t first = 0;
++      for (uint64_t t = 100; t < 110000; t += 100) { CHECK(T.step(t, true, AirTrial::kNotOnTrial, false, t / 10) == AirTrial::kWait);
++          if (T.ask_again(t, t / 10)) { asks++; if (!first) first = t; } }
++      CHECK(asks == 3); CHECK(first >= 8000 && first < 10000); }
++    { AirTrial T(0); for (uint64_t t = 100; t < 110000; t += 100) {   // heard: its pictures end, the link a while later
++          const bool l = t < 12000 || t > 30000; T.step(t, l, l ? (t > 30700 ? AirTrial::kOnTrial : AirTrial::kNotOnTrial) : AirTrial::kNothing, t > 30000, t < 4000 ? t / 10 : t > 31000 ? t / 10 : 400);
++          CHECK(!T.ask_again(t, t < 4000 ? t / 10 : t > 31000 ? t / 10 : 400)); } }
++    // This VRX off meanwhile: its next start hears of a trial nobody waits for.
++    { AirTrialNote N; N.info(true); CHECK(N.say() == AirTrialNote::kRestarts); N.link_gone(); CHECK(N.say() == AirTrialNote::kRestarts);
++      N.info(false); CHECK(N.say() == AirTrialNote::kNone); CHECK(N.take_failed()); CHECK(!N.take_failed()); }
++    { AirTrialNote N; N.begin(); N.info(true); CHECK(N.say() == AirTrialNote::kNotYet); N.done(); N.info(true); CHECK(N.say() == AirTrialNote::kNone); }
++    { AirTrialNote N; N.begin(); N.link_gone(); N.fail(); CHECK(N.say() == AirTrialNote::kRestarts); N.other_unit(); CHECK(N.say() == AirTrialNote::kNone); }
++
++    // Many of them: boots of 1 to 60 s, up to five breaks, lost confirmations, slow flash.
++    std::mt19937 g(1124);
++    auto u = [&](uint64_t a, uint64_t b) { return a + g() % (b - a + 1); };
++    int n = 20000, now = 0, before = 0; uint64_t worst = 0;
++    int late_now = 0, late_before = 0;
++    for (int i = 0; i < n; i++) {
++        Case c; c.boot = u(1100, 60000); c.take = u(100, 15000); c.deaf = (int)u(0, 2);
++        for (uint64_t k = u(0, 5); k; k--) c.gaps.push_back({u(0, 60000), u(100, 12000)});
++        if (u(0, 9) == 0) c.off = {{u(0, 60000), u(3000, 30000)}};
++        const uint64_t bad = u(0, 19);
++        c.dies = bad == 0; c.mute = bad == 1; c.dark = bad == 2;
++        Result r = run(c); now += r.confirmed; if (!c.mute && r.reboot_after_fail > worst) worst = r.reboot_after_fail;
++        late_now += !c.mute && r.reboot_after_fail > 20000;
++        c.old_rule = true; c.deaf = 0;
++        r = run(c);
++        before += r.confirmed; late_before += !c.mute && r.reboot_after_fail > 20000;
++    }
++    std::printf("air trial: %d of %d kept (before: %d); the picture going more than 20 s after 'failed': %d (before: %d), at most %.1f s after\n",
++                now, n, before, late_now, late_before, worst / 1000.0);
++    CHECK(now > before);
++    std::printf(fails ? "%d FAILED\n" : "all good\n", fails);
++    return fails ? 1 : 0;
++}
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 2689a80..15bde1c 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -968,6 +968,12 @@ int main(int argc, char** argv) {
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 4, 100); step(6); named("air_trial");
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 6, 100); step(6); named("air_done");
+                 osd.test_air_prompt(1, "pandora-1.12-t5", "pandora-1.12-t7", 7, 0); step(6); named("air_failed");
++                osd.test_air_trial(1); osd.test_air_prompt(1, "pandora-1.12", "pandora-1.13", 4, 100); step(6); named("trial_card");
++                osd.test_air_trial(2); osd.test_air_prompt(1, "pandora-1.12", "pandora-1.13", 7, 0); step(6); named("trial_card_goes");
++                osd.test_air_prompt(1, "pandora-1.12", "pandora-1.13", 7, 0); osd.test_air_trial(3); step(6); named("trial_card_back");
++                osd.test_air_trial(1); osd.test_air_prompt(0, "", "", 0, 0); step(6); named("trial_banner");
++                osd.test_air_trial(2); step(6); named("trial_banner_goes");
++                osd.test_air_trial(0);
+                 osd.test_air_prompt(2, "pandora-1.10.1", "pandora-1.12-t7", 0, 0); step(6); named("air_patcher");
+                 osd.test_air_prompt(1, "pandora-1.9", "pandora-1.12", 0, 0); step(6); named("air_ask_19");
+                 osd.test_air_prompt(3, "Caddx", "pandora-1.12-t7", 0, 0); step(6); named("air_other");
+-- 
+2.43.0
+

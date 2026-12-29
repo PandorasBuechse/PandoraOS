@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:30:11 +0100
+Subject: [PATCH 204/217] Ascent VRX: one kernel for every package, with an
+ updater that leaves an unchanged one alone
+
+kernel_avrx.py puts the updater into the rescue system of fpvOS's public
+kernel; make_part_avrx.py takes no other kernel than that one file.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/p1/kernel_avrx.py    | 73 ++++++++++++++++++++++++++++++++++++++
+ tools/p1/make_part_avrx.py | 22 ++++++++----
+ tools/p1/pack.py           |  4 ++-
+ tools/p1/pack_gnd.sh       |  7 ++--
+ 4 files changed, 96 insertions(+), 10 deletions(-)
+ create mode 100644 tools/p1/kernel_avrx.py
+
+diff --git a/tools/p1/kernel_avrx.py b/tools/p1/kernel_avrx.py
+new file mode 100644
+index 0000000..75e575a
+--- /dev/null
++++ b/tools/p1/kernel_avrx.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++"""kernel_avrx.py BASE.fwu FPVOS-UPDATE OUT-KERNEL.img
++
++fpvOS's public kernel for the Ascent VRX with another updater in its rescue system, and nothing
++else changed. The updater that writes the flash is the one in there. The kernel is not compiled
++again: the rescue system is a gzip'd cpio in the kernel image; it is replaced in place, with the
++length the kernel reads next to it, then LZ4, U-Boot's header and Artosyn's are made as fpvOS makes them.
++
++A kernel is written to the flash only when it differs from the one on it, and while it is written the
++unit does not start. So this is run ONCE; its result is kept (kernel-avrx.sha256) and goes into every
++later package unchanged. Packing the public kernel again without a change must give it bit for bit."""
++import sys; sys.dont_write_bytecode = True
++import hashlib, importlib.util, os, struct, zlib
++import lz4.frame
++H = os.path.dirname(os.path.abspath(__file__))
++spec = importlib.util.spec_from_file_location('part', os.path.join(H, 'make_part_avrx.py'))
++part = importlib.util.module_from_spec(spec); spec.loader.exec_module(part)
++need, newc = part.need, part.newc
++UPDATER = 'usr/sbin/fpvos-update'
++
++
++def unpack(k):
++    """kernel partition -> (Artosyn's header, U-Boot's header, image), all checksums checked."""
++    n, s = struct.unpack_from('<I', k, 16)[0], struct.unpack_from('<I', k, 32)[0]; p = k[64:]
++    need(k[:4] == b'OTRA' and n == len(p) and sum(p) & 0xffffffff == s, 'OTRA header')
++    u = p[:64]; hc, size, dc = struct.unpack_from('>I', u, 4)[0], struct.unpack_from('>I', u, 12)[0], struct.unpack_from('>I', u, 24)[0]
++    need(u[:4] == b'\x27\x05\x19\x56' and hc == zlib.crc32(u[:4] + bytes(4) + u[8:]) and dc == zlib.crc32(p[64:64 + size]) and not any(p[64 + size:]), 'U-Boot header')
++    return k[:64], u, lz4.frame.decompress(p[64:64 + size])
++
++
++def pack(otra, u, image):
++    z = lz4.frame.compress(image, compression_level=9, block_size=lz4.frame.BLOCKSIZE_MAX4MB, block_linked=False, content_checksum=True, store_size=False)
++    u = bytearray(u); struct.pack_into('>I', u, 12, len(z)); struct.pack_into('>I', u, 24, zlib.crc32(z))
++    struct.pack_into('>I', u, 4, 0); struct.pack_into('>I', u, 4, zlib.crc32(u))
++    p = bytes(u) + z; p += bytes(-(64 + len(p)) % 256)
++    o = bytearray(otra); struct.pack_into('<I', o, 16, len(p)); struct.pack_into('<I', o, 32, sum(p) & 0xffffffff)
++    return bytes(o) + p
++
++
++def rescue(image):
++    """(offset, length of the gzip, offset of the length the kernel reads, cpio) of the rescue system."""
++    found, i = [], 0
++    while (i := image.find(b'\x1f\x8b\x08', i)) >= 0:
++        d = zlib.decompressobj(31)
++        try: x = d.decompress(image[i:])
++        except zlib.error: x = b''
++        if x[:6] == b'070701' and d.eof: found.append((i, len(image) - i - len(d.unused_data), x))
++        i += 1
++    need(len(found) == 1, 'exactly one rescue system'); at, n, x = found[0]
++    size = (at + n + 7) & ~7; need(struct.unpack_from('<Q', image, size)[0] == n and not any(image[at + n:size]), 'length of the rescue system')
++    return at, n, size, x
++
++
++def change(k, updater):
++    otra, u, image = unpack(k); need(pack(otra, u, image) == k, 'the kernel does not come out bit for bit when packed again')
++    at, n, size, x = rescue(image); files, tr = newc.read(x); need(newc.write(files, tr) == x, 'cpio')
++    e = [f for f in files if f[0].removeprefix('./') == UPDATER]; need(len(e) == 1 and e[0][1]['nlink'] == 1 and e[0][1]['mode'] >> 12 == 8, UPDATER)
++    e[0][2] = updater; c = zlib.compressobj(9, zlib.DEFLATED, 31, 8); z = c.compress(newc.write(files, tr)) + c.flush()
++    z = z[:4] + bytes(4) + b'\x02\x03' + z[10:]; need(len(z) <= n, f'the rescue system has {n} bytes, this one needs {len(z)}')
++    new = bytearray(image); new[at:at + n] = z + bytes(n - len(z)); struct.pack_into('<Q', new, size, len(z)); out = pack(otra, u, bytes(new))
++    # read back: only the updater differs
++    _, _, back = unpack(out); need(len(back) == len(image) and back[:at] == image[:at] and back[at + n:size] == image[at + n:size] and back[size + 8:] == image[size + 8:], 'something else changed')
++    y = zlib.decompressobj(31).decompress(back[at:at + struct.unpack_from('<Q', back, size)[0]]); a, b = newc.read(x)[0], newc.read(y)[0]
++    need([q[0] for q in a] == [q[0] for q in b] and [q[0] for q, r in zip(a, b) if q[2] != r[2]] == [e[0][0]], 'other files changed'); need(len(out) <= 0x600000, 'too big')
++    return out
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 4: sys.exit(__doc__)
++    b = open(sys.argv[1], 'rb').read(); need(part.sha(b) == part.BASE[2], 'not the public base package')
++    k = part.fwu(b)[1][0][1]; o = change(k, open(sys.argv[2], 'rb').read()); open(sys.argv[3], 'wb').write(o)
++    f = [i for i in range(0, 0x600000, 0x20000) if (k + b'\xff' * 0x600000)[i:i + 0x20000] != (o + b'\xff' * 0x600000)[i:i + 0x20000]]
++    print(sys.argv[3], len(k), '->', len(o), part.sha(o), f'{len(f)} of 48 blocks differ, first {f[0]:#x} last {f[-1]:#x}')
+diff --git a/tools/p1/make_part_avrx.py b/tools/p1/make_part_avrx.py
+index 9fb50cd..a88f3be 100755
+--- a/tools/p1/make_part_avrx.py
++++ b/tools/p1/make_part_avrx.py
+@@ -8,6 +8,10 @@ Two things differ from the P1: device "avrx", and the system (third part of the
+ is a U-Boot image: 64 bytes of header, then the gzip. The header stays the base's, but for
+ the length (offset 12), the data's CRC32 (24) and last its own CRC32 (4), all big-endian.
+ 
++1.12.5: the kernel is fpvOS's with a newer updater in its rescue system (kernel_avrx.py), and
++always the same file: KERNEL. It goes into the part whole ("kernel" in the manifest, v 2); the
++device tree stays the base's. Another kernel stops it: writing one is the dangerous part of an update.
++
+ A file outside MAY stops it. At the end BASE and OUT are put together again as the patcher
+ has to do it (assemble), and must give FINISHED bit for bit."""
+ import sys; sys.dont_write_bytecode = True
+@@ -18,7 +22,9 @@ newc = importlib.util.module_from_spec(spec); spec.loader.exec_module(newc)
+ BOARD, DEVICE, END = 485, 'avrx', '-AscentVRX'
+ BASE = ('fpvos-ascent-vrx-2026.11.beta1.fwu', 19823783, 'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae')
+ # our program with its open libraries, and fpvOS's own start script (GPL v3), changed by us
+-MAY = {'usr/share/kestrel/runtime.squashfs', 'usr/share/kestrel/runtime.sha256', 'etc/init.d/S44ar9311-radio'}
++MAY = {'usr/share/kestrel/runtime.squashfs', 'usr/share/kestrel/runtime.sha256', 'etc/init.d/S44ar9311-radio', 'usr/sbin/fpvos-update'}
++# never change this without need: every other kernel means an update during which a power cut bricks the unit
++KERNEL = 'aa5992fa5568f1cf0ffc580f612e7861343ea641eb7497ee5d90c5845913bb63'
+ sha = lambda b: hashlib.sha256(b).hexdigest()
+ 
+ 
+@@ -52,7 +58,10 @@ def assemble(man, part, base):
+     z = gzip.compress(newc.write([e for e in files if e[0] not in set(man['remove'])], tr), 9, mtime=0)
+     h = bytearray(u[:64]); struct.pack_into('>I', h, 12, len(z)); struct.pack_into('>I', h, 24, zlib.crc32(z))
+     struct.pack_into('>I', h, 4, 0); struct.pack_into('>I', h, 4, zlib.crc32(h))
+-    body = [parts[0][1], parts[1][1], bytes(h) + z]
++    kernel = parts[0][1]
++    if k := man.get('kernel'):
++        need(sha(kernel) == k['base_sha256'] and (len(part[k['part']]), sha(part[k['part']])) == (k['size'], k['sha256']), 'kernel'); kernel = part[k['part']]
++    body = [kernel, parts[1][1], bytes(h) + z]
+     o = bytearray(base[:512]); struct.pack_into('<I', o, 16, 512 + sum(map(len, body))); struct.pack_into('<64s', o, 24, man['label'].encode())
+     for i, d in enumerate(body): struct.pack_into('<I64s', o, 96 + 104 * i + 32, len(d), sha(d).encode())
+     struct.pack_into('<I', o, 508, 0); struct.pack_into('<I', o, 508, zlib.crc32(o))
+@@ -63,11 +72,12 @@ def main(base, done, out):
+     B, F = open(base, 'rb').read(), open(done, 'rb').read()
+     need((len(B), sha(B)) == BASE[1:], 'not the public base package')
+     _, bs = fwu(B); label, fs = fwu(F)
+-    need(bs[:2] == fs[:2] and bs[2][0] == fs[2][0] and bs[2][2] == fs[2][2], 'kernel or device tree changed')
++    need(bs[1] == fs[1] and [(p[0], p[2]) for p in bs] == [(p[0], p[2]) for p in fs], 'device tree changed')
++    need(sha(fs[0][1]) == KERNEL, 'not the kernel every package has: an update would write it, and a power cut then bricks the unit')
+     old_l, new_l = (newc.read(gzip.decompress(p[2][1][64:]))[0] for p in (bs, fs))
+     old, new = {e[0]: e for e in old_l}, {e[0] for e in new_l}
+     need(len(old) == len(old_l) and len(new) == len(new_l) and [e[0] for e in old_l if e[0] in new] == [e[0] for e in new_l], 'files added or moved')
+-    files, parts = [], {}
++    k = fs[0][1]; parts = {'parts/0': k}; files = []; kernel = dict(part='parts/0', size=len(k), sha256=sha(k), base_sha256=sha(bs[0][1]))
+     for n, h, d in new_l:
+         o = old[n]; skip = ('size', 'nlen')
+         need({k: v for k, v in h.items() if k not in skip} == {k: v for k, v in o[1].items() if k not in skip}, f'attributes changed: {n}')
+@@ -78,8 +88,8 @@ def main(base, done, out):
+         files.append(dict(path=n, part=p, size=len(d), sha256=sha(d), base_sha256=sha(o[2])))
+     m = re.fullmatch(r'PandoraOS ([\w.-]+)', label); need(m, f'label {label!r}')
+     need(os.path.basename(out) == f'PandoraOS-{m[1]}{END}.pandora-p1', f'must be called PandoraOS-{m[1]}{END}.pandora-p1')
+-    man = dict(format='pandora-p1', v=1, device=DEVICE, version=m[1], label=label, name=f'PandoraOS-{m[1]}{END}.fwu',
+-               base=dict(name=BASE[0], size=len(B), sha256=sha(B)), files=files, remove=[e[0] for e in old_l if e[0] not in new],
++    man = dict(format='pandora-p1', v=2, device=DEVICE, version=m[1], label=label, name=f'PandoraOS-{m[1]}{END}.fwu',
++               base=dict(name=BASE[0], size=len(B), sha256=sha(B)), files=files, kernel=kernel, remove=[e[0] for e in old_l if e[0] not in new],
+                out=dict(size=len(F), sha256=sha(F)))
+     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+         for n, d in [('manifest.json', (json.dumps(man, indent=1, ensure_ascii=False) + '\n').encode()), *parts.items()]:
+diff --git a/tools/p1/pack.py b/tools/p1/pack.py
+index d752436..6f685ff 100644
+--- a/tools/p1/pack.py
++++ b/tools/p1/pack.py
+@@ -1,11 +1,12 @@
+ """Put PandoraOS's program into fpvOS's public bundle for a unit with the AR9311 (gnd: P1 HD VRX, air: P1 Air,
+-avrx: Caddx Ascent VRX without Pro): everything else stays byte for byte."""
++avrx: Caddx Ascent VRX without Pro, with the kernel of kernel_avrx.py): everything else stays byte for byte."""
+ import sys; sys.dont_write_bytecode=True
+ import struct,zlib,hashlib,gzip,stat
+ import importlib.util as u
+ import os
+ sp=u.spec_from_file_location('newc',os.path.join(os.path.dirname(os.path.abspath(__file__)),'newc.py')); newc=u.module_from_spec(sp); sp.loader.exec_module(newc)
+ what,label,base,prog,out=sys.argv[1:6]
++kernel,updater=sys.argv[6:8] if what=='avrx' else (None,None)   # kernel_avrx.py: the same two files for every package
+ SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35','avrx':'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae'}[what]
+ # the installer's own limits (fpvOS, backends/<board>/profile.json): each part, the whole package
+ LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216),
+@@ -24,6 +25,7 @@ ents,tr=newc.read(gzip.decompress(secs[2][1])); d=open(prog,'rb').read()
+ same='gnd' if what=='avrx' else what
+ rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sha256':(hashlib.sha256(d).hexdigest()+'  runtime.squashfs\n').encode()},
+      'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[same]
++if updater: rep['usr/sbin/fpvos-update']=open(updater,'rb').read(); secs[0][1]=open(kernel,'rb').read()
+ done=set()
+ for e in ents:
+     k=e[0].lstrip('./')
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+index e300cdf..0d88cea 100755
+--- a/tools/p1/pack_gnd.sh
++++ b/tools/p1/pack_gnd.sh
+@@ -1,14 +1,15 @@
+ #!/bin/bash
+ # pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR [avrx]
+ # PandoraOS for the BETAFPV P1 HD VRX, or with "avrx" for the Caddx Ascent VRX (without Pro): fpvOS's public bundle with the receiver's runtime replaced by ours
+-# (our program, open libraries, fonts). Kernel and device tree unchanged. Not packed when a text has a
++# (our program, open libraries, fonts). Device tree unchanged, the kernel too, but for the Ascent VRX the one of kernel_avrx.py. Not packed when a text has a
+ # character the fonts lack, when a library is not on the list, when the program was built with another version or for
+ # the other unit, when it does not start on the unit's processor (Cortex-A53, in qemu), or when it is too big.
+ set -e
+ H=$(cd "$(dirname "$0")" && pwd); BIN=$1; RT=$2; BASE=$3; V=$4; DEV=${6:-gnd}
+ case $DEV in
+     gnd)  NAME="BETAFPV P1 HD VRX"; OUT=$5/PandoraOS-$V-P1-HD-VRX.fwu; OTHER=caddx,ascent-gnd485 ;;
+-    avrx) NAME="Caddx Ascent VRX"; OUT=$5/PandoraOS-$V-AscentVRX.fwu; OTHER=betafpv,p1-goggle ;;
++    avrx) NAME="Caddx Ascent VRX"; OUT=$5/PandoraOS-$V-AscentVRX.fwu; OTHER=betafpv,p1-goggle
++          KERNEL="${AVRX_KERNEL:?the kernel of kernel_avrx.py} ${AVRX_UPDATER:?the updater in it}" ;;
+     *) echo "unknown unit $DEV"; exit 1 ;;
+ esac
+ T=$(mktemp -d); trap 'rm -rf $T' EXIT
+@@ -22,4 +23,4 @@ LD_BIND_NOW=1 qemu-aarch64-static -cpu cortex-a53 $T/rt/lib/ld-linux-aarch64.so.
+     | grep -qF -- "--recordings DIR" || { echo "does not start on a Cortex-A53"; exit 1; }
+ find $T/rt -exec touch -h -d '2026-12-23T00:00:00Z' {} +
+ mksquashfs $T/rt $T/runtime.squashfs -comp gzip -b 131072 -all-root -noappend -no-progress -mkfs-time 1797984000 -quiet >/dev/null
+-python3 -I "$H/pack.py" $DEV "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT"
++python3 -I "$H/pack.py" $DEV "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT" $KERNEL

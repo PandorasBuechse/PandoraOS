@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:07:46 +0100
+Subject: [PATCH 224/228] INAV's OSD test: a tester's bench screen, no question
+ marks in INAV's own modes
+
+INAV sends '?' itself in the BF...COMPAT modes for symbols Betaflight's font
+lacks (heading, mW, VTX power). In its own modes each has a symbol here.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/test/hud_shot.cpp      |  4 ++--
+ tools/test/inav_osd_test.cpp | 15 +++++++++++++++
+ tools/test/inav_screens.hpp  | 26 +++++++++++++++++++++++++-
+ 3 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index 471c12e..8e721df 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -634,7 +634,7 @@ int main(int argc, char** argv) {
+     osd.set_video_resolution(1920, 1080);
+     // The FC's own screen over it (HUD > Betaflight OSD).
+     r.fc_screen({{{1, 2}, "ACRO"}, {{1, 45}, "\x90" "16.4\x06"}, {{18, 2}, "\x9c" "02:42"}, {{18, 44}, " 12.3\x9a"}, {{17, 44}, "\x92" "4.10\x06"}});
+-    // 1.12.5: INAV's instead, HUD_INAV=<its osd_video_system>[:flight|menu|stats|symbols0|symbols1].
++    // 1.12.5: INAV's instead, HUD_INAV=<its osd_video_system>[:flight|bench|menu|stats|symbols0|symbols1].
+     if (const char* iv = getenv("HUD_INAV")) {
+         const std::string what = iv;
+         const size_t colon = what.find(':');
+@@ -645,7 +645,7 @@ int main(int argc, char** argv) {
+             if (what.substr(0, colon) != m.name) continue;
+             r.msp_v2(182, inavtest::flight(m).air());
+             if (part != "flight")
+-                r.msp_v2(182, (part == "menu" ? inavtest::menu(m) : part == "stats" ? inavtest::stats(m) : inavtest::all_symbols()[part == "symbols1"]).air(1));
++                r.msp_v2(182, (part == "bench" ? inavtest::bench(m) : part == "menu" ? inavtest::menu(m) : part == "stats" ? inavtest::stats(m) : inavtest::all_symbols()[part == "symbols1"]).air(1));
+         }
+     }
+     if (getenv("HUD_DEMO")) osd.test_hud_demo(true);   // 1.8: every figure the styles show
+diff --git a/tools/test/inav_osd_test.cpp b/tools/test/inav_osd_test.cpp
+index f93f94b..16112de 100644
+--- a/tools/test/inav_osd_test.cpp
++++ b/tools/test/inav_osd_test.cpp
+@@ -101,6 +101,21 @@ int main() {
+         CHECK(o.get_telem().turtle);
+     }
+ 
++    for (const Mode& m : kModes) {   // A tester's bench: no question mark for INAV's own symbols.
++        where = m.name;
++        MspOsd o;
++        variant(o, "INAV");
++        status(o, 0);
++        for (int i = 0; i < 6; i++) send(o, 182, flight(m).air(i));
++        for (int i = 0; i < 6; i++) send(o, 182, bench(m).air(i));
++        const auto d = drawn(o);
++        CHECK(has(d, "?") == m.compat);                // there INAV itself sends them
++        CHECK(has(d, m.compat ? "?192#" : "#192#") && has(d, m.compat ? "0?" : "0#") && has(d, "RC LINK") && has(d, "#16.6#"));
++        const BfTelem t = o.get_telem();
++        CHECK(t.have_mode && !strcmp(t.mode, "!FS!") && std::fabs(t.pack_v - 16.6f) < 0.01f && std::fabs(t.amps - 1.3f) < 0.01f && t.lq_pct == 0);
++    }
++    for (int c = 0; c < 512; c++) { where = "glyph"; CHECK(msp::inav::glyph((uint16_t)c) != '?'); }
++
+     {   // Nothing in the middle of the canvas: by the page after the flight, or by what is out of the others.
+         where = "no crosshair";
+         for (const Mode& m : kModes) {
+diff --git a/tools/test/inav_screens.hpp b/tools/test/inav_screens.hpp
+index 468f774..add4901 100644
+--- a/tools/test/inav_screens.hpp
++++ b/tools/test/inav_screens.hpp
+@@ -49,7 +49,7 @@ struct Screen {
+         switch (c) {
+             case 0x01: case 0x11: return 0x01; case 0x02: return 0x7B; case 0x08: return 0x1E; case 0x09: return 0x1F;
+             case 0x0A: case 0x10: return 0x11; case 0x0B: return 0x08; case 0x1F: return 0x06; case 0x6A: return 0x9A;
+-            case 0x99: return 0x07; case 0x76: case 0x7A: case 0x82: return 0x0C; case 0x75: return 0x71; case 0x90: return 0x9E;
++            case 0x99: return 0x07; case 0x76: case 0x7A: case 0x82: return 0x0C; case 0x75: return 0x71; case 0x8F: return 0x9F; case 0x90: return 0x9E;
+             case 0x9E: return 0x9B; case 0x9F: return 0x9C; case 0x95: return 0x04; case 0x97: return 0x0E; case 0xC1: return 0x7A;
+             case 0x12C: return 0x03; case 0x12D: return 0x02; case 0x13A: return 0x72; case 0x166: return 0x73; case 0x13B: return 0x74;
+             case 0xCE: return 0x24;
+@@ -115,6 +115,30 @@ inline Screen flight(const Mode& m, const char* mode = "ANGL", bool middle = tru
+     return s;
+ }
+ 
++// On the bench, disarmed and without a receiver, as a tester's photo showed it
++// (P1 VRX Nano, INAV with BFHDCOMPAT, 2026-12-25). In the COMPAT modes INAV
++// sends '?' for a symbol Betaflight's font lacks (getDJICharacter, with
++// osd_highlight_djis_missing_font_symbols ON, its default): before the heading
++// (SYM_HEADING), after the transmitter's power (SYM_MW), for the VTX's (SYM_VTX_POWER).
++inline Screen bench(const Mode& m) {
++    Screen s(m);
++    const int R = s.w - 1, B = s.h - 1, cx = s.w / 2;
++    s.put(2, cx - 10, 0x0C); s.text(2, cx - 9, "192"); s.put(2, cx - 6, 0x0B);
++    s.put(2, R - 4, 0x08); s.put(2, R - 3, 0x09); s.text(2, R - 2, "15");
++    s.text(5, cx - 1, "RC LINK");
++    s.put(6, R - 4, 0xC1); s.text(6, R - 3, " 24"); s.put(6, R, 0x97);
++    s.text(B - 4, 0, "!FS!");
++    s.put(B - 3, cx - 3, 0x27); s.text(B - 3, cx - 1, "   0"); s.put(B - 3, cx + 3, 0x72);
++    s.value(B - 5, R - 4, 0, "0.0", 0x8F);
++    s.value(B - 3, R - 3, 0, "  0", 0x90);
++    s.put(B - 2, R - 5, 0x10); s.text(B - 2, R - 4, "   0"); s.put(B - 2, R, m.compat ? 0x82 : 0x7A);
++    s.value(B, 0, 0x63, "16.6", 0x1F);
++    s.value(B, 8, 0, "1.3", 0x6A);
++    s.put(B, cx - 3, 0x02); s.text(B, cx - 2, "  0"); s.put(B, cx + 1, 0x01); s.text(B, cx + 2, "49");
++    s.value(B, R - 5, 0, "65", 0x99);
++    return s;
++}
++
+ // Every symbol of both pages, 16 a row, page 1 to the right of page 0.
+ inline std::vector<Screen> all_symbols() {
+     std::vector<Screen> out;

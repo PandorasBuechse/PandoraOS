@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:32:26 +0100
+Subject: [PATCH 232/233] Merge kg-vr04 36fb388: BETAFPV VR04 HD and HD Pro;
+ the Lite+'s air program in the SteadyDigital's and Draco's runtime too
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmake/ascent.cmake            |  2 ++
+ display/soft_display.hpp      | 12 ++++++++
+ hud/osd_menu_rows.cpp         | 16 ++++++++--
+ platform/backlight.hpp        | 43 +++++++++++++++++++++++++++
+ tools/p1-aio/sqfs.py          | 30 +++++++++++++++----
+ tools/p1-sky/pack_sky.py      |  5 +++-
+ tools/p1/pack.py              | 13 +++++----
+ tools/p1/pack_gnd.sh          |  8 +++--
+ tools/p1/pack_pro.py          | 55 +++++++++++++++++++++++++++++++++++
+ tools/test/backlight_test.cpp | 21 +++++++++++++
+ 10 files changed, 189 insertions(+), 16 deletions(-)
+ create mode 100644 platform/backlight.hpp
+ create mode 100644 tools/p1/pack_pro.py
+ create mode 100644 tools/test/backlight_test.cpp
+
+diff --git a/cmake/ascent.cmake b/cmake/ascent.cmake
+index 0bf5300..8e58176 100644
+--- a/cmake/ascent.cmake
++++ b/cmake/ascent.cmake
+@@ -132,4 +132,6 @@ if(KESTREL_TESTS)
+     add_executable(status_led_test tools/test/status_led_test.cpp platform/status_led.cpp)
+     target_link_libraries(status_led_test PRIVATE pthread)
+     add_test(NAME status_led COMMAND status_led_test)
++    add_executable(backlight_test tools/test/backlight_test.cpp)
++    add_test(NAME backlight COMMAND backlight_test)
+ endif()
+diff --git a/display/soft_display.hpp b/display/soft_display.hpp
+index be34199..042624c 100644
+--- a/display/soft_display.hpp
++++ b/display/soft_display.hpp
+@@ -8,8 +8,13 @@
+ #include <atomic>
+ #include <functional>
+ #include <memory>
++#include <string>
+ 
+ #include "display/display.hpp"
++#include "kestrel_gnd_features.h"
++#if KESTREL_BOARD_P1GOGGLE
++#include "platform/backlight.hpp"
++#endif
+ 
+ class ScreenTap;
+ 
+@@ -37,7 +42,14 @@ public:
+     float measured_refresh_hz() const override { return (float)mode_.hz; }
+     double mode_refresh_hz() const override { return mode_.hz; }
+     bool wait_vblank(uint32_t*, uint64_t*) override { return false; }
++#if KESTREL_BOARD_P1GOGGLE
++    // DISPLAY > Brightness: the panel of the BETAFPV VR04 HD. No other box here has one.
++    bool set_display_property(const char* name, uint64_t value) override {
++        return std::string(name) == "brightness" && platform::Backlight().set((int)std::min<uint64_t>(value, 100));
++    }
++#else
+     bool set_display_property(const char*, uint64_t) override { return false; }
++#endif
+     void refollow() override {}
+     RefreshSync refresh_sync() const override {
+         RefreshSync s; s.mode_hz = (float)mode_.hz; s.why = "not on this receiver"; return s;
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index e639b1b..d2570ee 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -8,6 +8,9 @@
+ #include "base/base_layer.hpp"
+ #include "base/audio_link.hpp"
+ #include "hal/hdmi_beep.hpp"
++#if KESTREL_BOARD_P1GOGGLE
++#include "platform/backlight.hpp"
++#endif
+ #include "base/time_util.h"
+ #include "hud/osd_detail.hpp"
+ #include "base/assist.hpp"
+@@ -439,11 +442,20 @@ int OSD::video_row(int shown) const {
+ #if !KESTREL_SOFT_HUD
+ bool OSD::box_lacks(int, int) const { return false; }
+ #else
+-// No backlight, one screen mode, the picture always full size, no sound out and no microphone track.
++// The VR04 HD's panel has a backlight, the receivers with HDMI out have none.
++static bool has_backlight() {
++#if KESTREL_BOARD_P1GOGGLE
++    static const bool there = platform::Backlight().present();
++    return there;
++#else
++    return false;
++#endif
++}
++// One screen mode, the picture always full size, no sound out and no microphone track.
+ bool OSD::box_lacks(int tab, int i) const {
+     if (tab == 3) {
+         const int row = disp_row(i);
+-        return row == kDispPicture || row == kDispBrightness || row == kDispScreenMode || row == kDispFrameMode;
++        return row == kDispPicture || (row == kDispBrightness && !has_backlight()) || row == kDispScreenMode || row == kDispFrameMode;
+     }
+     if (tab == kTabDvr) return i == 5;                            // Sound
+     if (tab == kTabSystem) return i == kSysTones || i == kSysVoice;
+diff --git a/platform/backlight.hpp b/platform/backlight.hpp
+new file mode 100644
+index 0000000..5e4cb68
+--- /dev/null
++++ b/platform/backlight.hpp
+@@ -0,0 +1,43 @@
++#pragma once
++// PandoraOS (BETAFPV VR04 HD): the panel's backlight as the kernel's pwm-backlight
++// shows it. The P1 HD VRX runs the same program and has none, the VR04 HD Pro
++// neither with fpvOS 2026.11: present() asks the unit, never the build.
++#include <algorithm>
++#include <cstdio>
++#include <string>
++#include <unistd.h>
++
++namespace platform {
++class Backlight {
++    std::string dir_;
++    static bool put(const std::string& path, int v) {
++        FILE* f = fopen(path.c_str(), "w");
++        if (!f) return false;
++        const bool ok = fprintf(f, "%d\n", v) > 0;
++        return fclose(f) == 0 && ok;
++    }
++
++public:
++    explicit Backlight(std::string dir = "/sys/class/backlight/backlight") : dir_(std::move(dir)) {}
++    // The highest level, 0 without a backlight.
++    int top() const {
++        FILE* f = fopen((dir_ + "/max_brightness").c_str(), "r");
++        int v = 0;
++        if (!f) return 0;
++        if (fscanf(f, "%d", &v) != 1) v = 0;
++        fclose(f);
++        return std::max(0, v);
++    }
++    bool present() const { return top() > 0 && access((dir_ + "/brightness").c_str(), W_OK) == 0; }
++    // 0..100 as levels. Never level 0: that is off, and the menu that turns it
++    // back up would be dark with it.
++    static int level(int pct, int top) {
++        pct = std::min(100, std::max(0, pct));
++        return std::min(top, std::max(1, (pct * top + 50) / 100));
++    }
++    bool set(int pct) const {
++        const int t = top();
++        return t > 0 && put(dir_ + "/brightness", level(pct, t));
++    }
++};
++}  // namespace platform
+diff --git a/tools/p1-aio/sqfs.py b/tools/p1-aio/sqfs.py
+index 84bd2bd..4efebea 100644
+--- a/tools/p1-aio/sqfs.py
++++ b/tools/p1-aio/sqfs.py
+@@ -4,7 +4,7 @@ The result is: a new superblock (96 bytes) + the base image's bytes 96..inode_ta
+ only our files' blocks and the tables (names, sizes, places). So the tail can be given out on its own, and whoever has
+ the base image puts the rest together by copying: no compressor has to give the same bytes again (the patcher, in Go).
+ The tables are stored uncompressed (a squashfs may do that per block): their places are then known in advance.
+-The replaced files' old blocks stay in the image, unused."""
++The replaced files' old blocks stay in the image, unused; or, with cut=path, that file's are left out and all behind them move up."""
+ import lzma, stat, struct, zlib
+ NONE = 0xffffffff
+ SB = '<4sIIIIHHHHHHQQQQQQQQ'
+@@ -86,9 +86,29 @@ class Image:
+             out += (d if w & 1 << 24 else UNPACK[self.comp](d))[off:off + size - len(out)]
+         assert len(out) == size; return out
+ 
+-def replace(base, new):
+-    """{path: content} into the image `base`: (superblock, the length of the data region kept, tail)."""
++def hole(im, path):
++    """Where the blocks of a file lie: (start, end). Nothing else may lie in there."""
++    x = im.node[im.path[path]]; assert x[0] == 2, path
++    a = struct.unpack_from('<I', x[2])[0]; z = a + sum(w & 0xffffff for w in struct.unpack(f'<{(len(x[2]) - 16) // 4}I', x[2][16:])); assert 96 <= a < z <= im.t_inode
++    for n, y in im.node.items():
++        if y is x or y[0] not in (2, 9): continue
++        assert y[0] == 2, 'large files are not handled'; s = struct.unpack_from('<I', y[2])[0]; l = sum(w & 0xffffff for w in struct.unpack(f'<{(len(y[2]) - 16) // 4}I', y[2][16:]))
++        assert not l or s + l <= a or s >= z, 'blocks shared with another file'
++    for i in range(im.frags): s, w = struct.unpack_from('<QI', im.frag, i * 16); assert s + (w & 0xffffff) <= a or s >= z, 'a fragment in between'
++    return a, z
++
++def replace(base, new, cut=None):
++    """{path: content} into the image `base`: (superblock, the length of the data region kept, tail).
++    cut: a (start, end) of hole(); what is kept is then base[96:start] + base[end:keep], and keep counts in the base image."""
+     im = Image(base); keep = im.t_inode; blocks = b''
++    if cut:
++        a, z = cut; keep -= z - a
++        for x in im.node.values():
++            if x[0] == 2 and (s := struct.unpack_from('<I', x[2])[0]) >= z: x[2] = struct.pack('<I', s - (z - a)) + x[2][4:]
++        fr = bytearray(im.frag)
++        for i in range(im.frags):
++            if (s := struct.unpack_from('<Q', fr, i * 16)[0]) >= z: struct.pack_into('<Q', fr, i * 16, s - (z - a))
++        im.frag = bytes(fr)
+     F = [{'id': lzma.FILTER_LZMA2, 'preset': 9 | lzma.PRESET_EXTREME, 'dict_size': im.bs}]
+     for path, d in new.items():
+         x = im.node[im.path[path]]; assert x[0] == 2 and list(im.path.values()).count(im.path[path]) == 1, ('not a plain file with one name', path)
+@@ -127,6 +147,6 @@ def replace(base, new):
+     t_id = table(im.idt); used = keep + len(tail); tail += bytes(-used % 4096)
+     # flags: inodes, fragments' table and ids are stored uncompressed now; only a note for tools, readers look at each block
+     sb = struct.pack(SB, b'hsqs', im.inodes, im.time, im.bs, im.frags, im.comp, im.log, im.flags, im.ids, 4, 0, ref(im.rootn), used, t_id, im.t_xattr, t_inode, t_dir, t_frag, t_export)
+-    return sb, keep, tail
++    return sb, im.t_inode, tail
+ 
+-def join(base, sb, keep, tail): return sb + base[96:keep] + tail
++def join(base, sb, keep, tail, cut=None): a, z = cut or (keep, keep); return sb + base[96:a] + base[z:keep] + tail
+diff --git a/tools/p1-sky/pack_sky.py b/tools/p1-sky/pack_sky.py
+index e771863..f6653d2 100644
+--- a/tools/p1-sky/pack_sky.py
++++ b/tools/p1-sky/pack_sky.py
+@@ -9,7 +9,7 @@ NOT_PUBLIC_DIR, the finished .fwu (it holds parts of others: never on GitHub). T
+ NEVER RUN ON A REAL UNIT. With a BASE that is not fpvOS's public one (the test bench's stand-in) the part is written
+ as "-ersatz": no patcher takes it."""
+ import sys; sys.dont_write_bytecode = True
+-import hashlib, importlib.util, io, json, os, shutil, struct, subprocess, tempfile, zipfile, zlib
++import hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, tempfile, zipfile, zlib
+ H = os.path.dirname(os.path.abspath(__file__))
+ _s = importlib.util.spec_from_file_location('sqfs', os.path.join(H, '../p1-aio/sqfs.py')); sqfs = importlib.util.module_from_spec(_s); _s.loader.exec_module(sqfs)
+ sha = lambda b: hashlib.sha256(b).hexdigest()
+@@ -55,6 +55,9 @@ def runtime(prog, rt, version, maker):
+         t = open(P1 + 'NOTICE').read().split('\n', 1); assert 'BETAFPV P1 HD VRX' in t[0]; open(T + '/rt/NOTICE', 'w').write(t[0].replace('BETAFPV P1 HD VRX', maker) + '\n' + t[1])
+         g = T + '/rt/bin/kestrel-gnd'; run('aarch64-linux-gnu-strip', '-o', g, prog); os.chmod(g, 0o755); b = open(g, 'rb').read()
+         if os.environ.get('PANDORA_LICENSES'): shutil.copy(os.environ['PANDORA_LICENSES'], T + '/rt/LICENSES.txt')      # the texts of the open libraries in it, as pack_gnd.sh
++        air = os.environ['PANDORA_AIR']; c = open(air, 'rb').read(); d = T + '/rt/share/air-ota'      # the Lite's and Lite+'s air program for the update over the link, as pack_gnd.sh
++        v = re.search(rb'\0(pandora-[0-9][0-9.a-z-]*)\0', c); assert c[:5] == b'\x7fELF\x01' and c[18:20] == b'\x28\0' and v, f'{air} is not kestrel-air for the Lite+'
++        os.makedirs(d); shutil.copy(air, d + '/kestrel-air'); os.chmod(d + '/kestrel-air', 0o755); open(d + '/kestrel-air.version', 'wb').write(v[1] + b'\n')
+         assert version.encode() + b'\0' in b, 'the program is another version'
+         for w in (b'skyzone,steadydigital', b'hglrc,draco-vrx', b'draco-keys', b'steadydigital-keys'): assert w in b, f'the program does not know {w.decode()}: built without this unit'
+         assert b'betafpv,p1-goggle' not in b, 'the program is for the other unit'; run('python3', '-I', P1 + 'runtime_list.py', T + '/rt')
+diff --git a/tools/p1/pack.py b/tools/p1/pack.py
+index 2cc6e07..5114a67 100644
+--- a/tools/p1/pack.py
++++ b/tools/p1/pack.py
+@@ -1,5 +1,5 @@
+ """Put PandoraOS's program into fpvOS's public bundle for a unit with the AR9311 (gnd: P1 HD VRX, air: P1 Air,
+-avrx: Caddx Ascent VRX without Pro, with the kernel of kernel_avrx.py): everything else stays byte for byte."""
++avrx: Caddx Ascent VRX without Pro, with the kernel of kernel_avrx.py, vr04: BETAFPV VR04 HD goggles): everything else stays byte for byte."""
+ import sys; sys.dont_write_bytecode=True
+ import struct,zlib,hashlib,gzip,stat
+ import importlib.util as u
+@@ -7,11 +7,12 @@ import os
+ sp=u.spec_from_file_location('newc',os.path.join(os.path.dirname(os.path.abspath(__file__)),'newc.py')); newc=u.module_from_spec(sp); sp.loader.exec_module(newc)
+ what,label,base,prog,out=sys.argv[1:6]
+ kernel,updater=sys.argv[6:8] if what=='avrx' else (None,None)   # kernel_avrx.py: the same two files for every package
+-SUM={'gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35','avrx':'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae'}[what]
++# vr04: the bundle of the P1 HD VRX but for the device tree. Not the VR04 HD Pro: with this kernel its screen stays black (fpvOS issue 29), see pack_pro.py.
++SUM={'vr04':'e86218aa3b78eb73ae36605e11657fb9b20bbf947b6faf78d159a9dd153ff164','gnd':'23fc46a04141e4d501e560a08898504bfc9eeccb7072123f462740cf7f3b53c8','air':'e46eabd277ce483b05d001adf2098399e05469a6ac205f00ccf3654ca7c7cb35','avrx':'f2cb51ca5ef009e45c9d11e56976995cb004ab5d9be1e8ddb2e6eac6f52b70ae'}[what]
+ RADIO_OLD={'b438608fe8dc6bf83763913f1daae18fcc9979d7083c16f38439d62af2d74c39','7dbf24203b6440836dcefc9bd54008523a531d9251e39749080bbe3d65150286',
+  'b0e242f4162b4fe296d461ae2b1b259c2538d7972b2ed3a52fe8de73330df2e1','7884d88c3306016a5795b7f90cb5f108a63b86ddeb3b8c04eee13f964899dac6'}   # Open8030 6efc12c, built again byte for byte
+ # the installer's own limits (fpvOS, backends/<board>/profile.json): each part, the whole package
+-LIM={'gnd':(0x50314744,[6291456,61440,16777216],25165824),'air':(1345409867,[6291456,65536,8388608],16777216),
++LIM={**dict.fromkeys(('gnd','vr04'),(0x50314744,[6291456,61440,16777216],25165824)),'air':(1345409867,[6291456,65536,8388608],16777216),
+      'avrx':(485,[6291456,393216,16777216],21757952)}[what]   # its flash bank: 21 MiB less two blocks of control records
+ b=open(base,'rb').read(); assert hashlib.sha256(b).hexdigest()==SUM,'not the public base bundle'
+ v,board,size,n=struct.unpack_from('<IIII',b,8); assert (v,board,n,size)==(1,LIM[0],3,len(b)); assert zlib.crc32(b[:508]+b'\0'*4)==struct.unpack_from('<I',b,508)[0]
+@@ -24,7 +25,7 @@ if what=='avrx':   # its root is in a U-Boot image: a header of 64 bytes, then t
+     assert (m,ul,dc,hc)==(0x27051956,len(z),zlib.crc32(z),zlib.crc32(uh[:4]+b'\0'*4+uh[8:])),'U-Boot header'
+     secs[2][1]=z
+ ents,tr=newc.read(gzip.decompress(secs[2][1])); d=open(prog,'rb').read()
+-same='gnd' if what=='avrx' else what
++same='gnd' if what in('avrx','vr04') else what
+ rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sha256':(hashlib.sha256(d).hexdigest()+'  runtime.squashfs\n').encode()},
+      'air':{'usrdata/fpv/air/kestrel-air':d,'usrdata/fpv/air/kestrel-air.version':(label+'\n').encode()}}[same]
+ # PANDORA_RADIO=DIR: PandoraOS's build of the radio firmware, one file a unit (p1-goggle, p1-nano, ascent-vrx, p1-air .img) and
+@@ -32,7 +33,7 @@ rep={'gnd':{'usr/share/kestrel/runtime.squashfs':d,'usr/share/kestrel/runtime.sh
+ if os.environ.get('PANDORA_RADIO'):
+     R=os.environ['PANDORA_RADIO']; F='lib/firmware/'
+     for k,f in {'gnd':{F+'open8030.img':'p1-goggle.img',F+'open8030-nano-vrx.img':'p1-nano.img',F+'open8030.version':'version'},
+-                'avrx':{F+'open8030.img':'ascent-vrx.img',F+'open8030.version':'version'},'air':{F+'open8030.img':'p1-air.img'}}[what].items():
++                'avrx':{F+'open8030.img':'ascent-vrx.img',F+'open8030.version':'version'},'air':{F+'open8030.img':'p1-air.img'}}[same if what=='vr04' else what].items():
+         rep[k]=open(os.path.join(R,f),'rb').read()
+         if f.endswith('.img'):
+             old=hashlib.sha256([e[2] for e in ents if e[0].lstrip('./')==k][0]).hexdigest()
+@@ -70,7 +71,7 @@ fi
+ if what=='air':   # busybox init takes a plain reboot only after every sysinit line, the sleep and the camera start included
+     ed('etc/init.d/S47radio-check',[('\t\treboot\n\t\tsleep 60   # init is on its way down: start nothing after this\n',
+        '\t\t/etc/init.d/S45settings stop; /etc/init.d/S40ar9311-usb stop\n\t\tsync; reboot -f   # now: init would first run every later start line\n\t\tsleep 60\n')])
+-if what in('gnd','avrx'):
++if what in('gnd','avrx','vr04'):
+     DROP=set('e2fsck mke2fs tune2fs dumpe2fs badblocks e2undo e2freefrag e4crypt filefrag logsave mklost+found fsck e2mmpstatus modetest vbltest proptest modeprint drmdevice nandtest memtester mtd_debug ubinize ubiformat fsck.ext2 fsck.ext3 fsck.ext4 mkfs.ext2 mkfs.ext3 mkfs.ext4 e2label findfs'.split())
+     if what=='avrx': DROP.discard('memtester')   # its ar9311-platform-check calls it
+     gone=[e for e in ents if os.path.dirname(e[0].lstrip('./')) in('sbin','usr/sbin','bin','usr/bin') and os.path.basename(e[0]) in DROP]
+diff --git a/tools/p1/pack_gnd.sh b/tools/p1/pack_gnd.sh
+index 1266faf..1fe079c 100755
+--- a/tools/p1/pack_gnd.sh
++++ b/tools/p1/pack_gnd.sh
+@@ -1,6 +1,7 @@
+ #!/bin/bash
+-# pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR [avrx]
+-# PandoraOS for the BETAFPV P1 HD VRX, or with "avrx" for the Caddx Ascent VRX (without Pro): fpvOS's public bundle with the receiver's runtime replaced by ours
++# pack_gnd.sh KESTREL_GND RUNTIME_DIR BASE.fwu VERSION OUT_DIR [avrx|vr04|vr04-pro]
++# PandoraOS for the BETAFPV P1 HD VRX, with "avrx" for the Caddx Ascent VRX (without Pro), with "vr04" for the BETAFPV VR04 HD goggles
++# (the P1 HD VRX's program; beta, never run on real goggles), with "vr04-pro" for the VR04 HD Pro (pack_pro.py, base: fpvOS 2026.12): fpvOS's public bundle with the receiver's runtime replaced by ours
+ # (our program, open libraries, fonts). Device tree unchanged, the kernel too, but for the Ascent VRX the one of kernel_avrx.py. Not packed when a text has a
+ # character the fonts lack, when a library is not on the list, when the program was built with another version or for
+ # the other unit, when it does not start on the unit's processor (Cortex-A53, in qemu), or when it is too big.
+@@ -8,6 +9,8 @@ set -e
+ H=$(cd "$(dirname "$0")" && pwd); BIN=$1; RT=$2; BASE=$3; V=$4; DEV=${6:-gnd}
+ case $DEV in
+     gnd)  NAME="BETAFPV P1 HD VRX"; OUT=$5/PandoraOS-$V-P1-HD-VRX.fwu; OTHER=caddx,ascent-gnd485 ;;
++    vr04) NAME="BETAFPV VR04 HD"; OUT=$5/PandoraOS-$V-VR04-HD.fwu; OTHER=caddx,ascent-gnd485 ;;
++    vr04-pro) NAME="BETAFPV VR04 HD Pro"; OTHER=caddx,ascent-gnd485 ;;
+     avrx) NAME="Caddx Ascent VRX"; OUT=$5/PandoraOS-$V-AscentVRX.fwu; OTHER=betafpv,p1-goggle
+           KERNEL="${AVRX_KERNEL:?the kernel of kernel_avrx.py} ${AVRX_UPDATER:?the updater in it}" ;;
+     *) echo "unknown unit $DEV"; exit 1 ;;
+@@ -28,4 +31,5 @@ LD_BIND_NOW=1 qemu-aarch64-static -cpu cortex-a53 $T/rt/lib/ld-linux-aarch64.so.
+     | grep -qF -- "--recordings DIR" || { echo "does not start on a Cortex-A53"; exit 1; }
+ find $T/rt -exec touch -h -d '2026-12-23T00:00:00Z' {} +
+ mksquashfs $T/rt $T/runtime.squashfs -comp gzip -b 131072 -all-root -noappend -no-progress -mkfs-time 1797984000 -quiet >/dev/null
++if [ $DEV = vr04-pro ]; then python3 -I "$H/pack_pro.py" "$V" "$BASE" $T/runtime.squashfs "$5"; exit; fi
+ python3 -I "$H/pack.py" $DEV "PandoraOS $V" "$BASE" $T/runtime.squashfs "$OUT" $KERNEL
+diff --git a/tools/p1/pack_pro.py b/tools/p1/pack_pro.py
+new file mode 100644
+index 0000000..90e5cfb
+--- /dev/null
++++ b/tools/p1/pack_pro.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++"""pack_pro.py VERSION BASE.fwu runtime.squashfs OUT_DIR - PandoraOS for the BETAFPV VR04 HD Pro. Called by pack_gnd.sh (vr04-pro).
++
++Its screen works only from fpvOS 2026.12 on (kernel and device tree, fpvOS issue 29). That bundle's system is a squashfs that
++stays in the flash; ours is put into it as for the SteadyDigital (tools/p1-sky/pack_sky.py), everything else stays fpvOS's.
++
++The recovery that is loaded into a stock unit's memory (fpvOS 2026.11.beta1) does not know that format and takes only a
++rootfs.cpio.gz. So two packages are installed: first the bridge, the Pro's own kernel and tree with an empty system; it starts
++into the recovery inside that kernel, which takes the second, real package. The stock firmware stays on the other bank all along.
++
++Writes OUT_DIR/PandoraOS-VERSION-VR04-HD-Pro.pandora-p1 (our part only) and, not for the public, the .fwu and the -Bruecke.fwu.
++NEVER RUN ON REAL GOGGLES."""
++import sys; sys.dont_write_bytecode = True
++import gzip, hashlib, importlib.util, io, json, os, struct, zipfile, zlib
++H = os.path.dirname(os.path.abspath(__file__))
++_s = importlib.util.spec_from_file_location('pack_sky', H + '/../p1-sky/pack_sky.py'); sky = importlib.util.module_from_spec(_s); _s.loader.exec_module(sky)
++sha = sky.sha
++U = dict(board=0x50314744, tree='p1-gnd.dtb', end='VR04-HD-Pro', maker='BETAFPV VR04 HD Pro', kernel=b'fpvOS P1 ground recovery', compatible=b'betafpv,p1-goggle-pro\0',
++    base=('fpvos-vr04-hd-pro-2026.12.beta1.fwu', 18889172, '58681cb2ddb01a0b81d8719eaad9e108d7e5107ef67d85ebdba9178149ba4ad2'))
++sky.UNITS['vr04-pro'] = U; sky.LIMITS = (6291456, 61440, 16777216); sky.BUNDLE = 25165824      # fpvOS backends/p1-air/profile.json
++def cpio_empty():
++    n = b'TRAILER!!!\0'; b = b'070701' + b''.join(b'%08X' % v for v in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(n), 0)) + n
++    return b.ljust(512, b'\0')
++def bridge(k, d):
++    """The 2026.11 format: the same header, the third part named and packed as that recovery wants it."""
++    z = gzip.compress(cpio_empty(), 9, mtime=0); secs = [k, d, z]; size = 512 + sum(map(len, secs)); h = bytearray(512)
++    struct.pack_into('<8sIIII64s', h, 0, b'FPVOSUP1', 1, U['board'], size, 3, b'PandoraOS bridge')
++    for i, (n, x) in enumerate(zip(('kernel.img', 'p1-gnd.dtb', 'rootfs.cpio.gz'), secs)): struct.pack_into('<32sI64sI', h, 96 + 104 * i, n.encode(), len(x), sha(x).encode(), 0)
++    struct.pack_into('<I', h, 508, zlib.crc32(h)); return bytes(h) + b''.join(secs), z
++def main(version, base, runtime, out):
++    B = open(base, 'rb').read(); assert (os.path.basename(base), len(B), sha(B)) == U['base'], 'not the public base bundle'
++    k, d, r = sky.split(B, U); old = sky.sqfs.Image(r); R = open(runtime, 'rb').read(); new = {sky.RUNTIME: R, sky.SUM: (sha(R) + '  runtime.squashfs\n').encode()}
++    cut = sky.sqfs.hole(old, sky.RUNTIME)      # the unit's limit leaves no room for the old runtime beside ours
++    sb, keep, tail = sky.sqfs.replace(r, new, cut); root = sky.sqfs.join(r, sb, keep, tail, cut); im = sky.sqfs.Image(root); assert im.path == old.path
++    for p, n in old.path.items():      # every other file: the same inode but for the place of its blocks, and the same content; ours read back
++        a, b = old.node[n], im.node[n]
++        if p in new: assert im.read(p) == new[p] and a[1] == b[1], p
++        elif a[0] == 2: assert a[1] == b[1] and a[2][4:] == b[2][4:] and old.read(p) == im.read(p), p
++        elif a[0] != 1: assert a[:3] == b[:3], p
++        else: assert a[1] == b[1] and [(x[0], x[1], x[2]) for x in old.dirs[n]] == im.dirs[n], p
++    label = 'PandoraOS ' + version; F = sky.bundle(label, [k, d, root], U); br, z = bridge(k, d); name = f'PandoraOS-{version}-{U["end"]}'
++    man = dict(format='pandora-p1', v=2, device='vr04-pro', version=version, label=label, name=name + '.fwu', base=dict(name=U['base'][0], size=len(B), sha256=sha(B)),
++        splice=dict(section='rootfs.squashfs', keep=keep, cut=list(cut), super=dict(part='parts/0', size=96, sha256=sha(sb)), tail=dict(part='parts/1', size=len(tail), sha256=sha(tail))),
++        bridge=dict(part='parts/2', size=len(br), sha256=sha(br)),
++        files=[dict(path=p, size=len(c), sha256=sha(c), base_sha256=sha(old.read(p))) for p, c in new.items()], remove=[], out=dict(size=len(F), sha256=sha(F)))
++    f = io.BytesIO()
++    with zipfile.ZipFile(f, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as q:
++        for n, c in (('manifest.json', (json.dumps(man, indent=1) + '\n').encode()), ('parts/0', sb), ('parts/1', tail), ('parts/2', z)):
++            i = zipfile.ZipInfo(n, (2026, 1, 1, 0, 0, 0)); i.compress_type = zipfile.ZIP_DEFLATED; i.external_attr = 0o644 << 16; q.writestr(i, c)
++    s = man['splice']; a, e = s['cut']; assert sky.bundle(label, [k, d, sb + r[96:a] + r[e:s['keep']] + tail], U) == F
++    for e, c in (('.pandora-p1', f.getvalue()), ('.fwu', F), ('-Bruecke.fwu', br)): open(f'{out}/{name}{e}', 'wb').write(c); print(name + e, len(c), sha(c))
++    print('root', len(root), 'free', sky.LIMITS[2] - len(root))
++if __name__ == '__main__':
++    if len(sys.argv) != 5: sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff --git a/tools/test/backlight_test.cpp b/tools/test/backlight_test.cpp
+new file mode 100644
+index 0000000..b0c6288
+--- /dev/null
++++ b/tools/test/backlight_test.cpp
+@@ -0,0 +1,21 @@
++// The VR04 HD's backlight (platform/backlight.hpp): levels, never dark, and nothing where there is none.
++#undef NDEBUG
++#include "platform/backlight.hpp"
++#include <cassert>
++#include <filesystem>
++#include <fstream>
++#include <unistd.h>
++int main() {
++    namespace fs = std::filesystem;
++    const auto d = fs::temp_directory_path() / ("backlight-" + std::to_string(getpid()));
++    platform::Backlight b(d.string());
++    assert(!b.present() && !b.set(50));
++    fs::create_directories(d);
++    std::ofstream(d / "max_brightness") << "10\n"; std::ofstream(d / "brightness") << "5\n";
++    assert(b.present());
++    auto now = [&] { int v = -1; std::ifstream(d / "brightness") >> v; return v; };
++    for (const auto& [pct, want] : {std::pair{0, 1}, {4, 1}, {50, 5}, {95, 10}, {100, 10}, {-20, 1}, {900, 10}}) { assert(b.set(pct)); assert(now() == want); }
++    int last = 0;
++    for (int p = 0; p <= 100; p += 5) { const int l = platform::Backlight::level(p, 10); assert(l >= last && l >= 1 && l <= 10); last = l; }
++    fs::remove_all(d);
++}

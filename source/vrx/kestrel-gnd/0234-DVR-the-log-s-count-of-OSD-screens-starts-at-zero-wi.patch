@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:15:06 +0100
+Subject: [PATCH 234/245] DVR: the log's count of OSD screens starts at zero
+ with each recording
+
+A recording without anything on the OSD got the number of the one before it
+in the log's "companions done" line. Only the log was wrong, no file.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dvr/osd_file.cpp             |  1 +
+ tools/test/osd_file_test.cpp | 13 +++++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/dvr/osd_file.cpp b/dvr/osd_file.cpp
+index b92a91b..48968e1 100644
+--- a/dvr/osd_file.cpp
++++ b/dvr/osd_file.cpp
+@@ -45,6 +45,7 @@ void OsdFile::open(const std::string& stem, std::shared_ptr<PictureClock> clock)
+     close(0);
+     clock_ = std::move(clock);
+     path_ = stem + ".osd";
++    n_ = 0;   // the recording before counted its own
+ }
+ 
+ void OsdFile::screen(uint64_t us, std::shared_ptr<const OsdScreen> s) {
+diff --git a/tools/test/osd_file_test.cpp b/tools/test/osd_file_test.cpp
+index 3da4029..9625d6f 100644
+--- a/tools/test/osd_file_test.cpp
++++ b/tools/test/osd_file_test.cpp
+@@ -139,6 +139,19 @@ int main() {
+         f.screen(T, text("X")); f.step(0); f.close(0);
+         CHECK(size_of(dir + "/empty.osd") == -1);
+     }
++    {   // One with an OSD, then one without: the second counts none of the first's screens.
++        where = "none after some";
++        dvr::OsdFile f;
++        auto clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/some", clock);
++        clock->picture(T, 0, 0); f.screen(T + 1, text("X")); clock->picture(T + 1000000, 1000, 1); f.step(0); f.close(0);
++        CHECK(f.written() == (int)parse(dir + "/some.osd").f.size() && f.written() > 0);
++        clock = std::make_shared<dvr::PictureClock>();
++        f.open(dir + "/none", clock);
++        clock->picture(T, 0, 0); clock->picture(T + 1000000, 1000, 1); f.step(0); f.close(0);
++        CHECK(f.written() == 0);
++        CHECK(size_of(dir + "/none.osd") == -1);
++    }
+     {   // INAV's 60x22 known a second late; its own codes after Betaflight's.
+         where = "late";
+         dvr::OsdFile f;

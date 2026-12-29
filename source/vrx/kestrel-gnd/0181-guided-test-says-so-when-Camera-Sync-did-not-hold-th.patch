@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:08:09 +0100
+Subject: [PATCH 181/198] guided test: says so when Camera Sync did not hold,
+ the two parts do not compare then
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 5 +++--
+ tools/test/guided_test_test.cpp | 4 +++-
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 75128f8..6e13741 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -422,7 +422,7 @@ private:
+             if (s < kSettle) { hitch_count = 0; break; }
+             if (s < kPart || !in.picture) { hitch_count = sub_; break; }     // (a gap is counted when it is over)
+             Smooth& h = smooth_[sub_ - 1];
+-            h = {in.hitches, in.hitch_ms, in.skipped, in.shown};
++            h = {in.hitches, in.hitch_ms, in.skipped, in.shown, in.sync_held};
+             printf("guided test: smooth picture: Smoothing %s: %u gaps from 30 ms on in %.0f s, the longest %u ms, %u pictures shown, %u never shown, Camera Sync %s\n",
+                    sub_ == 1 ? "ON" : "STEADY", h.n, kCount, h.ms, h.shown, h.skipped, in.sync_held ? "holding" : "NOT holding (both parts are the same then)");
+             hitch_count = 0;
+@@ -435,6 +435,7 @@ private:
+             snprintf(t, sizeof t, tx("Ruckler Teil 1: %u (bis %u ms), Teil 2: %u (bis %u ms). War es flüssig? OK = ja, ZURÜCK = nein",
+                                      "Stutters part 1: %u (up to %u ms), part 2: %u (up to %u ms). Smooth to you? OK = yes, BACK = no"), a.n, a.ms, b.n, b.ms);
+             asks_ = true; line = t;
++            if (!a.held || !b.held) line += tx(" (Camera Sync hielt nicht, der Vergleich zählt nicht)", " (Camera Sync did not hold, the two do not compare)");
+             if (!ok_) break;
+             if (a.n <= 6 && b.n <= 6 && a.ms < 60 && b.ms < 60) { good(in); break; }
+             snprintf(t, sizeof t, tx("Ruckler gemessen: Teil 1 %u (bis %u ms), Teil 2 %u (bis %u ms)", "Stutters measured: part 1 %u (up to %u ms), part 2 %u (up to %u ms)"), a.n, a.ms, b.n, b.ms);
+@@ -636,7 +637,7 @@ private:
+     double moved_ = 0;
+     unsigned worst_ = 0;
+     uint64_t smooth_seen_ = 0;                  // kSmooth: the picture last there
+-    struct Smooth { unsigned n = 0, ms = 0, skipped = 0, shown = 0; } smooth_[2];   // Smoothing ON, STEADY
++    struct Smooth { unsigned n = 0, ms = 0, skipped = 0, shown = 0; bool held = false; } smooth_[2];   // Smoothing ON, STEADY
+     uint64_t light_ = 0, lost_ = 0, bad_ = 0;
+     int turns_ = 0;
+     std::string said_;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index a697475..3a75fe2 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -148,11 +148,13 @@ int main() {
+       in.picture = false; go(1); CHECK(g.hitch_count == 1 && g.smooth_mode == 1); in.picture = true; go(1); CHECK(g.hitch_count == 1 && g.smooth_mode == 1);   // 0.3-1.5 s: a stutter, counted on
+       in.picture = false; go(1.4); CHECK(!g.hitch_count && g.smooth_mode == -1);
+       in.picture = true; go(4); g.key(true); go(50); CHECK(g.hitch_count == 2 && g.smooth_mode == 2); in.arm = 1; go(1); CHECK(!g.hitch_count && g.smooth_mode == -1); in.arm = 0; go(4); g.key(true);
+-      in.hitches = 6; in.hitch_ms = 59; go(43); CHECK(g.hitch_count == 1); go(3); CHECK(!g.hitch_count && g.smooth_mode == 2); in.hitches = 1; in.hitch_ms = 31; go(43);
++      in.sync_held = true; in.hitches = 6; in.hitch_ms = 59; go(43); CHECK(g.hitch_count == 1); go(3); CHECK(!g.hitch_count && g.smooth_mode == 2); in.hitches = 1; in.hitch_ms = 31; go(43);
+       CHECK(!g.hitch_count && g.smooth_mode == -1 && g.line == "Stutters part 1: 6 (up to 59 ms), part 2: 1 (up to 31 ms). Smooth to you? OK = yes, BACK = no");
+       g.key(true); go(0.1); CHECK(g.results()[GuidedTest::kSmooth] == 'o'); go(7); CHECK(g.step() == GuidedTest::kGates); }
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
++      go(5); g.key(true); go(92); CHECK(g.line.find("Camera Sync did not hold") != std::string::npos);
++      in.picture = false; go(2); in.picture = true; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       go(5); g.key(true); go(60); CHECK(g.smooth_mode == 2); g.key(false); go(0.1); CHECK(g.smooth_mode == -1 && !g.hitch_count && g.results()[GuidedTest::kSmooth] == 's'); }
+     // The race gates: on the screen in their step only, disarmed only, gone after it - whichever way it ends.
+     for (int how = 0; how < 3; ++how) {
+-- 
+2.43.0
+

@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:21:41 +0100
+Subject: [PATCH 164/198] hud: in analog Back opens no gallery and no game
+ starts, the name and language pages drawn; analog pictures in hud_shot;
+ README: whose work the receiver is
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.md               | 12 +++++++++
+ hud/osd.hpp             |  5 ++++
+ hud/osd_frame.cpp       |  3 ++-
+ hud/osd_keys.cpp        |  7 ++++-
+ tools/test/hud_shot.cpp | 59 +++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 84 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index e36aadd..3d4f9fc 100644
+--- a/README.md
++++ b/README.md
+@@ -355,6 +355,18 @@ The USB camera (`dvr/usb_gadget.*`, `dvr/usb_requests.hpp`, `dvr/usb_camera.*`)
+ `app/usbvideo.c` of [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir,
+ GPL-3.0-or-later, which found the way through the kernel's camera function on this hardware.
+ 
++The analog receiver (RADIO > Receiver) is other people's work, fitted to this program:
++
++- `third_party/analogascention/`: the demodulator engine and the radio's sample stream, from
++  [AnalogAscention](https://github.com/abdukir/AnalogAscention) 0.1.0-beta10 by abdukir, GPL-3.0-or-later.
++  Its README there lists what was changed.
++- `analog/`, `hal/analog_view.hpp`, `system/gnd/analog*.hpp`, `base/no_signal.hpp` and their tests: from
++  kestrel-gnd of fpvOS (<https://github.com/gehee/fpvOS>), GPLv3.
++- `third_party/ar_libre/`: the radio client library, a second copy with its own names (`analog_*`) for the
++  analog receiver only; the HD link keeps the library it has. Its README there names source and licence.
++- The radio's analog firmware is no part of this tree. It is built from Open8030 with AnalogAscention's patch
++  and goes to `/lib/firmware`; without it the menu has no Receiver row.
++
+ ## Software HUD development
+ 
+ The Ascent software frontend from the development branch lives in `hud/lvgl/`.
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index e3b2ab4..4e7bc66 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -1654,6 +1654,11 @@ class OSD : public display::VideoListener {
+         // and each frame's pixels looked at before it goes to the display (the
+         // hook reads them, glReadPixels).
+         void test_init();
++        int  test_menu_tab() const { return menu_tab; }
++        bool test_menu_row(const char* label) const {   // the row lit
++            const auto rows = menu_items(menu_tab);
++            return menu_index >= 0 && menu_index < (int)rows.size() && rows[menu_index].label && !strcmp(rows[menu_index].label, label);
++        }
+         // hud_shot: a flight report on screen, as at a disarm (1.1.3).
+         void test_antenna_check(bool on) { ant_open_ = on; }
+         void test_hud_demo(bool on) { hud_demo_ = on; }   // PandoraOS 1.8: the HUD styles with sample values
+diff --git a/hud/osd_frame.cpp b/hud/osd_frame.cpp
+index 0ff1e89..870f217 100644
+--- a/hud/osd_frame.cpp
++++ b/hud/osd_frame.cpp
+@@ -37,8 +37,9 @@ void OSD::render_frame() {
+         link_watch_ = false;
+         frame_wings(f);
+         draw_top_strip(f);
+-        draw_analog(f);
++        if (!menu_open) draw_analog(f);
+         draw_menu(f);
++        draw_overlays12(f);
+         draw_analog_note(f);
+         present_frame();
+         return;
+diff --git a/hud/osd_keys.cpp b/hud/osd_keys.cpp
+index a0ede81..2e0747b 100644
+--- a/hud/osd_keys.cpp
++++ b/hud/osd_keys.cpp
+@@ -196,6 +196,11 @@ void OSD::handle_key(int key) {
+     }
+     if (key == kKeyBack || key == 27) {
+         if (!menu_open) {
++            // Not in analog: the gallery plays on the screen the receiver paints.
++            if (analog_on_) {
++                pthread_mutex_unlock(&osd_mutex);
++                return;
++            }
+             // The next frame copies the screen, then opens the gallery on it
+             // (gallery_capture_frame).
+             gallery_capture_ = true;
+@@ -799,7 +804,7 @@ void OSD::handle_key(int key) {
+ #endif
+                 if (menu_index == kSysGames) {
+ #if !KESTREL_SOFT_HUD
+-                    picker_open();   // PandoraOS 1.8
++                    if (!analog_on_) picker_open();   // PandoraOS 1.8 (a game takes the screen the receiver paints)
+ #endif
+                 } else if (menu_index == kSysCrashPage) {
+                     assist_menu_enter("Crash Report");   // PandoraOS 1.8.1-t3
+diff --git a/tools/test/hud_shot.cpp b/tools/test/hud_shot.cpp
+index ec2f712..38a26fa 100644
+--- a/tools/test/hud_shot.cpp
++++ b/tools/test/hud_shot.cpp
+@@ -214,7 +214,22 @@ private:
+ };
+ struct FakeTiming : Fake<gnd::Timing> {};
+ 
++// The analog receiver of a box that has one (HUD_ANALOG).
++struct FakeAnalog : Fake<gnd::Analog> {
++    void set_analog(bool on) override { s.mode = on ? gnd::ANALOG_ENTERING : gnd::ANALOG_LEAVING; publish(); }
++    void tune(int mhz) override { s.freq_mhz = mhz; publish(); }
++    void set_antenna(int m) override { s.ant_mode = m; publish(); }
++    void set_standard(int m) override { s.standard = m; publish(); }
++    void set_sharpness(int) override {}
++    void set_noise_reduction(bool) override {}
++    void set_colour(bool) override {}
++    void set_no_signal(int) override {}
++    void search() override {}
++    void search_cancel() override {}
++};
++
+ struct Rig {
++    FakeAnalog analog;
+     FakeCamera camera;
+     FakeEncoder encoder;
+     FakeAirRadio air_radio;
+@@ -419,6 +434,7 @@ int main(int argc, char** argv) {
+     std::unique_ptr<display::HudLayer> layer = surfaceless ? std::unique_ptr<display::HudLayer>(new PbufferLayer(1920, 1080))
+                                                            : platform::make_hud_layer(*dev);
+ #endif
++    if (getenv("HUD_ANALOG")) { r.analog.s.installed = true; r.analog.s.freq_mhz = 5658; r.parts.analog = &r.analog; }
+     OSD osd(r.parts, settings, dev, platform::make_canvas(), std::move(layer), 1000, &stop, false);
+     r.osd = &osd;
+     osd.set_frame_hook([](int w, int h) {
+@@ -1216,6 +1232,49 @@ int main(int argc, char** argv) {
+         r.shot("menu_play_size_75_50");
+         return 0;
+     }
++    if (getenv("HUD_ANALOG")) {   // RADIO > Receiver: refused, over to ANALOG, its HUD and rows, and back after a failure
++        for (int i = 0; i < 12 && osd.test_menu_tab() != 1; i++) r.key(kUp);
++        r.key(kRight);
++        for (int i = 0; i < 24 && !osd.test_menu_row("Receiver"); i++) r.key(kDown);
++        r.shot("analog_menu_hd");
++        r.key(kOk); r.key(kRight); r.key(kOk);
++        r.shot("analog_after_enter", false);
++        r.key(kBack); r.key(kBack);
++        r.analog.set_analog(true);
++        r.shot("analog_starting");
++        r.analog.s.mode = gnd::ANALOG_ON;
++        r.analog.s.locked = true; r.analog.s.pal = true; r.analog.s.quality = 72; r.analog.s.cn_db = 24;
++        r.analog.publish();
++        r.shot("analog_hud");
++        r.analog.s.quality = 12; r.analog.s.cn_db = 7; r.analog.s.antenna = 1; r.analog.publish();
++        r.shot("analog_hud_weak");
++        r.analog.s.locked = false; r.analog.publish();
++        r.shot("analog_hud_none");
++        r.key(kOk);
++        r.shot("analog_menu_rail");
++        r.key(kRight);
++        r.shot("analog_menu_rows");
++        for (int row = 0; row < 5; row++) { r.shot("analog_menu_row", false); r.key(kDown); }
++        r.key(kBack); r.key(kBack);
++        r.analog.set_analog(false);
++        r.shot("analog_leaving");
++        r.analog.s.mode = gnd::ANALOG_OFF;
++        snprintf(r.analog.s.error, sizeof r.analog.s.error, "ANALOG FAILED TWICE");
++        r.analog.publish();
++        r.shot("analog_failed_hd");
++        r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:51"}});   // armed: refused, and the row back on HD
++        r.video(600);
++        r.fc_screen({{{1, 2}, "ACRO"}, {{18, 2}, "\x9c" "02:52"}});
++        r.video(600);
++        r.key(kOk);
++        for (int i = 0; i < 12 && osd.test_menu_tab() != 1; i++) r.key(kUp);
++        r.key(kRight);
++        for (int i = 0; i < 24 && !osd.test_menu_row("Receiver"); i++) r.key(kDown);
++        r.key(kOk); r.key(kRight); r.key(kOk);
++        r.shot("analog_refused", false);
++        printf("analog: armed, asked for ANALOG: %s\n", r.analog.s.mode == gnd::ANALOG_OFF ? "refused, ok" : "SWITCHED - WRONG");
++        return 0;
++    }
+     if (const char* ud = getenv("HUD_USB_ROWS")) {   // 1.12.3-t5: RECORDING down to USB Camera, off and on
+         const_cast<platform::Caps&>(platform::caps()).screen_enc = true;   // as on the VRX Pro
+         r.key(kOk);                             // the OK before closed the page left open
+-- 
+2.43.0
+

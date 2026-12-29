@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:32:32 +0100
+Subject: [PATCH 220/228] HUD: Betaflight OSD is Flight Controller OSD now, and
+ INAV Grid
+
+The setting's key stays bf_osd. INAV Grid (inav_grid) picks the canvas where
+AUTO cannot. INAV's open menu has a banner of its own. All languages.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/input.cpp         |  2 +-
+ hud/hud_pandora.cpp   |  6 +++---
+ hud/lang_de.inc       |  4 +++-
+ hud/lang_es.inc       | 10 +++++++---
+ hud/lang_fr.inc       | 10 +++++++---
+ hud/lang_it.inc       | 10 +++++++---
+ hud/lang_ja.inc       | 10 +++++++---
+ hud/lang_zh.inc       | 10 +++++++---
+ hud/lvgl/model.cpp    |  4 ++--
+ hud/menu_de_table.inc |  6 ++++--
+ hud/osd.cpp           |  3 +++
+ hud/osd.hpp           |  3 ++-
+ hud/osd_menu_rows.cpp | 15 ++++++++++++++-
+ hud/settings.hpp      |  2 ++
+ 14 files changed, 69 insertions(+), 26 deletions(-)
+
+diff --git a/app/input.cpp b/app/input.cpp
+index 3a75b33..301cc35 100644
+--- a/app/input.cpp
++++ b/app/input.cpp
+@@ -124,7 +124,7 @@ static void rc_service(OSD* osd) {
+ 	static int fc_menu_was = 0;
+ 	const int fc_menu = fresh ? in.fc_menu.load() : 0;
+ 	if (fc_menu != fc_menu_was) {
+-		printf("radio control: Betaflight's OSD menu %s\n", fc_menu ? "open - the sticks are Betaflight's" : "closed");
++		printf("radio control: the flight controller's OSD menu %s\n", fc_menu ? "open - the sticks are its keys" : "closed");
+ 		fc_menu_was = fc_menu;
+ 	}
+ 	if (fc_menu) cfg.sticks = false;
+diff --git a/hud/hud_pandora.cpp b/hud/hud_pandora.cpp
+index c32e3d5..ad98f4e 100644
+--- a/hud/hud_pandora.cpp
++++ b/hud/hud_pandora.cpp
+@@ -1161,12 +1161,12 @@ void OSD::draw_pandora_hud(const CanopyIn& in0, const float* mvp) {
+             Rgb col;
+             bool rows = false;
+             if (fc_menu && !quiet) {
+-                msg = menu_de("BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED");
+-                snprintf(sub, sizeof(sub), "%s", menu_de("Close it: yaw right, then roll right (EXIT). Nothing is saved."));
++                msg = in.bf.inav ? menu_de("INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED") : menu_de("BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED");
++                snprintf(sub, sizeof(sub), "%s", in.bf.inav ? menu_de("Close it with EXIT in its menu.") : menu_de("Close it: yaw right, then roll right (EXIT). Nothing is saved."));
+                 col = kAmber;
+             } else if (bf_blocked) {
+                 msg = menu_de("BETAFLIGHT MENU BLOCKED");
+-                snprintf(sub, sizeof(sub), "%s", menu_de("The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu."));
++                snprintf(sub, sizeof(sub), "%s", menu_de("The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu."));
+                 col = kAmber;
+             } else if (quiet) {
+                 msg = menu_de("NO DATA FROM THE FLIGHT CONTROLLER");
+diff --git a/hud/lang_de.inc b/hud/lang_de.inc
+index 03876d3..35b77ca 100644
+--- a/hud/lang_de.inc
++++ b/hud/lang_de.inc
+@@ -97,7 +97,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "BETAFLIGHT-MENÜ OFFEN \xE2\x80\x93 ARMEN GESPERRT"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Schließen: Yaw rechts, dann Roll rechts (EXIT). Es wird nichts gespeichert."},
+     {"BETAFLIGHT MENU BLOCKED", "BETAFLIGHT-MENÜ GESPERRT"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "Das Betaflight-OSD ist im VRX ausgeschaltet (HUD > Betaflight-OSD). Zum Benutzen einschalten."},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "Das OSD des Flight Controllers ist im VRX ausgeschaltet (HUD > Flight-Controller-OSD). Zum Benutzen einschalten."},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "INAV-MENÜ OFFEN – ARMEN GESPERRT"},
++    {"Close it with EXIT in its menu.", "Im Menü mit EXIT schließen."},
+     {"CONFIGURATOR", "CONFIGURATOR VERBUNDEN"},
+     {"GPS: NO FIX", "GPS: KEIN FIX"},
+     {"RESCUE SWITCH", "RESCUE-SCHALTER"},
+diff --git a/hud/lang_es.inc b/hud/lang_es.inc
+index 4b81624..91d7158 100644
+--- a/hud/lang_es.inc
++++ b/hud/lang_es.inc
+@@ -56,8 +56,10 @@
+     {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "La exposición más larga que puede usar la autoexposición de la cámara. Más corta: menos desenfoque de movimiento y una imagen más fresca, la ganancia compensa la luz, así que más grano en la oscuridad. APAGADO: la propia de la cámara (P1 Air: 10 ms en interiores)."},
+     {"HUD Style", "Estilo del HUD"},
+     {"Which overlay is drawn over the video.", "Qué capa se dibuja sobre el vídeo."},
+-    {"Betaflight OSD", "OSD de Betaflight"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Dibuja el OSD propio de Betaflight sobre la pantalla. APAGADO además bloquea el menú y los comandos de stick de Betaflight (con PandoraOS Air 1.9 y un interruptor de armado: STICK COMMANDS DISABLE, solo en la RAM de la controladora, nunca se guarda)."},
++    {"Flight Controller OSD", "OSD de la controladora"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Dibuja el OSD de Betaflight o INAV sobre la pantalla. Con Betaflight, APAGADO además bloquea su menú y sus comandos de stick (con PandoraOS Air 1.9 y un interruptor de armado: STICK COMMANDS DISABLE, solo en la RAM de la controladora, nunca se guarda)."},
++    {"INAV Grid", "Cuadrícula INAV"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Solo para INAV: el tamaño de su OSD. AUTO lo reconoce por la imagen. Si todo queda un poco desplazado, elige el tamaño que corresponde a osd_video_system en INAV: AVATAR y BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT y PAL 30x16."},
+     {"Canopy Voltage", "Voltaje del panel"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "El voltaje principal del panel: por celda se lee igual con cualquier batería."},
+     {"Clock", "Reloj"},
+@@ -507,7 +509,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENÚ BETAFLIGHT ABIERTO – ARMADO BLOQUEADO"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Para cerrarlo: yaw a la derecha, luego roll a la derecha (EXIT). No se guarda nada."},
+     {"BETAFLIGHT MENU BLOCKED", "MENÚ BETAFLIGHT BLOQUEADO"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "El OSD de Betaflight está apagado en el VRX (HUD > OSD de Betaflight). Enciéndelo para usar el menú."},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "El OSD de la controladora está apagado en el VRX (HUD > OSD de la controladora). Enciéndelo para usar el menú."},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENÚ INAV ABIERTO – ARMADO BLOQUEADO"},
++    {"Close it with EXIT in its menu.", "Ciérralo con EXIT en su menú."},
+     {"CONFIGURATOR", "CONFIGURADOR"},
+     {"GPS: NO FIX", "GPS: SIN FIX"},
+     {"RESCUE SWITCH", "INTERR. RESCATE"},
+diff --git a/hud/lang_fr.inc b/hud/lang_fr.inc
+index d4d5343..d8e6c0d 100644
+--- a/hud/lang_fr.inc
++++ b/hud/lang_fr.inc
+@@ -56,8 +56,10 @@
+     {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "Temps de pose maximal de l'exposition auto. Plus court : moins de flou de mouvement et une image plus fraîche ; le gain compense la lumière, donc plus de grain quand il fait sombre. OFF : le réglage de la caméra (P1 Air : 10 ms en intérieur)."},
+     {"HUD Style", "Style du HUD"},
+     {"Which overlay is drawn over the video.", "Le HUD affiché par-dessus la vidéo."},
+-    {"Betaflight OSD", "OSD Betaflight"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Affiche l'OSD de Betaflight à l'écran. OFF bloque aussi le menu et les commandes aux sticks de Betaflight (avec PandoraOS Air 1.9 et un interrupteur d'armement : STICK COMMANDS DISABLE, seulement dans la RAM du contrôleur de vol, jamais enregistré)."},
++    {"Flight Controller OSD", "OSD contrôleur de vol"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Affiche l'OSD de Betaflight ou d'INAV à l'écran. Avec Betaflight, OFF bloque aussi son menu et ses commandes aux sticks (avec PandoraOS Air 1.9 et un interrupteur d'armement : STICK COMMANDS DISABLE, seulement dans la RAM du contrôleur de vol, jamais enregistré)."},
++    {"INAV Grid", "Grille INAV"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Seulement pour INAV : la taille de son OSD. AUTO la reconnaît à l'image. Si tout est un peu décalé, choisis la taille qui correspond à osd_video_system dans INAV : AVATAR et BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT et PAL 30x16."},
+     {"Canopy Voltage", "Tension affichée"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "La tension principale du HUD : par cellule, elle se lit pareil avec tous les packs."},
+     {"Clock", "Horloge"},
+@@ -507,7 +509,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU BETAFLIGHT OUVERT – ARMEMENT BLOQUÉ"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Pour fermer : yaw à droite, puis roll à droite (EXIT). Rien n'est enregistré."},
+     {"BETAFLIGHT MENU BLOCKED", "MENU BETAFLIGHT BLOQUÉ"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "L'OSD Betaflight est désactivé dans le VRX (HUD > OSD Betaflight). Active-le pour utiliser le menu."},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "L'OSD du contrôleur de vol est désactivé dans le VRX (HUD > OSD contrôleur de vol). Active-le pour utiliser le menu."},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU INAV OUVERT – ARMEMENT BLOQUÉ"},
++    {"Close it with EXIT in its menu.", "Ferme-le avec EXIT dans son menu."},
+     {"CONFIGURATOR", "CONFIGURATOR"},
+     {"GPS: NO FIX", "GPS : SANS FIX"},
+     {"RESCUE SWITCH", "INTERRUPTEUR RESCUE"},
+diff --git a/hud/lang_it.inc b/hud/lang_it.inc
+index 729a126..f69f006 100644
+--- a/hud/lang_it.inc
++++ b/hud/lang_it.inc
+@@ -56,8 +56,10 @@
+     {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "L'esposizione più lunga che l'autoesposizione della camera può usare. Più corta: meno mosso e un'immagine più fresca, il guadagno compensa la luce, quindi più grana al buio. SPENTO: quella della camera (P1 Air: 10 ms al chiuso)."},
+     {"HUD Style", "Stile HUD"},
+     {"Which overlay is drawn over the video.", "Quale overlay viene disegnato sul video."},
+-    {"Betaflight OSD", "OSD Betaflight"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Disegna l'OSD di Betaflight sullo schermo. SPENTO blocca anche il menu e i comandi stick di Betaflight (con PandoraOS Air 1.9 e un interruttore di armamento: STICK COMMANDS DISABLE, solo nella RAM del flight controller, mai salvato)."},
++    {"Flight Controller OSD", "OSD flight controller"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Disegna l'OSD di Betaflight o INAV sullo schermo. Con Betaflight, SPENTO blocca anche il suo menu e i comandi stick (con PandoraOS Air 1.9 e un interruttore di armamento: STICK COMMANDS DISABLE, solo nella RAM del flight controller, mai salvato)."},
++    {"INAV Grid", "Griglia INAV"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Solo per INAV: la dimensione del suo OSD. AUTO la riconosce dall'immagine. Se tutto è un po' spostato, scegli la dimensione che corrisponde a osd_video_system in INAV: AVATAR e BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT e PAL 30x16."},
+     {"Canopy Voltage", "Tensione del pannello"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "La tensione principale del pannello: per cella si legge uguale con ogni batteria."},
+     {"Clock", "Orologio"},
+@@ -507,7 +509,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU BETAFLIGHT APERTO – ARM BLOCCATO"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "Per chiuderlo: yaw a destra, poi roll a destra (EXIT). Non viene salvato nulla."},
+     {"BETAFLIGHT MENU BLOCKED", "MENU BETAFLIGHT BLOCCATO"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "L'OSD di Betaflight è spento nel VRX (HUD > OSD Betaflight). Accendilo per usare il menu."},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "L'OSD del flight controller è spento nel VRX (HUD > OSD flight controller). Accendilo per usare il menu."},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "MENU INAV APERTO – ARM BLOCCATO"},
++    {"Close it with EXIT in its menu.", "Chiudilo con EXIT nel suo menu."},
+     {"CONFIGURATOR", "CONFIGURATOR"},
+     {"GPS: NO FIX", "GPS: NESSUN FIX"},
+     {"RESCUE SWITCH", "INTERRUTTORE RESCUE"},
+diff --git a/hud/lang_ja.inc b/hud/lang_ja.inc
+index 63c0f76..db7e4ba 100644
+--- a/hud/lang_ja.inc
++++ b/hud/lang_ja.inc
+@@ -56,8 +56,10 @@
+     {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "カメラの自動露出が使える最長の露出。短いほど：動きのぶれが減り映像が新鮮に、ゲインで光を補うため暗所ではノイズが増えます。オフ：カメラ自身の設定（P1 Air：屋内 10 ms）。"},
+     {"HUD Style", "HUD スタイル"},
+     {"Which overlay is drawn over the video.", "映像の上に描くオーバーレイ。"},
+-    {"Betaflight OSD", "Betaflight OSD"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Betaflight 独自の OSD を画面に描画します。オフにすると Betaflight のメニューとスティックコマンドも無効になります（PandoraOS Air 1.9 とアームスイッチが必要：STICK COMMANDS DISABLE、フライトコントローラーの RAM のみ、保存されません）。"},
++    {"Flight Controller OSD", "フライトコントローラー OSD"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Betaflight または INAV の OSD を画面に描画します。Betaflight では、オフにするとメニューとスティックコマンドも無効になります（PandoraOS Air 1.9 とアームスイッチが必要：STICK COMMANDS DISABLE、フライトコントローラーの RAM のみ、保存されません）。"},
++    {"INAV Grid", "INAV グリッド"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "INAV のみ：OSD のサイズ。AUTO は画面から判定します。位置がずれるときは、INAV の osd_video_system に合うサイズを選んでください：AVATAR と BFHDCOMPAT は 53x20、HDZERO は 50x18、DJIWTF は 60x22、BF43COMPAT と PAL は 30x16。"},
+     {"Canopy Voltage", "パネル電圧"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "パネルのメイン電圧：セルあたりならどのバッテリーでも同じように読めます。"},
+     {"Clock", "時計"},
+@@ -508,7 +510,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "BETAFLIGHT メニュー表示中 – アーム不可"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "閉じる：ヨー右、次にロール右（EXIT）。何も保存されません。"},
+     {"BETAFLIGHT MENU BLOCKED", "BETAFLIGHT メニュー無効"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "VRX で Betaflight OSD がオフです（HUD > Betaflight OSD）。メニューを使うにはオンにしてください。"},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "VRX でフライトコントローラー OSD がオフです（HUD > フライトコントローラー OSD）。メニューを使うにはオンにしてください。"},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "INAV メニュー表示中 – アーム不可"},
++    {"Close it with EXIT in its menu.", "メニューの EXIT で閉じます。"},
+     {"CONFIGURATOR", "CONFIGURATOR 接続中"},
+     {"GPS: NO FIX", "GPS：測位なし"},
+     {"RESCUE SWITCH", "レスキュースイッチ"},
+diff --git a/hud/lang_zh.inc b/hud/lang_zh.inc
+index 62c6ad0..6b8c3cc 100644
+--- a/hud/lang_zh.inc
++++ b/hud/lang_zh.inc
+@@ -56,8 +56,10 @@
+     {"Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a fresher picture, the gain making up the light, so more grain when dark. OFF: the camera's own (the P1 Air: 10 ms indoors).", "摄像头自动曝光可使用的最长曝光时间。越短：运动模糊越少、画面更新鲜，由增益补光，因此暗处噪点更多。关闭：使用摄像头自身设置（P1 Air：室内 10 ms）。"},
+     {"HUD Style", "HUD 样式"},
+     {"Which overlay is drawn over the video.", "在视频上绘制哪种叠加层。"},
+-    {"Betaflight OSD", "Betaflight OSD"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "在屏幕上绘制 Betaflight 自身的 OSD。关闭时还会锁定 Betaflight 的菜单和摇杆命令（需要 PandoraOS Air 1.9 和解锁开关：STICK COMMANDS DISABLE，仅写入飞控内存，从不保存）。"},
++    {"Flight Controller OSD", "飞控 OSD"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "在屏幕上绘制 Betaflight 或 INAV 的 OSD。使用 Betaflight 时，关闭还会锁定其菜单和摇杆命令（需要 PandoraOS Air 1.9 和解锁开关：STICK COMMANDS DISABLE，仅写入飞控内存，从不保存）。"},
++    {"INAV Grid", "INAV 网格"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "仅用于 INAV：其 OSD 的大小。AUTO 根据画面自动识别。如果位置有偏移，请选择与 INAV 中 osd_video_system 对应的大小：AVATAR 和 BFHDCOMPAT 为 53x20，HDZERO 为 50x18，DJIWTF 为 60x22，BF43COMPAT 和 PAL 为 30x16。"},
+     {"Canopy Voltage", "面板电压"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "面板的主电压：按单节显示，任何电池都一样易读。"},
+     {"Clock", "时钟"},
+@@ -507,7 +509,9 @@
+     {"BETAFLIGHT MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "BETAFLIGHT 菜单已打开 – 禁止解锁"},
+     {"Close it: yaw right, then roll right (EXIT). Nothing is saved.", "关闭方法：偏航向右，然后横滚向右（EXIT）。不会保存任何内容。"},
+     {"BETAFLIGHT MENU BLOCKED", "BETAFLIGHT 菜单已锁定"},
+-    {"The Betaflight OSD is off in the VRX (HUD > Betaflight OSD). Turn it on to use the menu.", "VRX 中的 Betaflight OSD 已关闭（HUD > Betaflight OSD）。要使用该菜单请将其打开。"},
++    {"The flight controller's OSD is off in the VRX (HUD > Flight Controller OSD). Turn it on to use the menu.", "VRX 中的飞控 OSD 已关闭（HUD > 飞控 OSD）。要使用该菜单请将其打开。"},
++    {"INAV MENU OPEN \xE2\x80\x93 ARMING BLOCKED", "INAV 菜单已打开 – 禁止解锁"},
++    {"Close it with EXIT in its menu.", "在菜单中用 EXIT 关闭。"},
+     {"CONFIGURATOR", "CONFIGURATOR 已连接"},
+     {"GPS: NO FIX", "GPS：无定位"},
+     {"RESCUE SWITCH", "救援开关"},
+diff --git a/hud/lvgl/model.cpp b/hud/lvgl/model.cpp
+index 4795ce2..1890a2a 100644
+--- a/hud/lvgl/model.cpp
++++ b/hud/lvgl/model.cpp
+@@ -179,8 +179,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
+     if (tab == 2) {
+         std::vector<MenuRow> result{
+             choice("hud", "HUD Style", show_hud ? 1 : 0, {"OFF", hud_style == "vector" ? "VECTOR" : "CANOPY"}, "Which overlay is drawn over the video."),
+-            backend.bf_available?choice("bf_osd", "Betaflight OSD", bf_osd, {"OFF","ON"}, "Draw Betaflight's own OSD across the screen."):
+-                reading("bf_osd","Betaflight OSD","ASSETS MISSING","Install the generated Betaflight glyph atlas.")};
++            backend.bf_available?choice("bf_osd", "Flight Controller OSD", bf_osd, {"OFF","ON"}, "Draw the OSD of Betaflight or INAV across the screen."):
++                reading("bf_osd","Flight Controller OSD","ASSETS MISSING","Install the generated Betaflight glyph atlas.")};
+         if (show_hud && hud_style != "vector") result.push_back(choice("per_cell", "Canopy Voltage", per_cell ? 0 : 1, {"PER CELL", "PACK"},
+             "The canopy's headline voltage: per cell reads the same on any pack size."));
+         result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written."));
+diff --git a/hud/menu_de_table.inc b/hud/menu_de_table.inc
+index e6c0a7b..0973abe 100644
+--- a/hud/menu_de_table.inc
++++ b/hud/menu_de_table.inc
+@@ -86,8 +86,10 @@ constexpr DePair kDe[] = {
+     // ---- HUD ----
+     {"HUD Style", "HUD-Stil"},
+     {"Which overlay is drawn over the video.", "Welches Overlay über dem Bild liegt."},
+-    {"Betaflight OSD", "Betaflight-OSD"},
+-    {"Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Zeigt das OSD von Betaflight über dem Bild. AUS sperrt dazu das Menü und die Stick-Befehle von Betaflight (mit PandoraOS Air 1.9 und ARM-Schalter: STICK COMMANDS DISABLE, nur im Arbeitsspeicher des Flugcontrollers, nie gespeichert)."},
++    {"Flight Controller OSD", "Flight-Controller-OSD"},
++    {"Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved).", "Zeigt das OSD von Betaflight oder INAV über dem Bild. Bei Betaflight sperrt AUS dazu das Menü und die Stick-Befehle (mit PandoraOS Air 1.9 und ARM-Schalter: STICK COMMANDS DISABLE, nur im Arbeitsspeicher des Flugcontrollers, nie gespeichert)."},
++    {"INAV Grid", "INAV-Raster"},
++    {"Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT and PAL 30x16.", "Nur für INAV: die Größe seines OSD. AUTO erkennt sie am Bild. Sitzt alles etwas versetzt, die Größe wählen, die in INAV zu osd_video_system gehört: AVATAR und BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, BF43COMPAT und PAL 30x16."},
+     {"Canopy Voltage", "Spannungsanzeige"},
+     {"The canopy's headline voltage: per cell reads the same on any pack size.", "Spannung pro Zelle oder als Pack (das PandoraOS-HUD zeigt beides)."},
+     {"Clock", "Uhr"},
+diff --git a/hud/osd.cpp b/hud/osd.cpp
+index a2f9591..2730cae 100644
+--- a/hud/osd.cpp
++++ b/hud/osd.cpp
+@@ -197,6 +197,9 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
+         volt_mode = (vm == 0 || vm == 1) ? vm : 0;
+     }
+     menu_bf_osd = bf_osd;
++    menu_inav_grid_ = settings_.get(hud::setting::inav_grid);
++    if (menu_inav_grid_ < 0 || menu_inav_grid_ >= msp::inav::kGrids) menu_inav_grid_ = msp::inav::kAuto;
++    msp_osd.set_inav_grid(menu_inav_grid_);
+     menu_hud_style = hud_style;
+     menu_volt_mode = volt_mode;
+     menu_wifi_ap = wifi_ap_on() ? 1 : 0;   // off after boot; see wifi_ap.hpp
+diff --git a/hud/osd.hpp b/hud/osd.hpp
+index 3a27ca6..a3b4705 100644
+--- a/hud/osd.hpp
++++ b/hud/osd.hpp
+@@ -438,6 +438,7 @@ class OSD : public display::VideoListener {
+         uint64_t bf_menu_blocked_until_us_ = 0;
+         bool bf_menu_gesture_ = false;
+         bool menu_bf_osd = true;
++        int  menu_inav_grid_ = 0;     // 1.12.5: msp::inav::Grid
+         // Canopy headline voltage: 0 per cell, 1 whole pack. Per cell by
+         // default - it is the same number on every pack size, where a pack
+         // reading means nothing until you know the cell count.
+@@ -992,7 +993,7 @@ class OSD : public display::VideoListener {
+         int  menu_step_zone(int row, int dir);
+         // HUD rows, in the order they are listed.
+         enum HudRow {
+-            kHudRowStyle = 0, kHudRowBfOsd, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
++            kHudRowStyle = 0, kHudRowBfOsd, kHudRowInavGrid, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
+             kHudRowBorder, kHudRowDebug, kHudRowTilt,   // 1.12-t10: Camera Tilt
+             // PandoraOS 1.4: HUD EDITOR - a header, a row per block (hudlayout::Element), Reset Layout.
+             kHudRowEditHdr, kHudRowEl0, kHudRowElEnd = kHudRowEl0 + hudlayout::kCount, kHudRowEditReset = kHudRowElEnd
+diff --git a/hud/osd_menu_rows.cpp b/hud/osd_menu_rows.cpp
+index e0444e8..4be47fc 100644
+--- a/hud/osd_menu_rows.cpp
++++ b/hud/osd_menu_rows.cpp
+@@ -920,7 +920,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
+         items = {
+             // Order matches HudRow in osd.hpp - change both together.
+             {"HUD Style", 1, "Which overlay is drawn over the video."},
+-            {"Betaflight OSD", 1, "Draw Betaflight's own OSD across the screen. OFF also keeps Betaflight's menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved)."},
++            {"Flight Controller OSD", 1, "Draw the OSD of Betaflight or INAV across the screen. With Betaflight, OFF also keeps its menu and stick commands shut (with PandoraOS Air 1.9 and an arm switch: STICK COMMANDS DISABLE, set in the flight controller's RAM only, never saved)."},
++            // 1.12.5: msp/inav_osd.hpp
++            {"INAV Grid", 1, "Only for INAV: the size of its OSD. AUTO finds it from the picture. If everything sits a little off, pick the size "
++                             "that belongs to osd_video_system in INAV: AVATAR and BFHDCOMPAT 53x20, HDZERO 50x18, DJIWTF 60x22, "
++                             "BF43COMPAT and PAL 30x16."},
+             {"Canopy Voltage", 1, "The canopy's headline voltage: per cell reads the same on any pack size."},
+             {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
+             {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
+@@ -1689,6 +1693,12 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
+                 bf_osd = menu_bf_osd;
+                 settings_.set(hud::setting::bf_osd, bf_osd ? 1 : 0);
+             }
++        } else if (hud_row(menu_index) == kHudRowInavGrid) {
++            menu_inav_grid_ = menu_step(menu_inav_grid_, dir, msp::inav::kGrids);
++            if (!menu_stepping_) {
++                msp_osd.set_inav_grid(menu_inav_grid_);
++                settings_.set(hud::setting::inav_grid, menu_inav_grid_);
++            }
+         } else if (hud_row(menu_index) == kHudRowVoltage) {
+             menu_volt_mode = menu_step(menu_volt_mode, dir, 2);
+             if (!menu_stepping_) {
+@@ -2230,6 +2240,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
+                 snprintf(val_buf, cap, "< %s >", kStyleLabels[m]);
+             } else if (hud_row(i) == kHudRowBfOsd) {
+                 snprintf(val_buf, cap, "< %s >", menu_bf_osd ? "ON" : "OFF");
++            } else if (hud_row(i) == kHudRowInavGrid) {
++                static const char* const kGridLabels[msp::inav::kGrids] = {"AUTO", "53x20", "50x18", "60x22", "30x16"};
++                snprintf(val_buf, cap, "< %s >", kGridLabels[menu_inav_grid_]);
+             } else if (hud_row(i) == kHudRowVoltage) {
+                 snprintf(val_buf, cap, "< %s >", menu_volt_mode == 1 ? "PACK" : "PER CELL");
+             } else if (hud_row(i) == kHudRowClock) {
+diff --git a/hud/settings.hpp b/hud/settings.hpp
+index 484766d..6141048 100644
+--- a/hud/settings.hpp
++++ b/hud/settings.hpp
+@@ -33,6 +33,8 @@ inline constexpr Setting<int> hud_fx_speed{"hud_fx_speed", 1};
+ inline constexpr Setting<int> hud_fx_flight{"hud_fx_flight", 0};
+ // The Betaflight OSD on or off (-1: not chosen yet: off since PandoraOS 1.3).
+ inline constexpr Setting<int> bf_osd{"bf_osd", -1};
++// 1.12.5: HUD > INAV Grid (msp::inav::Grid): 0 AUTO 1 53x20 2 50x18 3 60x22 4 30x16.
++inline constexpr Setting<int> inav_grid{"inav_grid", 0};
+ inline constexpr Setting<int> msp_mode{"msp_mode", 1};
+ inline constexpr Setting<int> volt_mode{"volt_mode", 0};     // 0 per cell, 1 the pack (hud_canopy)
+ // HUD > Reactivity, 0 OFF .. 3 EXTREME (it was a bool once: "true"/"false"

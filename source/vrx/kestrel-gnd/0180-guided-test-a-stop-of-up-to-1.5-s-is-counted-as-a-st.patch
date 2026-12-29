@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:05:12 +0100
+Subject: [PATCH 180/198] guided test: a stop of up to 1.5 s is counted as a
+ stutter, it no longer restarts the step
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ hud/guided_test.hpp             | 11 ++++++++---
+ tools/test/guided_test_test.cpp |  3 ++-
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/hud/guided_test.hpp b/hud/guided_test.hpp
+index 959e32b..75128f8 100644
+--- a/hud/guided_test.hpp
++++ b/hud/guided_test.hpp
+@@ -153,7 +153,7 @@ private:
+     void go(int s, const In& in) { sub_ = s; at_ = in.now; }
+     double in_sub(const In& in) const { return (double)(in.now - at_) / 1e6; }
+     void say(const char* d, const char* e) { line = tx(d, e); }
+-    void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)(left + 0.99)); line = b; }
++    void count(const char* d, const char* e, double left) { char b[160]; snprintf(b, sizeof b, tx(d, e), (int)std::max(0.0, left + 0.99)); line = b; }
+     void end(char r, const std::string& why, const In& in) {
+         res_[step_] = r; said_ = why; said_us_ = in.now; said_bad_ = r == 'f';
+         if (r == 'f' && step_ >= kAnSwitch) { analog = 0; an_ant = 0; }         // from HD again
+@@ -400,7 +400,11 @@ private:
+     // (each has its line in the log) and the pictures never shown, counted for each. A gap a pilot
+     // sees (60 ms), or more than six short ones, is not good.
+     void smooth(const In& in, bool armed, double s) {
+-        if (armed || !in.picture) { hitch_count = 0; smooth_mode = -1; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
++        // A gap of up to 1.5 s is a stutter and stays counted (base/hitch.hpp, kAwayUs); in.picture is off
++        // from 0.3 s on. Only a longer one is a drone without power.
++        if (in.picture || !(sub_ == 1 || sub_ == 2)) smooth_seen_ = in.now;
++        const bool gone = sub_ == 1 || sub_ == 2 ? in.now - smooth_seen_ > 1200000ULL : !in.picture;
++        if (armed || gone) { hitch_count = 0; smooth_mode = -1; go(0, in); armed ? say("Disarmen", "Disarm") : say("Akku der Drohne anstecken", "Plug in the drone's battery"); return; }
+         constexpr double kSettle = 4, kCount = 40, kPart = kSettle + kCount;    // (a change of Smoothing does not count)
+         switch (sub_) {
+         case 0:
+@@ -416,7 +420,7 @@ private:
+                       : count("Teil 2: weiter bewegen, aufs Bild achten: %d", "Part 2: keep moving it, watch the picture: %d", kPart - s);
+             bar = (float)(((sub_ - 1) * kPart + s) / (2 * kPart));
+             if (s < kSettle) { hitch_count = 0; break; }
+-            if (s < kPart) { hitch_count = sub_; break; }
++            if (s < kPart || !in.picture) { hitch_count = sub_; break; }     // (a gap is counted when it is over)
+             Smooth& h = smooth_[sub_ - 1];
+             h = {in.hitches, in.hitch_ms, in.skipped, in.shown};
+             printf("guided test: smooth picture: Smoothing %s: %u gaps from 30 ms on in %.0f s, the longest %u ms, %u pictures shown, %u never shown, Camera Sync %s\n",
+@@ -631,6 +635,7 @@ private:
+     uint64_t t0_ = 0, at_ = 0, armed_us_ = 0, pic_us_ = 0, dark_us_ = 0, said_us_ = 0, end_us_ = 0, hit_ = 0, gone_ = 0, last_ = 0, flown_ = 0;
+     double moved_ = 0;
+     unsigned worst_ = 0;
++    uint64_t smooth_seen_ = 0;                  // kSmooth: the picture last there
+     struct Smooth { unsigned n = 0, ms = 0, skipped = 0, shown = 0; } smooth_[2];   // Smoothing ON, STEADY
+     uint64_t light_ = 0, lost_ = 0, bad_ = 0;
+     int turns_ = 0;
+diff --git a/tools/test/guided_test_test.cpp b/tools/test/guided_test_test.cpp
+index 34c98ee..a697475 100644
+--- a/tools/test/guided_test_test.cpp
++++ b/tools/test/guided_test_test.cpp
+@@ -145,7 +145,8 @@ int main() {
+     { GuidedTest g(false); GuidedTest::In in; in.picture = true; in.arm = 0; g.restore(GuidedTest::kSmooth, "ooooooooooo--------------");
+       uint64_t t = 1000000; auto go = [&](double s) { for (const uint64_t e = t + (uint64_t)(s * 1e6); t < e; t += 16667) { in.now = t; g.run(in); } };
+       go(5); CHECK(!g.hitch_count && g.smooth_mode == -1 && g.line.find("Press OK") != std::string::npos); g.key(true); go(2); CHECK(!g.hitch_count && g.smooth_mode == 1); go(20); CHECK(g.hitch_count == 1);
+-      in.picture = false; go(1); CHECK(!g.hitch_count && g.smooth_mode == -1);
++      in.picture = false; go(1); CHECK(g.hitch_count == 1 && g.smooth_mode == 1); in.picture = true; go(1); CHECK(g.hitch_count == 1 && g.smooth_mode == 1);   // 0.3-1.5 s: a stutter, counted on
++      in.picture = false; go(1.4); CHECK(!g.hitch_count && g.smooth_mode == -1);
+       in.picture = true; go(4); g.key(true); go(50); CHECK(g.hitch_count == 2 && g.smooth_mode == 2); in.arm = 1; go(1); CHECK(!g.hitch_count && g.smooth_mode == -1); in.arm = 0; go(4); g.key(true);
+       in.hitches = 6; in.hitch_ms = 59; go(43); CHECK(g.hitch_count == 1); go(3); CHECK(!g.hitch_count && g.smooth_mode == 2); in.hitches = 1; in.hitch_ms = 31; go(43);
+       CHECK(!g.hitch_count && g.smooth_mode == -1 && g.line == "Stutters part 1: 6 (up to 59 ms), part 2: 1 (up to 31 ms). Smooth to you? OK = yes, BACK = no");
+-- 
+2.43.0
+
