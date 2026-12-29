@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:41:03 +0100
+Subject: [PATCH 5/6] updater: a trial start only for the boards the image
+ lists; the Nexus refuses images before 18.21.17
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-lite/lite.c  | 36 +++++++++++++++++--
+ 1 file changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-lite/lite.c b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+index eb2c6a3..37559aa 100644
+--- a/br-external/package/fpvos-update/backends/ascent-lite/lite.c
++++ b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+@@ -911,7 +911,11 @@ static int stock_return(void)
+  * PC's FIND_DEVICE makes this one the one that boots (trial_confirm). Until
+  * then unplugging the unit once brings the firmware from before back. Order:
+  * the record first, the marker after it, so a power cut in between only makes
+- * the next start a first start again. */
++ * the next start a first start again.
++ *
++ * The file may list board types ("482 4722"): only those start on trial, any
++ * other board of the shared image keeps the bank at once. Without a board type
++ * in it (the Nexus image's "1") every board does. */
+ #define TRIAL_FILE "/usrdata/fpv/air/trial-boot"
+ 
+ static int booted_bank(void)
+@@ -919,11 +923,27 @@ static int booted_bank(void)
+ 	return exists("/run/bootsel0") == exists("/run/bootsel1") ? -1 : exists("/run/bootsel1");
+ }
+ 
++static int on_trial(void)
++{
++	char text[64], *p = text, *end;
++	int listed = 0;
++	if (!exists(TRIAL_FILE))
++		return 0;
++	if (read_text(TRIAL_FILE, text, sizeof(text)))
++		return 1;
++	for (long v; (v = strtol(p, &end, 10)), end != p; p = end) {
++		if (v == opt_t)
++			return 1;
++		listed |= v >= 100;
++	}
++	return !listed || !opt_t;
++}
++
+ static void trial_begin(void)
+ {
+ 	char why[96];
+ 	int booted = booted_bank();
+-	if (opt_clean || booted < 0 || !exists(TRIAL_FILE))
++	if (opt_clean || booted < 0 || !on_trial())
+ 		return;
+ 	/* The bank before must be whole: stock (0) or an earlier fpvOS (3). */
+ 	int r = stock_firmware(!booted, why, sizeof(why));
+@@ -970,6 +990,15 @@ static int install(const char *path)
+ 		status(0, -1, "install failed: %s", why);
+ 		return 1;
+ 	}
++	/* All H_Sky images carry the same ASW board number. The Nexus X5 is known
++	 * to stock from 18.21.17 on; what is built on an earlier one would take it
++	 * for a Lite. */
++	if (opt_t == 4722 && (img.version[0] < 18 || (img.version[0] == 18 &&
++	    (img.version[1] < 21 || (img.version[1] == 21 && img.version[2] < 17))))) {
++		status(0, -1, "install failed: image %u.%u.%u does not know this unit (18.21.17 or later)",
++		       img.version[0], img.version[1], img.version[2]);
++		return 1;
++	}
+ 	int bank = !booted;
+ 	fprintf(stderr, "fpvos-update: image %u.%u.%u, booted bank %d, writing bank %d\n",
+ 		img.version[0], img.version[1], img.version[2], booted, bank);
+@@ -1129,6 +1158,7 @@ static int do_reboot(void)
+ /* What the receiver asks its helper (it runs this executable again). */
+ static int helper(int argc, char **argv)
+ {
++	opt_t = getenv("FPVOS_LITE_BOARD") ? atoi(getenv("FPVOS_LITE_BOARD")) : 0;
+ 	const char *op = argc > 1 ? argv[1] : "", *file = argc > 2 ? argv[2] : "";
+ 	cut_after = getenv("FPVOS_LITE_CUT_AFTER") ? atol(getenv("FPVOS_LITE_CUT_AFTER")) : -1;
+ 	read_app_version();
+@@ -1245,6 +1275,8 @@ int fpvos_board_main(int argc, char **argv)
+ 	cut_after = getenv("FPVOS_LITE_CUT_AFTER") ? atol(getenv("FPVOS_LITE_CUT_AFTER")) : -1;
+ 	trial_begin();
+ 	setenv("FPVOS_LITE_HELPER", "1", 1);
++	snprintf(type, sizeof(type), "%d", opt_t);
++	setenv("FPVOS_LITE_BOARD", type, 1);
+ 	if (opt_clean)
+ 		setenv("FPVOS_LITE_CLEAN", "1", 1);
+ 	signal(SIGCHLD, SIG_DFL);

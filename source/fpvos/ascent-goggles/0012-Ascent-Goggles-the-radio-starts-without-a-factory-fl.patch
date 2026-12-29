@@ -1,0 +1,95 @@
+From 8b035d91c3334c480246d5f48b0a091b287b458c Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:03:14 +0100
+Subject: [PATCH 12/13] Ascent Goggles: the radio starts without a factory
+ flash; its start is kept for the log
+
+The first real goggles never got a link: the radio firmware stops when it finds
+no SPI flash with factory data, and still answers the driver.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ br-external/board/ascent-f401/radio.md        |  9 ++++++--
+ .../ascent-f401/rootfs-overlay/etc/inittab    |  3 ++-
+ .../rootfs-overlay/usr/sbin/radio-report      | 21 +++++++++++++++++++
+ br-external/configs/ascentf401_defconfig      |  2 ++
+ 4 files changed, 32 insertions(+), 3 deletions(-)
+ create mode 100755 br-external/board/ascent-f401/rootfs-overlay/usr/sbin/radio-report
+
+diff --git a/br-external/board/ascent-f401/radio.md b/br-external/board/ascent-f401/radio.md
+index 2087412..0ebbf3a 100644
+--- a/br-external/board/ascent-f401/radio.md
++++ b/br-external/board/ascent-f401/radio.md
+@@ -11,8 +11,13 @@ Open8030 profile, `profiles/ascent-f401.c`; borrowing
+ `ascent-vrx.c` would drive the wrong pins. Stock boot runs the
+ pin-mux before factory access, hence
+ `BR2_PACKAGE_OPEN8030_PINS_BEFORE_FACTORY=y` in the defconfig;
+-explicit I/O domains and factory-optional stay off until the
+-profile is validated on hardware.
++explicit I/O domains stay off until the profile is validated on
++hardware. `BR2_PACKAGE_OPEN8030_FACTORY_OPTIONAL=y` since 1.13-goggles-e3:
++without it the radio firmware stops when it finds no SPI flash with
++factory data on the radio chip, still answers the driver, and the link
++never starts. The first real goggles did just that on 27 December 2026.
++Stock leaves A0-A3 and B2 out of the pin mux that the VRX has there, as
++on the SteadyDigital and the P1 Nano, which have no such flash either.
+ 
+ Radio power/reset from stock scripts: GPIO12 radio 3V3 enable,
+ GPIO3 reset, GPIO35 SDIO IO voltage (vqmmc, 3.3 V). Stock's
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/inittab b/br-external/board/ascent-f401/rootfs-overlay/etc/inittab
+index 7474833..be71373 100644
+--- a/br-external/board/ascent-f401/rootfs-overlay/etc/inittab
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/inittab
+@@ -11,7 +11,8 @@
+ ::sysinit:/sbin/ip link set lo up
+ ::sysinit:/sbin/modprobe ar9311_temp
+ ::sysinit:/etc/init.d/S40ar9311-usb start
+-::sysinit:/bin/sh -c '[ ! -x /etc/init.d/S44ar9311-radio ] || /etc/init.d/S44ar9311-radio start'
++# (its words are kept for /usr/sbin/radio-report)
++::sysinit:/bin/sh -c '[ ! -x /etc/init.d/S44ar9311-radio ] || /etc/init.d/S44ar9311-radio start > /run/radio-start.log 2>&1; cat /run/radio-start.log'
+ ::sysinit:/etc/init.d/S45ar9311-sd start
+ ::sysinit:/etc/init.d/S46kestrel-state start
+ ::sysinit:/etc/init.d/S50dropbear start
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/radio-report b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/radio-report
+new file mode 100755
+index 0000000..a0bdfa0
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/radio-report
+@@ -0,0 +1,21 @@
++#!/bin/sh
++# What there is to know about the radio when it does not start, for the log on the card: read only, no
++# radio commands, nothing that names a person or a unit (addresses are blanked).
++PATH=/sbin:/bin:/usr/sbin:/usr/bin
++one() { [ -r "$1" ] && head -c 200 "$1" | tr '\n' ' '; }
++echo "start script: $(tr '\n' '|' < /run/radio-start.log 2>/dev/null | head -c 600)"
++[ -c /dev/arlink0 ] && echo "driver node: there" || echo "driver node: MISSING"
++for f in open8030.img open8030.json; do
++	[ -r "/lib/firmware/$f" ] && echo "$f: $(wc -c < "/lib/firmware/$f") bytes, $(sha256sum "/lib/firmware/$f" | cut -c1-16)" || echo "$f: MISSING"
++done
++for d in /sys/bus/sdio/devices/*; do
++	[ -e "$d" ] && echo "SDIO: ${d##*/} vendor $(one "$d/vendor")device $(one "$d/device")class $(one "$d/class")"
++done
++[ -r /sys/class/misc/arlink0/stats ] && echo "driver: $(tr '\n' ';' < /sys/class/misc/arlink0/stats | head -c 230)"
++[ -d /sys/kernel/debug/mmc0 ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
++[ -r /sys/kernel/debug/mmc0/ios ] && echo "bus: $(tr -s '\t ' ' ' < /sys/kernel/debug/mmc0/ios | tr '\n' ';' | head -c 230)"
++# GPIO 3 reset, 12 and 41 power, 35 the bus voltage
++grep -E '^ *gpio-(3|12|35|41) ' /sys/kernel/debug/gpio 2>/dev/null | tr -s ' '
++lsmod | grep -E '^(arlink|ar9311_radio|dw_mci|artosyn_gpio|gpio_regulator)' | cut -d' ' -f1 | tr '\n' ' ' | sed 's/^/modules: /'; echo
++dmesg | grep -iE 'arlink|mmc0|1b00000|ar9311-radio|pwrseq|vqmmc' | tail -25 | sed -E 's/([0-9A-Fa-f]{2}:){3,}[0-9A-Fa-f]{2}/xx/g'
++exit 0
+diff --git a/br-external/configs/ascentf401_defconfig b/br-external/configs/ascentf401_defconfig
+index 664d7ad..be0f53a 100644
+--- a/br-external/configs/ascentf401_defconfig
++++ b/br-external/configs/ascentf401_defconfig
+@@ -49,6 +49,8 @@ BR2_PACKAGE_OPEN8030_TRANSPORT_SDIO=y
+ BR2_PACKAGE_OPEN8030_HARDWARE="caddx"
+ # Stock boot runs the pin-mux before factory access.
+ BR2_PACKAGE_OPEN8030_PINS_BEFORE_FACTORY=y
++# No flash with factory data on the radio chip: Caddx does not route its pins on this board.
++BR2_PACKAGE_OPEN8030_FACTORY_OPTIONAL=y
+ BR2_PACKAGE_DOSFSTOOLS=y
+ BR2_PACKAGE_EXFATPROGS=y
+ BR2_PACKAGE_DOSFSTOOLS_FSCK_FAT=y
+-- 
+2.43.0
+

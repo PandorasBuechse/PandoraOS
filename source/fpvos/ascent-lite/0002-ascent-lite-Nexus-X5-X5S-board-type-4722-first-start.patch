@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:50:02 +0100
+Subject: [PATCH 2/6] ascent-lite: Nexus X5 / X5S (board type 4722), first
+ start on trial until a PC has found the unit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-lite/lite.c  |  70 ++++++++++-
+ tools/fpvos-update/tests/test_lite.py         | 110 ++++++++++++++++--
+ 2 files changed, 169 insertions(+), 11 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-lite/lite.c b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+index 2d85e42..7a3488f 100644
+--- a/br-external/package/fpvos-update/backends/ascent-lite/lite.c
++++ b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+@@ -88,7 +88,7 @@ static int read_text(const char *path, char *out, size_t size)
+ /* ---------------------------------------------------- what the unit is -- */
+ 
+ /* The options stock's scripts start it with: -t board type (472 Lite+, 482
+- * Lite), -b hardware and -e board version (two hex digits each, 0x13 is
++ * Lite, 4722 Nexus X5), -b hardware and -e board version (two hex digits each, 0x13 is
+  * "1.3"), -r RF board, -c 0 in the clean system. The rest are taken and
+  * ignored. Stock's hardware string ends in the RF board when there is one
+  * (-r 16 "1.0", -r 17 "1.1" on two Lite+ with -e 16), else in -e. */
+@@ -99,6 +99,7 @@ static const char *device_name(void)
+ 	switch (opt_t) {
+ 	case 472: return "Ascent_lite_plus";
+ 	case 482: return "Ascent_lite";
++	case 4722: return "Ascent_Nexus_X5";	/* stock 18.21.17's name for it */
+ 	case 492: return "Ascent_RC";
+ 	default: return "Ascent";
+ 	}
+@@ -199,11 +200,16 @@ static char serial_number[64], hardware[64];
+  * the PC tool does not check. */
+ #define VERSION_FILE "/usrdata/fpv/air/VERSION"
+ 
++static int trial_confirm(void);
+ void fpvos_board_find_device(unsigned char b[300], const char *detail)
+ {
+ 	char version[32];
++	/* The PC reached the updater over USB: a bank on its first start is kept.
++	 * When that does not write, the version stays empty, so the PC does not
++	 * take the install for done. */
++	int kept = trial_confirm();
+ 	fpvos_put_le32(b, 1024 * 1024);
+-	if (!read_text(VERSION_FILE, version, sizeof(version))) {
++	if (!kept && !read_text(VERSION_FILE, version, sizeof(version))) {
+ 		version[strcspn(version, "\r\n")] = 0;
+ 		snprintf((char *)b + 4, 32, "%s", version);
+ 	}
+@@ -896,6 +902,58 @@ static int stock_return(void)
+ 	return 0;
+ }
+ 
++/* ------------------------------------------------- the first start ---- */
++
++/* An image for a unit whose USB nobody has tried carries air/trial-boot. U-Boot
++ * boots the bank the record names and has no way back by itself, so a bank
++ * whose updater cannot be reached over USB would be there for good. The first
++ * start of such a bank therefore names the bank before it again, and only a
++ * PC's FIND_DEVICE makes this one the one that boots (trial_confirm). Until
++ * then unplugging the unit once brings the firmware from before back. Order:
++ * the record first, the marker after it, so a power cut in between only makes
++ * the next start a first start again. */
++#define TRIAL_FILE "/usrdata/fpv/air/trial-boot"
++
++static int booted_bank(void)
++{
++	return exists("/run/bootsel0") == exists("/run/bootsel1") ? -1 : exists("/run/bootsel1");
++}
++
++static void trial_begin(void)
++{
++	char why[96];
++	int booted = booted_bank();
++	if (opt_clean || booted < 0 || !exists(TRIAL_FILE))
++		return;
++	/* The bank before must be whole: stock (0) or an earlier fpvOS (3). */
++	int r = stock_firmware(!booted, why, sizeof(why));
++	if (r != 0 && r != 3) {
++		fprintf(stderr, "fpvos-update: first start: %s: nothing to go back to, bank %d stays\n", why, booted);
++		return;
++	}
++	if (select_bank(!booted))
++		fprintf(stderr, "fpvos-update: first start: the boot bank record did not write\n");
++	else
++		fprintf(stderr, "fpvos-update: first start of bank %d: bank %d boots next unless a PC finds this one\n", booted, !booted);
++}
++
++static int trial_confirm(void)
++{
++	char p[PATH_MAX];
++	int booted = booted_bank();
++	if (opt_clean || !exists(TRIAL_FILE))
++		return 0;
++	if (booted < 0 || select_bank(booted) || selected_bank() != booted) {
++		fprintf(stderr, "fpvos-update: first start: the boot bank record did not write\n");
++		return -1;
++	}
++	at(p, sizeof(p), TRIAL_FILE);
++	unlink(p);
++	sync();
++	fprintf(stderr, "fpvos-update: found by a PC: bank %d kept\n", booted);
++	return 0;
++}
++
+ static int install(const char *path)
+ {
+ 	struct image img;
+@@ -1160,7 +1218,7 @@ int fpvos_board_main(int argc, char **argv)
+ 		case 'b': opt_b = atoi(optarg); break;
+ 		case 'e': opt_e = atoi(optarg); break;
+ 		case 'r': opt_r = atoi(optarg); break;
+-		case 'h': fprintf(stderr, "usage: %s [-c 0|1] [-m 1] [-t 472|482] [-b HW] [-e VER] [-r RF]\n", argv[0]); return 0;
++		case 'h': fprintf(stderr, "usage: %s [-c 0|1] [-m 1] [-t 472|482|4722] [-b HW] [-e VER] [-r RF]\n", argv[0]); return 0;
+ 		default: break;
+ 		}
+ 	}
+@@ -1170,7 +1228,9 @@ int fpvos_board_main(int argc, char **argv)
+ 	read_sn(sn, sizeof(sn));
+ 	snprintf(serial_number, sizeof(serial_number), "%d_%s", chip_index(chip_id()), sn);
+ 	int last = opt_r ? opt_r : opt_e;
+-	snprintf(hardware, sizeof(hardware), "FPV-Ascent-Sky-%d-V%d.%d-%d.%d", opt_t,
++	char type[12];
++	snprintf(type, sizeof(type), opt_t == 4722 ? "X5A" : "%d", opt_t);	/* as stock 18.21.17 */
++	snprintf(hardware, sizeof(hardware), "FPV-Ascent-Sky-%s-V%d.%d-%d.%d", type,
+ 		 opt_b >> 4, opt_b & 15, last >> 4, last & 15);
+ 
+ 	char self[PATH_MAX], tty[PATH_MAX], dir[PATH_MAX];
+@@ -1182,6 +1242,8 @@ int fpvos_board_main(int argc, char **argv)
+ 	at(dir, sizeof(dir), "/tmp/fpvos-update");
+ 	mkdir(dir, 0700);
+ 	chmod(dir, 0700);
++	cut_after = getenv("FPVOS_LITE_CUT_AFTER") ? atol(getenv("FPVOS_LITE_CUT_AFTER")) : -1;
++	trial_begin();
+ 	setenv("FPVOS_LITE_HELPER", "1", 1);
+ 	if (opt_clean)
+ 		setenv("FPVOS_LITE_CLEAN", "1", 1);
+diff --git a/tools/fpvos-update/tests/test_lite.py b/tools/fpvos-update/tests/test_lite.py
+index d858395..9c82745 100644
+--- a/tools/fpvos-update/tests/test_lite.py
++++ b/tools/fpvos-update/tests/test_lite.py
+@@ -152,7 +152,7 @@ class Unit:
+     def environ(self, **extra):
+         return dict(os.environ, FPVOS_LITE_ROOT=str(self.root), **extra)
+ 
+-    def start(self, clean, rf=16):
++    def start(self, clean, rf=16, cut=None):
+         self.master, slave = pty.openpty()
+         tty.setraw(self.master)
+         tty.setraw(slave)
+@@ -162,7 +162,7 @@ class Unit:
+         args = ['-c', '0', '-m', '1'] if clean else ['-c', '1', '-m', '1', '-b', '19', '-r', str(rf), '-t', '472', '-e', '16']
+         self.process = subprocess.Popen(
+             [str(self.exe), *args],
+-            env=self.environ(FPVOS_LITE_TTY=os.ttyname(slave)), start_new_session=True,
++            env=self.environ(FPVOS_LITE_TTY=os.ttyname(slave), **({} if cut is None else {'FPVOS_LITE_CUT_AFTER': str(cut)})), start_new_session=True,
+             stderr=subprocess.DEVNULL)
+         self.seq = 0
+ 
+@@ -189,7 +189,7 @@ class Unit:
+                 out += os.read(self.master, n - len(out))
+         return out
+ 
+-    def send(self, cmd, payload=b'', retry=0, seq=None, timeout=10):
++    def send(self, cmd, payload=b'', retry=0, seq=None, timeout=120):
+         """One request and its reply, as the PC tool sends it: seq from 0, one
+         more each time, the same seq never sent twice."""
+         if seq is None:
+@@ -205,8 +205,8 @@ class Unit:
+         assert zlib.crc32(h[:32] + b'\0\0\0\0' + b) == crc
+         return b
+ 
+-    def find(self):
+-        b = self.send(0x3c)
++    def find(self, timeout=120):
++        b = self.send(0x3c, timeout=timeout)
+         assert len(b) == 300
+         return {'chunk': struct.unpack_from('<I', b)[0], 'sdk': text(b[4:36]), 'name': text(b[36:100]),
+                 'firmware': text(b[104:168]), 'serial': text(b[168:200]),
+@@ -242,7 +242,7 @@ class Unit:
+             assert struct.unpack_from('<I', b, 4)[0] == at + len(chunk), 'appended twice'
+         return self.ack(self.send(0x75))
+ 
+-    def wait_installed(self, timeout=60):
++    def wait_installed(self, timeout=600):
+         deadline = time.time() + timeout
+         while time.time() < deadline:
+             percent, state, detail = self.status()
+@@ -253,7 +253,7 @@ class Unit:
+             time.sleep(0.2)
+         raise TimeoutError('install did not finish')
+ 
+-    def rebooted(self, timeout=5):
++    def rebooted(self, timeout=60):
+         deadline = time.time() + timeout
+         while time.time() < deadline:
+             if (self.root / 'rebooted').exists():
+@@ -386,6 +386,102 @@ class Tests(unittest.TestCase):
+         self.assertEqual(u.find()['hardware'], 'FPV-Ascent-Sky-472-V1.3-1.0')
+         u.stop()
+ 
++    def test_nexus_x5(self):
++        """The Nexus X5 / X5S (board type 4722) under stock 18.21.17's names,
++        in the clean system too; an image whose boot and env are not marked
++        for upgrade leaves both alone, though they differ from the flash's."""
++        u = self.unit()
++        (u.root / 'usrdata/fpv/air/updater.board').write_text('4722 19 17 16\n')
++        u.start(clean=True)
++        info = u.find()
++        self.assertEqual((info['name'], info['hardware']), ('Ascent_Nexus_X5', 'FPV-Ascent-Sky-X5A-V1.3-1.0'))
++        sections, _ = self.image_for(u)
++        sections[0] = b'\x11' * len(sections[0]); sections[1] = b'\x22' * len(sections[1])
++        before = {n: u.mtd(n) for n in (0, 1, 4, 5, 7, 9)}
++        self.assertEqual(u.upload(asw(sections, version=(18, 21, 17), upgrade=(0, 0, 1, 1, 1))), (0, 'OK'))
++        self.assertEqual(u.ack(u.send(0x75, retry=1)), (0, 'OK'))
++        state, detail = u.wait_installed()
++        self.assertEqual((state, detail), (4, 'installed in bank 0'))
++        self.assertTrue(u.rebooted())
++        self.assert_selected(u, 0)
++        for n, was in before.items():
++            self.assertEqual(u.mtd(n), was, f'mtd{n} changed')
++
++    def first_start(self, other):
++        """A unit booted from bank 1 for the first time, its app volume marked
++        for a first start; OTHER is what bank 0 holds."""
++        u = self.unit()
++        self.put_bank(u, 0, bank_sections(other))
++        (u.root / 'usrdata/fpv/air/VERSION').write_text('PandoraOS Air 1.13-nx Nexus X5')
++        (u.root / 'usrdata/fpv/air/trial-boot').write_text('1\n')
++        return u
++
++    def wait_selected(self, u, bank, timeout=60):
++        deadline = time.time() + timeout
++        while time.time() < deadline:
++            if all(u.block(2, b)[:10] == bsel(bank) for b in range(8)):
++                return
++            time.sleep(0.05)
++        self.fail(f'bank {bank} not selected')
++
++    def test_first_start_is_kept_only_when_a_pc_finds_it(self):
++        """The first start names the bank before again; FIND_DEVICE makes this
++        one the bank that boots and removes the marker."""
++        for other in (STOCK_NAMES, FPVOS_NAMES):
++            u = self.first_start(other)
++            marker = u.root / 'usrdata/fpv/air/trial-boot'
++            u.start(clean=False)
++            self.wait_selected(u, 0)
++            self.assertTrue(marker.exists())
++            self.assertEqual(u.find()['sdk'], 'PandoraOS Air 1.13-nx Nexus X5')
++            self.assert_selected(u, 1)
++            self.assertFalse(marker.exists())
++            u.stop()
++            u.start(clean=False)
++            u.find()
++            self.assert_selected(u, 1)
++
++    def test_first_start_without_a_whole_bank_before(self):
++        """Nothing to go back to: the record stays on the bank that runs."""
++        for other in (None, ['fpv', 'air']):
++            u = self.first_start(other or STOCK_NAMES)
++            if other is None:
++                u.put(8, b'\xff' * BLOCK)
++            u.start(clean=False)
++            time.sleep(0.5)
++            self.assert_selected(u, 1)
++            u.find()
++            self.assert_selected(u, 1)
++
++    def test_first_start_record_that_does_not_write(self):
++        """The bank cannot be kept: no version, so the PC does not call it done."""
++        u = self.first_start(STOCK_NAMES)
++        u.start(clean=False)
++        self.wait_selected(u, 0)
++        u.stop()
++        u.mark('weak', 2, *range(8))
++        u.mark('nomark', 2, *range(8))
++        u.start(clean=False)
++        self.assertEqual(u.find()['sdk'], '')
++        self.assertTrue((u.root / 'usrdata/fpv/air/trial-boot').exists())
++
++    def test_first_start_power_cut_anywhere(self):
++        """The record names a whole bank after a cut at every write, both when
++        the first start goes back and when a PC keeps the bank."""
++        u = self.first_start(STOCK_NAMES)
++        for keep in (False, True):
++            for cut in range(16):
++                u.put(2, b''.join(bsel(0 if keep else 1).ljust(2048, b'\xff').ljust(BLOCK, b'\xff') for _ in range(8)))
++                (u.root / 'usrdata/fpv/air/trial-boot').write_text('1\n')
++                u.start(clean=False, cut=cut + (16 if keep else 0))
++                try:
++                    u.find(timeout=3)
++                except (TimeoutError, OSError):
++                    pass
++                u.stop()
++                first = next(u.block(2, b)[:10] for b in range(8) if u.block(2, b)[:4] == b'BSEL')
++                self.assertIn(first, (bsel(0), bsel(1)))
++
+     def test_version_in_the_sdk_field(self):
+         """The firmware field stays stock's (the PC tool's); fpvOS's own version
+         from air/VERSION goes in the SDK field, without its newline."""

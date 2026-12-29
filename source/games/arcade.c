@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 PandorasBuechse
 // PandoraOS Arcade: five small games for the VRX, in PandoraOS colours.
 //   blocks    falling blocks: lines that fill up go
 //   snake     the snake that grows
@@ -5,7 +7,7 @@
 //   paddle    table tennis against the VRX
 //   dronerun  a little drone hops over crates and gaps
 // pandora-arcade GAME. 320 x 240, 60 frames a second, sound at 48 kHz.
-// Keys: the pad's (pandora_io.h). GPL v3, PandoraOS.
+// Keys: the pad's (pandora_io.h). GPL v2 or later.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

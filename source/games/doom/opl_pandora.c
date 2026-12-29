@@ -31,6 +31,8 @@ static opl_timer_t timer2 = { 3125, 0, 0, 0 };
 static unsigned int mixing_freq = 48000;
 static int16_t *mix_buffer = NULL;
 static volatile int opl_ready = 0;
+// Held while the sound thread mixes: the shutdown frees what it mixes with.
+static SDL_mutex mix_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void AdvanceTime(unsigned int nsamples)
 {
@@ -57,7 +59,8 @@ static void AdvanceTime(unsigned int nsamples)
 // second's worth) at `gain` (0..1).
 void OPL_Pandora_Mix(int16_t *out, unsigned int frames, float gain)
 {
-    if (!opl_ready || frames == 0) return;
+    SDL_LockMutex(&mix_mutex);
+    if (!opl_ready || frames == 0) { SDL_UnlockMutex(&mix_mutex); return; }
     unsigned int filled = 0;
     while (filled < frames)
     {
@@ -90,15 +93,18 @@ void OPL_Pandora_Mix(int16_t *out, unsigned int frames, float gain)
         }
         AdvanceTime((unsigned int) nsamples);
     }
+    SDL_UnlockMutex(&mix_mutex);
 }
 
 static void OPL_Pandora_Shutdown(void)
 {
+    SDL_LockMutex(&mix_mutex);
     opl_ready = 0;
     if (callback_queue) { OPL_Queue_Destroy(callback_queue); callback_queue = NULL; }
     free(mix_buffer); mix_buffer = NULL;
     SDL_DestroyMutex(callback_mutex); callback_mutex = NULL;
     SDL_DestroyMutex(callback_queue_mutex); callback_queue_mutex = NULL;
+    SDL_UnlockMutex(&mix_mutex);
 }
 
 static int OPL_Pandora_Init(unsigned int port_base)

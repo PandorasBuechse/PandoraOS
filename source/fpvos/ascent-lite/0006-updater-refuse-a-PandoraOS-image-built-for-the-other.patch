@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 08:23:50 +0100
+Subject: [PATCH 6/6] updater: refuse a PandoraOS image built for the other
+ unit (Nexus or Lite) before writing
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-lite/lite.c  | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-lite/lite.c b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+index 37559aa..995e19c 100644
+--- a/br-external/package/fpvos-update/backends/ascent-lite/lite.c
++++ b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+@@ -974,6 +974,33 @@ static int trial_confirm(void)
+ 	return 0;
+ }
+ 
++/* The ASW header knows only "H_Sky": the Lite, the Lite+ and the Nexus X5 all
++ * say board 3. PandoraOS's name in the app volume ("PandoraOS Air 1.13", for
++ * the Nexus "... Nexus X5") tells them apart; the file is too short for UBIFS
++ * to compress, so it is in the image as text. Returns 1 for a Nexus image, 0
++ * for a Lite one, -1 without the name (stock, which is one image for all). */
++static int image_unit(const struct image *img)
++{
++	static const char name[] = "PandoraOS Air ";
++	static unsigned char buf[4096 + 64];
++	uint32_t end = img->section[4].offset + img->section[4].length;
++	for (uint32_t at = img->section[4].offset; at < end; at += 4096) {
++		uint32_t n = end - at < sizeof(buf) ? end - at : sizeof(buf);
++		if (pread(img->fd, buf, n, at) != (ssize_t)n)
++			return -1;
++		unsigned char *p = memmem(buf, n, name, sizeof(name) - 1);
++		if (!p)
++			continue;
++		if (p - buf >= 4096)
++			continue;	/* whole in the next piece */
++		uint32_t left = n - (uint32_t)(p - buf), len = 0;
++		while (len < left && p[len] >= ' ' && p[len] < 0x7f)
++			len++;
++		return memmem(p, len, "Nexus", 5) != NULL;
++	}
++	return -1;
++}
++
+ static int install(const char *path)
+ {
+ 	struct image img;
+@@ -999,6 +1026,11 @@ static int install(const char *path)
+ 		       img.version[0], img.version[1], img.version[2]);
+ 		return 1;
+ 	}
++	int unit = image_unit(&img);
++	if (opt_t && unit >= 0 && unit != (opt_t == 4722)) {
++		status(0, -1, "install failed: this image is for the %s", unit ? "Ascent Nexus X5" : "Ascent Lite and Lite+");
++		return 1;
++	}
+ 	int bank = !booted;
+ 	fprintf(stderr, "fpvos-update: image %u.%u.%u, booted bank %d, writing bank %d\n",
+ 		img.version[0], img.version[1], img.version[2], booted, bank);

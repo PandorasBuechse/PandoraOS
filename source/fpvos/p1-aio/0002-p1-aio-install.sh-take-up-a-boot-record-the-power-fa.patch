@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:55:37 +0100
+Subject: [PATCH 2/2] p1-aio install.sh: take up a boot record the power failed
+ in the middle of
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ br-external/board/p1-aio/install.sh | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/br-external/board/p1-aio/install.sh b/br-external/board/p1-aio/install.sh
+index 6567ad6..b925617 100755
+--- a/br-external/board/p1-aio/install.sh
++++ b/br-external/board/p1-aio/install.sh
+@@ -161,6 +161,14 @@ stamp_ok() { # file offset
+     [ "$(piece "$1" "$2" 76 | sum)" = "$(ones 76)" ] && return 0
+     [ "$(piece "$1" "$2" 8)" = FPVOSHA1 ] && [ "$(piece "$1" "$2" 72 | crc)" = "$(piece "$1" $(($2 + 72)) 4 | hex)" ]
+ }
++# A page the power failed in the middle of: a write only clears bits and an erase
++# only sets them, so each byte still has every bit the bundle's has. Anything
++# else in the page is not fpvOS's.
++torn() { # page bundle's-file
++    dd if=tail.now bs=256 skip="$1" count=1 2>/dev/null > page.now
++    dd if="$2" bs=256 skip="$1" count=1 2>/dev/null > page.new
++    cmp -l page.now page.new | { while read -r at a b; do [ $((0$a & 0$b)) = $((0$b)) ] || exit 1; done; }
++}
+ if [ $stock = 0 ]; then
+ dd if=/dev/mtd4 bs=512 count=34 2>/dev/null > gpt0.now
+ gpt0=$(sha256sum < gpt0.now | cut -d' ' -f1)
+@@ -202,7 +210,7 @@ rm -f gpt0.now gpt0.entries gpt1.entries
+ # cut (going back to stock, or selecting): no record to the boot loader, so
+ # stock runs, and the install erases it first. Its own: nothing before the
+ # record but an install's 76-byte stamp, and every 256-byte page of the record
+-# either this bundle's or erased. Anything else is not fpvOS's: left alone.
++# either this bundle's, erased or cut in between (torn). Anything else is not fpvOS's: left alone.
+ dd if=/dev/mtd0 bs=$BLOCK skip=$((TAIL / BLOCK)) count=$TAIL_BLOCKS 2>/dev/null > tail.now
+ tail_is=erased
+ if [ "$(sum < tail.now)" != "$(ones $((TAIL_BLOCKS * BLOCK)))" ]; then
+@@ -212,7 +220,7 @@ if [ "$(sum < tail.now)" != "$(ones $((TAIL_BLOCKS * BLOCK)))" ]; then
+     while [ $page -lt 80 ] && [ $tail_is = partial ]; do
+         have=$(dd if=tail.now bs=256 skip=$page count=1 2>/dev/null | sum)
+         [ "$have" = "$blank" ] ||
+-            [ "$have" = "$(dd if=gpt-tail.bin bs=256 skip=$page count=1 2>/dev/null | sum)" ] || tail_is=other
++            [ "$have" = "$(dd if=gpt-tail.bin bs=256 skip=$page count=1 2>/dev/null | sum)" ] || torn $page gpt-tail.bin || tail_is=other
+         page=$((page + 1))
+     done
+ fi
+@@ -279,7 +287,7 @@ same_header1() { piece "$1" "$2" 16; piece "$1" $(($2 + 40)) 32; piece "$1" $(($
+ rm -f gpt1.now gpt0.entries gpt1.entries
+ # Where record 0 goes (the gpt partition's first 20 KiB): erased on such a
+ # unit. Or it holds fpvOS's own record in part, as above: every 256-byte page
+-# of the record either this bundle's or erased, and nothing after the record
++# of the record either this bundle's, erased or torn, and nothing after the record
+ # but an install's 76-byte stamp. Anything else is not fpvOS's: left alone.
+ dd if=/dev/mtd4 bs=$BLOCK count=$TAIL_BLOCKS 2>/dev/null > tail.now
+ tail_is=erased
+@@ -290,7 +298,7 @@ if [ "$(sum < tail.now)" != "$(ones $((TAIL_BLOCKS * BLOCK)))" ]; then
+     while [ $page -lt 68 ] && [ $tail_is = partial ]; do
+         have=$(dd if=tail.now bs=256 skip=$page count=1 2>/dev/null | sum)
+         [ "$have" = "$blank" ] ||
+-            [ "$have" = "$(dd if=gpt-head.bin bs=256 skip=$page count=1 2>/dev/null | sum)" ] || tail_is=other
++            [ "$have" = "$(dd if=gpt-head.bin bs=256 skip=$page count=1 2>/dev/null | sum)" ] || torn $page gpt-head.bin || tail_is=other
+         page=$((page + 1))
+     done
+ fi

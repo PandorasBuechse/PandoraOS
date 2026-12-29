@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 PandorasBuechse
 // PandoraOS games: the child's side of the VRX's game protocol
 // (kestrel-gnd app/game_runner.hpp), for the arcade and the emulators.
 //   picture  up to 320 x 240 BGRA into the shared file named by
 //            PANDORA_GAME_FB; a byte on fd 3 for every frame
 //   keys     pairs of bytes on stdin: 1/0 (down/up), then the key
 //   sound    48 kHz stereo, played here on the HDMI audio (tinyalsa)
-// GPL v3, PandoraOS.
+// GPL v2 or later.
 #pragma once
 #include <stdint.h>
 #ifdef __cplusplus

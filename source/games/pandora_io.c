@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 PandorasBuechse
 #define _GNU_SOURCE
 // PandoraOS games: see pandora_io.h.
 #include "pandora_io.h"
@@ -79,9 +81,8 @@ void pio_audio(const int16_t* lr, int frames) {
     pthread_mutex_unlock(&r_mu);
 }
 
-static void* sound_thread(void* arg) {
-    (void)arg;
-    int16_t buf[PERIOD * 2];
+static struct pcm* open_hdmi(void) {
+    static int said = 0;   // why there is no sound: once
     struct pcm* pcm = NULL;
     const int card = hdmi_card();
     if (card >= 0) {
@@ -91,18 +92,31 @@ static void* sound_thread(void* arg) {
         cfg.period_size = PERIOD; cfg.period_count = 4;
         pcm = pcm_open((unsigned)card, 0, PCM_OUT, &cfg);
         if (!pcm || !pcm_is_ready(pcm)) {
-            printf("game: HDMI sound card %d not ready: %s - no sound\n", card, pcm ? pcm_get_error(pcm) : "?");
+            if (!said) printf("game: HDMI sound card %d not ready: %s - trying again\n", card, pcm ? pcm_get_error(pcm) : "?");
+            said = 1;
             if (pcm) pcm_close(pcm);
             pcm = NULL;
         } else {
             printf("game: sound on HDMI card %d\n", card);
+            said = 0;
         }
     } else {
-        printf("game: no HDMI sound card - no sound\n");
+        if (!said) printf("game: no HDMI sound card - no sound\n");
+        said = 1;
     }
+    return pcm;
+}
+
+static void* sound_thread(void* arg) {
+    (void)arg;
+    int16_t buf[PERIOD * 2];
+    struct pcm* pcm = open_hdmi();
+    int waited = 0;   // periods without a card
     FILE* dump = getenv("PANDORA_GAME_PCM") ? fopen(getenv("PANDORA_GAME_PCM"), "wb") : NULL;
     uint64_t next = pio_now_us();
     for (;;) {
+        // Taken (a voice prompt holds it for 1.5 s) or gone: again each second.
+        if (!pcm && ++waited >= PIO_RATE / PERIOD) { waited = 0; pcm = open_hdmi(); }
         pthread_mutex_lock(&r_mu);
         int i = 0;
         for (; i < PERIOD && r_tail != r_head; i++, r_tail++) {
@@ -114,7 +128,13 @@ static void* sound_thread(void* arg) {
         for (; i < PERIOD; i++) buf[2 * i] = buf[2 * i + 1] = 0;
         if (dump) fwrite(buf, 4, PERIOD, dump);
         if (pcm) {
-            pcm_writei(pcm, buf, PERIOD);
+            if (pcm_writei(pcm, buf, PERIOD) < 0) {   // gone: on at the clock's pace
+                printf("game: HDMI sound write failed: %s\n", pcm_get_error(pcm));
+                pcm_close(pcm);
+                pcm = NULL;
+                next = pio_now_us();
+                waited = 0;
+            }
         } else {
             next += PERIOD * 1000000ull / PIO_RATE;
             pio_sleep_until(next);

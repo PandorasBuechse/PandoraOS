@@ -1,0 +1,3865 @@
+From 1866a268b9af7af099f14525af9eb4236fcd23a8 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:36:12 +0100
+Subject: [PATCH 01/13] Ascent Goggles CX10 (F401), experimental: gehee/fpvOS
+ PR #63 by devil120442-creator, with other output registers
+
+Board, device tree, update backend and kernel patch 0049 from the pull request
+at 34e8335, without its radio.json (stock's own file). Changed here:
+
+- The DC sent 24-bit data to a DVP port set to RGB565. The three output
+  registers now hold what stock's display library writes for the same call
+  (recorded under qemu).
+- The panel script looked for a GPIO chip label this tree's driver does not
+  have and skipped the whole sequence.
+- Aliases give the I2C buses stock's numbers, the supply uses stock's fit for
+  board 401.
+- The update backend is made from this branch's ascent-vrx one: it writes only
+  the blocks of the kernel and the device tree that differ.
+
+Not seen on a unit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ br-external/board/Config.in                   |  13 +
+ br-external/board/ascent-f401/.gitignore      |   1 +
+ br-external/board/ascent-f401/README.md       | 108 +++
+ .../board/ascent-f401/dts/ascent-f401.dts     | 529 ++++++++++++
+ br-external/board/ascent-f401/keys.json       | 112 +++
+ ...m-artosyn-ascent-f401-bt1120-profile.patch | 418 ++++++++++
+ br-external/board/ascent-f401/linux.fragment  |  68 ++
+ br-external/board/ascent-f401/post-image.sh   |  24 +
+ br-external/board/ascent-f401/radio.md        |  26 +
+ .../rootfs-overlay/etc/default/ar9311-usb     |   6 +
+ .../rootfs-overlay/etc/default/dropbear       |   2 +
+ .../rootfs-overlay/etc/default/kestrel-state  |   7 +
+ .../etc/init.d/S45ascent-f401-panel           | 203 +++++
+ .../ascent-f401/rootfs-overlay/etc/inittab    |  38 +
+ .../usr/sbin/ar9311-media-start               |  40 +
+ .../usr/sbin/ar9311-platform-check            | 129 +++
+ .../usr/sbin/ar9311-pstore-save               |  28 +
+ .../board/ascent-f401/tests/test_board401.py  | 181 +++++
+ br-external/configs/ascentf401_defconfig      |  86 ++
+ br-external/external.mk                       |  12 +
+ br-external/package/fpvos-recovery/Config.in  |   2 +-
+ br-external/package/fpvos-update/Config.in    |   9 +
+ .../backends/ascent-f401/backend.mk           |  10 +
+ .../backends/ascent-f401/bootstrap-ram.sh     |  69 ++
+ .../backends/ascent-f401/bootstrap.c          |  61 ++
+ .../backends/ascent-f401/bootstrap.sh         |  14 +
+ .../backends/ascent-f401/images.c             | 111 +++
+ .../backends/ascent-f401/layout.h             |  49 ++
+ .../fpvos-update/backends/ascent-f401/nand.c  | 762 ++++++++++++++++++
+ .../backends/ascent-f401/profile.json         |  34 +
+ .../backends/ascent-f401/stock-root.h         | 138 ++++
+ .../backends/ascent-f401/update-helper        |  91 +++
+ .../package/fpvos-update/fpvos-update.mk      |   7 +
+ .../fpvos-usb/0002-boards-ascent-f401.patch   | 103 +++
+ br-external/package/kestrel-native/Config.in  |   2 +-
+ build.sh                                      |  15 +
+ 38 files changed, 3629 insertions(+), 2 deletions(-)
+ create mode 100644 br-external/board/ascent-f401/.gitignore
+ create mode 100644 br-external/board/ascent-f401/README.md
+ create mode 100644 br-external/board/ascent-f401/dts/ascent-f401.dts
+ create mode 100644 br-external/board/ascent-f401/keys.json
+ create mode 100644 br-external/board/ascent-f401/linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch
+ create mode 100644 br-external/board/ascent-f401/linux.fragment
+ create mode 100755 br-external/board/ascent-f401/post-image.sh
+ create mode 100644 br-external/board/ascent-f401/radio.md
+ create mode 100644 br-external/board/ascent-f401/rootfs-overlay/etc/default/ar9311-usb
+ create mode 100644 br-external/board/ascent-f401/rootfs-overlay/etc/default/dropbear
+ create mode 100644 br-external/board/ascent-f401/rootfs-overlay/etc/default/kestrel-state
+ create mode 100755 br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
+ create mode 100644 br-external/board/ascent-f401/rootfs-overlay/etc/inittab
+ create mode 100755 br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-media-start
+ create mode 100755 br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-platform-check
+ create mode 100755 br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-pstore-save
+ create mode 100755 br-external/board/ascent-f401/tests/test_board401.py
+ create mode 100644 br-external/configs/ascentf401_defconfig
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/backend.mk
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/bootstrap-ram.sh
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/bootstrap.c
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/bootstrap.sh
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/images.c
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/layout.h
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/nand.c
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/profile.json
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/stock-root.h
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/update-helper
+ create mode 100644 br-external/package/fpvos-usb/0002-boards-ascent-f401.patch
+
+diff --git a/br-external/board/Config.in b/br-external/board/Config.in
+index 2b793d4..cdf8f02 100644
+--- a/br-external/board/Config.in
++++ b/br-external/board/Config.in
+@@ -16,6 +16,19 @@ config BR2_FPVOS_BOARD_ASCENT_VRX
+ 	  board/common/ar9311 without selecting this board's wiring,
+ 	  stock firmware layout or update backend.
+ 
++config BR2_FPVOS_BOARD_ASCENT_F401
++	bool "Caddx Ascent Goggles CX10 (Gnd401, AR9311)"
++	depends on BR2_aarch64
++	select BR2_FPVOS_SOC_AR9311
++	help
++	  CX10 box goggles (4.5-inch 1080p LCD, GM8827C bridge).
++	  Experimental: the wiring follows stock 18.21.17 evidence
++	  and this DTB runs daily on the CX10 with a third-party
++	  kernel/rootfs base, but a clean in-tree build's colours
++	  are still garbled (root cause unknown) and the GM8827C
++	  I2C bus/address is unidentified. See
++	  board/ascent-f401/README.md before flashing anything.
++
+ config BR2_FPVOS_BOARD_P1_AIR
+ 	bool "BETAFPV P1 Air (AR9311)"
+ 	depends on BR2_aarch64
+diff --git a/br-external/board/ascent-f401/.gitignore b/br-external/board/ascent-f401/.gitignore
+new file mode 100644
+index 0000000..e642a03
+--- /dev/null
++++ b/br-external/board/ascent-f401/.gitignore
+@@ -0,0 +1 @@
++radio.json
+diff --git a/br-external/board/ascent-f401/README.md b/br-external/board/ascent-f401/README.md
+new file mode 100644
+index 0000000..c2647d4
+--- /dev/null
++++ b/br-external/board/ascent-f401/README.md
+@@ -0,0 +1,108 @@
++# Caddx Ascent Goggles CX10 (F401, AR9311) — experimental board target
++
++Board 401 / Gnd401: 4.5-inch 1080p box goggles, Artosyn AR9311,
++16-bit parallel VO through a GM8827C TTL-to-LVDS bridge to the
++internal LCD (no DSI, no LT9611/HDMI), SDIO AR8030 radio, NAND
++with the same dual-bank layout family as the Ascent VRX.
++
++**Status: experimental. This tree has not run on a unit.** It is
++gehee/fpvOS pull request #63 (by devil120442-creator) with changes. The
++pull request's DTB and runtime run daily on a CX10 on top of a third-party
++kernel/rootfs base (lou's build, normal colours); its clean build showed
++garbled (posterized) colours. Two causes were found from the desk and are
++changed here; the result was not seen on a unit:
++
++1. The panel port carries 16-bit RGB565, not BT.1120 YCbCr. Stock's
++   `vo_init_bt1120` asks for interface type 0x800, which stock's own
++   `libmpi_vo` turns into LCD_16BIT. Run under qemu with register access
++   recorded, stock's display library writes 0x14b8 = 0, 0x1f40 =
++   0x00110000 and 0x1f70 = 0x0010a109 (base 0x08810000); the pull
++   request had 5, 0x00110200 and 0x0000a189, which is 24-bit data on an
++   RGB565 port. Raster and clocks came out as the pull request has them.
++2. The panel script looked for a GPIO chip labelled `a10a000` or
++   `artosyn`. The GPIO driver of this tree labels its banks `ar-gpio0`
++   to `ar-gpio6`, so the whole sequence (straps, rails, LCD bias,
++   backlight) was skipped with this tree's own kernel modules.
++   `/tmp/cx10-panel.log` says so on a unit.
++
++This supersedes the defconfig-only PR #55 (thanks lou — that PR
++referenced board files that did not exist in it or upstream, so it
++could not configure; this adds the board directory, registration,
++backend and kernel patches, and corrects two things from stock
++evidence: the radio needs its own Open8030 profile, not the VRX
++one, and the keys are the I2C-1 0x54 ladder, not the SoC ADC).
++
++## Hardware evidence (stock 18.21.17 unless noted)
++
++- NAND: kernel 0xb40000/6 MiB, dtb 0x1140000/384 KiB, userapp0
++  0x11a0000/21 MiB, userapp1 0x26a0000/21 MiB, boot-protected
++  0–0xb40000. Live GPT read on hardware: GPT0 generation 1, active
++  bank userapp0. Stock stays in its bank; never flash non-stock
++  images through the stock updater (it enforces an RSA signature
++  and recreates all partitions).
++- Display: RGB565 on 16 lines, raster 2200x1125 (Hpw 280, Vpw 45, 148.5 MHz),
++  kernel patch 0049. LCD bias IC on i2c4 0x3e (regs 0x00/0x01 =
++  0x14, VPOS/VNEG ±6 V), rails VCC_EN 19 / VS_EN 17 / RST 109 /
++  STBYB 107, straps UPDN 105 / SHLR 106 / ROM 108 at 0/0/1, PWM5
++  backlight, GM8827C PDWN on GPIO20 (a clean-mode stock script
++  labels GPIO68 instead; not driven). Sequencing is replayed by
++  `rootfs-overlay/etc/init.d/S45ascent-f401-panel`.
++- GM8827C I2C: **bus/address unidentified.** i2c4/0x39 was tried
++  on hardware and excluded (writes ACK, readback 0, ID 0x0000,
++  picture unchanged). The stock 15-entry init table is kept as
++  derived data (`gm8827c-init.json`); no driver is carried until
++  the bus/address is identified. The build that
++  displays normally sends no bridge init at all.
++- Keys: front-panel ADC ladder on I2C-1 0x54, 8 keys, ±89 mV
++  windows (`keys.json`). The SoC-ADC ladder is dead code in stock.
++  The reader is kestrel-gnd's gnd401 block (separate repo).
++- Clock: external PCF8563 on i2c1 0x51, verified keeping time
++  across power-off. The SoC RTC never ticks and is disabled.
++- Battery/supply: SoC ADC ch 1, read by ar9311_temp as hwmon in0_input,
++  with stock's own fit for board 401 (`artosyn,vin-fit` on `&soc_temp`).
++  The pull request's one-point ratio (15216 per mille, from 8.102 V on a
++  meter) has 30 mV per code where stock has 57, so it is right near 8 V
++  only. Not checked against a meter here. `&adc` (IIO) stays disabled so
++  ar9311_temp is the SAR ADC's only sampler, as on the VRX.
++- Radio: pin-mux differs from the VRX in 10 of 29 pins
++  (`radio.md`, `radio-pinmux.json`, `radio.json` derived from the
++  stock ground config; the MACs in it are vendor placeholders,
++  not a device identity). Needs Open8030 `profiles/ascent-f401.c`;
++  do not borrow `ascent-vrx.c`.
++- Codec: the stock 18.21.17 `chagall.bin` (998,144 bytes) is
++  byte-identical to the VRX blob (SHA-256 `99bc74cd…fd8ac`,
++  verified by extraction and comparison), so the defconfig uses
++  the existing `ASCENT_17_5_15` firmware profile. No vendor
++  binary, stock image or device identity is in this tree; the
++  blob is extracted at build time from Caddx's official image
++  and hash-checked, as on the VRX.
++
++## Verified / not verified
++
++Verified: host configure of `ascentf401_defconfig` against this
++tree (all symbols land), board host tests
++(`tests/test_board401.py`), DTB compiles, live GPT read, and —
++with the third-party kernel/rootfs base — link, boot, clock,
++pairing persistence and recording on real CX10 hardware.
++
++Not verified: colours with the registers above, GM8827C I2C,
++the supply voltage against a meter, the updater install path end to end with an in-tree
++build (the backend's `BOARD_TYPE=Gnd` gate is weaker than the
++VRX's and its `stock_mtd_prefix` form is unconfirmed on the live
++cmdline), bridge mode over USB, TX power table (none shipped;
++the VRX table is board-485 specific), head tracking / AV-in (out of scope; GPIO65 is
++claimed by both the MPU6509 CS and the ADV7280 interrupt in
++stock).
++
++## Prerequisites in other repos
++
++- gehee/Open8030: `profiles/ascent-f401.c`.
++- gehee/kestrel-gnd: the gnd401 key block, then a rebuilt
++  `ascent` native runtime pin.
++- gehee/fpvOS_usb: `boards/ascent-f401/` (carried here as
++  `package/fpvos-usb/0002-boards-ascent-f401.patch` until then).
++- gehee/fpvOS_flasher: a device entry (can follow; not required
++  for the board target).
++
++Build: `./build.sh ascent-f401 [config|kernel|all]`. The `.fwu`
++must stay within the fpvos partition limit (21,757,952 bytes).
+diff --git a/br-external/board/ascent-f401/dts/ascent-f401.dts b/br-external/board/ascent-f401/dts/ascent-f401.dts
+new file mode 100644
+index 0000000..683daab
+--- /dev/null
++++ b/br-external/board/ascent-f401/dts/ascent-f401.dts
+@@ -0,0 +1,529 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Caddx Ascent Goggles CX10 / F401 V2.0 (AR9311), board 401 / Gnd401.
++ *
++ * Experimental board target: see ../README.md for what is verified
++ * and what is not (the tree of the pull request runs daily on a CX10 with a
++ * third-party kernel/rootfs base; this one has not run on a unit). Wiring is derived from stock
++ * 18.21.17 evidence, structured after board/ascent-vrx (Gnd485).
++ *
++ * Verified sources:
++ * - Stock 18.21.17 NAND layout: kernel 0xb40000/6 MiB,
++ *   dtb 0x1140000/384 KiB, userapp0 0x11a0000/21 MiB,
++ *   userapp1 0x26a0000/21 MiB, boot-protected 0-0xb40000. The live
++ *   GPT has been read on hardware (GPT0 generation 1, active bank
++ *   userapp0).
++ * - Stock boot scripts: LCD GPIOs, PWM5 backlight, 1920x1080.
++ * - Stock DTB: i2c4 is "okay" on CX10, "disabled" on VRX; no panel /
++ *   LT9611 / HDMI bridge node in either tree.
++ *
++ * DO NOT COPY from the reference boards:
++ * - No LT9611 HDMI bridge (VRX). CX10 has no HDMI output. Display is
++ *   16-bit BT.1120 parallel VO -> GM8827C (TTL-to-LVDS) -> LCD; the
++ *   SoC DSI host is NOT used (stock boot log: vo_init_bt1120).
++ * - No QY45043A0 panel (P1 goggles). Different panel, different bridge.
++ * - No P1 radio reset GPIO23. CX10's radio reset is GPIO3, confirmed by
++ *   stock run.sh / sdio_cfg.sh / loop_boot_ar8030_sdio.sh (it happens to
++ *   match VRX's number, but it was read from CX10 scripts, not copied).
++ * - No VRX supply-fit coefficients (board 485): stock has a fit of its own
++ *   for board 401, see &soc_temp below.
++ */
++
++/dts-v1/;
++#include "ar9311.dtsi"
++
++/ {
++	model = "Caddx Ascent Goggles F401 V2.0 (CX10)";
++	compatible = "caddx,ascent-f401", "artosyn,proxima-9311";
++
++	aliases {
++		serial0 = &uart0;
++		/* Stock's bus numbers: the keys are read through /dev/i2c-1 and
++		 * the LCD bias IC is on /dev/i2c-4. Without the aliases the
++		 * numbers follow the probe order. */
++		i2c1 = &i2c1;
++		i2c3 = &i2c3;
++		i2c4 = &i2c4;
++	};
++
++	chosen {
++		stdout-path = "serial0:1152000n8";
++		bootargs = "console=ttyS0,1152000 earlycon loglevel=7 mem=256M rdinit=/init";
++	};
++
++	/* Stock reserves the upper 256 MiB for codec DMA; the preflight
++	 * tree used the same 256 MiB Linux window, and upstream VRX does
++	 * the same. NOTE: the stock DTB memory reg is 1 GiB (0x40000000,
++	 * identical in the VRX stock DTB -- a shared-template value),
++	 * while the UART boot log says DRAM 512 MiB. */
++	memory@20000000 {
++		device_type = "memory";
++		reg = <0 0x20000000 0 0x10000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		/* Preserve the secure-firmware range declared by the stock DT. */
++		atf@23400000 {
++			reg = <0 0x23400000 0 0x00c00000>;
++			no-map;
++		};
++
++		ramoops@2ff00000 {
++			compatible = "ramoops";
++			reg = <0 0x2ff00000 0 0x00100000>;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++			pmsg-size = <0x20000>;
++			no-map;
++		};
++
++		/* Stock CX10 media MMZ: upper 256 MiB of physical DRAM,
++		 * outside mem=256M Linux RAM. Only the codec owns this pool. */
++		codec_memory: codec-memory@30000000 {
++			compatible = "shared-dma-pool";
++			reg = <0 0x30000000 0 0x10000000>;
++			no-map;
++		};
++	};
++
++	psci {
++		compatible = "arm,psci-1.0";
++		method = "smc";
++	};
++};
++
++/* Both CPUs via PSCI, as on the VRX (same SoC family); the stock
++ * CX10 DTB uses "ar-spin-table" for cpu0 and "psci" for cpu1. */
++&cpu0 {
++	enable-method = "psci";
++};
++
++&cpu1 {
++	enable-method = "psci";
++};
++
++&ge2d {
++	status = "okay";
++};
++
++/* SoC temperature and supply (ar9311_temp driver, hwmon temp1_input and
++ * in0_input). The supply is SAR ADC channel 1, through stock's own fit of the
++ * raw code (ar_ldy_gnd 18.21.10, fpv_gnd_fitting_raw_voltage for board 401:
++ * 57.52, 53.74 and 46.73 mV per code above -14186.86, -12663.86 and -9172.16
++ * mV, split at codes 400 and 493), as on the VRX. Not checked against a meter
++ * on this board yet; the one-point ratio of the pull request was 15216 per
++ * mille. &adc below stays disabled: this driver is the SAR ADC's only user. */
++&soc_temp {
++	status = "okay";
++	artosyn,vin-channel = <1>;
++	artosyn,vin-fit = <400 57520 14186860>, <493 53740 12663860>, <1023 46730 9172160>;
++};
++
++&vpu {
++	status = "okay";
++	memory-region = <&codec_memory>;
++	/* Decoder firmware: /lib/firmware/artosyn/chagall.bin. The blob
++	 * extracted from CX10 stock 18.21.17 (998,144 bytes, SHA-256
++	 * 99bc74cd...fd8ac) is byte-identical to the VRX blob, verified
++	 * by extraction and comparison, so the defconfig uses the
++	 * existing ASCENT_17_5_15 firmware profile; no vendor binary is
++	 * in this tree. */
++};
++
++/* i2c4 is "okay" on CX10 and "disabled" on VRX — the only difference
++ * between the two stock DTBs (full decompiled diff, 907 lines each).
++ * Stock run.sh answers what hangs on it: an LCD bias IC at 0x3e,
++ * registers 0x00/0x01 set to 0x14 for VPOS 6.0 V / VNEG -6.0 V,
++ * accessed from userspace with i2cget/i2cset. There is no kernel
++ * child node for it in the stock DTB, so none is added here either.
++ *
++ * NOTE: the shared ar9311.dtsi defines only i2c0/i2c1/i2c3, so i2c4
++ * is defined here in the board DTS (address 0x1208000, IRQ 36). No
++ * resets property: stock has none, and asserting the peripheral
++ * reset here measurably slowed boot. */
++&soc {
++	i2c4: i2c@1208000 {
++		compatible = "snps,designware-i2c";
++		reg = <0 0x01208000 0 0x2000>;
++		interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clk150m>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		clock-frequency = <400000>;
++		i2c-sda-hold-time-ns = <300>;
++		i2c-sda-falling-time-ns = <300>;
++		i2c-scl-falling-time-ns = <300>;
++	};
++};
++
++&i2c4 {
++	status = "okay";
++
++	/* GM8827C TTL-to-LVDS bridge: NO I2C child node. Stock i2cdetect
++	 * on i2c4 shows 0x3e (LCD bias, known) and 0x39 (unknown).
++	 * Force-sending the full stock GM8827C init table to 0x39 on
++	 * hardware ACKed every write but read back all zero, the ID
++	 * register stayed 0x0000 and the picture did not change, so
++	 * 0x39 is not the bridge (or its read protocol differs) and
++	 * bridge I2C init is not required for a normal picture: the
++	 * third-party build that displays normally on this hardware
++	 * has no bridge node and sends no init, and neither does the
++	 * stock DTB. 	 * built in but unbound until the real bus/address is
++	 * identified. PDWN is driven by S45 (GPIO20, see &gpio). */
++};
++
++/* Front-panel keys (see ../keys.json): the 8-key ladder is read from
++ * a front-panel ADC at 7-bit address 0x54 on I2C bus 1 (not i2c3:
++ * the VRX uses i2c-3, the CX10 i2c-1). Protocol: write reg 0, read
++ * 2 bytes big-endian; mV = ((raw >> 4) & 0xff) * 12.9. No node is
++ * declared: the reader is userspace (kestrel-gnd's gnd401 block,
++ * via /dev/i2c-1). The SoC-ADC key ladder (ADC ch 0) is dead code
++ * in the stock build and must not be used.
++ *
++ * The battery-backed clock is an external PCF8563 at 0x51 on this
++ * bus (verified on hardware: it keeps time across power-off; the
++ * SoC RTC below never ticks). */
++&i2c1 {
++	status = "okay";
++	clock-frequency = <400000>;
++	i2c-sda-hold-time-ns = <300>;
++	i2c-sda-falling-time-ns = <300>;
++	i2c-scl-falling-time-ns = <300>;
++
++	rtc@51 {
++		compatible = "nxp,pcf8563";
++		reg = <0x51>;
++	};
++};
++
++&i2c3 {
++	status = "okay";
++	clock-frequency = <400000>;
++	i2c-sda-hold-time-ns = <300>;
++	i2c-sda-falling-time-ns = <300>;
++	i2c-scl-falling-time-ns = <300>;
++};
++
++&qspi {
++	status = "okay";
++	flash@0 {
++		compatible = "spi-nand";
++		reg = <0>;
++		spi-max-frequency = <150000000>;
++		partitions {
++			/* Offsets verified against the CX10 stock image inventory
++			 * (model_id 1, 18.21.17). The fpvos/vendor-rootfs split
++			 * mirrors VRX: userapp0 keeps stock (read-only here),
++			 * userapp1 is the fpvOS slot. GPT, not this table, decides
++			 * which slot is active on a given unit; the preflight
++			 * checker exists to confirm that before any install. */
++			compatible = "fpvos,ar9311-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++			partition@0 {
++				label = "boot-protected";
++				reg = <0x0 0xb40000>;
++				read-only;
++			};
++			partition@b40000 {
++				label = "kernel";
++				reg = <0xb40000 0x600000>;
++			};
++			partition@1140000 {
++				label = "dtb";
++				reg = <0x1140000 0x60000>;
++			};
++			partition@11a0000 {
++				label = "vendor-rootfs";
++				reg = <0x11a0000 0x1500000>;
++				read-only;
++			};
++			partition@26a0000 {
++				label = "fpvos";
++				reg = <0x26a0000 0x1500000>;
++			};
++			/* Tail boundaries below mirror the VRX layout.
++			 * NOTE: the stock DTB lists four qspi children in
++			 * both the CX10 and VRX stock trees -- a
++			 * shared-template value, not CX10-specific
++			 * evidence. This DTS follows upstream VRX (single
++			 * flash@0 spi-nand). */
++			partition@3ba0000 {
++				label = "vendor-data";
++				reg = <0x3ba0000 0x2c00000>;
++				read-only;
++			};
++			partition@67a0000 {
++				label = "fpv_data";
++				reg = <0x67a0000 0x1600000>;
++			};
++			partition@7da0000 {
++				label = "vendor-tail";
++				reg = <0x7da0000 0x260000>;
++				read-only;
++			};
++		};
++	};
++};
++
++/* The SoC RTC never ticks on the CX10; the PCF8563 on i2c1 above
++ * is the battery clock. Keep the SoC block off so rtc0 is the
++ * PCF8563. */
++&rtc {
++	status = "disabled";
++};
++
++/* LCD power sequencing is replayed by
++ * rootfs-overlay/etc/init.d/S45ascent-f401-panel in stock order
++ * (bias i2c4 0x3e, VCC_EN 19, VS_EN 17, RST 109, STBYB 107, PWM5
++ * backlight, PDWN GPIO20). The sequenced pins and the LCD straps
++ * UPDN 105 / SHLR 106 / ROM 108 (stock levels 0/0/1) must NOT be
++ * gpio-hogged: a hog claims the line in-kernel, the script's sysfs
++ * export then fails EBUSY and the panel stays unpowered. Only the
++ * USB role pins are hogged below. */
++&gpio {
++	status = "okay";
++
++	/* GM8827C bridge power-down: the stock normal-boot script
++	 * drives GPIO20 to 1 as GM8827C_PDWN after backlight setup,
++	 * and the third-party build that displays normally does the
++	 * same, so S45 drives GPIO20. A stock clean-mode script
++	 * labels GPIO68 with the same name; that conflict is recorded
++	 * here and GPIO68 is not driven. No hog on either pin. */
++
++	/* USB role, from stock run.sh (same as VRX): GPIO9 = 1 selects
++	 * device mode, GPIO10 = 0 selects debug (not AR8032). */
++	usb-device-hog {
++		gpio-hog;
++		gpios = <9 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "usb-device-mode";
++	};
++	usb-debug-hog {
++		gpio-hog;
++		gpios = <10 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "usb-debug-select";
++	};
++};
++
++/* Radio power and reset, confirmed by three stock scripts
++ * (run.sh, sdio_cfg.sh, loop_boot_ar8030_sdio.sh):
++ * GPIO12 (GPIOA_12, SIO_3V31V8_EN) = radio 3V3 enable,
++ * GPIO3 (GPIOA_3, ar8032_rst) = radio reset, toggled 0 -> 1 by
++ * sdio_cfg.sh and by loop_boot on reload failure. */
++/ {
++/* GPIO41 high from early boot, feeding the GPIO12 radio rail:
++ * taken from the third-party CX10 build that displays normally.
++ * There is no stock CX10 evidence for GPIO41 (it matches the VRX
++ * wiring); kept because this DTB's daily-use base has it, and
++ * flagged here as unverified for the CX10. */
++radio_power: regulator-radio-power {
++	compatible = "regulator-fixed";
++	regulator-name = "radio-power";
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	gpio = <&gpio 41 GPIO_ACTIVE_HIGH>;
++	enable-active-high;
++	regulator-boot-on;
++	regulator-always-on;
++	startup-delay-us = <100000>;
++};
++
++radio_vmmc: regulator-radio-vmmc {
++	compatible = "regulator-fixed";
++	regulator-name = "radio-3v3";
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	vin-supply = <&radio_power>;
++	gpio = <&gpio 12 GPIO_ACTIVE_HIGH>;
++	enable-active-high;
++	regulator-boot-on;
++	regulator-always-on;
++	startup-delay-us = <100000>;
++};
++
++radio_pwrseq: radio-pwrseq {
++	compatible = "artosyn,ar8030-pwrseq";
++	reset-gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
++};
++
++/* Radio SDIO IO voltage (vqmmc), GPIO35: the stock DTB's
++ * regulator-vqmmc-sdmmc0 is a regulator-gpio on this pin (3.3 V,
++ * state 1) and stock mmc0 vqmmc-supply points at it; without this
++ * node SDIO init fails and there is no /dev/arlink0. mmc0 has
++ * no-1-8-v, so a single 3.3 V state is enough. */
++radio_vqmmc: regulator-radio-vqmmc {
++	compatible = "regulator-gpio";
++	regulator-name = "radio-vqmmc";
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-always-on;
++	gpios = <&gpio 35 GPIO_ACTIVE_HIGH>;
++	gpios-states = <1>;
++	states = <3300000 1>;
++};
++
++/* DVR microSD power, from stock run.sh: GPIO14 (SD1_WP_SDIO1_PWREN)
++ * and GPIO36 (SDIO1_IOVCC_SW), both driven to 1. Same numbers as
++ * VRX's sd_vmmc/sd_vqmmc. */
++sd_vmmc: regulator-sd-vmmc {
++	compatible = "regulator-fixed";
++	regulator-name = "sd-3v3";
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	gpio = <&gpio 14 GPIO_ACTIVE_HIGH>;
++	enable-active-high;
++	regulator-boot-on;
++	regulator-always-on;
++};
++
++sd_vqmmc: regulator-sd-vqmmc {
++	compatible = "regulator-gpio";
++	regulator-name = "sd-vqmmc";
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-always-on;
++	gpios = <&gpio 36 GPIO_ACTIVE_HIGH>;
++	gpios-states = <1>;
++	states = <3300000 1>;
++};
++};
++
++&mmc_clocks {
++	status = "okay";
++	artosyn,clock-config = <0x87 2>, <0x80 0>;
++};
++
++/* SDIO radio on mmc0, as on VRX (artosyn_sdio.ko, boot_ar8030_sdio.sh
++ * and sdio_cfg.sh are byte-identical between VRX and CX10 stock).
++ * Reset GPIO3 and 3V3 enable GPIO12 are confirmed by stock run.sh,
++ * sdio_cfg.sh and loop_boot_ar8030_sdio.sh — they happen to match
++ * VRX, but they were read from CX10 scripts, not copied from VRX. */
++&mmc0 {
++	status = "okay";
++	clock-frequency = <100000000>;
++	max-frequency = <50000000>;
++	bus-width = <4>;
++	cap-sd-highspeed;
++	cap-sdio-irq;
++	broken-cd;
++	no-mmc;
++	no-sd;
++	no-1-8-v;
++	vmmc-supply = <&radio_vmmc>;
++	vqmmc-supply = <&radio_vqmmc>;
++	mmc-pwrseq = <&radio_pwrseq>;
++};
++
++/* DVR microSD (stock: up to 256 GB). Power from run.sh: GPIO14 +
++ * GPIO36, same numbers as VRX. */
++&mmc1 {
++	status = "okay";
++	clock-frequency = <100000000>;
++	max-frequency = <50000000>;
++	card-detect-delay = <200>;
++	vmmc-supply = <&sd_vmmc>;
++	vqmmc-supply = <&sd_vqmmc>;
++	bus-width = <4>;
++	cap-sd-highspeed;
++	disable-wp;
++	no-1-8-v;
++	no-mmc;
++	no-sdio;
++};
++
++&usb {
++	status = "okay";
++	dr_mode = "peripheral";
++};
++
++&uart0 {
++	status = "okay";
++};
++
++&watchdog {
++	status = "okay";
++};
++
++/* Display output: 16-bit parallel RGB565 (DVP), NOT MIPI-DSI, through the
++ * GM8827C TTL-to-LVDS bridge. Stock calls it vo_init_bt1120 but sets the port
++ * to LCD_16BIT; see kernel patch 0049 in ../linux-patches. Raster 2200x1125 at
++ * 148.5 MHz (Hpw 280, Vpw 45, porches 0). &dsi is disabled: no vo->dsi
++ * endpoint exists on this board. The panel node is a fixed-mode DPI panel. LCD
++ * rails, bias and backlight are sequenced by
++ * rootfs-overlay/etc/init.d/S45ascent-f401-panel. */
++&soc {
++	/* MIPI TX PLL block shared with the (disabled) DSI host at
++	 * 0x08850000. The BT.1120 profile programs it via this syscon
++	 * to derive the 297 MHz 2x pixel clock while &dsi stays off.
++	 * Register encodings unverified (see kernel patch 0049). */
++	mipi_tx_pll: syscon@8850000 {
++		compatible = "artosyn,ar9311-mipi-tx-pll", "syscon";
++		reg = <0 0x08850000 0 0x1000>;
++	};
++};
++
++&vo {
++	status = "okay";
++	artosyn,display-profile = "ascent-f401-bt1120";
++	artosyn,pll-syscon = <&mipi_tx_pll>;
++	port {
++		vo_out: endpoint {
++			remote-endpoint = <&panel_in>;
++		};
++	};
++};
++
++&dsi {
++	status = "disabled";
++};
++
++/ {
++	panel: panel {
++		compatible = "caddx,ascent-f401-bt1120";
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&vo_out>;
++			};
++		};
++	};
++};
++
++/* Backlight: PWM channel 5, period 20000 ns, duty 19000 ns (95%,
++ * stock "max bright"). Upstream pwm0 is the stock pwmchip0 (same
++ * reg), so channel 5 is the stock backlight channel. Levels
++ * mirror the P1 pattern (0-10), default 10; S45 also re-asserts
++ * the level and has a direct PWM-sysfs fallback. */
++&pwm0 {
++	status = "okay";
++};
++
++/* SAR ADC block (artosyn,adc): deliberately disabled. The CX10
++ * supply (SoC ADC ch 1) is sampled by ar9311_temp through
++ * &soc_temp above, whose window overlaps this block's at
++ * 0xa108000; enabling both would put two drivers on the same
++ * ADC. The keys are NOT on this ADC (I2C-1 0x54 front-panel
++ * ADC), so no adc-keys node either, and no vin-divider node:
++ * the divider lives in &soc_temp's vin-ratio-permille. */
++&adc {
++	status = "disabled";
++};
++
++/ {
++	panel_backlight: backlight {
++		compatible = "pwm-backlight";
++		pwms = <&pwm0 5 20000>;
++		brightness-levels = <0 1900 3800 5700 7600 9500 11400 13300 15200 17100 19000>;
++		default-brightness-level = <0>;
++	};
++};
++
++/* Head tracking / AV-in are out of scope for this board target:
++ * stock has an MPU6509 on spi1 (CS GPIO65, IRQ GPIO70) and an
++ * ADV7280 AV-in chip whose interrupt stock also labels GPIO65;
++ * that conflict is unresolved and no node is declared for either.
++ */
+diff --git a/br-external/board/ascent-f401/keys.json b/br-external/board/ascent-f401/keys.json
+new file mode 100644
+index 0000000..88ae144
+--- /dev/null
++++ b/br-external/board/ascent-f401/keys.json
+@@ -0,0 +1,112 @@
++{
++ "live_path": "i2c",
++ "i2c": {
++  "bus": 1,
++  "device": "/dev/i2c-1",
++  "slave_address_7bit": "0x54",
++  "bus_selection": "fpv_sys_get_prj_type(): board 401 -> prj_type 1 -> /dev/i2c-1; board 485 (VRX) -> prj_type 2 -> /dev/i2c-3. Do NOT copy the VRX i2c-3 bus.",
++  "protocol": "I2C_RDWR (0x707): write 1 byte register 0, then read 2 bytes big-endian. Voltage mV = ((raw >> 4) & 0xff) * 12.9 (12-bit ADC result, top 8 bits kept, 3.3 V full scale). 10 samples, trimmed mean (drop min/max).",
++  "tolerance_mv": 89,
++  "table": [
++   {
++    "code": 3,
++    "voltage_mv": 1200,
++    "name": "right"
++   },
++   {
++    "code": 2,
++    "voltage_mv": 1000,
++    "name": "left"
++   },
++   {
++    "code": 0,
++    "voltage_mv": 800,
++    "name": "up"
++   },
++   {
++    "code": 1,
++    "voltage_mv": 1600,
++    "name": "down"
++   },
++   {
++    "code": 4,
++    "voltage_mv": 1400,
++    "name": "ok"
++   },
++   {
++    "code": 5,
++    "voltage_mv": 1800,
++    "name": "match"
++   },
++   {
++    "code": 6,
++    "voltage_mv": 400,
++    "name": "rec"
++   },
++   {
++    "code": 7,
++    "voltage_mv": 600,
++    "name": "esc"
++   }
++  ]
++ },
++ "match_key": {
++  "code": 5,
++  "voltage_mv": 1800,
++  "note": "Code 5 (match/bind) does not go through the normal key path; it sets a flag the match thread polls to run pairing."
++ },
++ "dead_adc_path": {
++  "status": "Dead code in the stock build: no callers. Only the I2C key thread is started. Do not use the SoC-ADC ladder (ch 0) for keys.",
++  "adc_channel": 0,
++  "tolerance_mv": 79,
++  "table": [
++   {
++    "code": 3,
++    "voltage_mv": 1120,
++    "name": "right"
++   },
++   {
++    "code": 2,
++    "voltage_mv": 915,
++    "name": "left"
++   },
++   {
++    "code": 0,
++    "voltage_mv": 705,
++    "name": "up"
++   },
++   {
++    "code": 1,
++    "voltage_mv": 1525,
++    "name": "down"
++   },
++   {
++    "code": 4,
++    "voltage_mv": 1320,
++    "name": "ok"
++   },
++   {
++    "code": 5,
++    "voltage_mv": 1725,
++    "name": "match"
++   },
++   {
++    "code": 6,
++    "voltage_mv": 290,
++    "name": "rec"
++   },
++   {
++    "code": 7,
++    "voltage_mv": 500,
++    "name": "esc"
++   }
++  ]
++ },
++ "gpio_match_key": {
++  "gpio": 2,
++  "active": "low",
++  "note": "check_bb_match_gpio_key reads GPIO2 (ar_hal_gpio_get_value(2)). Only used when prj_type == 2 (VRX). Not used on CX10 (prj_type 1); the CX10 match key is the ADC ladder value 1800 mV."
++ },
++ "fpvos_note": "The reader is userspace (kestrel-gnd gnd401 block) over /dev/i2c-1: reg-0 2-byte read, 12.9 mV/LSB scaling, 8-entry table with an 89 mV window. Do not reuse the VRX i2c3 front-panel ADC binding or the P1 ADC key ladder.",
++ "source": "Stock 18.21.17 userspace analysis (board 401). Values only; no stock binary addresses."
++}
+diff --git a/br-external/board/ascent-f401/linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch b/br-external/board/ascent-f401/linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch
+new file mode 100644
+index 0000000..e817826
+--- /dev/null
++++ b/br-external/board/ascent-f401/linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch
+@@ -0,0 +1,418 @@
++From: fpvOS contributors <dev@fpvos.local>
++Subject: [PATCH] drm: artosyn: add Ascent F401 (CX10) display profile
++
++The CX10 (board 401) drives its LCD over 16 parallel lines through a
++GM8827C TTL-to-LVDS bridge, not over MIPI-DSI. Add the profile
++ascent-f401-bt1120: raster 2200x1125 (Hpw 280, Vpw 45, porches 0, 148.5
++MHz), a fixed-mode DPI panel driver, stock's dither and the PLL for 594
++and 297 MHz (2x pixel clock).
++
++Stock's function is called vo_init_bt1120, but the interface type it asks
++for (0x800) is LCD_16BIT in stock's libmpi_vo: RGB565, external sync. The
++output values (0x14b8, 0x1f40, 0x1f70) are the ones stock's display
++library 18.21.10 writes for that call, recorded under qemu. The first
++version of this patch (gehee/fpvOS pull request #63) had 24-bit data on
++an RGB565 port and showed posterized colours on a unit. This version was
++not seen on a unit.
++
++Raster, PLL sequence and panel driver: devil120442-creator, pull request
++#63.
++---
++--- a/Documentation/devicetree/bindings/display/artosyn,ar9311-vo.yaml
+++++ b/Documentation/devicetree/bindings/display/artosyn,ar9311-vo.yaml
++@@ -21,6 +21,9 @@
++   The p1-goggle-1080p profile selects the QY45043A0 stock raster and PHY.
++   The p1-goggle-pro-1080p profile selects the VR04 HD Pro's: CEA 1080p60 on
++   four 891 Mbps lanes.
+++  The ascent-f401-bt1120 profile selects the CX10's: 16-bit RGB565
+++  parallel output (2200x1125 raster, Hpw 280 / Vpw 45) to the
+++  GM8827C TTL-to-LVDS bridge and internal 1080p LCD; DSI is unused.
++   It relies on early firmware clock and pinmux setup; it does not describe
++   arbitrary modes or guarantee compatibility with another board's sink.
++ 
++@@ -34,7 +37,7 @@
++ 
++   artosyn,display-profile:
++     $ref: /schemas/types.yaml#/definitions/string
++-    enum: [ascent-1080p60, ascent-60hz, ascent-hdmi, p1-goggle-1080p, p1-goggle-pro-1080p]
+++    enum: [ascent-1080p60, ascent-60hz, ascent-hdmi, p1-goggle-1080p, p1-goggle-pro-1080p, ascent-f401-bt1120]
++     description: Explicit selection of the supported fixed output setup.
++ 
++   reg-names:
++@@ -49,12 +52,19 @@
++     $ref: /schemas/types.yaml#/definitions/phandle
++     description: Shared DC clock/reset register, also used by GE2D.
++ 
+++  artosyn,pll-syscon:
+++    $ref: /schemas/types.yaml#/definitions/phandle
+++    description:
+++      MIPI TX PLL register block (0x08850000), programmed by the
+++      ascent-f401-bt1120 profile to derive the pixel clock
+++      while the DSI host itself stays disabled.
+++
++   interrupts:
++     maxItems: 1
++ 
++   port:
++     $ref: /schemas/graph.yaml#/properties/port
++-    description: Output to the DSI controller.
+++    description: Output to the DSI controller, or directly to a BT.1120 panel.
++ 
++ required:
++   - compatible
++--- a/drivers/gpu/drm/artosyn/Kconfig
+++++ b/drivers/gpu/drm/artosyn/Kconfig
++@@ -28,3 +28,13 @@
++ 	help
++ 	  The 1080p display of the BETAFPV VR04 HD Pro goggles: a GM8773C
++ 	  on I2C that takes the SoC's DSI video and sends the panel its init.
+++
+++config DRM_PANEL_ASCENT_F401_BT1120
+++	tristate "Caddx Ascent Goggles CX10 BT.1120 LCD panel"
+++	depends on OF && DRM
+++	select DRM_PANEL
+++	select DRM_PANEL_BRIDGE
+++	help
+++	  Fixed-mode 1920x1080@60 panel for the Caddx Ascent Goggles
+++	  CX10 (F401): 16-bit parallel RGB565 video from the AR9311 VO
+++	  through a GM8827C TTL-to-LVDS bridge. No DSI is involved.
++--- a/drivers/gpu/drm/artosyn/Makefile
+++++ b/drivers/gpu/drm/artosyn/Makefile
++@@ -1,3 +1,4 @@
++ obj-$(CONFIG_DRM_ARTOSYN) += artosyn_vo.o artosyn_dsi.o
++ obj-$(CONFIG_DRM_PANEL_QIYANG_QY45043A0) += panel-qy45043a0.o
++ obj-$(CONFIG_DRM_PANEL_BETAFPV_VR04_PRO) += panel-gm8773c.o
+++obj-$(CONFIG_DRM_PANEL_ASCENT_F401_BT1120) += panel-ascent-f401-bt1120.o
++--- a/drivers/gpu/drm/artosyn/artosyn_display.h
+++++ b/drivers/gpu/drm/artosyn/artosyn_display.h
++@@ -7,7 +7,7 @@
++ 
++ enum ar_display_profile {
++ 	AR_DISPLAY_INVALID, AR_DISPLAY_1080P60, AR_DISPLAY_60HZ, AR_DISPLAY_HDMI, AR_DISPLAY_P1_GOGGLE,
++-	AR_DISPLAY_P1_GOGGLE_PRO,
+++	AR_DISPLAY_P1_GOGGLE_PRO, AR_DISPLAY_F401,
++ };
++ 
++ static inline enum ar_display_profile ar_display_profile(const char *name)
++@@ -22,6 +22,8 @@
++ 		return AR_DISPLAY_P1_GOGGLE;
++ 	if (!strcmp(name, "p1-goggle-pro-1080p"))
++ 		return AR_DISPLAY_P1_GOGGLE_PRO;
+++	if (!strcmp(name, "ascent-f401-bt1120"))
+++		return AR_DISPLAY_F401;
++ 	return AR_DISPLAY_INVALID;
++ }
++ 
++@@ -58,6 +60,18 @@
++ static const struct ar_display_timing ar_p1_pro_timing =
++ 	{ 16, 148500, false, 2200, 2008, 2052, 33, 111, 1650 };
++ 
+++/* Caddx Ascent Goggles CX10 (F401): 16-bit parallel RGB565 output.
+++ * Stock evidence (ar_ldy_gnd vo_init_bt1120 SetPubAttr fields +
+++ * boot log): 1920x1080 active, Hpw=280, Vpw=45, front/back porches
+++ * 0, total 2200x1125 at 148.5 MHz. Encoded here as
+++ * hsync_start=1920, hsync_end=2200 so the generic VO timing-register
+++ * formulas yield H_ACT_FP=0x08980780 / H_SA_BP=0x444c0780; the
+++ * vertical sync registers are special-cased in artosyn_vo.c
+++ * (V_SA_BP=0x42328438) because the panel advertises nominal CEA-16.
+++ * The dsi_* fields are unused: this board has no DSI output. */
+++static const struct ar_display_timing ar_f401_timing =
+++	{ 16, 148500, false, 2200, 1920, 2200, 0, 0, 0 };
+++
++ static inline const struct ar_display_timing *
++ ar_display_timing(enum ar_display_profile profile, const struct drm_display_mode *mode)
++ {
++@@ -68,6 +82,8 @@
++ 		return vic == 16 && mode->clock == 148500 ? &ar_p1_timing : NULL;
++ 	if (profile == AR_DISPLAY_P1_GOGGLE_PRO)
++ 		return vic == 16 && mode->clock == 148500 ? &ar_p1_pro_timing : NULL;
+++	if (profile == AR_DISPLAY_F401)
+++		return vic == 16 && mode->clock == 148500 ? &ar_f401_timing : NULL;
++ 
++ 	for (i = 0; i < ARRAY_SIZE(ar_display_timings); i++) {
++ 		const struct ar_display_timing *t = &ar_display_timings[i];
++--- a/drivers/gpu/drm/artosyn/artosyn_vo.c
+++++ b/drivers/gpu/drm/artosyn/artosyn_vo.c
++@@ -44,7 +44,10 @@
++ #define  VO_GLOBAL_SRESET	BIT(12)
++ #define VO_FB_BASE0	0x1400
++ #define VO_FB_STRIDE	0x1408
+++#define VO_DITHER_CTRL	0x1410
++ #define VO_PANEL_CTRL	0x1418
+++#define VO_DITHER_TBL0	0x1420
+++#define VO_DITHER_TBL1	0x1428
++ #define VO_H_ACT_FP	0x1430
++ #define VO_H_SA_BP	0x1438
++ #define VO_V_ACT_FP	0x1440
++@@ -77,7 +80,26 @@
++ #define VO_V_FILTER_INDEX	0x1a08
++ #define VO_V_FILTER_DATA	0x1a10
++ #define VO_QOS		0xff00
+++#define VO_OUT_CSC_BASE	0x1ec0
+++#define VO_OUT_CSC_ENABLE	0x1f20	/* 0: off */
++ #define VO_DPI_CTRL	0x1f40
+++#define VO_DVP_OUT_CTRL	0x1f70
+++
+++/* MIPI TX PLL block (0x08850000), reached via artosyn,pll-syscon.
+++ * Verified target frequencies (stock): claim 594 MHz for the
+++ * 2200x1125@60 raster, bind the DVP 2x pixel clock to
+++ * MIPI_TX_PLL_DIV2, set 297 MHz (2x 148.5 MHz pixel clock).
+++ * Register sequence/values below are from the third-party CX10
+++ * kernel binary that displays with normal colours on this
+++ * hardware. Semantics of 0x004/0x2c8 are unknown. */
+++#define AR_PLL_R004		0x004
+++#define AR_PLL_PHY_RSTZ		0x0a0
+++#define AR_PLL_DIV		0x2c0
+++#define AR_PLL_CTRL		0x2c4
+++#define AR_PLL_R2C8		0x2c8
+++#define AR_PLL_RANGE		0x38c
+++#define AR_PLL_DIV_594M		0x06bbe7dd
+++#define AR_PLL_R2C8_VAL		0x002468ac
++ 
++ /* Gnd485 stock reg_overlay_set: bank 0, independent of primary Y/U/V.
++  * Format 6 = A8R8G8B8, swizzle 1; alpha 0x3140 = straight source-over.
++@@ -105,6 +127,7 @@
++ 	void __iomem			*crg;
++ 	void __iomem			*qos;
++ 	struct regmap			*dc;
+++	struct regmap			*pll;
++ 	void __iomem			*pixreg;
++ 	u32				cur_cfg;
++ 	u32				cur_src;	/* programmed source size, w | h << 16 */
++@@ -139,6 +162,9 @@
++ 	1, 0x00ff0000, 0x00ff0000, 0x00ff0000,
++ };
++ 
+++/* No output CSC on the CX10: the panel port carries RGB565 (see
+++ * VO_F401_DPI_FORMAT), as stock leaves it off for an RGB output. */
+++
++ /* Three-tap polyphase filter: 17 phases of nine signed Q14 slots, first
++  * tuned for 3:2. The phases interpolate between source pixels, so any ratio
++  * uses it; both axes. Unused taps and the rest of filter RAM are zero.
++@@ -250,6 +276,17 @@
++ #define VO_1080P60_DPI_FORMAT 5
++ #define VO_1080P60_PANEL_CTRL 0x111
++ #define VO_1080P60_DPI_CTRL 0x00120000
+++/* CX10 output: 16-bit RGB565, not YCbCr. Stock's function is called
+++ * vo_init_bt1120, but it asks for interface type 0x800, which stock's own
+++ * libmpi_vo turns into LCD_16BIT. These are the values stock's display library
+++ * (libmpp_service.so, 18.21.10) writes for that call, recorded by running it
+++ * under qemu with register access intercepted; the raster and the 594/297 MHz
+++ * clocks came out as they are known from the hardware. The output format has to
+++ * agree with the DVP port: with 24-bit data (5) on an RGB565 port the green and
+++ * blue bits reach the panel's red, green and blue lines. */
+++#define VO_F401_DPI_FORMAT 0		/* 16 bit, R5 G6 B5 */
+++#define VO_F401_DPI_CTRL 0x00110000
+++#define VO_F401_DVP_CTRL 0x0010a109
++ 
++ /* Share the CRG register lock with the independent GE2D engine. */
++ static void ar_vo_crg_update(struct ar_vo *vo, u32 mask, u32 value)
++@@ -270,9 +307,29 @@
++ 	u32 g;
++ 	unsigned int i;
++ 
++-	/* MIPI_TX_PLL / 2 / 3 feeds the internal DC raster. */
++-	writel((readl(vo->pixreg) & ~GENMASK(10, 0)) | BIT(12) | 0x702,
++-	       vo->pixreg);
+++	if (vo->profile == AR_DISPLAY_F401) {
+++		/* F401: PLL div2 = 594 MHz, pixreg mux 7 div 1 ->
+++		 * 297 MHz 2x pixel clock. Frequencies verified from
+++		 * stock; register sequence follows the third-party
+++		 * CX10 kernel verbatim, 0x701 pixreg unchanged. */
+++		if (vo->pll) {
+++			regmap_write(vo->pll, AR_PLL_R004, 0x00000001);
+++			regmap_write(vo->pll, AR_PLL_PHY_RSTZ, 0x00000000);
+++			regmap_write(vo->pll, AR_PLL_DIV, AR_PLL_DIV_594M);
+++			regmap_write(vo->pll, AR_PLL_CTRL, 0x0410b016);
+++			regmap_write(vo->pll, AR_PLL_R2C8, AR_PLL_R2C8_VAL);
+++			regmap_write(vo->pll, AR_PLL_RANGE, 0x00011400);
+++			regmap_write(vo->pll, AR_PLL_PHY_RSTZ, 0x0000000d);
+++			regmap_write(vo->pll, AR_PLL_PHY_RSTZ, 0x0000000f);
+++			udelay(100);
+++		}
+++		writel((readl(vo->pixreg) & ~GENMASK(10, 0)) | BIT(12) | 0x701,
+++		       vo->pixreg);
+++	} else {
+++		/* MIPI_TX_PLL / 2 / 3 feeds the internal DC raster. */
+++		writel((readl(vo->pixreg) & ~GENMASK(10, 0)) | BIT(12) | 0x702,
+++		       vo->pixreg);
+++	}
++ 
++ 	/* Enable DC fetch clocks, release reset, pulse bits 9/10. */
++ 	ar_vo_crg_update(vo, BIT(0), BIT(0));
++@@ -298,7 +355,10 @@
++ 	       vo->regs + VO_H_SA_BP);
++ 	writel(vo->profile == AR_DISPLAY_P1_GOGGLE ? 0x04780438 :
++ 	       (mode->vtotal << 16) | mode->vdisplay, vo->regs + VO_V_ACT_FP);
+++	/* F401: Vpw=45 with fp/bp 0 (vsync 1080..1125), not the CEA
+++	 * vsync the panel advertises: 0x40000000 | 1125<<15 | 1080. */
++ 	writel(vo->profile == AR_DISPLAY_P1_GOGGLE ? 0x422c8458 :
+++	       vo->profile == AR_DISPLAY_F401 ? 0x42328438 :
++ 	       VO_SYNC_VALID | (mode->vsync_end << 15) | mode->vsync_start, vo->regs + VO_V_SA_BP);
++ 
++ 	writel((mode->vdisplay << 15) | mode->hdisplay, vo->regs + VO_FB_SIZE);
++@@ -309,9 +369,34 @@
++ 	writel(0xff000000, vo->regs + VO_LAYER_ALPHA);
++ 	writel(0x80008000, vo->regs + VO_SCALER_RATIO);
++ 
++-	writel(VO_1080P60_DPI_FORMAT, vo->regs + VO_DPI_FORMAT);
+++	writel(vo->profile == AR_DISPLAY_F401 ? VO_F401_DPI_FORMAT :
+++	       VO_1080P60_DPI_FORMAT, vo->regs + VO_DPI_FORMAT);
++ 	writel(VO_1080P60_PANEL_CTRL, vo->regs + VO_PANEL_CTRL);
++-	writel(VO_1080P60_DPI_CTRL, vo->regs + VO_DPI_CTRL);
+++	if (vo->profile == AR_DISPLAY_F401) {
+++		writel(VO_F401_DPI_CTRL, vo->regs + VO_DPI_CTRL);
+++		writel(VO_F401_DVP_CTRL, vo->regs + VO_DVP_OUT_CTRL);
+++		/* Output CSC off: no table, no clamps. */
+++		writel(0, vo->regs + VO_OUT_CSC_ENABLE);
+++		/* Dither: VERIFIED stock values. ar_ldy_gnd writes
+++		 * devmem 0x08811410=0x80000000, 0x08811420=0x6e4ca280,
+++		 * 0x08811428=0x5d7f91b3 on the bt1120 branch only
+++		 * (VO base 0x08810000 + 0x1410/0x1420/0x1428). */
+++		writel(0x80000000, vo->regs + VO_DITHER_CTRL);
+++		writel(0x6e4ca280, vo->regs + VO_DITHER_TBL0);
+++		writel(0x5d7f91b3, vo->regs + VO_DITHER_TBL1);
+++		/* Colour bring-up evidence: read back the format
+++		 * registers actually latched (CSC_EN
+++		 * at 0x1f20 must read 0). */
+++		dev_dbg(vo->drm.dev,
+++			 "f401 bt1120: DPI_CTRL=0x%08x DVP_OUT_CTRL=0x%08x CSC_EN=0x%08x CSC_CLAMP0=0x%08x DITHER_CTRL=0x%08x\n",
+++			 readl(vo->regs + VO_DPI_CTRL),
+++			 readl(vo->regs + VO_DVP_OUT_CTRL),
+++			 readl(vo->regs + VO_OUT_CSC_ENABLE),
+++			 readl(vo->regs + VO_OUT_CSC_BASE + 13 * 8),
+++			 readl(vo->regs + VO_DITHER_CTRL));
+++	} else {
+++		writel(VO_1080P60_DPI_CTRL, vo->regs + VO_DPI_CTRL);
+++	}
++ 	writel(0xff, vo->qos);
++ 
++ 	vo->cur_cfg = (5 << 26) | BIT(0); /* opaque XRGB8888, not yet started */
++@@ -364,6 +449,8 @@
++ 	writel(0, vo->regs + VO_OVL_CONFIG);
++ 	drm_crtc_vblank_off(&pipe->crtc);
++ 	writel(0, vo->regs + VO_MAIN_CTRL);
+++	if (vo->profile == AR_DISPLAY_F401)
+++		writel(0, vo->regs + VO_DVP_OUT_CTRL);
++ 
++ 	vo->cur_cfg &= ~VO_MAIN_START;
++ }
++@@ -681,6 +768,12 @@
++ 		if (IS_ERR(vo->dc))
++ 			return PTR_ERR(vo->dc);
++ 	}
+++	if (of_find_property(dev->of_node, "artosyn,pll-syscon", NULL)) {
+++		vo->pll = syscon_regmap_lookup_by_phandle(dev->of_node,
+++							  "artosyn,pll-syscon");
+++		if (IS_ERR(vo->pll))
+++			return PTR_ERR(vo->pll);
+++	}
++ 	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "qos")) {
++ 		vo->qos = devm_platform_ioremap_resource_byname(pdev, "qos");
++ 		if (IS_ERR(vo->qos))
++--- /dev/null
+++++ b/drivers/gpu/drm/artosyn/panel-ascent-f401-bt1120.c
++@@ -0,0 +1,103 @@
+++// SPDX-License-Identifier: GPL-2.0
+++/*
+++ * panel-ascent-f401-bt1120.c - fixed-mode panel for the Caddx Ascent
+++ * Goggles CX10 (F401 board 401) internal LCD.
+++ *
+++ * The panel gets 16-bit RGB565 from the AR9311 VO's DVP port through a
+++ * GM8827C TTL-to-LVDS bridge. No MIPI-DSI, no panel command sequence and no
+++ * bridge init over I2C (its bus is not known, and stock works without). LCD
+++ * rails, the i2c4 0x3e +/-6.0 V bias IC, backlight and the bridge's power-down
+++ * pin are sequenced by userspace as stock's run.sh does
+++ * (S45ascent-f401-panel).
+++ *
+++ * The nominal CEA-16 1080p60 mode advertised here makes
+++ * artosyn_vo select the ascent-f401-bt1120 hardware raster
+++ * (2200x1125, Hpw 280, Vpw 45, 148.5 MHz; stock vo_init_bt1120
+++ * SetPubAttr fields). Backlight is deliberately not attached via
+++ * drm_panel_of_backlight so it stays off until userspace finishes
+++ * the rail/bias sequence.
+++ */
+++#include <linux/module.h>
+++#include <linux/of.h>
+++#include <linux/platform_device.h>
+++
+++#include <drm/drm_connector.h>
+++#include <drm/drm_modes.h>
+++#include <drm/drm_panel.h>
+++
+++struct f401_panel {
+++	struct drm_panel panel;
+++};
+++
+++static const struct drm_display_mode f401_mode = {
+++	.clock		= 148500,
+++	.flags		= DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
+++	.hdisplay	= 1920,
+++	.hsync_start	= 1920 + 88,
+++	.hsync_end	= 1920 + 88 + 44,
+++	.htotal		= 1920 + 88 + 44 + 148,
+++	.vdisplay	= 1080,
+++	.vsync_start	= 1080 + 4,
+++	.vsync_end	= 1080 + 4 + 5,
+++	.vtotal		= 1080 + 4 + 5 + 36,
+++};
+++
+++static int f401_panel_get_modes(struct drm_panel *panel,
+++				struct drm_connector *connector)
+++{
+++	struct drm_display_mode *mode;
+++
+++	mode = drm_mode_duplicate(connector->dev, &f401_mode);
+++	if (!mode)
+++		return -ENOMEM;
+++
+++	drm_mode_set_name(mode);
+++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+++	drm_mode_probed_add(connector, mode);
+++	return 1;
+++}
+++
+++static const struct drm_panel_funcs f401_panel_funcs = {
+++	.get_modes = f401_panel_get_modes,
+++};
+++
+++static int f401_panel_probe(struct platform_device *pdev)
+++{
+++	struct f401_panel *ctx;
+++
+++	ctx = devm_kzalloc(&pdev->dev, sizeof(*ctx), GFP_KERNEL);
+++	if (!ctx)
+++		return -ENOMEM;
+++
+++	platform_set_drvdata(pdev, ctx);
+++	drm_panel_init(&ctx->panel, &pdev->dev, &f401_panel_funcs,
+++		       DRM_MODE_CONNECTOR_DPI);
+++	drm_panel_add(&ctx->panel);
+++	return 0;
+++}
+++
+++static void f401_panel_remove(struct platform_device *pdev)
+++{
+++	struct f401_panel *ctx = platform_get_drvdata(pdev);
+++
+++	drm_panel_remove(&ctx->panel);
+++}
+++
+++static const struct of_device_id f401_panel_of_match[] = {
+++	{ .compatible = "caddx,ascent-f401-bt1120" },
+++	{ /* sentinel */ }
+++};
+++MODULE_DEVICE_TABLE(of, f401_panel_of_match);
+++
+++static struct platform_driver f401_panel_driver = {
+++	.probe = f401_panel_probe,
+++	.remove = f401_panel_remove,
+++	.driver = {
+++		.name = "panel-ascent-f401-bt1120",
+++		.of_match_table = f401_panel_of_match,
+++	},
+++};
+++module_platform_driver(f401_panel_driver);
+++
+++MODULE_DESCRIPTION("Caddx Ascent Goggles CX10 BT.1120 LCD panel");
+++MODULE_LICENSE("GPL");
+diff --git a/br-external/board/ascent-f401/linux.fragment b/br-external/board/ascent-f401/linux.fragment
+new file mode 100644
+index 0000000..3345d35
+--- /dev/null
++++ b/br-external/board/ascent-f401/linux.fragment
+@@ -0,0 +1,68 @@
++# F401 NAND, internal-LCD pipeline, DMA pool and USB device role.
++# Mirrors ascent-vrx/linux.fragment, minus the VRX-only HDMI bridge:
++# the CX10 has no LT9611, so CONFIG_DRM_LONTIUM_LT9611 is deliberately
++# absent. Display is 16-bit BT.1120 VO -> GM8827C (TTL-to-LVDS) ->
++# LCD, DSI disabled (profile ascent-f401-bt1120, kernel patch 0049,
++# incl. the fixed-mode panel driver). No GM8827C I2C driver: its
++# bus/address is unidentified (i2c4/0x39 was tried on hardware and
++# excluded), so there is nothing to bind.
++CONFIG_MTD=y
++CONFIG_MTD_SPI_NAND=y
++# CONFIG_MTD_PARTITIONED_MASTER is not set
++CONFIG_USB_DWC2_PERIPHERAL=y
++CONFIG_DRM=y
++CONFIG_DRM_ARTOSYN=y
++CONFIG_DRM_PANEL_ASCENT_F401_BT1120=y
++CONFIG_DRM_DISPLAY_CONNECTOR=y
++# CONFIG_DRM_FBDEV_EMULATION is not set
++CONFIG_CMA=y
++CONFIG_DMA_CMA=y
++# Three 1080p scanout surfaces plus offline HUD/composition DMA buffers.
++CONFIG_CMA_SIZE_MBYTES=64
++# Front-panel keys: I2C-1 0x54 ADC, read by kestrel-gnd's gnd401
++# block (keys.json); I2C chardev is required for that reader.
++CONFIG_I2C_CHARDEV=y
++# S45 panel sequencing drives LCD rails/RST/STBYB/PDWN via
++# /sys/class/gpio, as the stock boot script does.
++CONFIG_EXPERT=y
++CONFIG_GPIO_SYSFS=y
++CONFIG_GPIO_SYSFS_LEGACY=y
++CONFIG_PWM=y
++CONFIG_PWM_ARTOSYN=y
++# pwm-backlight class device for the DTS backlight node
++# (pwms = <&pwm0 5 20000>). Same pair as p1-goggle/p1-gnd.
++CONFIG_BACKLIGHT_CLASS_DEVICE=y
++CONFIG_BACKLIGHT_PWM=y
++# Read-only compressed application/assets, shipped inside the initramfs.
++CONFIG_BLK_DEV_LOOP=y
++CONFIG_SQUASHFS=y
++CONFIG_SQUASHFS_XZ=y
++
++# Shared display/compositor clock register serialization.
++CONFIG_MFD_SYSCON=y
++
++# Existing internal settings volume.
++CONFIG_MTD_UBI=y
++# CONFIG_MTD_UBI_FASTMAP is not set
++CONFIG_UBIFS_FS=y
++CONFIG_UBIFS_FS_ADVANCED_COMPR=y
++CONFIG_UBIFS_FS_LZO=y
++CONFIG_UBIFS_FS_ZLIB=y
++# CONFIG_UBIFS_FS_ZSTD is not set
++
++# Battery clock: external PCF8563 on i2c1 0x51 (verified on hardware;
++# the SoC RTC never ticks on the CX10 and is disabled in the DTS).
++CONFIG_RTC_CLASS=y
++CONFIG_RTC_HCTOSYS=y
++CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
++CONFIG_RTC_INTF_DEV=y
++CONFIG_RTC_DRV_PCF8563=y
++
++# No IIO SAR ADC: the supply (ch 1) is sampled by ar9311_temp
++# through &soc_temp's vin properties, and &adc stays disabled so
++# the two drivers never share the ADC window, as on the VRX.
++# CONFIG_IIO is not set
++# CONFIG_ARTOSYN_ADC is not set
++
++# MMC, its Artosyn host and the GPIO provider stay modules, as on the VRX:
++# S44ar9311-radio unbinds and reloads them to reset the radio chip.
+diff --git a/br-external/board/ascent-f401/post-image.sh b/br-external/board/ascent-f401/post-image.sh
+new file mode 100755
+index 0000000..dd858fc
+--- /dev/null
++++ b/br-external/board/ascent-f401/post-image.sh
+@@ -0,0 +1,24 @@
++#!/bin/sh
++# F401 post-image: mirrors ascent-vrx/post-image.sh, retargeted at
++# board ascent-f401. The .fwu it packs is a host-side artifact of an
++# experimental target; see README.md before flashing anything.
++set -eu
++
++board_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
++repo_dir=$(CDPATH= cd -- "$board_dir/../../.." && pwd)
++images=$1
++
++# Independent 4 MiB LZ4 blocks match the vendor U-Boot decompressor.
++"$HOST_DIR/bin/lz4" -f -q -9 -B7 -BI "$images/Image" "$images/Image.lz4"
++"$HOST_DIR/bin/mkimage" -A arm64 -O linux -T kernel -C lz4 \
++    -a 0x20200000 -e 0x20200000 -n 'fpvOS AR9311' \
++    -d "$images/Image.lz4" "$images/kernel.uImage"
++python3 "$repo_dir/boot/mkar9311img.py" \
++    "$images/kernel.uImage" "$images/kernel.img"
++
++# Development bundle uses vendor USB framing, without release/signature policy.
++# Its label and its file name carry the fpvOS version (scripts/fpvos-version).
++version=$(cat "$TARGET_DIR/etc/fpvos-version")
++python3 "$repo_dir/tools/fpvos-update/package.py" --release "$version" \
++    --board ascent-f401 "$images" "$images/fpvos-ascent-f401.fwu" --replace
++"$repo_dir/boot/versioned-name.sh" "$images/fpvos-ascent-f401.fwu" "$version"
+diff --git a/br-external/board/ascent-f401/radio.md b/br-external/board/ascent-f401/radio.md
+new file mode 100644
+index 0000000..2087412
+--- /dev/null
++++ b/br-external/board/ascent-f401/radio.md
+@@ -0,0 +1,26 @@
++# CX10 radio configuration
++
++The pull request carries stock's ground radio configuration as
++`radio.json`. It is stock's own file, so it is not in this tree; its place
++is `br-external/board/ascent-f401/radio.json`, made from the user's own
++Caddx image (`bb_config_gnd.json`, the same in 18.21.10 and 18.21.17).
++
++The CX10 pin-mux differs from the Ascent VRX in 10 of 29 pins
++(`radio-pinmux.json`), so the radio firmware needs its own
++Open8030 profile, `profiles/ascent-f401.c`; borrowing
++`ascent-vrx.c` would drive the wrong pins. Stock boot runs the
++pin-mux before factory access, hence
++`BR2_PACKAGE_OPEN8030_PINS_BEFORE_FACTORY=y` in the defconfig;
++explicit I/O domains and factory-optional stay off until the
++profile is validated on hardware.
++
++Radio power/reset from stock scripts: GPIO12 radio 3V3 enable,
++GPIO3 reset, GPIO35 SDIO IO voltage (vqmmc, 3.3 V). Stock's
++configuration uses two antennas (`ant_num` 2, `2T2R_STBC`), and a
++teardown photo shows two antenna cables. No TX power table is shipped for this board yet (the VRX
++table is board-485 specific).
++
++The defconfig selects the shared `caddx` ground hardware overlay
++(`BR2_PACKAGE_OPEN8030_HARDWARE="caddx"`, as the VRX does);
++the values that differ from the VRX are the power (5 to 24 dBm), its
++calibration table and the ports.
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/default/ar9311-usb b/br-external/board/ascent-f401/rootfs-overlay/etc/default/ar9311-usb
+new file mode 100644
+index 0000000..2ba1915
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/default/ar9311-usb
+@@ -0,0 +1,6 @@
++USB_SERIAL=fpvos-ascent-f401
++USB_MANUFACTURER=Caddx
++USB_PRODUCT="Ascent Goggles CX10 - fpvOS"
++USB_ADDRESS=192.168.3.1/24
++USB_DEVICE_MAC=02:93:11:00:00:01
++USB_HOST_MAC=02:93:11:00:00:02
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/default/dropbear b/br-external/board/ascent-f401/rootfs-overlay/etc/default/dropbear
+new file mode 100644
+index 0000000..1dab9d4
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/default/dropbear
+@@ -0,0 +1,2 @@
++# Development login: root / root. Listen only on the direct USB link.
++DROPBEAR_ARGS="-p 192.168.3.1:22"
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/default/kestrel-state b/br-external/board/ascent-f401/rootfs-overlay/etc/default/kestrel-state
+new file mode 100644
+index 0000000..90cded6
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/default/kestrel-state
+@@ -0,0 +1,7 @@
++# Existing NAND partition and UBI volume; never create or format them.
++# fpv_data exists in the stock NAND inventory at the VRX offsets;
++# STATE_SIZE is carried over from the VRX and not yet re-measured
++# against the CX10 volume.
++STATE_PARTITION=fpv_data
++STATE_SIZE=23068672
++STATE_VOLUMES="fpv_data"
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel b/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
+new file mode 100755
+index 0000000..218d874
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
+@@ -0,0 +1,203 @@
++#!/bin/sh
++# CX10 / F401 LCD power sequencing, replaying the stock 18.21.17
++# normal-boot order: straps UPDN(105)/SHLR(106)/ROM(108) at their
++# stock levels 0/0/1, rails low, VCC_EN(19) -> VS_EN(17) -> bias IC
++# i2c4 0x3e regs 0x00/0x01 = 0x14 (VPOS 6.0 V / VNEG -6.0 V;
++# stock writes them before any rail moves, so they are written there
++# and once more here if they did not hold) -> RST(109) -> STBYB(107)
++# with 0.1/0.1/0.1/0.3 s sleeps, PWM5 backlight, then GM8827C PDWN
++# release on GPIO20 (stock normal-boot script; a clean-mode script
++# labels GPIO68 instead, see the DTS -- GPIO68 is not driven).
++#
++# The sequenced pins are deliberately NOT gpio-hogged in the DTS: a
++# hog claims the line in-kernel, sysfs export fails EBUSY and the
++# panel stays unpowered.
++#
++# Called from inittab after S46kestrel-state and before media-start
++# and the S60 modeset. Every step is best-effort and logged to
++# /tmp/cx10-panel.log so a black screen can be diagnosed from the
++# log alone; boot never blocks on display failures.
++#
++# The GM8827C bridge gets no I2C init here: its bus/address is
++# unidentified (i2c4/0x39 was tried on hardware and excluded), and
++# the build that displays normally on this hardware sends none.
++set -u
++
++LOG=/tmp/cx10-panel.log
++log() {
++    echo "ascent-f401-panel: $*"
++    echo "$(cat /proc/uptime 2>/dev/null | cut -d' ' -f1) $*" >> "$LOG" 2>/dev/null || true
++}
++
++PDWN_GPIO=20
++
++find_gpio_base() {
++    for chip in /sys/class/gpio/gpiochip*; do
++        [ -d "$chip" ] || continue
++        # The board's GPIO driver (artosyn_gpio) calls its seven banks
++        # ar-gpio0..6, numbered as the pins are: the first one's base counts.
++        if grep -qiE 'a10a000|artosyn|^ar-gpio0$' "$chip/label" 2>/dev/null; then
++            cat "$chip/base"; return 0
++        fi
++    done
++    return 1
++}
++[ -d /sys/class/gpio/gpiochip0 ] || modprobe artosyn_gpio 2>/dev/null || true
++if ! GPIO_BASE=$(find_gpio_base); then
++    log "FAIL no Artosyn gpiochip found; panel sequence skipped"
++    exit 0
++fi
++
++gpio_set() {
++    pin=$((GPIO_BASE + $1))
++    if [ ! -d "/sys/class/gpio/gpio$pin" ]; then
++        if ! echo "$pin" > /sys/class/gpio/export 2>/dev/null; then
++            log "FAIL GPIO$1 ($3) export (sysfs gpio$pin, base $GPIO_BASE) -- hogged/claimed?"
++            return 1
++        fi
++    fi
++    if ! echo out > "/sys/class/gpio/gpio$pin/direction" 2>/dev/null; then
++        log "FAIL GPIO$1 ($3) direction=out"
++        return 1
++    fi
++    if ! echo "$2" > "/sys/class/gpio/gpio$pin/value" 2>/dev/null; then
++        log "FAIL GPIO$1 ($3) value=$2"
++        return 1
++    fi
++    rb=$(cat "/sys/class/gpio/gpio$pin/value" 2>/dev/null || echo '?')
++    log "OK GPIO$1 ($3) =$2 readback=$rb"
++    [ "$rb" = "$2" ]
++}
++
++find_i2c4_bus() {
++    for dev in /sys/bus/i2c/devices/i2c-*; do
++        [ -d "$dev" ] || continue
++        if readlink -f "$dev/device" 2>/dev/null | grep -q '1208000'; then
++            basename "$dev" | sed 's/^i2c-//'; return 0
++        fi
++    done
++    echo ""
++}
++
++configure_bias() {
++    bus=$(find_i2c4_bus)
++    if [ -z "$bus" ]; then
++        log "FAIL bias: i2c4 (0x1208000) adapter not found"
++        return 1
++    fi
++    log "bias: i2c4 is /dev/i2c-$bus"
++    if ! command -v i2cget >/dev/null 2>&1 || ! command -v i2cset >/dev/null 2>&1; then
++        log "FAIL bias: i2c-tools missing (i2cget/i2cset not found)"
++        return 1
++    fi
++    if [ ! -c "/dev/i2c-$bus" ]; then
++        log "FAIL bias: /dev/i2c-$bus missing"
++        return 1
++    fi
++    # Stock uses i2cget/i2cset -f (force) on bus 4; match it.
++    rc=0
++    for reg in 0x00 0x01; do
++        cur=$(i2cget -y -f "$bus" 0x3e "$reg" 2>/dev/null || echo "ERR")
++        log "bias 0x3e reg $reg before=$cur (want 0x14)"
++        if [ "$cur" != "0x14" ]; then
++            if i2cset -y -f "$bus" 0x3e "$reg" 0x14 2>/dev/null; then
++                log "bias 0x3e reg $reg write 0x14 OK"
++            else
++                log "FAIL bias 0x3e reg $reg write 0x14"
++                rc=1
++            fi
++        fi
++        rb=$(i2cget -y -f "$bus" 0x3e "$reg" 2>/dev/null || echo "ERR")
++        log "bias 0x3e reg $reg readback=$rb"
++        [ "$rb" = "0x14" ] || rc=1
++    done
++    return $rc
++}
++
++set_backlight() {
++    for b in /sys/class/backlight/*; do
++        [ -d "$b" ] || continue
++        name=$(basename "$b")
++        max=$(cat "$b/max_brightness" 2>/dev/null || echo 10)
++        if echo "$max" > "$b/brightness" 2>/dev/null; then
++            [ -w "$b/bl_power" ] && echo 0 > "$b/bl_power" 2>/dev/null || true
++            log "OK backlight $name brightness=$(cat "$b/brightness" 2>/dev/null) max=$max"
++            return 0
++        fi
++        log "FAIL backlight $name brightness write"
++    done
++    log "WARN no /sys/class/backlight device; trying direct PWM sysfs fallback (pwmchip0 ch5)"
++    chip=""
++    for c in /sys/class/pwm/pwmchip*; do
++        [ -d "$c" ] || continue
++        chip=$c; break
++    done
++    if [ -z "$chip" ]; then
++        log "FAIL backlight fallback: no /sys/class/pwm/pwmchip*"
++        return 1
++    fi
++    if [ ! -d "$chip/pwm5" ]; then
++        echo 5 > "$chip/export" 2>/dev/null || {
++            log "FAIL backlight fallback: export pwm5 on $chip"
++            return 1
++        }
++        i=0; while [ ! -d "$chip/pwm5" ] && [ $i -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done
++    fi
++    p="$chip/pwm5"
++    echo 20000 > "$p/period" 2>/dev/null || { log "FAIL pwm5 period"; return 1; }
++    echo 19000 > "$p/duty_cycle" 2>/dev/null || { log "FAIL pwm5 duty_cycle"; return 1; }
++    echo 1 > "$p/enable" 2>/dev/null || { log "FAIL pwm5 enable"; return 1; }
++    log "OK backlight fallback $p period=$(cat "$p/period" 2>/dev/null) duty=$(cat "$p/duty_cycle" 2>/dev/null) enable=$(cat "$p/enable" 2>/dev/null)"
++}
++
++case "${1:-start}" in
++start)
++    : > "$LOG" 2>/dev/null || true
++    log "start: LCD power sequence, PDWN=GPIO$PDWN_GPIO, gpio_base=$GPIO_BASE"
++    bias_ok=0
++    configure_bias && bias_ok=1 || log "bias not set yet; again after VS_EN"
++    # LCD straps at stock levels, before any panel rail moves.
++    gpio_set 105 0 STRAP-UPDN || true
++    gpio_set 106 0 STRAP-SHLR || true
++    gpio_set 108 1 STRAP-ROM || true
++    # Initial low states, PDWN included, no initial sleep.
++    gpio_set 109 0 RST || true
++    gpio_set 107 0 STBYB || true
++    gpio_set 17 0 VS_EN || true
++    gpio_set 19 0 VCC_EN || true
++    gpio_set "$PDWN_GPIO" 0 PDWN || true
++    gpio_set 19 1 VCC_EN || true; sleep 0.1 2>/dev/null || sleep 1
++    gpio_set 17 1 VS_EN || true; sleep 0.1 2>/dev/null || sleep 1
++    [ "$bias_ok" = 1 ] || { configure_bias && bias_ok=1; } || log "WARN bias configure incomplete after VS_EN (continuing)"
++    gpio_set 109 1 RST || true; sleep 0.1 2>/dev/null || sleep 1
++    gpio_set 107 1 STBYB || true; sleep 0.3 2>/dev/null || sleep 1
++    log "bias: final state ok=$bias_ok"
++    set_backlight || log "WARN backlight incomplete (continuing)"
++    gpio_set "$PDWN_GPIO" 1 PDWN || true
++    log "done: straps/rails/bias/backlight/PDWN(GPIO$PDWN_GPIO) sequence finished"
++    ;;
++stop)
++    log "stop: PDWN=GPIO$PDWN_GPIO"
++    gpio_set "$PDWN_GPIO" 0 PDWN || true
++    gpio_set 107 0 STBYB || true
++    gpio_set 109 0 RST || true
++    gpio_set 17 0 VS_EN || true
++    gpio_set 19 0 VCC_EN || true
++    ;;
++status)
++    echo "PDWN=GPIO$PDWN_GPIO gpio_base=$GPIO_BASE"
++    echo "--- $LOG ---"
++    cat "$LOG" 2>/dev/null || echo "(no panel log; S45 start has not run?)"
++    bus=$(find_i2c4_bus)
++    echo "i2c4 bus: /dev/i2c-${bus:-NOTFOUND}"
++    if [ -n "$bus" ]; then
++        echo -n "bias 0x3e reg00: "; i2cget -y "$bus" 0x3e 0x00 2>/dev/null || echo unreadable
++        echo -n "bias 0x3e reg01: "; i2cget -y "$bus" 0x3e 0x01 2>/dev/null || echo unreadable
++    fi
++    ls /sys/class/backlight/ 2>/dev/null || echo "no /sys/class/backlight"
++    ls /dev/dri/ 2>/dev/null || echo "no /dev/dri"
++    ;;
++*)
++    echo "Usage: $0 {start|stop|status}" >&2; exit 2 ;;
++esac
++exit 0
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/inittab b/br-external/board/ascent-f401/rootfs-overlay/etc/inittab
+new file mode 100644
+index 0000000..7474833
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/inittab
+@@ -0,0 +1,38 @@
++# Native receiver boot. Buildroot's cpio /init mounts devtmpfs first.
++# Bring up recovery access, radio and storage before the supervised UI.
++::sysinit:/bin/mount -t proc proc /proc
++::sysinit:/bin/mount -t sysfs sysfs /sys
++::sysinit:/bin/mount -t pstore pstore /sys/fs/pstore
++::sysinit:/bin/mkdir -p /dev/pts /run /tmp
++::sysinit:/bin/mount -t devpts devpts /dev/pts
++::sysinit:/bin/mount -t tmpfs tmpfs /run
++::sysinit:/bin/mount -t tmpfs tmpfs /tmp
++::sysinit:/bin/hostname -F /etc/hostname
++::sysinit:/sbin/ip link set lo up
++::sysinit:/sbin/modprobe ar9311_temp
++::sysinit:/etc/init.d/S40ar9311-usb start
++::sysinit:/bin/sh -c '[ ! -x /etc/init.d/S44ar9311-radio ] || /etc/init.d/S44ar9311-radio start'
++::sysinit:/etc/init.d/S45ar9311-sd start
++::sysinit:/etc/init.d/S46kestrel-state start
++::sysinit:/etc/init.d/S50dropbear start
++# LCD power sequence: after S46 (settings mounted), before
++# media-start and the S60 modeset.
++::sysinit:/etc/init.d/S45ascent-f401-panel start
++::sysinit:/usr/sbin/ar9311-media-start
++::sysinit:/bin/sh -c '[ ! -x /etc/init.d/S60kestrel-gnd ] || /etc/init.d/S60kestrel-gnd start'
++::sysinit:/bin/sh -c '[ ! -x /etc/init.d/S61fpvos-usb ] || /etc/init.d/S61fpvos-usb start'
++::sysinit:/bin/cat /etc/issue
++
++# Local development shell: press Enter; no password. Keep the kernel's baud.
++ttyS0::askfirst:-/bin/sh
++::respawn:/usr/sbin/fpvos-update-service
++
++::ctrlaltdel:/sbin/reboot
++::shutdown:/bin/sh -c '[ ! -x /usr/sbin/fpvos-usb ] || /usr/sbin/fpvos-usb shutdown'
++::shutdown:/bin/sh -c '[ ! -x /etc/init.d/S60kestrel-gnd ] || /etc/init.d/S60kestrel-gnd stop'
++::shutdown:/etc/init.d/S45ascent-f401-panel stop
++::shutdown:/etc/init.d/S50dropbear stop
++::shutdown:/etc/init.d/S46kestrel-state stop
++::shutdown:/etc/init.d/S45ar9311-sd stop
++::shutdown:/etc/init.d/S40ar9311-usb stop
++::shutdown:/bin/umount -a -r
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-media-start b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-media-start
+new file mode 100755
+index 0000000..0cc6d51
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-media-start
+@@ -0,0 +1,40 @@
++#!/bin/sh
++# Prefer bundled firmware; retain SD provisioning for minimal images.
++set -eu
++PATH=/sbin:/bin:/usr/sbin:/usr/bin
++bundled=/lib/firmware/artosyn/chagall.bin
++sd_firmware=/mnt/sd/fpvos/firmware/chagall.bin
++firmware=$bundled
++expected=99bc74cdf1e7ded785c2b65440c983f4e128727eb2bbdf309b14ddde668fd8ac
++
++if [ ! -f "$bundled" ] || [ -L "$bundled" ]; then
++    if ! mountpoint -q /mnt/sd || [ ! -f "$sd_firmware" ]; then
++        echo "Media: supply $sd_firmware to enable the AR9311 decoder"
++        exit 0
++    fi
++    firmware=$sd_firmware
++fi
++actual=$(sha256sum "$firmware")
++if [ "${actual%% *}" != "$expected" ]; then
++	echo "Media: unvalidated codec firmware; expected SHA256 $expected" >&2
++	exit 1
++fi
++if [ "$firmware" = "$sd_firmware" ]; then
++    mkdir -p /lib/firmware/artosyn
++    ln -sf "$firmware" "$bundled"
++fi
++modprobe wave5
++# Export is optional; a compositor failure must not prevent live reception.
++if ! modprobe ar9311_ge2d; then
++	echo "Media: HUD export compositor unavailable" >&2
++fi
++for node in /sys/class/video4linux/video*; do
++	case "$(readlink -f "$node")" in
++		*/a080000.video-codec/video4linux/*)
++			echo "Media: AR9311 decoder ready at /dev/${node##*/}"
++			exit 0
++			;;
++	esac
++done
++echo "Media: Wave5 did not register a decoder; inspect dmesg" >&2
++exit 1
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-platform-check b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-platform-check
+new file mode 100755
+index 0000000..bdbf90c
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-platform-check
+@@ -0,0 +1,129 @@
++#!/bin/sh
++# Check the Gnd401 (CX10) RAM-boot platform. No reboot, flash or radio commands.
++# Optional tests use disposable SD files and 16 MiB of userspace RAM.
++set -u
++PATH=/sbin:/bin:/usr/sbin:/usr/bin
++storage=0
++memory=0
++failures=0
++scratch=
++for arg in "$@"; do
++	case "$arg" in
++		--storage) storage=1 ;;
++		--memory) memory=1 ;;
++		*) echo "Usage: $0 [--storage] [--memory]" >&2; exit 2 ;;
++	esac
++done
++pass() { echo "PASS: $*"; }
++fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
++warn() { echo "NOTE: $*"; }
++cleanup() { [ -z "$scratch" ] || rm -rf "$scratch"; }
++trap cleanup EXIT
++trap 'exit 1' HUP INT TERM
++
++[ "$(id -u)" = 0 ] || { echo 'Run as root' >&2; exit 2; }
++model=$(tr -d '\000' < /proc/device-tree/model)
++[ "$model" = 'Caddx Ascent Goggles F401 V2.0 (CX10)' ] || {
++	echo "Unsupported board: $model" >&2; exit 2;
++}
++echo "Kernel: $(uname -r); boot: $(cat /proc/sys/kernel/random/boot_id)"
++[ "$(cat /sys/devices/system/cpu/online)" = 0-1 ] &&
++	pass 'both CPUs online' || fail 'expected CPUs 0-1 online'
++if awk '$2 == "/" && $3 ~ /^(rootfs|tmpfs)$/ { found=1 } END { exit !found }' /proc/mounts; then
++	pass 'RAM root filesystem'
++else
++	fail 'root filesystem is not the expected RAM root'
++fi
++if awk '$3 ~ /^(ubi|jffs)/ { found=1 } END { exit !found }' /proc/mounts; then
++	fail 'unexpected NAND-backed filesystem mounted'
++else
++	pass 'no NAND-backed filesystem mounted'
++fi
++[ -c /dev/ttyS0 ] && pass 'UART console device present' || fail 'missing ttyS0'
++if [ -e /dev/rtc0 ]; then pass 'PCF8563 battery clock present'; else fail 'PCF8563 /dev/rtc0 missing'; fi
++if [ -c /dev/watchdog0 ] &&
++	[ "$(cat /sys/class/watchdog/watchdog0/identity)" = 'Synopsys DesignWare Watchdog' ]; then
++	pass 'watchdog registered'
++	warn 'watchdog remains armed after close/halt; no verified reset control'
++else
++	fail 'watchdog missing'
++fi
++mountpoint -q /sys/fs/pstore && pass 'persistent crash store mounted' || fail 'pstore missing'
++if [ "$(cat /sys/kernel/config/usb_gadget/fpvos/UDC 2>/dev/null)" = 8000000.usb ] &&
++	ip -4 addr show dev usb0 | grep -q '192.168.3.1/24'; then
++	pass 'native USB NCM configured (host reachability needs a host test)'
++else
++	fail 'USB NCM configuration'
++fi
++
++mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug
++if [ -r /sys/kernel/debug/clk/clk_summary ]; then
++	for clock in ar9311_sdmmc0 ar9311_sdmmc1; do
++		# Match the provider's registered clock names, not MMC enumeration.
++		if awk -v name="$clock" '$1 == name && $2 > 0 && $3 > 0 && $5 == 100000000 { ok=1 } END { exit !ok }' /sys/kernel/debug/clk/clk_summary; then
++			pass "$clock prepared/enabled at 100 MHz"
++		else
++			fail "$clock clock state"
++		fi
++	done
++else
++	fail 'clock debug state unavailable'
++fi
++deferred=$(cat /sys/kernel/debug/devices_deferred 2>/dev/null)
++if [ -n "$deferred" ]; then
++	fail 'devices remain deferred'
++	printf '%s\n' "$deferred"
++fi
++taint=$(cat /proc/sys/kernel/tainted)
++if [ "$((taint & ~4096))" -eq 0 ]; then
++	pass "kernel taint=$taint (external modules allowed)"
++else
++	fail "unexpected kernel taint=$taint"
++fi
++[ -c /dev/arlink0 ] && pass 'radio driver node present' || fail 'radio driver node missing'
++if [ -r /sys/class/misc/arlink0/stats ]; then
++	if awk '$1 == "bus_errors" && $2 == 0 { ok=1 } END { exit !ok }' /sys/class/misc/arlink0/stats; then
++		pass 'radio bus reports zero errors'
++	else
++		fail 'radio bus errors'
++	fi
++fi
++decoder=0
++for node in /sys/class/video4linux/video*; do
++	case "$(readlink -f "$node")" in
++		*/a080000.video-codec/video4linux/*) decoder=1 ;;
++	esac
++done
++[ "$decoder" = 1 ] && pass 'Wave5 decoder registered' || fail 'decoder missing'
++[ -c /dev/dri/card0 ] && pass 'DRM device registered' || fail 'DRM device missing'
++warn 'device nodes do not prove RF reception, decoded pixels or LCD colours'
++
++if [ "$storage" = 1 ]; then
++	device=$(awk '$2 == "/mnt/sd" { print $1 }' /proc/mounts)
++	case "$(readlink -f "/sys/class/block/${device##*/}")" in
++		*/1c00000.mmc/mmc_host/*)
++			if mountpoint -q /mnt/sd && [ ! -L /mnt/sd/fpvos ] &&
++				scratch=$(mktemp -d /mnt/sd/fpvos/platform-check.XXXXXX); then
++				if dd if=/dev/urandom of="$scratch/data" bs=1048576 count=8 2>/dev/null &&
++					(cd "$scratch" && sha256sum data > checksum && fsync data &&
++					sha256sum -c checksum); then
++					pass 'SD 8 MiB write, fsync and checksum reread'
++				else
++					fail 'SD I/O test'
++				fi
++			else
++				fail 'cannot create SD test directory'
++			fi
++			;;
++		*) fail 'SD is not mounted from the removable SD controller' ;;
++	esac
++else
++	warn 'SD write test skipped; use --storage'
++fi
++if [ "$memory" = 1 ]; then
++	if memtester 16M 1; then pass '16 MiB memory test'; else fail 'memory test'; fi
++else
++	warn 'memory test skipped; use --memory'
++fi
++echo "Failures: $failures"
++[ "$failures" -eq 0 ]
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-pstore-save b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-pstore-save
+new file mode 100755
+index 0000000..19d3801
+--- /dev/null
++++ b/br-external/board/ascent-f401/rootfs-overlay/usr/sbin/ar9311-pstore-save
+@@ -0,0 +1,28 @@
++#!/bin/sh
++# Explicitly archive previous-boot crash evidence to SD; do not erase pstore.
++set -eu
++PATH=/sbin:/bin:/usr/sbin:/usr/bin
++[ "$#" = 0 ] || { echo "Usage: $0" >&2; exit 2; }
++mountpoint -q /sys/fs/pstore
++mountpoint -q /mnt/sd
++base=/mnt/sd/fpvos
++[ ! -L "$base" ]
++[ ! -L "$base/crashlogs" ]
++mkdir -p "$base/crashlogs"
++umask 077
++dest=
++for file in /sys/fs/pstore/*; do
++	[ -f "$file" ] || continue
++	if [ -z "$dest" ]; then
++		boot=$(cat /proc/sys/kernel/random/boot_id)
++		dest=$(mktemp -d "$base/crashlogs/$boot.XXXXXX")
++	fi
++	cp "$file" "$dest/"
++done
++if [ -n "$dest" ]; then
++	(cd "$dest" && sha256sum ./* > SHA256SUMS)
++	sync
++	echo "Saved previous-boot evidence to $dest; pstore records retained"
++else
++	echo 'No previous-boot pstore records'
++fi
+diff --git a/br-external/board/ascent-f401/tests/test_board401.py b/br-external/board/ascent-f401/tests/test_board401.py
+new file mode 100755
+index 0000000..3353519
+--- /dev/null
++++ b/br-external/board/ascent-f401/tests/test_board401.py
+@@ -0,0 +1,181 @@
++#!/usr/bin/env python3
++"""Host-side checks for the ascent-f401 (CX10) board target.
++
++No hardware, no Buildroot, no dtc needed: stdlib only. Run from
++anywhere:
++
++    python3 br-external/board/ascent-f401/tests/test_board401.py
++
++Checks are deliberately negative as well as positive: the board
++must not contain VRX/P1 values that were never verified for the
++CX10 (LT9611, Gnd485, the VRX radio profile, a bound GM8827C
++node at the excluded 0x39), and must keep the experimental
++status honest in its README.
++"""
++import json
++import re
++import sys
++from pathlib import Path
++
++BOARD = Path(__file__).resolve().parent.parent
++ROOT = BOARD.parents[2]
++FAILURES = []
++
++
++def check(name, ok, detail=""):
++    print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f" -- {detail}" if detail and not ok else ""))
++    if not ok:
++        FAILURES.append(name)
++
++
++def read(path):
++    return Path(path).read_text(errors="replace")
++
++
++def strip_comments(text):
++    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
++    return "\n".join(l for l in text.splitlines()
++                      if not l.lstrip().startswith("#"))
++
++
++dts = read(BOARD / "dts/ascent-f401.dts")
++dts_code = strip_comments(dts)
++defconfig = read(ROOT / "br-external/configs/ascentf401_defconfig")
++fragment = read(BOARD / "linux.fragment")
++readme = read(BOARD / "README.md")
++
++# Registration: every place a new board must be wired in.
++check("board Kconfig symbol",
++      "config BR2_FPVOS_BOARD_ASCENT_F401" in read(ROOT / "br-external/board/Config.in"))
++check("build.sh target", "ascent-f401 [config|kernel|all]" in read(ROOT / "build.sh"))
++check("updater choice + backend",
++      "BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401" in
++      read(ROOT / "br-external/package/fpvos-update/Config.in") and
++      "backends/ascent-f401/backend.mk" in
++      read(ROOT / "br-external/package/fpvos-update/fpvos-update.mk"))
++check("kestrel-native depends",
++      "BR2_FPVOS_BOARD_ASCENT_F401" in
++      read(ROOT / "br-external/package/kestrel-native/Config.in"))
++check("fpvos-recovery depends",
++      "BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401" in
++      read(ROOT / "br-external/package/fpvos-recovery/Config.in"))
++check("external.mk layout header hook",
++      "ASCENT_F401_LAYOUT_KERNEL_HEADER" in read(ROOT / "br-external/external.mk"))
++
++# Defconfig: F401 symbols land, codec reuses the verified profile.
++for sym in ["BR2_FPVOS_BOARD_ASCENT_F401=y",
++            "BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401=y",
++            "BR2_PACKAGE_AR9311_FIRMWARE_ASCENT_17_5_15=y",
++            'BR2_PACKAGE_OPEN8030_PROFILE="ascent-f401.c"',
++            'BR2_PACKAGE_FPVOS_USB_BOARD="ascent-f401"',
++            "board/ascent-f401/linux-patches",
++            "board/ascent-vrx/linux-patches"]:
++    check(f"defconfig {sym}", sym in defconfig)
++check("defconfig has no dropped OPEN8030_CONFIG symbol",
++      "OPEN8030_CONFIG=" not in defconfig)
++check("defconfig does not borrow the VRX radio profile",
++      "ascent-vrx.c" not in strip_comments(defconfig))
++
++# DTS: CX10 wiring in, other boards' wiring out.
++for needle in ['compatible = "caddx,ascent-f401"',
++               'model = "Caddx Ascent Goggles F401 V2.0 (CX10)"',
++               'artosyn,display-profile = "ascent-f401-bt1120"',
++               'compatible = "nxp,pcf8563"',
++               'label = "fpvos"']:
++    check(f"dts {needle}", needle in dts_code)
++for banned in ["LT9611", "lt9611", "Gnd485", "gnd485", "QY45043A0",
++               "bridge@39", "gm8827c@"]:
++    check(f"dts code has no {banned}", banned not in dts_code)
++check("dts i2c4 has no resets property",
++      "periph_reset 20" not in dts_code)
++check("dts SoC rtc disabled (PCF8563 is the clock)",
++      re.search(r"&rtc \{\s*status = \"disabled\";", dts_code) is not None)
++# Supply: ar9311_temp hwmon in0 on SAR ADC ch 1 with stock's fit for
++# board 401; not the VRX's one, and &adc (IIO)
++# disabled so the temp driver is the ADC's only sampler.
++check("dts supply vin channel and board 401's fit on soc_temp",
++      "artosyn,vin-channel = <1>;" in dts_code and
++      "artosyn,vin-fit = <400 57520 14186860>, <493 53740 12663860>, <1023 46730 9172160>;" in dts_code)
++check("dts has no board-485 coefficients", "53530" not in dts_code)
++check("dts gives the I2C buses stock's numbers",
++      all(f"i2c{n} = &i2c{n};" in dts_code for n in (1, 3, 4)))
++check("dts adc disabled (soc_temp owns the SAR ADC)",
++      re.search(r"&adc \{\s*status = \"disabled\";", dts_code) is not None)
++check("defconfig ar9311_temp enabled",
++      "BR2_PACKAGE_AR9311_TEMP=y" in defconfig)
++check("fragment has no IIO SAR ADC",
++      "CONFIG_ARTOSYN_ADC=y" not in fragment)
++
++# Fragment: BT.1120 panel, no HDMI bridge, no GM8827C driver, PCF8563.
++for needle in ["CONFIG_DRM_PANEL_ASCENT_F401_BT1120=y",
++               "CONFIG_RTC_DRV_PCF8563=y",
++               "CONFIG_GPIO_SYSFS=y", "CONFIG_I2C_CHARDEV=y"]:
++    check(f"fragment {needle}", needle in fragment)
++check("fragment has no LT9611", "LT9611" not in strip_comments(fragment))
++check("fragment has no GM8827C driver",
++      "CONFIG_DRM_GM8827C" not in fragment)
++check("defconfig vo-aacenc for DVR audio",
++      "BR2_PACKAGE_VO_AACENC=y" in defconfig)
++check("dts backlight default off until sequenced",
++      "default-brightness-level = <0>;" in dts_code)
++
++# Backend profile: board 401, partition-capped bundle, restore bundle
++# declared (stock kernel+DTB; round trip not yet hardware-verified).
++profile = json.loads(read(ROOT / "br-external/package/fpvos-update"
++                               "/backends/ascent-f401/profile.json"))
++check("profile board_id/hardware",
++      profile["board_id"] == 401 and profile["hardware"] == "Gnd401")
++check("profile dtb name", profile["names"][1] == "ascent-f401.dtb")
++check("profile bundle within fpvos partition limit",
++      profile["bundle_limits"][0] <= 21757952)
++check("profile limits kernel/dtb/rootfs",
++      profile["limits"] == [6291456, 393216, 16777216])
++check("profile restore declared",
++      profile["counts"] == [3, 2] and
++      profile["restore_sources"] == ["kernel.before.bin", "dtb.before.bin"] and
++      profile["bundle_limits"][1] == 6685184)
++backend = ROOT / "br-external/package/fpvos-update/backends/ascent-f401"
++for src in ["images.c", "nand.c"]:
++    check(f"backend {src} has no gnd485",
++          "gnd485" not in read(backend / src).lower())
++check("backend expects the DTS root compatible",
++      '"caddx,ascent-f401"' in read(backend / "images.c"))
++
++# Evidence files parse and stay honest.
++keys = json.loads(read(BOARD / "keys.json"))
++check("keys on i2c-1 0x54, 8 entries",
++      keys["i2c"]["bus"] == 1 and keys["i2c"]["slave_address_7bit"] == "0x54"
++      and len(keys["i2c"]["table"]) == 8)
++gm = json.loads(read(BOARD / "gm8827c-init.json"))
++check("gm8827c bus unidentified, table present",
++      gm["i2c"]["bus"] is None and len(gm["init_table"]) == 15)
++check("no radio settings of stock in this directory", not (BOARD / "radio.json").exists())
++
++# Panel script: stock sequence, GPIO20 PDWN, no bridge force-init.
++s45 = read(BOARD / "rootfs-overlay/etc/init.d/S45ascent-f401-panel")
++check("S45 PDWN GPIO20", "PDWN_GPIO=20" in s45)
++check("S45 knows the GPIO driver's label", "ar-gpio0" in s45)
++check("S45 bias 0x3e", "0x3e" in s45)
++check("S45 gpio base not found fails, no fallback 0",
++      "GPIO_BASE=0" not in s45 and "echo 0)" not in s45 and "no Artosyn gpiochip" in s45)
++check("S45 no force-init / persist experiment flags",
++      "force-bridge-init" not in s45 and "strap105" not in s45
++      and "pdwn-gpio" not in s45)
++
++# The DC's output format and the DVP port's have to agree (RGB565).
++patch = read(BOARD / "linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch")
++for needle in ["VO_F401_DPI_FORMAT 0", "VO_F401_DPI_CTRL 0x00110000", "VO_F401_DVP_CTRL 0x0010a109"]:
++    check(f"patch 0049 {needle}", needle in patch)
++
++# Honesty: experimental status and unproven colours stated, no vendor blobs.
++check("README says experimental, colours not proven",
++      "experimental" in readme.lower() and "not seen on a unit" in readme.lower())
++blobs = [p for p in BOARD.rglob("*")
++         if p.suffix in (".bin", ".img", ".fwu", ".dtb") and p.is_file()]
++check("no vendor binaries in board dir", not blobs, str(blobs))
++
++print()
++if FAILURES:
++    print(f"{len(FAILURES)} FAILURES: {FAILURES}")
++    sys.exit(1)
++print("ascent-f401 board checks OK")
+diff --git a/br-external/configs/ascentf401_defconfig b/br-external/configs/ascentf401_defconfig
+new file mode 100644
+index 0000000..664d7ad
+--- /dev/null
++++ b/br-external/configs/ascentf401_defconfig
+@@ -0,0 +1,86 @@
++# Caddx Ascent Goggles CX10 (Gnd401; Artosyn AR9311, Cortex-A53).
++# EXPERIMENTAL board target: a clean in-tree build's colours are
++# still garbled (root cause unknown) -- see board/ascent-f401/README.md.
++# Linux 6.18 platform: codec, BT.1120 DRM, SDIO radio, NAND update.
++BR2_aarch64=y
++BR2_cortex_a53=y
++BR2_FPVOS_BOARD_ASCENT_F401=y
++BR2_TOOLCHAIN_BUILDROOT_MUSL=y
++BR2_STATIC_LIBS=y
++BR2_KERNEL_HEADERS_6_18=y
++BR2_TARGET_GENERIC_HOSTNAME="fpvos-ascent-f401"
++BR2_TARGET_GENERIC_ROOT_PASSWD="root"
++BR2_TARGET_GENERIC_ISSUE="fpvOS Ascent Goggles CX10 (experimental)"
++BR2_INIT_BUSYBOX=y
++# The board's inittab opens a local shell on ttyS0, preserving the baud rate
++# set by the kernel (console=ttyS0,1152000).
++# BR2_TARGET_GENERIC_GETTY is not set
++BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/rootfs-overlay $(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-f401/rootfs-overlay"
++BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-f401/post-image.sh"
++BR2_PACKAGE_HOST_LZ4=y
++BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/busybox.fragment"
++BR2_PACKAGE_DROPBEAR=y
++# BR2_PACKAGE_DROPBEAR_CLIENT is not set
++BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
++# Real i2c-tools for the S45 panel script's bias-IC writes (i2c4 0x3e)
++# and on-device display diagnosis (i2cdetect/i2cget).
++BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
++BR2_PACKAGE_I2C_TOOLS=y
++BR2_PACKAGE_AR9311_MMC=y
++BR2_PACKAGE_AR9311_MEDIA_TEST=y
++BR2_PACKAGE_AR9311_GE2D=y
++BR2_PACKAGE_AR9311_TEMP=y
++BR2_PACKAGE_KESTREL_NATIVE=y
++# DVR fmt3 audio (kestrel-gnd) encodes its AAC track with vo-aacenc;
++# without it the shipped image records video only.
++BR2_PACKAGE_VO_AACENC=y
++BR2_PACKAGE_AR9311_FIRMWARE=y
++# The CX10 stock 18.21.17 decoder blob (chagall.bin, 998,144 bytes,
++# SHA-256 99bc74cd...fd8ac) is byte-identical to the VRX blob,
++# verified by extraction and comparison, so the existing profile is
++# used as-is: build-time extract from Caddx's official image, hash
++# checked, no vendor binary in this tree.
++BR2_PACKAGE_AR9311_FIRMWARE_ASCENT_17_5_15=y
++BR2_PACKAGE_AR9311_RADIO=y
++# Needs profiles/ascent-f401.c in Open8030 (the CX10 pin-mux differs
++# from the VRX in 10 of 29 pins; do not borrow ascent-vrx.c).
++BR2_PACKAGE_OPEN8030_PROFILE="ascent-f401.c"
++BR2_PACKAGE_OPEN8030_TRANSPORT_SDIO=y
++BR2_PACKAGE_OPEN8030_HARDWARE="caddx"
++# Stock boot runs the pin-mux before factory access.
++BR2_PACKAGE_OPEN8030_PINS_BEFORE_FACTORY=y
++BR2_PACKAGE_DOSFSTOOLS=y
++BR2_PACKAGE_EXFATPROGS=y
++BR2_PACKAGE_DOSFSTOOLS_FSCK_FAT=y
++BR2_PACKAGE_E2FSPROGS=y
++BR2_PACKAGE_MEMTESTER=y
++BR2_PACKAGE_FPVOS_UPDATE=y
++BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401=y
++BR2_PACKAGE_FPVOS_RECOVERY=y
++BR2_TARGET_ROOTFS_CPIO=y
++BR2_TARGET_ROOTFS_CPIO_GZIP=y
++BR2_TARGET_ROOTFS_CPIO_UIMAGE=y
++BR2_TARGET_ROOTFS_SQUASHFS=y
++BR2_TARGET_ROOTFS_SQUASHFS4_GZIP=y
++# BR2_TARGET_ROOTFS_TAR is not set
++BR2_LINUX_KERNEL=y
++BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
++BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.36.tar.xz"
++BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
++BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/linux.defconfig"
++BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/linux.fragment $(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-f401/linux.fragment"
++# ascent-vrx/linux-patches carries only 0009, the bank-aware MTD
++# partition parser the F401 DTS declares; referencing it avoids a
++# diverging copy. ascent-f401/linux-patches carries 0049.
++BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/linux-patches $(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-vrx/linux-patches $(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-f401/linux-patches"
++BR2_LINUX_KERNEL_IMAGE=y
++BR2_LINUX_KERNEL_DTS_SUPPORT=y
++BR2_LINUX_KERNEL_CUSTOM_DTS_DIR="$(BR2_EXTERNAL_FPVOS_PATH)/board/common/ar9311/dts $(BR2_EXTERNAL_FPVOS_PATH)/board/ascent-f401/dts"
++# Bridge mode (fpvOS_usb): the AR8030 on USB for another device, until a restart
++BR2_PACKAGE_FPVOS_USB=y
++BR2_PACKAGE_FPVOS_USB_BOARD="ascent-f401"
++# Compiler cache: a fresh output recompiles only what changed (the toolchain
++# wrapper keys entries by the toolchain config, not its mtime). Location:
++# $(HOME)/.buildroot-ccache, or the BR2_CCACHE_DIR environment variable.
++BR2_CCACHE=y
++BR2_CCACHE_INITIAL_SETUP="--max-size=40G"
+diff --git a/br-external/external.mk b/br-external/external.mk
+index a0af9b6..cc86d1c 100644
+--- a/br-external/external.mk
++++ b/br-external/external.mk
+@@ -37,6 +37,18 @@ endef
+ LINUX_PRE_BUILD_HOOKS += ASCENT_VRX_LAYOUT_KERNEL_HEADER
+ endif
+ 
++# CX10 (board 401) uses the same bank-aware partition parser (ascent-vrx
++# linux-patches/0009, referenced from ascentf401_defconfig) and the same
++# GPT layout; install its own backend layout header for the kernel parser.
++ifeq ($(BR2_FPVOS_BOARD_ASCENT_F401),y)
++define ASCENT_F401_LAYOUT_KERNEL_HEADER
++	$(INSTALL) -m 0644 $(BR2_EXTERNAL_FPVOS_PATH)/package/fpvos-update/backends/ascent-f401/layout.h $(LINUX_DIR)/drivers/mtd/parsers/fpvos_ar9311_layout.h
++	$(INSTALL) -m 0644 $(BR2_EXTERNAL_FPVOS_PATH)/package/fpvos-update/src/fpvos-bytes.h $(LINUX_DIR)/drivers/mtd/parsers/fpvos-bytes.h
++	$(INSTALL) -m 0644 $(BR2_EXTERNAL_FPVOS_PATH)/package/fpvos-update/src/ar9311-gpt.h $(LINUX_DIR)/drivers/mtd/parsers/ar9311-gpt.h
++endef
++LINUX_PRE_BUILD_HOOKS += ASCENT_F401_LAYOUT_KERNEL_HEADER
++endif
++
+ # The NAND kernel contains an independent recovery root, not the final rootfs
+ # (which includes match-built kernel modules and is packaged afterwards).
+ ifeq ($(BR2_PACKAGE_FPVOS_RECOVERY),y)
+diff --git a/br-external/package/fpvos-recovery/Config.in b/br-external/package/fpvos-recovery/Config.in
+index f9f667b..e38ded8 100644
+--- a/br-external/package/fpvos-recovery/Config.in
++++ b/br-external/package/fpvos-recovery/Config.in
+@@ -1,7 +1,7 @@
+ config BR2_PACKAGE_FPVOS_RECOVERY
+ 	bool "fpvOS built-in NAND recovery environment"
+ 	depends on BR2_aarch64 && BR2_STATIC_LIBS
+-	depends on BR2_PACKAGE_FPVOS_UPDATE_ASCENT_VRX || BR2_PACKAGE_FPVOS_UPDATE_P1_AIR || BR2_PACKAGE_FPVOS_UPDATE_P1_GOGGLE || BR2_PACKAGE_FPVOS_UPDATE_P1_GND || BR2_PACKAGE_FPVOS_UPDATE_SKYZONE_STEADYDIGITAL
++	depends on BR2_PACKAGE_FPVOS_UPDATE_ASCENT_VRX || BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401 || BR2_PACKAGE_FPVOS_UPDATE_P1_AIR || BR2_PACKAGE_FPVOS_UPDATE_P1_GOGGLE || BR2_PACKAGE_FPVOS_UPDATE_P1_GND || BR2_PACKAGE_FPVOS_UPDATE_SKYZONE_STEADYDIGITAL
+ 	select BR2_PACKAGE_DROPBEAR
+ 	help
+ 	  Build a small independent initramfs into the NAND kernel. It loads
+diff --git a/br-external/package/fpvos-update/Config.in b/br-external/package/fpvos-update/Config.in
+index a59e960..fee6494 100644
+--- a/br-external/package/fpvos-update/Config.in
++++ b/br-external/package/fpvos-update/Config.in
+@@ -17,6 +17,15 @@ config BR2_PACKAGE_FPVOS_UPDATE_ASCENT_VRX
+ 	  Fixed NAND layout, readback and rollback, clean-mode selection and
+ 	  original vendor kernel/DTB restoration for Gnd485.
+ 
++config BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401
++	bool "Caddx Ascent Goggles CX10 NAND (Gnd401, AR9311)"
++	depends on BR2_FPVOS_BOARD_ASCENT_F401
++	help
++	  Fixed NAND layout, readback and rollback and clean-mode
++	  selection for Gnd401. The live GPT has been read (GPT0
++	  generation 1, active bank userapp0); the install path has
++	  not been verified end to end with an in-tree build.
++
+ config BR2_PACKAGE_FPVOS_UPDATE_ASCENT_LITE
+ 	bool "Caddx Ascent Lite / Lite+ (in place of the stock updater)"
+ 	depends on BR2_arm
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/backend.mk b/br-external/package/fpvos-update/backends/ascent-f401/backend.mk
+new file mode 100644
+index 0000000..40e0c19
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/backend.mk
+@@ -0,0 +1,10 @@
++# Ascent Goggles CX10 (Gnd401) NAND layout and stock-runtime policy.
++define FPVOS_UPDATE_BUILD_BACKEND_CMDS
++	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -Werror -I$(@D)/src \
++		-Dmain=fpvos_nand_main -c $(@D)/backends/ascent-f401/nand.c -o $(@D)/nand.o
++endef
++
++define FPVOS_UPDATE_INSTALL_BACKEND_CMDS
++	ln -sf fpvos-update $(TARGET_DIR)/usr/sbin/ar9311-nandctl
++	$(INSTALL) -D -m 0755 $(@D)/backends/ascent-f401/update-helper $(TARGET_DIR)/usr/libexec/fpvos-update-backend
++endef
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/bootstrap-ram.sh b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap-ram.sh
+new file mode 100644
+index 0000000..8dbf8b0
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap-ram.sh
+@@ -0,0 +1,69 @@
++#!/bin/sh
++# Embedded in fpvos-update. Executed by its embedded BusyBox after RAM re-exec.
++set -eu
++fail() { echo "fpvOS RAM bootstrap failed: $*; no automatic reboot" >&2; exit 1; }
++work=${1:?missing RAM directory}
++case "$work" in /tmp/fpvos-bootstrap.*) ;; *) fail 'invalid RAM directory' ;; esac
++[ "$0" = "$work/prepare.sh" ] || fail 'not executing embedded RAM script'
++root=$work/root
++PATH=$root/bin:$root/usr/sbin:$root/usr/libexec
++export PATH
++[ "$(id -u)" = 0 ] || fail 'root required'
++cd "$work"
++[ -x /etc/ota-prepare.sh ] || fail 'missing stock preparation'
++/bin/sh /etc/ota-prepare.sh real_do || fail 'stock storage preparation'
++# The stock media and upgrade processes must never compete with our receiver.
++for process in ar_fpv_upgrade ar_ldy_gnd GlassesUI daemon_sdio; do
++    if pidof "$process" >/dev/null; then fail "unexpected active process $process"; fi
++done
++for gpio in 9 10; do
++    [ -d "/sys/class/gpio/gpio$gpio" ] || echo "$gpio" >/sys/class/gpio/export
++    echo out >"/sys/class/gpio/gpio$gpio/direction"
++done
++echo 1 >/sys/class/gpio/gpio9/value
++echo 0 >/sys/class/gpio/gpio10/value
++# Do not call stock usb_gadget_configfs.sh: it adds an askfirst shell on ttyGS0.
++[ -d /sys/class/udc/8000000.usb ] || fail 'unexpected USB controller'
++if [ ! -d /sys/kernel/config/usb_gadget ]; then
++    mount -t configfs none /sys/kernel/config || fail 'configfs'
++fi
++for binding in /sys/kernel/config/usb_gadget/*/UDC; do
++    [ ! -e "$binding" ] || [ -z "$(cat "$binding")" ] || fail 'USB controller already owned'
++done
++gadget=/sys/kernel/config/usb_gadget/fpvos-bootstrap
++mkdir "$gadget" || fail 'gadget already exists'
++echo 0x1d6b >"$gadget/idVendor"
++echo 0x0104 >"$gadget/idProduct"
++echo 0x0200 >"$gadget/bcdUSB"
++echo 0x02 >"$gadget/bDeviceClass"
++mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409"
++echo Caddx >"$gadget/strings/0x409/manufacturer"
++echo 'Ascent VRX - fpvOS [bootstrap]' >"$gadget/strings/0x409/product"
++echo fpvos-ar9311 >"$gadget/strings/0x409/serialnumber"
++echo 'RAM updater' >"$gadget/configs/c.1/strings/0x409/configuration"
++echo 250 >"$gadget/configs/c.1/MaxPower"
++mkdir "$gadget/functions/acm.usb0"
++ln -s "$gadget/functions/acm.usb0" "$gadget/configs/c.1/acm.usb0"
++echo 8000000.usb >"$gadget/UDC"
++if [ ! -e /dev/ttyGS0 ]; then
++    IFS=: read -r major minor </sys/class/tty/ttyGS0/dev
++    case "$major:$minor" in *[!0-9:]*|:*) fail 'invalid serial device numbers';; esac
++    mknod -m 600 /dev/ttyGS0 c "$major" "$minor"
++fi
++[ -c /dev/ttyGS0 ] || fail 'missing USB serial'
++[ "$(cat "$gadget/strings/0x409/serialnumber")" = fpvos-ar9311 ] || fail 'USB identity'
++[ "$(cat "$gadget/UDC")" = 8000000.usb ] || fail 'USB not bound'
++for fd in /proc/[0-9]*/fd/*; do
++    [ "$(readlink "$fd" 2>/dev/null || :)" != /dev/ttyGS0 ] || fail 'USB serial already in use'
++done
++mount --bind /dev "$root/dev" || fail 'RAM device view'
++mount --bind /proc "$root/proc" || fail 'RAM process view'
++mount --bind /sys "$root/sys" || fail 'RAM sysfs view'
++# Chroot isolates paths; the root itself lives entirely on the verified tmpfs.
++# The receiver performs clean readiness once, before serving any requests.
++: >"$root/run/fpvos-clean-boot"
++# Host-side absolute paths above do not exist inside the chroot. The receiver
++# launches md5sum via PATH, unlike the backend shell which sets its own PATH.
++# Nothing else here respawns it: a framing error, a stalled frame or a hangup
++# ends one receiver, and the next takes the port a second later.
++exec chroot "$root" /bin/sh -c 'export PATH=/bin:/usr/sbin:/usr/libexec; while :; do /usr/sbin/fpvos-update receive /dev/ttyGS0 /run/fpvos-update /usr/libexec/fpvos-update-backend; sleep 1; done'
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.c b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.c
+new file mode 100644
+index 0000000..3e03238
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.c
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* The stock shell hook only enters here. All payloads come from this executable,
++ * never from a host-supplied archive or extraction pathname. */
++#define _GNU_SOURCE
++#include "bootstrap.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <linux/magic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++int fpvos_stock_runtime_valid(void);
++
++int fpvos_bootstrap_main(int argc, char **argv)
++{
++    char self[PATH_MAX], executable[PATH_MAX], root_executable[PATH_MAX], script[PATH_MAX], busybox[PATH_MAX];
++    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
++    if (n <= 0 || n >= (ssize_t)sizeof(self) - 1) return 1;
++    self[n] = 0;
++    if (geteuid() || !fpvos_stock_runtime_valid()) {
++        fprintf(stderr, "Bootstrap requires root on the supported stock Gnd401 runtime\n");
++        return 1;
++    }
++    umask(077);
++    if (argc == 1) {
++        struct statfs fs;
++        const char *hook = getenv("FPVOS_BOOTSTRAP_HOOK");
++        if (!hook || strcmp(hook, "stock-clean") || strcmp(self, "/usrdata/fpvos-update") ||
++            access("/factory/sirius-clean-system-flag", F_OK) == 0 ||
++            statfs("/tmp", &fs) || fs.f_type != TMPFS_MAGIC) {
++            fprintf(stderr, "Bootstrap must be entered by the consumed stock clean hook with tmpfs /tmp\n");
++            return 1;
++        }
++        char work[] = "/tmp/fpvos-bootstrap.XXXXXX";
++        if (!mkdtemp(work) || !fpvos_bootstrap_ram_directory(work) || fpvos_bootstrap_path(executable, work, "fpvos-update") ||
++            fpvos_bootstrap_copy("/proc/self/exe", executable, 0700) || chdir(work)) return 1;
++        if (unlink("/usrdata/fpvos-update") || unlink("/usrdata/fpvos-bootstrap.sh")) return 1;
++        sync();
++        execl(executable, executable, "bootstrap", "--ram", work, (char *)NULL);
++    } else if (argc == 3 && !strcmp(argv[1], "--ram")) {
++        const char *work = argv[2];
++        if (!fpvos_bootstrap_ram_directory(work) || fpvos_bootstrap_path(executable, work, "fpvos-update") || strcmp(self, executable) ||
++            fpvos_bootstrap_extract(work) || fpvos_bootstrap_path(root_executable, work, "root/usr/sbin/fpvos-update") ||
++            link(executable, root_executable) || fpvos_bootstrap_path(script, work, "prepare.sh") ||
++            fpvos_bootstrap_path(busybox, work, "root/bin/busybox")) return 1;
++        char version[PATH_MAX];
++        if (fpvos_bootstrap_path(version, work, "root/etc/app.version") || fpvos_bootstrap_copy("/etc/app.version", version, 0600) || chdir(work)) return 1;
++        unsetenv("FPVOS_BOOTSTRAP_HOOK");
++        execl(busybox, busybox, "sh", script, work, (char *)NULL);
++    } else {
++        fprintf(stderr, "Usage: fpvos-update bootstrap (stock clean hook only)\n");
++        return 2;
++    }
++    perror("bootstrap exec");
++    return 1;
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.sh b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.sh
+new file mode 100644
+index 0000000..2e3033a
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/bootstrap.sh
+@@ -0,0 +1,14 @@
++#!/bin/sh
++# Sourced by stock's consumed one-shot web: clean hook. No firmware writes here.
++set -eu
++[ "${upgrade_mode:-}" = web ]
++[ "${flagfile:-}" = /factory/sirius-clean-system-flag ]
++[ ! -e "$flagfile" ]
++case "$(tr '\000' ' ' </proc/$$/cmdline)" in
++    */etc/init.d/start_clean_system.sh*) ;;
++    *) exit 1 ;;
++esac
++chmod 700 /usrdata/fpvos-update
++export FPVOS_BOOTSTRAP_HOOK=stock-clean
++exec /usrdata/fpvos-update bootstrap
++exit 1
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/images.c b/br-external/package/fpvos-update/backends/ascent-f401/images.c
+new file mode 100644
+index 0000000..70cef37
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/images.c
+@@ -0,0 +1,111 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* AR9311 OTRA/uImage and Gnd401 device-tree policy. */
++#include "board.h"
++#include "fpvos-bytes.h"
++#include <string.h>
++static int zeros(const unsigned char *p, size_t n)
++{
++	while (n--)
++		if (*p++)
++			return 0;
++	return 1;
++}
++/* Validate the structure walk and the root board identity before accepting a DTB. */
++static int dtb_valid(const unsigned char *b, size_t n, unsigned kind)
++{
++	if (n < 40 || fpvos_get_be32(b) != 0xd00dfeed || fpvos_get_be32(b + 4) != n || fpvos_get_be32(b + 20) < 17)
++		return 0;
++	size_t structure = fpvos_get_be32(b + 8), strings = fpvos_get_be32(b + 12);
++	size_t structure_size = fpvos_get_be32(b + 36), strings_size = fpvos_get_be32(b + 32);
++	if (structure < 40 || structure % 4 || structure > n || structure_size > n - structure ||
++	    strings < 40 || strings > n || strings_size > n - strings)
++		return 0;
++	size_t pos = structure, end = structure + structure_size;
++	unsigned depth = 0, roots = 0;
++	int compatible = 0;
++	const char *expected = kind ? "artosyn,proxima-9311" : "caddx,ascent-f401";
++	while (pos + 4 <= end) {
++		uint32_t token = fpvos_get_be32(b + pos);
++		pos += 4;
++		if (token == 1) {
++			const unsigned char *zero = memchr(b + pos, 0, end - pos);
++			if (!zero || depth >= 64 || (!depth && (++roots != 1 || b[pos])))
++				return 0;
++			pos = ((size_t)(zero - b) + 4) & ~(size_t)3;
++			depth++;
++		} else if (token == 2) {
++			if (!depth)
++				return 0;
++			depth--;
++		} else if (token == 3) {
++			if (!depth || pos + 8 > end)
++				return 0;
++			size_t len = fpvos_get_be32(b + pos), name = fpvos_get_be32(b + pos + 4);
++			pos += 8;
++			if (len > end - pos || name >= strings_size ||
++			    !memchr(b + strings + name, 0, strings_size - name))
++				return 0;
++			if (depth == 1 && !strcmp((const char *)b + strings + name, "compatible")) {
++				for (size_t i = 0; i < len;) {
++					const unsigned char *zero = memchr(b + pos + i, 0, len - i);
++					if (!zero)
++						return 0;
++					if (!strcmp((const char *)b + pos + i, expected))
++						compatible = 1;
++					i = (size_t)(zero - b) - pos + 1;
++				}
++			}
++			pos = (pos + len + 3) & ~(size_t)3;
++		} else if (token == 9) {
++			return !depth && roots == 1 && compatible;
++		} else if (token != 4) {
++			return 0;
++		}
++	}
++	return 0;
++}
++int fpvos_board_image_valid(unsigned index, const unsigned char *b, size_t n, unsigned kind)
++{
++	/* Restoration carries complete original partitions, including trailing
++	 * vendor data. Validate the embedded image while hashing/writing all bytes. */
++	if (kind) {
++		if (index > 1 || n != fpvos_board.limits[index])
++			return 0;
++		size_t embedded = index == 0 ? 64ULL + fpvos_get_le32(b + 16) : fpvos_get_be32(b + 4);
++		if (embedded > n || embedded < 64)
++			return 0;
++		n = embedded;
++	}
++	if (index == 1)
++		return dtb_valid(b, n, kind);
++	size_t skip = index == 0 ? 64 : 0;
++	if (n < skip + 64)
++		return 0;
++	if (skip) {
++		uint32_t sum = 0;
++		for (size_t i = 64; i < n; i++)
++			sum += b[i];
++		if (memcmp(b, "OTRA", 4) || fpvos_get_le32(b + 12) != (kind ? 0x200a0000U : 0x20200000U) ||
++		    fpvos_get_le32(b + 16) != n - 64 || fpvos_get_le32(b + 32) != sum)
++			return 0;
++	}
++	const unsigned char *h = b + skip;
++	uint32_t len = fpvos_get_be32(h + 12);
++	if (fpvos_get_be32(h) != 0x27051956 || h[28] != 5 || h[29] != 22 || h[30] != (index == 0 ? 2 : 3) ||
++	    h[31] != (index == 0 ? 5 : 0))
++		return 0;
++	if (len > n - skip - 64)
++		return 0;
++	if (index == 0 &&
++	    (fpvos_get_be32(h + 16) != (kind ? 0x200a0000U : 0x20200000U) || fpvos_get_be32(h + 20) != fpvos_get_be32(h + 16)))
++		return 0;
++	unsigned char copy[64];
++	memcpy(copy, h, 64);
++	memset(copy + 4, 0, 4);
++	if (~fpvos_crc32_update(~0U, copy, 64) != fpvos_get_be32(h + 4) || ~fpvos_crc32_update(~0U, h + 64, len) != fpvos_get_be32(h + 24))
++		return 0;
++	if (index == 2)
++		return n == 64 + len && len >= 2 && h[64] == 0x1f && h[65] == 0x8b;
++	return n % 256 == 0 && n - skip - 64 - len < 256 &&
++	       zeros(h + 64 + len, n - skip - 64 - len);
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/layout.h b/br-external/package/fpvos-update/backends/ascent-f401/layout.h
+new file mode 100644
+index 0000000..62dc16a
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/layout.h
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Shared by the RAM updater and the kernel's opt-in AR9311 partition quirk.
++ * Pure read-only decoding; never edits GPT or changes the selected stock bank. */
++#ifndef FPVOS_AR9311_LAYOUT_H
++#define FPVOS_AR9311_LAYOUT_H
++#include "fpvos-bytes.h"
++#include "ar9311-gpt.h"
++/* On failure, *stock_bank is untouched. Equal-generation conflicts are unsafe. */
++static inline int ar9311_stock_bank(const unsigned char records[2][AR9311_GPT_BYTES],
++				   unsigned int *stock_bank)
++{
++	int valid[2];
++	for (unsigned int slot = 0; slot < 2; slot++) {
++		valid[slot] = ar9311_gpt_valid(records[slot], slot);
++		if (!valid[slot])
++			for (unsigned int i = 0; i < AR9311_GPT_BYTES; i++)
++				if (records[slot][i] != 0xff) return -1;
++	}
++	if (!valid[0] && !valid[1]) return -1;
++	if (valid[0] && valid[1] && fpvos_get_le32(records[0] + 532) == fpvos_get_le32(records[1] + 532) &&
++	    memcmp(records[0] + 1024, records[1] + 1024, 16384)) return -1;
++	unsigned int selected = valid[1] && (!valid[0] ||
++		fpvos_get_le32(records[1] + 532) > fpvos_get_le32(records[0] + 532));
++	const unsigned char *g = records[selected];
++	const char *names[] = {"kernel", "dtb", "userapp0", "userapp1"};
++	const unsigned int offsets[] = {0xb40000, 0x1140000, 0x11a0000, 0x26a0000};
++	const unsigned int sizes[] = {0x600000, 0x60000, 0x1500000, 0x1500000};
++	unsigned int found = 0, active = 0;
++	for (unsigned int i = 0; i < 128; i++) {
++		const unsigned char *e = g + 1024 + i * 128;
++		char name[37] = {0};
++		for (unsigned int j = 0; j < 36; j++) {
++			if (e[56 + 2 * j + 1]) return -1;
++			name[j] = e[56 + 2 * j];
++		}
++		for (unsigned int j = 0; j < 4; j++) if (!strcmp(name, names[j])) {
++			unsigned long long begin = fpvos_get_le64(e + 32), end = fpvos_get_le64(e + 40);
++			unsigned int enabled = !!(fpvos_get_le64(e + 48) & (1ULL << 47));
++			if ((found & (1U << j)) || begin != offsets[j] / 512 ||
++			    end != (offsets[j] + sizes[j]) / 512 - 1 || (j < 2 && !enabled)) return -1;
++			found |= 1U << j;
++			if (j >= 2 && enabled) active |= 1U << (j - 2);
++		}
++	}
++	if (found != 15 || (active != 1 && active != 2)) return -1;
++	*stock_bank = active == 2;
++	return 0;
++}
++#endif
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/nand.c b/br-external/package/fpvos-update/backends/ascent-f401/nand.c
+new file mode 100644
+index 0000000..8f36a2a
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/nand.c
+@@ -0,0 +1,762 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Gnd401 NAND backend (experimental; forked from ascent-vrx, layout
++ * offsets identical to the CX10 stock 18.21.17 image list and the live
++ * GPT read on hardware). Two gates are weaker than on the VRX and are
++ * called out in board/ascent-f401/README.md: stock app.version says
++ * BOARD_TYPE=Gnd (not a board-unique value), and stock_mtd_prefix is
++ * kept verbatim although the CX10 stock DTB bootargs carries no
++ * mtdparts string. That exact string has been seen in the
++ * U-Boot-supplied /proc/cmdline on this unit (under an fpvOS kernel;
++ * U-Boot overwrites the DTB bootargs); a live read under stock itself
++ * is still outstanding, so the gate is not loosened.
++ * Only kernel, DTB, and the inactive userapp region. only kernel, DTB, and the inactive userapp region.
++ * The boot chain, GPT, active vendor rootfs and vendor data are never writable
++ * through this program. First implementation refuses existing bad blocks.
++ */
++#define _GNU_SOURCE
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <mtd/mtd-user.h>
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/file.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/wait.h>
++#include <sys/utsname.h>
++#include <unistd.h>
++#include "layout.h"
++#include "stock-root.h"
++
++#define BLOCK 0x20000U
++#define PAGE 2048U
++#define DATA_START (2 * BLOCK)
++#ifndef WORK
++#define WORK "/run/fpvos-update"
++#endif
++#ifndef ROOT_IMAGES
++#define ROOT_IMAGES "/run/fpvos-root"
++#endif
++#ifndef VERIFY_PROGRAM
++#define VERIFY_PROGRAM "/usr/libexec/fpvos-update-verify"
++#endif
++struct part {
++	const char *name;
++	uint32_t offset, size;
++	int fd;
++};
++static struct part parts[] = {
++    {"boot-protected", 0, 0xb40000, -1},
++    {"kernel", 0xb40000, 0x600000, -1},
++    {"dtb", 0x1140000, 0x60000, -1},
++    {"fpvos", 0x26a0000, 0x1500000, -1},
++};
++static unsigned char buffer[BLOCK], comparison[BLOCK];
++/* Stock exposes the same physical ranges through cmdline partitions. */
++static int stock_runtime;
++static unsigned stock_bank;
++static const char stock_mtd_prefix[] =
++    "mtdparts=spi32766.1:256k@0(spl0),256k(spl1),256k(spl2),256k(spl3),"
++    "256k(gpt0),256k(gpt1),512K(vendor),6M(factory),512K(bl31),384K(env0),"
++    "384K(env1),1M(uboot0),1M(uboot1),6M(kernel),384K(dtb),21M(userapp0),21M(userapp1),"
++    "22M(usr_data0),22M(usr_data1),22M(fpv_data)";
++static void progress(unsigned percent, int state, const char *text)
++{
++	FILE *f = fopen(WORK "/status.new", "w");
++	if (!f)
++		return;
++	fprintf(f, "%u %d %s\n", percent, state, text);
++	fflush(f);
++	fsync(fileno(f));
++	fclose(f);
++	rename(WORK "/status.new", WORK "/status");
++}
++static int exact(int fd, void *data, size_t len, off_t at, int writing)
++{
++	unsigned char *p = data;
++	while (len) {
++		ssize_t n = writing ? pwrite(fd, p, len, at) : pread(fd, p, len, at);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return -1;
++		p += n;
++		len -= n;
++		at += n;
++	}
++	return 0;
++}
++static int read_text(const char *path, char *out, size_t size)
++{
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	ssize_t n = read(fd, out, size - 1);
++	close(fd);
++	if (n <= 0)
++		return -1;
++	out[n] = 0;
++	out[strcspn(out, "\n")] = 0;
++	return 0;
++}
++static int open_part(struct part *p, int writing)
++{
++	DIR *d = opendir("/sys/class/mtd");
++	if (!d)
++		return -1;
++	struct dirent *e;
++	char path[256], text[128], node[128] = {0};
++	while ((e = readdir(d))) {
++		unsigned id;
++		char extra;
++		if (sscanf(e->d_name, "mtd%u%c", &id, &extra) != 1)
++			continue;
++		snprintf(path, sizeof(path), "/sys/class/mtd/mtd%u/name", id);
++		const char *name = stock_runtime && p == &parts[0] ? "spi32766.1"
++			: stock_runtime && p == &parts[3] ? (stock_bank ? "userapp0" : "userapp1") : p->name;
++		if (read_text(path, text, sizeof(text)) || strcmp(text, name))
++			continue;
++		if (node[0]) {
++			closedir(d);
++			return -1;
++		}
++		snprintf(path, sizeof(path), "/sys/class/mtd/mtd%u/offset", id);
++		int offset_result = read_text(path, text, sizeof(text));
++		/* 4.9 lacks the offset attribute. Only the exact checked cmdline map
++		 * may supply offsets there; never fall back on an unknown runtime. */
++		if ((offset_result && !stock_runtime) ||
++		    (!offset_result && strtoull(text, NULL, 0) != p->offset)) {
++			closedir(d);
++			return -1;
++		}
++		snprintf(node, sizeof(node), "/dev/mtd%u", id);
++	}
++	closedir(d);
++	if (!node[0])
++		return -1;
++	p->fd = open(node, (writing ? O_RDWR : O_RDONLY) | O_SYNC | O_CLOEXEC);
++	if (p->fd < 0)
++		return -1;
++	struct mtd_info_user info;
++	uint32_t device_size = stock_runtime && p == &parts[0] ? 0x8000000 : p->size;
++	if (ioctl(p->fd, MEMGETINFO, &info) || info.type != MTD_NANDFLASH || info.size != device_size ||
++	    info.erasesize != BLOCK || info.writesize != PAGE || info.oobsize != 128 ||
++	    (writing && !(info.flags & MTD_WRITEABLE)))
++		return -1;
++	return 0;
++}
++/* Check only ranges that an operation actually uses. In particular, boot must
++ * not depend on unused tail blocks. Writers still refuse bad blocks instead
++ * of silently inventing a remapping incompatible with the installed layout. */
++static int good_range(struct part *p, uint32_t start, uint32_t size)
++{
++	if (start > p->size || size > p->size - start) return -1;
++	for (loff_t at = start - start % BLOCK; at < (loff_t)start + size; at += BLOCK) {
++		if (ioctl(p->fd, MEMGETBADBLOCK, &at)) {
++			fprintf(stderr, "%s: bad block/query error at 0x%llx\n", p->name,
++				(unsigned long long)at);
++			return -1;
++		}
++	}
++	return 0;
++}
++static int board(void)
++{
++	char model[128], cmdline[4096], line[256];
++	if (read_text("/proc/device-tree/model", model, sizeof(model))) return 0;
++	if (!strcmp(model, "Caddx Ascent Goggles F401 V2.0 (CX10)")) return 1;
++	struct utsname uts;
++	if (strcmp(model, "Artosyn, Proxima Development Board") || uname(&uts) ||
++	    (strcmp(uts.release, "4.9.38") && strncmp(uts.release, "4.9.38-", 7)) ||
++	    read_text("/proc/cmdline", cmdline, sizeof(cmdline))) return 0;
++	const char *map = strstr(cmdline, stock_mtd_prefix);
++	if (!map || (map != cmdline && map[-1] != ' ') ||
++	    (map[sizeof(stock_mtd_prefix)-1] != ',' && map[sizeof(stock_mtd_prefix)-1] != ' ' &&
++	     map[sizeof(stock_mtd_prefix)-1] != '\0')) return 0;
++	FILE *version = fopen("/etc/app.version", "r");
++	if (!version) return 0;
++	unsigned found = 0;
++	while (fgets(line, sizeof(line), version))
++		if (!strcmp(line, "BOARD_TYPE=Gnd\n")) found++;
++	fclose(version);
++	if (found != 1) return 0;
++	stock_runtime = 1;
++	return 1;
++}
++
++int fpvos_stock_runtime_valid(void)
++{
++	return board() && stock_runtime;
++}
++
++static int writable_ubi_detached(void)
++{
++	DIR *d = opendir("/sys/class/ubi");
++	if (!d) return errno == ENOENT ? 0 : -1;
++	struct dirent *e;
++	int result = 0;
++	while ((e = readdir(d))) {
++		unsigned id, mtd; char extra, path[256], text[128];
++		if (sscanf(e->d_name, "ubi%u%c", &id, &extra) != 1) continue;
++		snprintf(path, sizeof(path), "/sys/class/ubi/ubi%u/mtd_num", id);
++		if (read_text(path, text, sizeof(text)) || sscanf(text, "%u%c", &mtd, &extra) != 1) { result = -1; break; }
++		snprintf(path, sizeof(path), "/sys/class/mtd/mtd%u/name", mtd);
++		if (read_text(path, text, sizeof(text))) { result = -1; break; }
++		/* OTA preparation unmounts stock data volumes without detaching
++		 * their UBI devices. These named ranges are never write targets. */
++		int preserved = stock_runtime
++			? (!strcmp(text, "userapp0") || !strcmp(text, "factory") || !strcmp(text, "vendor") ||
++			   !strcmp(text, "usr_data0") || !strcmp(text, "usr_data1") || !strcmp(text, "fpv_data"))
++			: (!strcmp(text, "vendor-rootfs") || !strcmp(text, "vendor-data"));
++		if (stock_runtime && !strcmp(text, stock_bank ? "userapp1" : "userapp0")) preserved = 1;
++		/* Never allow either an unknown attachment or the destination bank. */
++		if (stock_runtime && !strcmp(text, stock_bank ? "userapp0" : "userapp1")) preserved = 0;
++		if (!preserved) {
++			fprintf(stderr, "unsafe attached UBI device ubi%u on %s; no writes\n", id, text);
++			result = -1; break;
++		}
++	}
++	closedir(d);
++	return result;
++}
++static int layout(void)
++{
++	unsigned char records[2][AR9311_GPT_BYTES];
++	for (unsigned slot = 0; slot < 2; slot++) {
++		if (good_range(&parts[0], 0x100000 + slot * 0x40000, sizeof(records[slot])) ||
++		    exact(parts[0].fd, records[slot], sizeof(records[slot]),
++			  0x100000 + slot * 0x40000, 0))
++			return -1;
++	}
++	if (ar9311_stock_bank(records, &stock_bank)) return -1;
++	parts[3].offset = stock_bank ? 0x11a0000 : 0x26a0000;
++	return 0;
++}
++static int verify(const char *package, const char *directory)
++{
++	pid_t p = fork();
++	int status;
++	if (p < 0)
++		return -1;
++	if (!p) {
++		execl(VERIFY_PROGRAM, "fpvos-update-verify", package,
++		      directory, (char *)NULL);
++		_exit(127);
++	}
++	while (waitpid(p, &status, 0) < 0)
++		if (errno != EINTR)
++			return -1;
++	return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
++}
++static int export_range(struct part *p, uint32_t start, uint32_t size, const char *file)
++{
++	if (good_range(p, start, size))
++		return -1;
++	int out = open(file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++	if (out < 0)
++		return -1;
++	int result = -1;
++	struct mtd_ecc_stats before, after;
++	if (ioctl(p->fd, ECCGETSTATS, &before))
++		goto done;
++	for (uint32_t at = 0; at < size;) {
++		size_t n = size - at;
++		if (n > BLOCK)
++			n = BLOCK;
++		if (exact(p->fd, buffer, n, start + at, 0) || exact(out, buffer, n, at, 1))
++			goto done;
++		at += n;
++	}
++	if (ioctl(p->fd, ECCGETSTATS, &after) || after.failed != before.failed || fsync(out))
++		goto done;
++	result = 0;
++done:
++	close(out);
++	return result;
++}
++static int compare_range(struct part *p, uint32_t start, const char *file)
++{
++	int f = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	struct stat st;
++	int result = -1;
++	if (f < 0)
++		return -1;
++	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || start > p->size ||
++	    (uint64_t)st.st_size > p->size - start || good_range(p, start, st.st_size))
++		goto done;
++	struct mtd_ecc_stats before, after;
++	if (ioctl(p->fd, ECCGETSTATS, &before))
++		goto done;
++	for (off_t at = 0; at < st.st_size;) {
++		size_t n = st.st_size - at;
++		if (n > BLOCK)
++			n = BLOCK;
++		if (exact(f, buffer, n, at, 0) || exact(p->fd, comparison, n, start + at, 0) ||
++		    memcmp(buffer, comparison, n))
++			goto done;
++		at += n;
++	}
++	if (ioctl(p->fd, ECCGETSTATS, &after) || after.failed != before.failed)
++		goto done;
++	result = 0;
++done:
++	close(f);
++	return result;
++}
++static int write_image(struct part *p, uint32_t start, const char *file, int header_last)
++{
++	int f = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	struct stat st;
++	int result = -1;
++	if (f < 0)
++		return -1;
++	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || start % BLOCK ||
++	    start >= p->size || (uint64_t)st.st_size > p->size - start)
++		goto done;
++	if (good_range(p, start, p->size - start)) goto done;
++	for (uint32_t at = start; at < p->size; at += BLOCK) {
++		struct erase_info_user erase = {.start = at, .length = BLOCK};
++		if (ioctl(p->fd, MEMERASE, &erase))
++			goto done;
++	}
++	uint32_t blocks = ((uint64_t)st.st_size + BLOCK - 1) / BLOCK;
++	for (uint32_t iteration = 0; iteration < blocks; iteration++) {
++		uint32_t block = header_last ? (iteration + 1) % blocks : iteration;
++		uint32_t pos = block * BLOCK;
++		size_t n = st.st_size - pos;
++		if (n > BLOCK)
++			n = BLOCK;
++		memset(buffer, 0xff, sizeof(buffer));
++		if (exact(f, buffer, n, pos, 0))
++			goto done;
++		for (uint32_t page = 0; page < n; page += PAGE) {
++			unsigned i;
++			for (i = 0; i < PAGE; i++)
++				if (buffer[page + i] != 0xff)
++					break;
++			if (i == PAGE)
++				continue;
++			if (exact(p->fd, buffer + page, PAGE, start + pos + page, 1))
++				goto done;
++		}
++	}
++	result = compare_range(p, start, file);
++done:
++	close(f);
++	return result;
++}
++/* For the kernel and the device tree, of which there is one copy each: only
++ * the erase blocks that differ are written, which shortens the time in which
++ * nothing on the NAND boots. The result is what write_image() leaves, 0xff
++ * behind the image included. A block that cannot be read, or not without
++ * uncorrectable errors, counts as different. */
++static int write_changed(struct part *p, const char *file)
++{
++	int f = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	struct stat st;
++	int result = -1;
++	unsigned written = 0;
++	if (f < 0)
++		return -1;
++	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
++	    (uint64_t)st.st_size > p->size || good_range(p, 0, p->size))
++		goto done;
++	for (uint32_t at = 0; at < p->size; at += BLOCK) {
++		size_t n = at >= st.st_size ? 0 : st.st_size - at;
++		if (n > BLOCK)
++			n = BLOCK;
++		memset(buffer, 0xff, sizeof(buffer));
++		if (n && exact(f, buffer, n, at, 0))
++			goto done;
++		struct mtd_ecc_stats before, after;
++		if (!ioctl(p->fd, ECCGETSTATS, &before) &&
++		    !exact(p->fd, comparison, BLOCK, at, 0) &&
++		    !ioctl(p->fd, ECCGETSTATS, &after) && after.failed == before.failed &&
++		    !memcmp(buffer, comparison, BLOCK))
++			continue;
++		struct erase_info_user erase = {.start = at, .length = BLOCK};
++		if (ioctl(p->fd, MEMERASE, &erase))
++			goto done;
++		written++;
++		memset(comparison, 0xff, PAGE);
++		for (uint32_t page = 0; page < BLOCK; page += PAGE)
++			if (memcmp(buffer + page, comparison, PAGE) &&
++			    exact(p->fd, buffer + page, PAGE, at + page, 1))
++				goto done;
++	}
++	fprintf(stderr, "%s: %u of %u blocks written\n", p->name, written, p->size / BLOCK);
++	result = compare_range(p, 0, file);
++done:
++	close(f);
++	return result;
++}
++static int control_read(uint64_t *sequence, unsigned *mode, int *slot)
++{
++	if (good_range(&parts[3], 0, DATA_START)) return -2;
++	*sequence = 0;
++	*mode = 0;
++	*slot = -1;
++	for (int i = 0; i < 2; i++) {
++		unsigned char record[PAGE];
++		if (exact(parts[3].fd, record, PAGE, i * BLOCK, 0))
++			return -2;
++		if (memcmp(record, "FPVOCTL1", 8))
++			continue;
++		uint32_t saved = fpvos_get_le32(record + 20);
++		fpvos_put_le32(record + 20, 0);
++		if (fpvos_crc32(record, PAGE) != saved || fpvos_get_le32(record + 16) > 1)
++			continue;
++		uint64_t seq = fpvos_get_le64(record + 8);
++		if (!seq)
++			continue;
++		if (*slot >= 0 && seq == *sequence)
++			return -2;
++		if (seq > *sequence) {
++			*sequence = seq;
++			*mode = fpvos_get_le32(record + 16);
++			*slot = i;
++		}
++	}
++	return *slot < 0 ? -1 : 0;
++}
++static int control_write(unsigned mode)
++{
++	uint64_t seq;
++	unsigned old;
++	int slot;
++	int read_result = control_read(&seq, &old, &slot);
++	/* Only an intact but uninitialized control area may start a sequence.
++	 * Read errors or conflicting records must never trigger an erase. */
++	if (read_result < -1)
++		return -1;
++	if (read_result) {
++		seq = 0;
++		slot = 1;
++	}
++	if (seq == UINT64_MAX)
++		return -1;
++	int next = slot ^ 1;
++	unsigned char record[PAGE];
++	memset(record, 0xff, sizeof(record));
++	memcpy(record, "FPVOCTL1", 8);
++	fpvos_put_le64(record + 8, seq + 1);
++	fpvos_put_le32(record + 16, mode);
++	fpvos_put_le32(record + 20, 0);
++	fpvos_put_le32(record + 20, fpvos_crc32(record, PAGE));
++	struct erase_info_user erase = {.start = next * BLOCK, .length = BLOCK};
++	if (ioctl(parts[3].fd, MEMERASE, &erase) ||
++	    exact(parts[3].fd, record, PAGE, next * BLOCK, 1) ||
++	    exact(parts[3].fd, comparison, PAGE, next * BLOCK, 0) ||
++	    memcmp(record, comparison, PAGE))
++		return -1;
++	return 0;
++}
++static int header(const char *path, unsigned char h[512])
++{
++	int f = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	if (f < 0)
++		return -1;
++	int r = exact(f, h, 512, 0, 0);
++	close(f);
++	return r;
++}
++static int boot(void)
++{
++	uint64_t sequence;
++	unsigned mode;
++	int slot;
++	if (control_read(&sequence, &mode, &slot))
++		return 11;
++	if (mode) {
++		if (control_write(0))
++			fprintf(stderr, "clean flag not consumed; next boot may remain clean\n");
++		return 10;
++	}
++	unsigned char h[512];
++	if (good_range(&parts[3], DATA_START, 512) ||
++	    exact(parts[3].fd, h, 512, DATA_START, 0) || memcmp(h, "FPVOSUP1", 8) || fpvos_get_le32(h + 88))
++		return 11;
++	uint32_t len = fpvos_get_le32(h + 16);
++	if (len < 512 || len > parts[3].size - DATA_START)
++		return 11;
++	uint32_t saved = fpvos_get_le32(h + 508);
++	fpvos_put_le32(h + 508, 0);
++	if (fpvos_crc32(h, 512) != saved)
++		return 11;
++	if (mkdir(ROOT_IMAGES, 0700))
++		return 11;
++	if (export_range(&parts[3], DATA_START, len, WORK "/boot.fwu") ||
++	    verify(WORK "/boot.fwu", ROOT_IMAGES) ||
++	    compare_range(&parts[1], 0, ROOT_IMAGES "/kernel.img") ||
++	    compare_range(&parts[2], 0, ROOT_IMAGES "/ascent-f401.dtb"))
++		return 11;
++
++	unlink(ROOT_IMAGES "/kernel.img");
++	unlink(ROOT_IMAGES "/ascent-f401.dtb");
++	return 0;
++}
++/* Own a private snapshot before verification. A receiver restart may unlink or
++ * replace staging, and another process can still hold a writable staging fd.
++ * Opening that fd once alone would not protect against in-place modification.
++ * Only this transaction uses the 0400 copy inside its private directory. */
++static int snapshot_package(const char *source, const char *copy)
++{
++	int in = open(source, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
++	if (in < 0) return -1;
++	struct stat st;
++	int out = -1, result = -1;
++	struct statvfs space;
++	if (fstat(in, &st) || !S_ISREG(st.st_mode) || st.st_size < 512 ||
++	    (uint64_t)st.st_size > parts[3].size - DATA_START ||
++	    statvfs(WORK, &space) ||
++	    space.f_bavail * (uint64_t)space.f_frsize < (uint64_t)st.st_size + 32U * 1024 * 1024)
++		goto done;
++	out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++	if (out < 0) goto done;
++	for (off_t at = 0; at < st.st_size;) {
++		size_t n = st.st_size - at;
++		if (n > BLOCK) n = BLOCK;
++		if (exact(in, buffer, n, at, 0) || exact(out, buffer, n, at, 1)) goto done;
++		at += n;
++	}
++	if (fsync(out) || fchmod(out, 0400)) goto done;
++	result = 0;
++done:
++	if (out >= 0) close(out);
++	close(in);
++	if (result) unlink(copy);
++	return result;
++}
++static int install(const char *source)
++{
++	char dir[] = WORK "/install.XXXXXX";
++	if (!mkdtemp(dir))
++		return -1;
++	char package[256], kernel[256], dtb[256], backups[3][256];
++	int changed[3] = {0}, result = -1;
++	snprintf(package, sizeof(package), "%s/package.fwu", dir);
++	snprintf(kernel, sizeof(kernel), "%s/kernel.img", dir);
++	snprintf(dtb, sizeof(dtb), "%s/ascent-f401.dtb", dir);
++	for (unsigned i = 0; i < 3; i++)
++		snprintf(backups[i], sizeof(backups[i]), "%s/before-%u", dir, i);
++	if (snapshot_package(source, package) || verify(package, dir))
++		goto done;
++	unsigned char h[512];
++	if (header(package, h))
++		goto done;
++	unsigned kind = fpvos_get_le32(h + 88);
++	if (kind > 1)
++		goto done;
++	/* Legacy fpvOS trees hard-code the opposite bank mapping. Do not install
++	 * one on stock bank 1 and strand the device in an incompatible recovery.
++	 * The verifier has already checked the complete DTB structure and hash. */
++	if (!kind && stock_bank) {
++		static const char marker[] = "fpvos,ar9311-partitions";
++		struct stat st;
++		int f = open(dtb, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++		unsigned char *data = NULL;
++		int compatible = f >= 0 && !fstat(f, &st) && st.st_size > 0 &&
++			st.st_size <= parts[2].size && (data = malloc(st.st_size)) &&
++			!exact(f, data, st.st_size, 0, 0) && memmem(data, st.st_size, marker, sizeof(marker));
++		free(data);
++		if (f >= 0) close(f);
++		if (!compatible) {
++			fprintf(stderr, "stock userapp1 requires a bank-aware fpvOS device tree; no writes\n");
++			goto done;
++		}
++	}
++	/* Check every region we will erase before touching any NAND. Restore
++	 * packages do not read, erase or program the inactive rootfs/control area. */
++	if (good_range(&parts[1], 0, parts[1].size) ||
++	    good_range(&parts[2], 0, parts[2].size) ||
++	    (!kind && good_range(&parts[3], 0, parts[3].size))) goto done;
++	struct statvfs space;
++	if (statvfs(WORK, &space) || space.f_bavail * (uint64_t)space.f_frsize < 32U * 1024 * 1024)
++		goto done;
++	progress(5, 3, "backing up affected NAND regions in RAM");
++	if (export_range(&parts[1], 0, parts[1].size, backups[0]) ||
++	    export_range(&parts[2], 0, parts[2].size, backups[1]) ||
++	    (!kind && export_range(&parts[3], DATA_START, parts[3].size - DATA_START, backups[2])))
++		goto done;
++	if (!kind) {
++		progress(25, 3, "writing fpvOS root bundle");
++		changed[2] = 1;
++		if (write_image(&parts[3], DATA_START, package, 1))
++			goto restore;
++	}
++	/* The device tree and kernel partitions are stock's too, one copy each:
++	 * while one is rewritten nothing on the NAND boots. One that already
++	 * holds the image (most updates change the root alone) is not touched,
++	 * which takes that window away. */
++	if (compare_range(&parts[2], 0, dtb)) {
++		progress(60, 3, "writing device tree");
++		changed[1] = 1;
++		if (write_changed(&parts[2], dtb))
++			goto restore;
++	} else {
++		fprintf(stderr, "device tree unchanged on the NAND; not written\n");
++	}
++	if (compare_range(&parts[1], 0, kernel)) {
++		progress(75, 3, "writing kernel");
++		changed[0] = 1;
++		if (write_changed(&parts[1], kernel))
++			goto restore;
++	} else {
++		fprintf(stderr, "kernel unchanged on the NAND; not written\n");
++	}
++	if (!kind && control_write(0))
++		goto restore;
++	progress(100, 4,
++		 kind ? "vendor kernel restored; reboot required"
++		      : "fpvOS installed; reboot required");
++	result = 0;
++	goto done;
++restore:
++	/* Still writing (state 3), not failed: if the installer is killed while
++	 * restoring, the receiver blocks the reboot (state -2) as for a kill
++	 * mid-write, rather than allow one into a half-restored kernel/DTB. */
++	progress(0, 3, "write failed; restoring saved regions");
++	for (unsigned i = 0; i < 3; i++)
++		if (changed[i]) {
++			unsigned part = i == 2 ? 3 : i + 1;
++			uint32_t start = i == 2 ? DATA_START : 0;
++			if (write_image(&parts[part], start, backups[i], i == 2)) {
++				progress(0, -2,
++					 "restoration failed; KEEP POWER ON; use USB RAM recovery");
++				return -2;
++			}
++		}
++	progress(0, -1, "update failed; previous affected regions restored");
++done:
++	/* Retain evidence only after a write attempt; rejected uploads must not
++	 * accumulate private snapshots and extracted images in scarce tmpfs. */
++	if (!result || !(changed[0] || changed[1] || changed[2])) {
++		for (unsigned i = 0; i < 3; i++)
++			unlink(backups[i]);
++		unlink(package);
++		unlink(kernel);
++		unlink(dtb);
++		char root[256];
++		snprintf(root, sizeof(root), "%s/rootfs.cpio.uboot", dir);
++		unlink(root);
++		rmdir(dir);
++	}
++	return result;
++}
++static int bad_block(int fd, off_t at)
++{
++	loff_t where = at;
++	return ioctl(fd, MEMGETBADBLOCK, &where) != 0;
++}
++/* stock-root: the SHA-256 of the stock system on the stock bank (fpvOS's
++ * read-only vendor-rootfs), printed and kept in WORK/stock-root for the
++ * receiver's STOCK_ROOT. */
++static int stock_root(void)
++{
++	struct part vendor = {"vendor-rootfs", stock_bank ? 0x26a0000 : 0x11a0000, 0x1500000, -1};
++	if (open_part(&vendor, 0)) {
++		fprintf(stderr, "stock bank: vendor-rootfs not found\n");
++		return -1;
++	}
++	const char *squashfs = WORK "/stock-root.sqfs";
++	FILE *out = fopen(squashfs, "we");
++	int result = out ? ar9311_stock_root(vendor.fd, vendor.size, bad_block, out) : -1;
++	if (out)
++		fclose(out);
++	close(vendor.fd);
++	char hex[80] = {0};
++	if (!result) {
++		FILE *sum = popen("sha256sum " WORK "/stock-root.sqfs", "r");
++		if (!sum || !fgets(hex, sizeof(hex), sum) || strspn(hex, "0123456789abcdef") != 64)
++			result = -1;
++		if (sum)
++			pclose(sum);
++	}
++	unlink(squashfs);
++	if (result) {
++		fprintf(stderr, "stock bank: could not fingerprint its system\n");
++		return -1;
++	}
++	hex[64] = 0;
++	FILE *f = fopen(WORK "/stock-root.new", "we");
++	if (!f || fprintf(f, "%s\n", hex) < 0 || fclose(f) || rename(WORK "/stock-root.new", WORK "/stock-root"))
++		return -1;
++	printf("%s\n", hex);
++	return 0;
++}
++int main(int argc, char **argv)
++{
++	if (argc < 2 || argc > 3 || !board() || geteuid()) {
++		fprintf(stderr, "Gnd401 root-only NAND backend\n");
++		return 2;
++	}
++	int is_install = !strcmp(argv[1], "install");
++	int is_boot = !strcmp(argv[1], "boot");
++	int is_clean = !strcmp(argv[1], "clean");
++	int is_preflight = !strcmp(argv[1], "preflight");
++	int is_stock_root = !strcmp(argv[1], "stock-root");
++	if ((!is_install && !is_boot && !is_clean && !is_preflight && !is_stock_root) || (is_install != (argc == 3)) ||
++	    (stock_runtime && (is_boot || is_clean || is_stock_root)))
++		return 2;
++	umask(077);
++	mkdir(WORK, 0700);
++	int lock = open(WORK "/install.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
++	if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) {
++		fprintf(stderr, "NAND operation already active\n");
++		return 1;
++	}
++	/* Discover the selected stock bank before opening the inactive destination.
++	 * GPT is only ever read through the protected descriptor. */
++	if (open_part(&parts[0], 0) || layout()) {
++		fprintf(stderr, "invalid GPT geometry/CRC/generation/bank selection; no writes\n");
++		return 1;
++	}
++	for (unsigned i = 1; i < 4; i++)
++		if (open_part(&parts[i], !is_preflight && !is_stock_root && (i == 3 || (is_install && i != 0)))) {
++			fprintf(stderr,
++				"NAND geometry/name/offset/bad-block preflight failed: %s\n",
++				parts[i].name);
++			return 1;
++		}
++	/* stock-root only reads the stock bank: the settings volume fpvOS keeps
++	 * attached in normal mode (fpv_data, S46kestrel-state) may stay so. */
++	if (!is_stock_root && writable_ubi_detached()) {
++		fprintf(stderr, "unsafe UBI attachment; no writes\n");
++		return 1;
++	}
++	int result;
++	if (is_preflight) {
++		/* Recovery readiness checks identity, layout, geometry and UBI
++		 * ownership, not the health of a still-unknown operation's ranges.
++		 * Even damaged control/header blocks must not prevent a vendor
++		 * restore, which never accesses the fpvOS bank. Boot/clean check
++		 * their reads and install checks all erase ranges before writing. */
++		printf("Gnd401 %s NAND layout verified; stock=userapp%u fpvOS=userapp%u; no writes\n",
++		       stock_runtime ? "stock" : "fpvOS", stock_bank, stock_bank ^ 1);
++		result = 0;
++	} else if (is_stock_root) {
++		result = stock_root();
++	} else if (is_install) {
++		signal(SIGHUP, SIG_IGN);
++		signal(SIGINT, SIG_IGN);
++		signal(SIGTERM, SIG_IGN);
++		signal(SIGPIPE, SIG_IGN);
++		result = install(argv[2]);
++	} else if (is_clean)
++		result = control_write(1);
++	else
++		result = boot();
++	for (unsigned i = 0; i < 4; i++)
++		close(parts[i].fd);
++	close(lock);
++	if (result < 0) {
++		fprintf(stderr, "NAND operation failed\n");
++		return 1;
++	}
++	return result;
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/profile.json b/br-external/package/fpvos-update/backends/ascent-f401/profile.json
+new file mode 100644
+index 0000000..bb04df0
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/profile.json
+@@ -0,0 +1,34 @@
++{
++  "board_id": 401,
++  "hardware": "Gnd401",
++  "usb_identity": [
++    "1d6b",
++    "0104",
++    "fpvos-ascent-f401"
++  ],
++  "legacy_service": "fpvOS AR9311 updater",
++  "legacy_destination": "/tmp/pc/fpvos-ar9311",
++  "location_file": "/var/lib/kestrel/location",
++  "names": [
++    "kernel.img",
++    "ascent-f401.dtb",
++    "rootfs.cpio.uboot"
++  ],
++  "limits": [
++    6291456,
++    393216,
++    16777216
++  ],
++  "counts": [
++    3,
++    2
++  ],
++  "bundle_limits": [
++    21757952,
++    6685184
++  ],
++  "restore_sources": [
++    "kernel.before.bin",
++    "dtb.before.bin"
++  ]
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/stock-root.h b/br-external/package/fpvos-update/backends/ascent-f401/stock-root.h
+new file mode 100644
+index 0000000..ca38b16
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/stock-root.h
+@@ -0,0 +1,138 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* The stock system left on a Gnd401 under fpvOS, as Caddx's image holds it:
++ * UBI volume 0 of the stock bank, a SquashFS, cut at its bytes_used. Its
++ * SHA-256 tells the Flasher which Caddx CX10 image the stock kernel and device
++ * tree for a return to stock must come from. Read only. The same assembly as
++ * ar9311-firmware's extractor, for a live bank: erased and free blocks are
++ * skipped, and a logical block found twice (a wear-levelling copy) is taken
++ * from its newer copy. */
++#ifndef AR9311_STOCK_ROOT_H
++#define AR9311_STOCK_ROOT_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/types.h>
++#include <unistd.h>
++#include "fpvos-bytes.h"
++
++#define STOCK_ROOT_PEB 0x20000U
++
++static inline uint32_t stock_root_be32(const unsigned char *p)
++{
++	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
++}
++static inline int stock_root_erased(const unsigned char *p, size_t n)
++{
++	while (n--)
++		if (*p++ != 0xff)
++			return 0;
++	return 1;
++}
++/* A UBI header's CRC: CRC-32 of its first 60 bytes, started at ~0 and not
++ * complemented, big-endian at 60. */
++static inline int stock_root_header(const unsigned char *h, const char *magic)
++{
++	return !memcmp(h, magic, 4) && h[4] == 1 && fpvos_crc32_update(~0U, h, 60) == stock_root_be32(h + 60);
++}
++
++/* Writes the SquashFS of the UBI image in fd's first `size` bytes to `out`.
++ * `bad` says whether the eraseblock at an offset is bad (NULL: none are).
++ * 0, or -1 with the reason on stderr. */
++static int ar9311_stock_root(int fd, uint32_t size, int (*bad)(int, off_t), FILE *out)
++{
++	unsigned pebs = size / STOCK_ROOT_PEB;
++	unsigned char *peb = malloc(STOCK_ROOT_PEB), *data = NULL, *have = calloc(pebs ? pebs : 1, 1);
++	uint64_t *seq = calloc(pebs ? pebs : 1, sizeof(*seq));
++	uint32_t vid_at = 0, data_at = 0, leb = 0;
++	const char *why = NULL;
++	if (!peb || !have || !seq || !pebs || size % STOCK_ROOT_PEB) {
++		why = "stock bank: no memory or bad geometry";
++		goto done;
++	}
++	for (unsigned i = 0; i < pebs && !why; i++) {
++		off_t at = (off_t)i * STOCK_ROOT_PEB;
++		if (bad && bad(fd, at))
++			continue;
++		size_t got = 0;
++		while (got < STOCK_ROOT_PEB) {
++			ssize_t n = pread(fd, peb + got, STOCK_ROOT_PEB - got, at + (off_t)got);
++			if (n <= 0) {
++				why = "stock bank: read failed";
++				break;
++			}
++			got += (size_t)n;
++		}
++		if (why)
++			break;
++		if (stock_root_erased(peb, 64))
++			continue;
++		if (!stock_root_header(peb, "UBI#")) {
++			why = "stock bank: not UBI";
++			break;
++		}
++		uint32_t v = stock_root_be32(peb + 16), d = stock_root_be32(peb + 20);
++		if (v < 64 || v + 64 > d || d >= STOCK_ROOT_PEB) {
++			why = "stock bank: bad UBI offsets";
++			break;
++		}
++		if (!data) {
++			vid_at = v;
++			data_at = d;
++			leb = STOCK_ROOT_PEB - d;
++			data = malloc((size_t)pebs * leb);
++			if (!data) {
++				why = "stock bank: no memory";
++				break;
++			}
++			memset(data, 0xff, (size_t)pebs * leb);
++		} else if (v != vid_at || d != data_at) {
++			why = "stock bank: mixed UBI geometry";
++			break;
++		}
++		const unsigned char *vid = peb + v;
++		if (stock_root_erased(vid, 64))
++			continue; /* a free eraseblock */
++		if (!stock_root_header(vid, "UBI!")) {
++			why = "stock bank: bad UBI volume header";
++			break;
++		}
++		if (stock_root_be32(vid + 8) != 0)
++			continue;
++		uint32_t lnum = stock_root_be32(vid + 12);
++		uint64_t sqnum = (uint64_t)stock_root_be32(vid + 24) << 32 | stock_root_be32(vid + 28);
++		if (lnum >= pebs) {
++			why = "stock bank: UBI block out of range";
++			break;
++		}
++		if (have[lnum] && seq[lnum] >= sqnum)
++			continue;
++		memcpy(data + (size_t)lnum * leb, peb + d, leb);
++		have[lnum] = 1;
++		seq[lnum] = sqnum;
++	}
++	if (!why) {
++		uint64_t used = 0;
++		if (!data || !have[0] || memcmp(data, "hsqs", 4))
++			why = "stock bank: no SquashFS in UBI volume 0";
++		else {
++			used = (uint64_t)fpvos_get_le32(data + 40) | (uint64_t)fpvos_get_le32(data + 44) << 32;
++			if (used < 96 || used > (uint64_t)pebs * leb)
++				why = "stock bank: bad SquashFS size";
++		}
++		for (uint64_t l = 0; !why && l < (used + leb - 1) / leb; l++)
++			if (!have[l])
++				why = "stock bank: UBI volume 0 has a missing block";
++		if (!why && (fwrite(data, 1, (size_t)used, out) != used || fflush(out)))
++			why = "stock bank: could not write its SquashFS";
++	}
++done:
++	if (why)
++		fprintf(stderr, "%s\n", why);
++	free(peb);
++	free(data);
++	free(have);
++	free(seq);
++	return why ? -1 : 0;
++}
++#endif
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/update-helper b/br-external/package/fpvos-update/backends/ascent-f401/update-helper
+new file mode 100644
+index 0000000..1fb8d65
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/update-helper
+@@ -0,0 +1,91 @@
++#!/bin/sh
++# The current profile is already a complete RAM root, including libraries.
++# Clean mode must fail if users of persistent storage cannot be quiesced.
++set -eu
++PATH=/sbin:/bin:/usr/sbin:/usr/bin
++[ "$(id -u)" = 0 ]
++stock=0
++model=$(tr -d '\000' < /proc/device-tree/model)
++if [ "$model" = 'Artosyn, Proxima Development Board' ] && [ -f /etc/fpvos-stock-bootstrap ]; then
++    stock=1
++else
++    [ "$model" = 'Caddx Ascent Goggles F401 V2.0 (CX10)' ]
++fi
++check_mounts() {
++    # Stock's preserved, read-only root may remain mounted. Nothing
++    # else persistent is allowed, even when it is not an update destination.
++    # PID 1 retains the host root; self/mounts hides mounts outside our chroot.
++    mounts=/proc/mounts
++    [ "$stock" = 0 ] || mounts=/proc/1/mounts
++    [ -r "$mounts" ] || return 1
++    awk -v stock="$stock" '
++      $3 ~ /^(rootfs|tmpfs|devtmpfs|proc|sysfs|devpts|configfs|debugfs|pstore)$/ { next }
++      stock && ($1 == "/dev/root" || $1 == "/dev/ubiblock0_0") && $2 == "/" && $3 == "squashfs" && $4 ~ /(^|,)ro(,|$)/ { root=1; next }
++      { print "flash in use: " $1 " on " $2; bad=1 } END { exit bad || (stock && !root) }' "$mounts" >&2
++}
++if [ "$stock" = 0 ]; then
++    awk '$2 == "/" && $3 ~ /^(rootfs|tmpfs)$/ { found=1 } END { exit !found }' /proc/mounts
++fi
++case "${1:-}" in
++    clean)
++        if [ "$stock" = 0 ] && [ -f /etc/fpvos-nand-boot ] && [ ! -f /run/fpvos-clean-boot ]; then
++            [ ! -x /etc/init.d/S60kestrel-gnd ] || /etc/init.d/S60kestrel-gnd stop
++            [ ! -x /etc/init.d/S46kestrel-state ] || /etc/init.d/S46kestrel-state stop
++            [ ! -x /etc/init.d/S45ar9311-sd ] || /etc/init.d/S45ar9311-sd stop
++            /usr/sbin/ar9311-nandctl clean
++            exit 10
++        fi
++        rm -f /run/fpvos-update/clean
++        # The receiver (kestrel-native's S60kestrel-gnd, started at boot) goes
++        # first, its runtime's squashfs unmounted, as the P1's kestrel-air
++        # does: a RAM-booted first install runs it too. Then any client left is
++        # refused rather than raced (its own restart policy is not known).
++        if [ -x /etc/init.d/S60kestrel-gnd ]; then
++            /etc/init.d/S60kestrel-gnd stop
++        fi
++        if mountpoint -q /opt/kestrel 2>/dev/null; then
++            umount /opt/kestrel
++        fi
++        for fd in /proc/[0-9]*/fd/*; do
++            case "$(readlink "$fd" 2>/dev/null || :)" in
++                /dev/arlink*|/dev/video*|/dev/dri/*)
++                    echo "Active media/radio client: $fd" >&2
++                    exit 1 ;;
++            esac
++        done
++        [ ! -x /etc/init.d/S46kestrel-state ] || /etc/init.d/S46kestrel-state stop
++        sync
++        [ ! -x /etc/init.d/S45ar9311-sd ] || /etc/init.d/S45ar9311-sd stop
++        # Allow only RAM and virtual filesystems. This is stronger than merely
++        # copying an updater executable off the filesystem being changed.
++        check_mounts
++        /usr/sbin/ar9311-nandctl preflight
++        mkdir -p /run/fpvos-update
++        : > /run/fpvos-update/clean
++        ;;
++    verify|install)
++        [ -f /run/fpvos-update/clean ]
++        check_mounts
++        if [ "$1" = install ]; then
++            # The NAND transaction verifies its private package snapshot once.
++            exec /usr/sbin/ar9311-nandctl install "$2"
++        fi
++        work=$(mktemp -d /run/fpvos-update/verify.XXXXXX)
++        trap 'rm -rf "$work"' EXIT
++        trap 'exit 1' HUP INT TERM
++        /usr/libexec/fpvos-update-verify "$2" "$work"
++        ;;
++    bridge|normal)
++        # fpvOS_usb's USB modes; normal exits 10 when only a reboot gets there.
++        exec /usr/sbin/fpvos-usb mode "$1"
++        ;;
++    stock-root)
++        # The stock system's SHA-256, for a return to stock from Caddx's image
++        exec /usr/sbin/ar9311-nandctl stock-root
++        ;;
++    reboot)
++        sync
++        if [ "$stock" = 1 ]; then /bin/reboot -f; else /sbin/reboot; fi
++        ;;
++    *) echo 'Usage: update-helper {clean|verify|install|reboot|stock-root} PACKAGE' >&2; exit 2 ;;
++esac
+diff --git a/br-external/package/fpvos-update/fpvos-update.mk b/br-external/package/fpvos-update/fpvos-update.mk
+index 7634e20..6183de9 100644
+--- a/br-external/package/fpvos-update/fpvos-update.mk
++++ b/br-external/package/fpvos-update/fpvos-update.mk
+@@ -15,6 +15,9 @@ FPVOS_UPDATE_INSTALL_IMAGES = YES
+ ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_ASCENT_VRX),y)
+ FPVOS_UPDATE_BOARD = ascent-vrx
+ endif
++ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401),y)
++FPVOS_UPDATE_BOARD = ascent-f401
++endif
+ ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_P1_AIR),y)
+ FPVOS_UPDATE_BOARD = p1-air
+ FPVOS_UPDATE_DEPENDENCIES += host-dtc
+@@ -94,6 +97,10 @@ ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_ASCENT_VRX),y)
+ include $(FPVOS_UPDATE_SITE)/backends/ascent-vrx/backend.mk
+ endif
+ 
++ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_ASCENT_F401),y)
++include $(FPVOS_UPDATE_SITE)/backends/ascent-f401/backend.mk
++endif
++
+ ifeq ($(BR2_PACKAGE_FPVOS_UPDATE_P1_AIR),y)
+ include $(FPVOS_UPDATE_SITE)/backends/p1-air/backend.mk
+ endif
+diff --git a/br-external/package/fpvos-usb/0002-boards-ascent-f401.patch b/br-external/package/fpvos-usb/0002-boards-ascent-f401.patch
+new file mode 100644
+index 0000000..359e3de
+--- /dev/null
++++ b/br-external/package/fpvos-usb/0002-boards-ascent-f401.patch
+@@ -0,0 +1,103 @@
++From: fpvOS contributors <dev@fpvos.local>
++Subject: [PATCH] boards/ascent-f401: add the Caddx Ascent Goggles CX10
++
++Board directory for the CX10 (F401 V2.0, AR9311) so the fpvOS
++ascent-f401 defconfig can select BR2_PACKAGE_FPVOS_USB_BOARD=
++"ascent-f401": fpvos-usb.mk requires boards/<board>/ with
++fpvos-usb.conf and the radio-stop/chip-load/radio-start hooks.
++
++The hooks are byte-identical to ascent-vrx's (generic AR9311 flow:
++unbind dwmmc/arlink/pwrseq, rebind, modprobe arlink; /lib/firmware
++open8030 image/config; S60kestrel-gnd stop/start), as p1-gnd's
++already are. The conf mirrors ascent-vrx's with BOARD=ascent-f401
++and the CX10 product name; UDC=8000000.usb matches the stock CX10
++DTB's usb@08000000. SAVED_MODE is left unset as on the VRX,
++unconfirmed on CX10 hardware; bridge mode is not hardware-verified
++on the CX10 yet.
++
++Carried as a package patch until fpvOS_usb carries the board
++directory itself.
++---
++diff --git a/boards/ascent-f401/fpvos-usb.conf b/boards/ascent-f401/fpvos-usb.conf
++new file mode 100644
++--- /dev/null
+++++ b/boards/ascent-f401/fpvos-usb.conf
++@@ -0,0 +1,14 @@
+++# Caddx Ascent Goggles CX10 (AR9311, fpvOS): the gadget S40ar9311-usb sets up (NCM +
+++# ACM), on the SoC's own controller. KEEP is the serial port the updater
+++# answers on.
+++GADGET=fpvos
+++UDC=8000000.usb
+++KEEP=acm.usb0
+++CHIP_DEV=/dev/arlink0
+++# The board id the bridge shows the host (docs/protocol.md, "Board ids").
+++BOARD=ascent-f401
+++# Its name in bridge mode, "Ascent Goggles CX10 - fpvOS [bridge]".
+++PRODUCT=Ascent Goggles CX10 - fpvOS
+++# No SAVED_MODE: the CX10 keeps nothing of its own across a restart (its
+++# settings live on the SD card, when there is one), so it starts in normal
+++# mode again. (Same as the VRX; unconfirmed on CX10 hardware.)
++diff --git a/boards/ascent-f401/chip-load b/boards/ascent-f401/chip-load
++new file mode 100755
++--- /dev/null
+++++ b/boards/ascent-f401/chip-load
++@@ -0,0 +1,35 @@
+++#!/bin/sh
+++# chip-load DIR IMAGE [CONFIG]: reload the AR8030 with IMAGE (from
+++# DIR) through arlink.ko: the image the host uploaded in bridge mode (its
+++# config already in it), or on the way back the unit's own with its CONFIG.
+++#
+++# A chip running firmware never goes back to its boot ROM on its own, and the
+++# radio power sequencer drives the reset line only when it first powers the
+++# card (it keeps the RAM across SDIO removal on purpose). So: the SD host is
+++# unbound first (arlink.ko never goes away under a live chip), the sequencer
+++# is unbound and bound again (its probe asserts reset), then the host is bound
+++# again (power-on releases reset, the chip comes up in its boot ROM), and
+++# arlink.ko uploads IMAGE (and CONFIG over the image's own).
+++set -eu
+++dir=${1:?} image=${2:?} config=${3:-}
+++mmc=/sys/bus/platform/drivers/dwmmc_artosyn
+++host=1b00000.mmc
+++pwrseq=/sys/bus/platform/drivers/ar9311-radio-pwrseq
+++dev=
+++for d in "$pwrseq"/*; do
+++	[ -L "$d" ] && [ -e "$d/driver" ] || continue
+++	dev=${d##*/}
+++done
+++[ -n "$dev" ] || { echo "chip-load: no radio power sequencer bound" >&2; exit 1; }
+++
+++[ ! -e "$mmc/$host" ] || echo "$host" > "$mmc/unbind"
+++! grep -q '^arlink ' /proc/modules || rmmod arlink
+++echo "$dev" > "$pwrseq/unbind"
+++echo "$dev" > "$pwrseq/bind"
+++echo "$host" > "$mmc/bind"
+++printf %s "$dir" > /sys/module/firmware_class/parameters/path
+++modprobe arlink fw_name="$image" cfg_name="$config"
+++i=0
+++while [ ! -c /dev/arlink0 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+++[ -c /dev/arlink0 ] || { dmesg | grep -iE 'arlink|mmc0' | tail -8 >&2; exit 1; }
+++dmesg | grep -E 'arlink.*(uploaded|running)' | tail -2
++diff --git a/boards/ascent-f401/radio-start b/boards/ascent-f401/radio-start
++new file mode 100755
++--- /dev/null
+++++ b/boards/ascent-f401/radio-start
++@@ -0,0 +1,9 @@
+++#!/bin/sh
+++# Back from bridge mode: the unit's own firmware and calibrated config (made
+++# at boot by S44ar9311-radio) in its chip again, then kestrel-gnd.
+++set -eu
+++firmware=open8030.img
+++config=open8030.json
+++[ ! -r /etc/default/ar9311-radio ] || . /etc/default/ar9311-radio
+++/usr/libexec/fpvos-usb/chip-load /lib/firmware "$firmware" "$config"
+++[ ! -x /etc/init.d/S60kestrel-gnd ] || /etc/init.d/S60kestrel-gnd start
++diff --git a/boards/ascent-f401/radio-stop b/boards/ascent-f401/radio-stop
++new file mode 100755
++--- /dev/null
+++++ b/boards/ascent-f401/radio-stop
++@@ -0,0 +1,5 @@
+++#!/bin/sh
+++# Bridge mode: the radio becomes the host's. Kestrel closes the chip as it
+++# stops (closing the client deinitializes the radio).
+++set -eu
+++[ ! -x /etc/init.d/S60kestrel-gnd ] || /etc/init.d/S60kestrel-gnd stop
+diff --git a/br-external/package/kestrel-native/Config.in b/br-external/package/kestrel-native/Config.in
+index cdc4e58..e3a103c 100644
+--- a/br-external/package/kestrel-native/Config.in
++++ b/br-external/package/kestrel-native/Config.in
+@@ -1,6 +1,6 @@
+ config BR2_PACKAGE_KESTREL_NATIVE
+ 	bool "Kestrel native AR9311 boot runtime"
+-	depends on BR2_FPVOS_BOARD_ASCENT_VRX || BR2_FPVOS_BOARD_P1_GOGGLE || BR2_FPVOS_BOARD_P1_GND || BR2_FPVOS_BOARD_SKYZONE_STEADYDIGITAL
++	depends on BR2_FPVOS_BOARD_ASCENT_VRX || BR2_FPVOS_BOARD_ASCENT_F401 || BR2_FPVOS_BOARD_P1_GOGGLE || BR2_FPVOS_BOARD_P1_GND || BR2_FPVOS_BOARD_SKYZONE_STEADYDIGITAL
+ 	help
+ 	  Install a static, read-only Kestrel runtime and boot
+ 	  supervisor.
+diff --git a/build.sh b/build.sh
+index 6838cf2..5724641 100755
+--- a/build.sh
++++ b/build.sh
+@@ -74,6 +74,7 @@ need_native_runtime() {
+ ASCENT_VRX_PRO_OUT="$ROOT/output/ascent-vrx-pro"
+ AIR_OUT="$ROOT/output/ascent-lite"
+ ASCENT_VRX_OUT="$ROOT/output/ascent-vrx"
++ASCENT_F401_OUT="$ROOT/output/ascent-f401"
+ P1_GOGGLE_OUT="$ROOT/output/p1-goggle"
+ P1_GND_OUT="$ROOT/output/p1-gnd"
+ STEADYDIGITAL_OUT="$ROOT/output/skyzone-steadydigital"
+@@ -167,6 +168,20 @@ case "${1:-all}" in
+               make -C "$ASCENT_VRX_OUT" ;;
+       *) echo "usage: $0 ascent-vrx [config|kernel|all]" >&2; exit 1 ;;
+     esac ;;
++  ascent-f401)
++    # Experimental CX10 board target (see board/ascent-f401/README.md):
++    # a clean in-tree build's colours are still garbled, and the radio
++    # needs the Open8030 ascent-f401.c profile. The shared "ascent"
++    # native runtime is used, as for ascent-vrx.
++    case "${2:-all}" in
++      config) make -C "$BR" BR2_EXTERNAL="$EXT" O="$ASCENT_F401_OUT" ascentf401_defconfig ;;
++      kernel) make -C "$BR" BR2_EXTERNAL="$EXT" O="$ASCENT_F401_OUT" ascentf401_defconfig
++              make -C "$ASCENT_F401_OUT" linux-reconfigure ;;
++      all)    need_native_runtime ascent
++              make -C "$BR" BR2_EXTERNAL="$EXT" O="$ASCENT_F401_OUT" ascentf401_defconfig
++              make -C "$ASCENT_F401_OUT" ;;
++      *) echo "usage: $0 ascent-f401 [config|kernel|all]" >&2; exit 1 ;;
++    esac ;;
+   air)
+     case "${2:-all}" in
+       config) make -C "$BR" BR2_EXTERNAL="$EXT" O="$AIR_OUT" ascentlite_defconfig ;;
+-- 
+2.43.0
+

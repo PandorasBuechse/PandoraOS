@@ -1,0 +1,37 @@
+From abb852587db74a2132af0bbe61d1910c47c49f5e Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:10:19 +0100
+Subject: [PATCH 10/13] Goggles check: the installer cannot start while a gate
+ has failed
+
+The installer's readiness helper does not look for bad blocks, so the report
+said "ready ok" next to a bad block in the kernel area.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-f401/check/check.c        | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+index 655b126..e075157 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+@@ -122,9 +122,14 @@ static void make_report(void)
+ 	size_t used = take(REPORT, report, sizeof(report) - 256);
+ 	take(REPORT ".helper", reason, sizeof(reason));
+ 	reason[strcspn(reason, "\r\n")] = 0;
++	/* The helper does not look for bad blocks: whatever a gate found is in the way too. */
++	if (gates && !ready) {
++		ready = 1;
++		snprintf(reason, sizeof(reason), "a check above failed");
++	}
+ 	snprintf(report + used, sizeof(report) - used, "ready %s %s\nresult %s\n", ready ? "bad" : "ok",
+ 		 ready ? reason[0] ? reason : "readiness check failed" : "the installer would start",
+-		 gates || ready ? "bad" : "ok");
++		 ready ? "bad" : "ok");
+ }
+ static int dispatch(const unsigned char *h, const unsigned char *payload, uint32_t n)
+ {
+-- 
+2.43.0
+

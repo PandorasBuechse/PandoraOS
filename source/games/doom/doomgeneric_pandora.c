@@ -146,7 +146,7 @@ typedef struct {
     const uint8_t *data;   // unsigned 8 bit, mono
     uint32_t len;          // samples
     uint32_t step;         // source samples per output sample, 16.16
-    uint32_t pos;          // 16.16
+    uint64_t pos;          // 48.16: a sound can be longer than 65535 samples (Freedoom's DSBRSSIT)
     float gl, gr;
     int active;
     int sfx_id;
@@ -181,7 +181,7 @@ static void mix_voices(int16_t *out, int frames)
         Voice *v = &voices[c];
         if (!v->active) continue;
         for (int i = 0; i < frames; i++) {
-            const uint32_t idx = v->pos >> 16;
+            const uint64_t idx = v->pos >> 16;
             if (idx >= v->len) { v->active = 0; break; }
             const float s = ((int) v->data[idx] - 128) * 256.0f * 0.75f;
             int l = out[2 * i] + (int) (s * v->gl);
@@ -194,12 +194,9 @@ static void mix_voices(int16_t *out, int frames)
     pthread_mutex_unlock(&voice_mu);
 }
 
-// Runs from the start, sound card or not: the music's timers run on the
-// samples this thread asks for, and Doom's music start waits for them.
-static void *sound_thread(void *arg)
+static struct pcm *open_hdmi(void)
 {
-    (void) arg;
-    int16_t buf[PERIOD * 2];
+    static int said = 0;   // why there is no sound: once
     struct pcm *pcm = NULL;
     const int card = hdmi_card();
     if (card >= 0) {
@@ -212,24 +209,46 @@ static void *sound_thread(void *arg)
         cfg.period_count = 4;
         pcm = pcm_open((unsigned) card, 0, PCM_OUT, &cfg);
         if (!pcm || !pcm_is_ready(pcm)) {
-            printf("doom: HDMI sound card %d not ready: %s - no sound\n", card, pcm ? pcm_get_error(pcm) : "?");
+            if (!said) printf("doom: HDMI sound card %d not ready: %s - trying again\n", card, pcm ? pcm_get_error(pcm) : "?");
+            said = 1;
             if (pcm) pcm_close(pcm);
             pcm = NULL;
         } else {
             printf("doom: sound on HDMI card %d, 48 kHz\n", card);
             sound_ok = 1;
+            said = 0;
         }
     } else {
-        printf("doom: no HDMI sound card - no sound\n");
+        if (!said) printf("doom: no HDMI sound card - no sound\n");
+        said = 1;
     }
+    return pcm;
+}
+
+// Runs from the start, sound card or not: the music's timers run on the
+// samples this thread asks for, and Doom's music start waits for them.
+static void *sound_thread(void *arg)
+{
+    (void) arg;
+    int16_t buf[PERIOD * 2];
+    struct pcm *pcm = open_hdmi();
     uint64_t next = 0;
+    int waited = 0;   // periods without a card
     for (;;) {
+        // Taken (a voice prompt holds it for 1.5 s) or gone: again each second.
+        if (!pcm && ++waited >= RATE / PERIOD) { waited = 0; pcm = open_hdmi(); }
         memset(buf, 0, sizeof buf);
         mix_voices(buf, PERIOD);
         OPL_Pandora_Mix(buf, PERIOD, music_gain);
         if (pcm) {
             if (pcm_writei(pcm, buf, PERIOD) < 0) {
-                // An underrun: tinyalsa prepares the stream again on the next write.
+                // tinyalsa has already tried again after an underrun: the card
+                // is gone. On without it, at the clock's pace.
+                printf("doom: HDMI sound write failed: %s\n", pcm_get_error(pcm));
+                pcm_close(pcm);
+                pcm = NULL;
+                next = 0;
+                waited = 0;
             }
         } else {
             // No card: keep the music's clock going in real time. For tests

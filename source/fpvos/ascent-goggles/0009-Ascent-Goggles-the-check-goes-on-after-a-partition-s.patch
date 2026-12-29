@@ -1,0 +1,217 @@
+From 20431e26f4fecf5b9f7948134b60884a23c966b5 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:08:03 +0100
+Subject: [PATCH 09/13] Ascent Goggles: the check goes on after a partition
+ string it does not know
+
+One run tells everything: the kernel's partitions, both GPTs, and the places
+PandoraOS would use, looked at through the whole flash. Without a readable GPT
+kernel, device tree and both system banks are looked at. Reading only, and the
+installer's own check still refuses such a unit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../backends/ascent-f401/check/check.c        |   2 +-
+ .../backends/ascent-f401/check/nand-check.h   | 123 ++++++++++++++++--
+ tools/fpvos-update/tests/test_check_f401.py   |   5 +
+ 3 files changed, 118 insertions(+), 12 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+index 1740cc0..655b126 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+@@ -37,7 +37,7 @@
+ 
+ int fpvos_nand_main(int, char **);
+ static int port;
+-static char report[4096];
++static char report[8192];
+ 
+ static int io(void *buf, size_t n, int writing)
+ {
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+index a811ebc..a9b7fa5 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+@@ -4,6 +4,7 @@
+  *   NAME ok|bad VALUE
+  * Nothing in it names the unit: no serial number is read. */
+ static int failed;
++static char cmdline[4096], *map; /* the kernel's mtdparts argument, or NULL */
+ static void line(const char *name, int ok, const char *format, ...)
+ 	__attribute__((format(printf, 3, 4)));
+ static void line(const char *name, int ok, const char *format, ...)
+@@ -42,7 +43,7 @@ static void app_version(char *out, size_t size)
+ }
+ static void report_board(int known)
+ {
+-	char model[128] = "?", type[64], cmdline[4096] = "";
++	char model[128] = "?", type[64];
+ 	struct utsname uts;
+ 	read_text("/proc/device-tree/model", model, sizeof(model));
+ 	app_version(type, sizeof(type));
+@@ -52,7 +53,7 @@ static void report_board(int known)
+ 	line("kernel", kernel, "%s", uts.release);
+ 	line("board", !strcmp(type, "Gnd"), "BOARD_TYPE=%s", type);
+ 	/* only this argument: the rest of the command line is nobody's business */
+-	char *map = strstr(cmdline, "mtdparts=");
++	map = strstr(cmdline, "mtdparts=");
+ 	if (map)
+ 		map[strcspn(map, " ")] = 0;
+ 	int same = map && !strncmp(map, stock_mtd_prefix, sizeof(stock_mtd_prefix) - 1) &&
+@@ -60,6 +61,85 @@ static void report_board(int known)
+ 	line("mtdparts", same, "%s", same ? "as expected" : map ? map : "none");
+ 	line("identity", known, "%s", known ? "accepted" : "the installer would refuse this unit");
+ }
++/* Where the partition string puts NAME on the flash. 0 found, -1 not (or twice). */
++static int map_find(const char *name, uint64_t *offset, uint64_t *size)
++{
++	const char *p = map ? strstr(map, "spi32766.1:") : NULL;
++	uint64_t next = 0;
++	int found = 0;
++	if (!p)
++		return -1;
++	for (p += 11; *p && *p != ';'; p += *p == ',') {
++		char *end;
++		uint64_t n = 0, at = next;
++		if (*p == '-') { /* the rest: always the last one */
++			end = (char *)p + 1;
++		} else {
++			n = strtoull(p, &end, 0);
++			if (end == p)
++				return -1;
++			unsigned shift = *end == 'k' || *end == 'K' ? 10 : *end == 'm' || *end == 'M' ? 20 : *end == 'g' || *end == 'G' ? 30 : 0;
++			n <<= shift;
++			end += !!shift;
++		}
++		p = end;
++		if (*p == '@') {
++			at = strtoull(p + 1, &end, 0);
++			unsigned shift = *end == 'k' || *end == 'K' ? 10 : *end == 'm' || *end == 'M' ? 20 : 0;
++			at <<= shift;
++			p = end + !!shift;
++		}
++		if (*p == '(') {
++			size_t len = strcspn(++p, ")");
++			if (len == strlen(name) && !strncmp(p, name, len)) {
++				*offset = at;
++				*size = n;
++				found++;
++			}
++			p += len;
++		}
++		p += strcspn(p, ",;");
++		next = at + n;
++	}
++	return found == 1 ? 0 : -1;
++}
++/* Another map than the one known: what the kernel made of it, for the reader. */
++static void report_list(void)
++{
++	char text[1500] = "", path[64], name[64], size[32];
++	size_t used = 0;
++	for (unsigned i = 0; i < 64 && used < sizeof(text); i++) {
++		snprintf(path, sizeof(path), "/sys/class/mtd/mtd%u/name", i);
++		if (read_text(path, name, sizeof(name)))
++			continue;
++		snprintf(path, sizeof(path), "/sys/class/mtd/mtd%u/size", i);
++		if (read_text(path, size, sizeof(size)))
++			strcpy(size, "0");
++		used += snprintf(text + used, sizeof(text) - used, "%s%s 0x%llx", used ? ", " : "", name, strtoull(size, NULL, 0));
++	}
++	line("mtd", 1, "%s", used ? text : "none");
++}
++/* The same for a unit the installer would refuse: its partitions' names say
++ * nothing there, so the bad blocks are looked for through the whole flash, at
++ * the place PandoraOS would use. MASTER: the whole flash is open. */
++static void report_place(struct part *p, const char *name, const char *here, int master)
++{
++	uint64_t offset = 0, size = 0;
++	unsigned bad = 0;
++	char where[96] = "", blocks[48] = "bad blocks not looked for";
++	int found = !map_find(here, &offset, &size), same = found && offset == p->offset && size == p->size;
++	for (loff_t at = p->offset; master && at < (loff_t)p->offset + p->size; at += BLOCK)
++		bad += !!ioctl(parts[0].fd, MEMGETBADBLOCK, &at);
++	if (master && bad)
++		snprintf(blocks, sizeof(blocks), "%u bad blocks", bad);
++	else if (master)
++		snprintf(blocks, sizeof(blocks), "no bad blocks");
++	if (found && !same)
++		snprintf(where, sizeof(where), " expected, here 0x%llx+0x%llx", (unsigned long long)offset, (unsigned long long)size);
++	else if (!found)
++		snprintf(where, sizeof(where), " expected, no single %s in mtdparts", here);
++	line(name, same && master && !bad, "0x%x+0x%x%s, %s", p->offset, p->size, where, blocks);
++}
+ static void report_part(struct part *p, const char *name, uint32_t offset)
+ {
+ 	struct mtd_info_user info;
+@@ -92,20 +172,41 @@ int main(int argc, char **argv)
+ 		fprintf(stderr, "Gnd401 root-only NAND backend\n");
+ 		return 2;
+ 	}
+-	if (!known)
+-		return 1;
+-	int gpt = !open_part(&parts[0], 0) && !layout();
++	/* The report goes on with a unit the installer refuses, so that one run tells
++	 * everything. Only this process, which ends with the report, takes it for
++	 * Caddx' system; the installer's own check (preflight) runs in another one. */
++	if (report && !known) {
++		stock_runtime = 1;
++		report_list();
++	}
++	int master = !open_part(&parts[0], 0), gpt = master && !layout();
+ 	if (report) {
++		static const char *const target[] = {"nand-userapp0", "nand-userapp1"};
+ 		line("gpt", gpt, "%s", gpt ? stock_bank ? "Caddx runs from userapp1" : "Caddx runs from userapp0"
+-					   : "invalid geometry, checksum or bank selection");
++				     : master ? "invalid geometry, checksum or bank selection"
++					      : "whole flash not found, or with another size or geometry");
++		for (unsigned i = 1; i < 5; i++) {
++			struct part *p = &parts[i < 3 ? i : 3];
++			if (i > 2) { /* the bank Caddx does not run from; without a GPT nobody knows which: both */
++				if (gpt && i - 3 == stock_bank)
++					continue;
++				p->offset = i == 3 ? 0x11a0000 : 0x26a0000;
++				if (!gpt)
++					stock_bank = i == 3;
++			}
++			const char *name = i == 1 ? "nand-kernel" : i == 2 ? "nand-dtb" : target[i - 3];
++			if (known)
++				report_part(p, name, p->offset);
++			else
++				report_place(p, name, name + 5, master);
++		}
+ 		if (!gpt)
+ 			return 1;
+-		report_part(&parts[1], "nand-kernel", parts[1].offset);
+-		report_part(&parts[2], "nand-dtb", parts[2].offset);
+-		report_part(&parts[3], stock_bank ? "nand-userapp0" : "nand-userapp1", parts[3].offset);
+ 		int free_target = !writable_ubi_detached();
+-		line("ubi", free_target, "%s", free_target ? "nothing uses the target area" : "something uses the target area");
+-		return failed;
++		line("ubi", free_target, "%s", free_target ? "nothing uses the target area"
++						: known ? "something uses the target area"
++							: "a flash volume is in use that is not known here, or it is in the target area");
++		return failed || !known;
+ 	}
+ 	if (!gpt) {
+ 		fprintf(stderr, "invalid GPT geometry/CRC/generation/bank selection; no writes\n");
+diff --git a/tools/fpvos-update/tests/test_check_f401.py b/tools/fpvos-update/tests/test_check_f401.py
+index 295b271..08b288d 100644
+--- a/tools/fpvos-update/tests/test_check_f401.py
++++ b/tools/fpvos-update/tests/test_check_f401.py
+@@ -35,6 +35,11 @@ class Check(unittest.TestCase):
+                 p = t / B / 'check/nand-check.h'; s = p.read_text(); a = '	int known = board();\n'
+                 self.assertEqual(s.count(a), 1); p.write_text(s.replace(a, a + '	' + line + '\n'))
+             r, _ = self.build(change); self.assertNotEqual(r.returncode, 0, line)
++    def test_installer_check_unchanged(self):
++        # only the report goes on with a unit it does not know; what decides ("preflight") still stops there
++        s = (ROOT / B / 'check/nand-check.h').read_text(); m = s[s.index('int main('):]
++        self.assertLess(m.index('else if (!known)'), m.index('stock_runtime = 1')); self.assertEqual(s.count('stock_runtime = 1'), 1)
++        self.assertIn('if (report && !known) {\n		stock_runtime = 1;', m); self.assertIn('return failed || !known;', m)
+     def test_read_only_nodes(self):
+         s = (ROOT / B / 'check/bootstrap-ram.sh').read_text()
+         self.assertIn('c 90 $((number * 2 + 1))', s); self.assertNotIn('--bind /dev', s); self.assertEqual(s.count('c 90'), 1)
+-- 
+2.43.0
+

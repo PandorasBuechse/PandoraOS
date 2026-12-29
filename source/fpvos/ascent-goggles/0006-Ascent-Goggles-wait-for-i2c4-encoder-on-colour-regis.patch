@@ -1,0 +1,239 @@
+From de70a7a3da202815953c1a1edef15b039cf03c8e Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 01:38:01 +0100
+Subject: [PATCH 06/13] Ascent Goggles: wait for i2c4, encoder on, colour
+ registers readable
+
+S45 waits up to 3 s for the bias IC's I2C bus and its node, then goes on.
+The device tree switches the encoder on, as on the VRX. Kernel patch 0050 adds
+the read-only artosyn_vo.f401_regs; S45 logs it once there is a picture and
+prints it on "registers".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../board/ascent-f401/dts/ascent-f401.dts     |  3 +
+ ...-drm-artosyn-f401-registers-readable.patch | 75 +++++++++++++++++++
+ .../etc/init.d/S45ascent-f401-panel           | 51 ++++++++++++-
+ .../board/ascent-f401/tests/test_board401.py  | 10 +++
+ 4 files changed, 137 insertions(+), 2 deletions(-)
+ create mode 100644 br-external/board/ascent-f401/linux-patches/0050-drm-artosyn-f401-registers-readable.patch
+
+diff --git a/br-external/board/ascent-f401/dts/ascent-f401.dts b/br-external/board/ascent-f401/dts/ascent-f401.dts
+index 9cd5d1b..6acbc5b 100644
+--- a/br-external/board/ascent-f401/dts/ascent-f401.dts
++++ b/br-external/board/ascent-f401/dts/ascent-f401.dts
+@@ -124,6 +124,9 @@
+ 
+ &vpu {
+ 	status = "okay";
++	/* As on the VRX: without this the kernel offers the decoder only,
++	 * and a recording cannot be exported with the HUD in the picture. */
++	artosyn,enable-encoder;
+ 	memory-region = <&codec_memory>;
+ 	/* Decoder firmware: /lib/firmware/artosyn/chagall.bin. The blob
+ 	 * extracted from CX10 stock 18.21.17 (998,144 bytes, SHA-256
+diff --git a/br-external/board/ascent-f401/linux-patches/0050-drm-artosyn-f401-registers-readable.patch b/br-external/board/ascent-f401/linux-patches/0050-drm-artosyn-f401-registers-readable.patch
+new file mode 100644
+index 0000000..fe558aa
+--- /dev/null
++++ b/br-external/board/ascent-f401/linux-patches/0050-drm-artosyn-f401-registers-readable.patch
+@@ -0,0 +1,75 @@
++From: PandoraOS <pandoraos@users.noreply.github.com>
++Subject: [PATCH] drm: artosyn: let the CX10's colour registers be read
++
++Whether the panel's colours are right depends on three registers of the
++display output (0x088114b8, 0x08811f40, 0x08811f70), and what is proposed for
++them differs. The kernel has no /dev/mem. Add the read-only parameter
++artosyn_vo.f401_regs: the three as the hardware holds them while a picture is
++up, "off" otherwise. Nothing can be written through it, and on other boards it
++always says "off".
++---
++--- a/drivers/gpu/drm/artosyn/artosyn_vo.c
+++++ b/drivers/gpu/drm/artosyn/artosyn_vo.c
++@@ -145,6 +145,46 @@
++ 
++ #define to_ar_vo(d) container_of(d, struct ar_vo, drm)
++ 
+++/* The CX10's three colour format registers, for reading only: what the output
+++ * holds while a picture is up, "off" otherwise (the block may have no clock
+++ * then). The system has no /dev/mem, so this is how to look at them.
+++ */
+++static DEFINE_MUTEX(ar_vo_f401_lock);
+++static struct ar_vo *ar_vo_f401_live;
+++
+++static void ar_vo_f401_set_live(struct ar_vo *vo, bool on)
+++{
+++	if (vo->profile != AR_DISPLAY_F401)
+++		return;
+++	mutex_lock(&ar_vo_f401_lock);
+++	ar_vo_f401_live = on ? vo : NULL;
+++	mutex_unlock(&ar_vo_f401_lock);
+++}
+++
+++static int ar_vo_f401_regs_get(char *buf, const struct kernel_param *kp)
+++{
+++	struct ar_vo *vo;
+++	int n;
+++
+++	mutex_lock(&ar_vo_f401_lock);
+++	vo = ar_vo_f401_live;
+++	if (vo)
+++		n = sysfs_emit(buf, "0x088114b8=0x%08x 0x08811f40=0x%08x 0x08811f70=0x%08x\n",
+++			       readl(vo->regs + VO_DPI_FORMAT),
+++			       readl(vo->regs + VO_DPI_CTRL),
+++			       readl(vo->regs + VO_DVP_OUT_CTRL));
+++	else
+++		n = sysfs_emit(buf, "off\n");
+++	mutex_unlock(&ar_vo_f401_lock);
+++	return n;
+++}
+++
+++static const struct kernel_param_ops ar_vo_f401_regs_ops = {
+++	.get = ar_vo_f401_regs_get,
+++};
+++module_param_cb(f401_regs, &ar_vo_f401_regs_ops, NULL, 0444);
+++MODULE_PARM_DESC(f401_regs, "Ascent F401: colour format registers as the output holds them (read only)");
+++
++ static const u32 ar_vo_formats[] = {
++ 	DRM_FORMAT_YUV420,
++ 	DRM_FORMAT_XRGB8888,
++@@ -416,6 +456,7 @@
++ 
++ 	vo->cur_cfg |= VO_MAIN_START;
++ 	writel(vo->cur_cfg, vo->regs + VO_MAIN_CTRL);
+++	ar_vo_f401_set_live(vo, true);
++ 
++ 	drm_crtc_vblank_on(&pipe->crtc);
++ }
++@@ -441,6 +482,7 @@
++ 	struct ar_vo *vo = to_ar_vo(pipe->crtc.dev);
++ 	bool put;
++ 
+++	ar_vo_f401_set_live(vo, false);
++ 	spin_lock_irq(&vo->drm.event_lock);
++ 	put = ar_vo_geom_end(vo);
++ 	spin_unlock_irq(&vo->drm.event_lock);
+diff --git a/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel b/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
+index 218d874..d98b939 100755
+--- a/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
++++ b/br-external/board/ascent-f401/rootfs-overlay/etc/init.d/S45ascent-f401-panel
+@@ -16,7 +16,13 @@
+ # Called from inittab after S46kestrel-state and before media-start
+ # and the S60 modeset. Every step is best-effort and logged to
+ # /tmp/cx10-panel.log so a black screen can be diagnosed from the
+-# log alone; boot never blocks on display failures.
++# log alone; boot never blocks on display failures. The one thing it
++# waits for is the bias IC's I2C bus, WAIT_I2C_S seconds at most: with
++# the bus missing the panel would come up without its +/-6 V.
++#
++# "registers" prints the display output's three colour format registers
++# (read only, artosyn_vo.f401_regs); after a start they also go into the
++# log as soon as there is a picture.
+ #
+ # The GM8827C bridge gets no I2C init here: its bus/address is
+ # unidentified (i2c4/0x39 was tried on hardware and excluded), and
+@@ -30,6 +36,8 @@ log() {
+ }
+ 
+ PDWN_GPIO=20
++WAIT_I2C_S=3
++REGS=/sys/module/artosyn_vo/parameters/f401_regs
+ 
+ find_gpio_base() {
+     for chip in /sys/class/gpio/gpiochip*; do
+@@ -79,6 +87,39 @@ find_i2c4_bus() {
+     echo ""
+ }
+ 
++uptime_s() { cut -d. -f1 /proc/uptime 2>/dev/null || echo 0; }
++
++# The adapter and its node, or WAIT_I2C_S later without them. Bounded twice:
++# by the clock, and by the number of rounds should the clock not run.
++wait_i2c4() {
++    end=$(($(uptime_s) + WAIT_I2C_S)); n=0
++    while :; do
++        bus=$(find_i2c4_bus)
++        if [ -n "$bus" ] && [ -c "/dev/i2c-$bus" ]; then
++            [ $n = 0 ] || log "i2c4 came after $n waits"
++            return 0
++        fi
++        if [ "$(uptime_s)" -ge "$end" ] || [ $n -ge $((WAIT_I2C_S * 10)) ]; then
++            log "WARN i2c4 not there after ${WAIT_I2C_S} s (continuing)"
++            return 1
++        fi
++        n=$((n + 1)); sleep 0.1 2>/dev/null || sleep 1
++    done
++}
++
++registers() { cat "$REGS" 2>/dev/null || echo "not readable with this kernel"; }
++
++# In the background: there is no picture before the program's modeset.
++log_registers() {
++    i=0
++    while [ $i -lt 60 ]; do
++        r=$(registers)
++        case "$r" in 0x*) log "colour registers $r"; return 0 ;; not*) break ;; esac
++        i=$((i + 1)); sleep 1
++    done
++    log "colour registers: $r"
++}
++
+ configure_bias() {
+     bus=$(find_i2c4_bus)
+     if [ -z "$bus" ]; then
+@@ -155,6 +196,7 @@ start)
+     : > "$LOG" 2>/dev/null || true
+     log "start: LCD power sequence, PDWN=GPIO$PDWN_GPIO, gpio_base=$GPIO_BASE"
+     bias_ok=0
++    wait_i2c4 || true
+     configure_bias && bias_ok=1 || log "bias not set yet; again after VS_EN"
+     # LCD straps at stock levels, before any panel rail moves.
+     gpio_set 105 0 STRAP-UPDN || true
+@@ -175,6 +217,10 @@ start)
+     set_backlight || log "WARN backlight incomplete (continuing)"
+     gpio_set "$PDWN_GPIO" 1 PDWN || true
+     log "done: straps/rails/bias/backlight/PDWN(GPIO$PDWN_GPIO) sequence finished"
++    log_registers </dev/null >/dev/null 2>&1 &
++    ;;
++registers)
++    registers
+     ;;
+ stop)
+     log "stop: PDWN=GPIO$PDWN_GPIO"
+@@ -194,10 +240,11 @@ status)
+         echo -n "bias 0x3e reg00: "; i2cget -y "$bus" 0x3e 0x00 2>/dev/null || echo unreadable
+         echo -n "bias 0x3e reg01: "; i2cget -y "$bus" 0x3e 0x01 2>/dev/null || echo unreadable
+     fi
++    echo "colour registers: $(registers)"
+     ls /sys/class/backlight/ 2>/dev/null || echo "no /sys/class/backlight"
+     ls /dev/dri/ 2>/dev/null || echo "no /dev/dri"
+     ;;
+ *)
+-    echo "Usage: $0 {start|stop|status}" >&2; exit 2 ;;
++    echo "Usage: $0 {start|stop|status|registers}" >&2; exit 2 ;;
+ esac
+ exit 0
+diff --git a/br-external/board/ascent-f401/tests/test_board401.py b/br-external/board/ascent-f401/tests/test_board401.py
+index ca89f17..c2293cf 100755
+--- a/br-external/board/ascent-f401/tests/test_board401.py
++++ b/br-external/board/ascent-f401/tests/test_board401.py
+@@ -161,6 +161,16 @@ check("S45 no force-init / persist experiment flags",
+       "force-bridge-init" not in s45 and "strap105" not in s45
+       and "pdwn-gpio" not in s45)
+ 
++check("S45 waits for i2c4, with an end",
++      "WAIT_I2C_S=3" in s45 and s45.index("wait_i2c4 || true") < s45.index("gpio_set 105 0"))
++check("S45 only reads the colour registers",
++      "f401_regs" in s45 and not re.search(r'>\s*"?\$REGS', s45))
++check("dts encoder on for the export with HUD", "artosyn,enable-encoder;" in dts_code)
++regs = read(BOARD / "linux-patches/0050-drm-artosyn-f401-registers-readable.patch")
++check("patch 0050 registers read only",
++      ", NULL, 0444);" in regs and ".set" not in regs and "writel(" not in
++      "".join(l for l in regs.splitlines(True) if l.startswith("+")))
++
+ # The DC's output format and the DVP port's have to agree (RGB565).
+ patch = read(BOARD / "linux-patches/0049-drm-artosyn-ascent-f401-bt1120-profile.patch")
+ for needle in ["VO_F401_DPI_FORMAT 0", "VO_F401_DPI_CTRL 0x00110000", "VO_F401_DVP_CTRL 0x0010a109"]:
+-- 
+2.43.0
+

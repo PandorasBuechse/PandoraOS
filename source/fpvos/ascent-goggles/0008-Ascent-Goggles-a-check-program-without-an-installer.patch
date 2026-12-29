@@ -1,0 +1,676 @@
+From 048a78080d324bed3af29c94f85630bd4afe878c Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:19:46 +0100
+Subject: [PATCH 08/13] Ascent Goggles: a check program without an installer
+
+Started like the updater, from Caddx' clean hook out of RAM. It runs the
+installer's own gates, reports them line by line over USB and goes back to
+Caddx. nand.c is shared; built with FPVOS_CHECK_ONLY it holds no call that
+erases or writes, and the NAND nodes it gets are the kernel's read-only ones.
+The installer's binary is unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../ascent-f401/check/bootstrap-ram.sh        |  77 ++++++
+ .../backends/ascent-f401/check/bootstrap.sh   |   6 +
+ .../backends/ascent-f401/check/check.c        | 234 ++++++++++++++++++
+ .../backends/ascent-f401/check/nand-check.h   | 124 ++++++++++
+ .../fpvos-update/backends/ascent-f401/nand.c  |  36 +++
+ tools/fpvos-update/build-check-f401.sh        |  22 ++
+ tools/fpvos-update/tests/test_check_f401.py   |  41 +++
+ 7 files changed, 540 insertions(+)
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap-ram.sh
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap.sh
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+ create mode 100644 br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+ create mode 100755 tools/fpvos-update/build-check-f401.sh
+ create mode 100644 tools/fpvos-update/tests/test_check_f401.py
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap-ram.sh b/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap-ram.sh
+new file mode 100644
+index 0000000..f714af3
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap-ram.sh
+@@ -0,0 +1,77 @@
++#!/bin/sh
++# Check only: the installer's bootstrap-ram.sh with three differences.
++# 1. A failure goes back to Caddx by itself; there is nothing half written.
++# 2. The USB name says what it is.
++# 3. The NAND's nodes are the kernel's read-only ones (odd minors): opening one
++#    of them for writing is refused there, whatever a program tries.
++set -eu
++fail() { echo "check program failed: $*; back to Caddx" >&2; sync; reboot -f; exit 1; }
++trap '[ $? = 0 ] || fail "unexpected end"' EXIT
++work=${1:?missing RAM directory}
++case "$work" in /tmp/fpvos-bootstrap.*) ;; *) fail 'invalid RAM directory' ;; esac
++[ "$0" = "$work/prepare.sh" ] || fail 'not executing embedded RAM script'
++root=$work/root
++PATH=$root/bin:$root/usr/sbin:$root/usr/libexec
++export PATH
++[ "$(id -u)" = 0 ] || fail 'root required'
++cd "$work"
++[ -x /etc/ota-prepare.sh ] || fail 'missing stock preparation'
++/bin/sh /etc/ota-prepare.sh real_do || fail 'stock storage preparation'
++# The stock media and upgrade processes must never compete with our receiver.
++for process in ar_fpv_upgrade ar_ldy_gnd GlassesUI daemon_sdio; do
++    if pidof "$process" >/dev/null; then fail "unexpected active process $process"; fi
++done
++for gpio in 9 10; do
++    [ -d "/sys/class/gpio/gpio$gpio" ] || echo "$gpio" >/sys/class/gpio/export
++    echo out >"/sys/class/gpio/gpio$gpio/direction"
++done
++echo 1 >/sys/class/gpio/gpio9/value
++echo 0 >/sys/class/gpio/gpio10/value
++# Do not call stock usb_gadget_configfs.sh: it adds an askfirst shell on ttyGS0.
++[ -d /sys/class/udc/8000000.usb ] || fail 'unexpected USB controller'
++if [ ! -d /sys/kernel/config/usb_gadget ]; then
++    mount -t configfs none /sys/kernel/config || fail 'configfs'
++fi
++for binding in /sys/kernel/config/usb_gadget/*/UDC; do
++    [ ! -e "$binding" ] || [ -z "$(cat "$binding")" ] || fail 'USB controller already owned'
++done
++gadget=/sys/kernel/config/usb_gadget/fpvos-bootstrap
++mkdir "$gadget" || fail 'gadget already exists'
++echo 0x1d6b >"$gadget/idVendor"
++echo 0x0104 >"$gadget/idProduct"
++echo 0x0200 >"$gadget/bcdUSB"
++echo 0x02 >"$gadget/bDeviceClass"
++mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409"
++echo Caddx >"$gadget/strings/0x409/manufacturer"
++echo 'Ascent Goggles CX10 - PandoraOS [check only]' >"$gadget/strings/0x409/product"
++echo pandoraos-check-f401 >"$gadget/strings/0x409/serialnumber"
++echo 'Check only' >"$gadget/configs/c.1/strings/0x409/configuration"
++echo 250 >"$gadget/configs/c.1/MaxPower"
++mkdir "$gadget/functions/acm.usb0"
++ln -s "$gadget/functions/acm.usb0" "$gadget/configs/c.1/acm.usb0"
++echo 8000000.usb >"$gadget/UDC"
++if [ ! -e /dev/ttyGS0 ]; then
++    IFS=: read -r major minor </sys/class/tty/ttyGS0/dev
++    case "$major:$minor" in *[!0-9:]*|:*) fail 'invalid serial device numbers';; esac
++    mknod -m 600 /dev/ttyGS0 c "$major" "$minor"
++fi
++[ -c /dev/ttyGS0 ] || fail 'missing USB serial'
++[ "$(cat "$gadget/strings/0x409/serialnumber")" = pandoraos-check-f401 ] || fail 'USB identity'
++[ "$(cat "$gadget/UDC")" = 8000000.usb ] || fail 'USB not bound'
++for fd in /proc/[0-9]*/fd/*; do
++    [ "$(readlink "$fd" 2>/dev/null || :)" != /dev/ttyGS0 ] || fail 'USB serial already in use'
++done
++mount -t tmpfs none "$root/dev" || fail 'RAM device view'
++mknod -m 600 "$root/dev/null" c 1 3 || fail 'null device'
++IFS=: read -r major minor </sys/class/tty/ttyGS0/dev || fail 'serial device numbers'
++mknod -m 600 "$root/dev/ttyGS0" c "$major" "$minor" || fail 'serial device'
++for name in /sys/class/mtd/mtd*/name; do
++    number=${name#/sys/class/mtd/mtd}; number=${number%/name}
++    case "$number" in *[!0-9]*) continue ;; esac
++    mknod -m 400 "$root/dev/mtd$number" c 90 $((number * 2 + 1)) || fail 'read-only NAND view'
++done
++mount --bind /proc "$root/proc" || fail 'RAM process view'
++mount --bind /sys "$root/sys" || fail 'RAM sysfs view'
++# Chroot isolates paths; the root itself lives entirely on the verified tmpfs.
++trap - EXIT
++exec chroot "$root" /bin/sh -c 'export PATH=/bin:/usr/sbin:/usr/libexec; while :; do /usr/sbin/fpvos-update serve /dev/ttyGS0; sleep 1; done'
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap.sh b/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap.sh
+new file mode 100644
+index 0000000..64a74e6
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/bootstrap.sh
+@@ -0,0 +1,6 @@
++#!/bin/sh
++# Check only. Sourced by stock's consumed one-shot web: clean hook. No firmware writes anywhere in here.
++[ "${flagfile:-}" = /factory/sirius-clean-system-flag ] && [ ! -e "$flagfile" ] || exit 1
++chmod 700 /usrdata/fpvos-update
++export FPVOS_BOOTSTRAP_HOOK=stock-clean
++exec /usrdata/fpvos-update bootstrap
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+new file mode 100644
+index 0000000..1740cc0
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+@@ -0,0 +1,234 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* "Check only": started like the installer (bootstrap.c, from Caddx' own clean
++ * hook, out of RAM), answers three requests over USB and goes back to Caddx.
++ *   60 FIND_DEVICE  who answers, by a name of its own
++ *   203             the report of the gates (nand-check.h)
++ *   3 "reboot"      back to Caddx
++ * Everything else is refused, uploads too: there is no installer in here, the
++ * NAND's code comes without the calls that erase or write (nand.c), and the
++ * nodes it gets are the kernel's read-only ones (prepare.sh). With nobody
++ * asking for IDLE_SECONDS it goes back to Caddx by itself. */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/reboot.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <termios.h>
++#include <time.h>
++#include <unistd.h>
++#include "board.h"
++#include "bootstrap.h"
++#include "fpvos-bytes.h"
++
++#define HEADER 36
++#define MAX_REQUEST (1024U * 1024)
++#ifndef IDLE_SECONDS
++#define IDLE_SECONDS 300
++#endif
++#define REPORT "/run/fpvos-update/report"
++#define HELPER "/usr/libexec/fpvos-update-backend"
++
++int fpvos_nand_main(int, char **);
++static int port;
++static char report[4096];
++
++static int io(void *buf, size_t n, int writing)
++{
++	unsigned char *p = buf;
++	while (n) {
++		struct pollfd f = {.fd = port, .events = writing ? POLLOUT : POLLIN};
++		int r = poll(&f, 1, 30000);
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r <= 0 || !(f.revents & f.events))
++			return -1;
++		ssize_t k = writing ? write(port, p, n) : read(port, p, n);
++		if (k < 0 && (errno == EINTR || errno == EAGAIN))
++			continue;
++		if (k <= 0)
++			return -1;
++		p += k;
++		n -= k;
++	}
++	return 0;
++}
++static int reply(const unsigned char *request, const void *body, uint32_t n)
++{
++	unsigned char h[HEADER];
++	memcpy(h, request, HEADER);
++	h[6] = 2;
++	h[7] = 0;
++	fpvos_put_le32(h + 20, n);
++	fpvos_put_le32(h + 32, 0);
++	fpvos_put_le32(h + 32, ~fpvos_crc32_update(fpvos_crc32_update(~0U, h, HEADER), body, n));
++	return io(h, HEADER, 1) || io((void *)body, n, 1);
++}
++static int answer(const unsigned char *h, int status, const char *text)
++{
++	unsigned char body[80] = {0};
++	uint32_t cmd = fpvos_get_le32(h + 12);
++	unsigned at = cmd == 0x74 || cmd == 0x75 ? 12 : 0; /* the file replies' counters: zero */
++	fpvos_put_le32(body + at, (uint32_t)status);
++	snprintf((char *)body + at + 4, 64, "%s", text);
++	return reply(h, body, at ? 80 : 68);
++}
++static void back_to_caddx(void)
++{
++	sync();
++	reboot(RB_AUTOBOOT);
++	execl("/bin/reboot", "reboot", "-f", (char *)NULL);
++}
++/* Runs a program with its output (and errors) in FILE; its exit status. */
++static int run(const char *file, int fd, char *const argv[])
++{
++	int status;
++	pid_t p = fork();
++	if (!p) {
++		int out = open(file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++		if (out < 0 || dup2(out, fd) < 0)
++			_exit(127);
++		execv(argv[0], argv);
++		_exit(127);
++	}
++	if (p < 0)
++		return -1;
++	while (waitpid(p, &status, 0) < 0)
++		if (errno != EINTR)
++			return -1;
++	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++}
++static size_t take(const char *file, char *out, size_t size)
++{
++	FILE *f = fopen(file, "r");
++	size_t n = f ? fread(out, 1, size - 1, f) : 0;
++	if (f)
++		fclose(f);
++	out[n] = 0;
++	return n;
++}
++/* The installer's own readiness check first, by its own helper; then the gates one by one. */
++static void make_report(void)
++{
++	char reason[128];
++	int gates = run(REPORT, STDOUT_FILENO, (char *[]){"/usr/sbin/ar9311-nandctl", "report", NULL});
++	int ready = run(REPORT ".helper", STDERR_FILENO, (char *[]){HELPER, "clean", NULL});
++	size_t used = take(REPORT, report, sizeof(report) - 256);
++	take(REPORT ".helper", reason, sizeof(reason));
++	reason[strcspn(reason, "\r\n")] = 0;
++	snprintf(report + used, sizeof(report) - used, "ready %s %s\nresult %s\n", ready ? "bad" : "ok",
++		 ready ? reason[0] ? reason : "readiness check failed" : "the installer would start",
++		 gates || ready ? "bad" : "ok");
++}
++static int dispatch(const unsigned char *h, const unsigned char *payload, uint32_t n)
++{
++	uint32_t cmd = fpvos_get_le32(h + 12);
++	if (cmd == 0x3c && !n) {
++		unsigned char b[300] = {0};
++		fpvos_put_le32(b, 65536);
++		snprintf((char *)b + 4, 32, "check 1");
++		snprintf((char *)b + 36, 32, "PandoraOS check");
++		snprintf((char *)b + 104, 64, "check only, nothing is written");
++		snprintf((char *)b + 168, 32, "pandoraos-check-f401");
++		snprintf((char *)b + 200, 32, "%s", fpvos_board.hardware);
++		snprintf((char *)b + 236, 64, "check only");
++		return reply(h, b, sizeof(b));
++	}
++	if (cmd == 0xcb && !n) {
++		unsigned char b[4 + sizeof(report)] = {0};
++		size_t len = strlen(report);
++		memcpy(b + 4, report, len);
++		return reply(h, b, 4 + len);
++	}
++	if (cmd == 3 && n == 32 && !strncmp((const char *)payload, "reboot", 32)) {
++		int r = answer(h, 0, "rebooting");
++		sleep(1);
++		back_to_caddx();
++		return r;
++	}
++	return answer(h, -1, "check only: this program cannot install or write");
++}
++static int64_t now(void)
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec;
++}
++static void serve(const char *tty)
++{
++	static unsigned char payload[MAX_REQUEST];
++	int64_t last;
++	umask(077);
++	signal(SIGHUP, SIG_IGN);
++	signal(SIGPIPE, SIG_IGN);
++	make_report();
++	fprintf(stderr, "%s", report);
++	last = now();
++	for (;;) { /* a framing error or a hangup: open the port again */
++		struct termios t;
++		port = open(tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
++		if (port >= 0 && !tcgetattr(port, &t)) {
++			cfmakeraw(&t);
++			t.c_cflag |= CLOCAL | CREAD;
++			t.c_cflag &= ~CRTSCTS;
++			tcsetattr(port, TCSANOW, &t);
++			for (;;) {
++				unsigned char h[HEADER];
++				struct pollfd pending = {.fd = port, .events = POLLIN};
++				if (now() - last >= IDLE_SECONDS)
++					break;
++				int ready = poll(&pending, 1, 500);
++				if (!ready || (ready < 0 && errno == EINTR))
++					continue;
++				if (ready < 0 || !(pending.revents & POLLIN) || io(h, HEADER, 0))
++					break;
++				uint32_t n = fpvos_get_le32(h + 20), crc = fpvos_get_le32(h + 32);
++				if (memcmp(h, "OTRA\xdc\x0c\x01", 8) || h[16] != 2 || h[17] || n > sizeof(payload) ||
++				    io(payload, n, 0))
++					break;
++				fpvos_put_le32(h + 32, 0);
++				int good = ~fpvos_crc32_update(fpvos_crc32_update(~0U, h, HEADER), payload, n) == crc;
++				if (good ? dispatch(h, payload, n) : answer(h, -1, "CRC mismatch"))
++					break;
++				if (good)
++					last = now();
++			}
++		}
++		if (port >= 0)
++			close(port);
++		if (now() - last >= IDLE_SECONDS) {
++			fprintf(stderr, "nobody asked for %d s: back to Caddx\n", IDLE_SECONDS);
++			back_to_caddx();
++		}
++		sleep(1);
++	}
++}
++int main(int argc, char **argv)
++{
++	const char *name = strrchr(argv[0], '/');
++	name = name ? name + 1 : argv[0];
++	if (!strcmp(name, "ar9311-nandctl"))
++		return fpvos_nand_main(argc, argv);
++	if (argc == 3 && !strcmp(argv[1], "serve"))
++		serve(argv[2]);
++	if (argc > 1 && !strcmp(argv[1], "bootstrap")) {
++		int r = fpvos_bootstrap_main(argc - 1, argv + 1);
++		if (r == 2)
++			return r;
++		/* It only comes back when it could not start. Caddx' flag is used up
++		 * already, so the next start is an ordinary one. */
++		unlink("/usrdata/fpvos-update");
++		unlink("/usrdata/fpvos-bootstrap.sh");
++		if (access("/factory/sirius-clean-system-flag", F_OK))
++			back_to_caddx();
++		return r;
++	}
++	fprintf(stderr, "Usage: check program, started by its bootstrap only\n");
++	return 2;
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+new file mode 100644
+index 0000000..a811ebc
+--- /dev/null
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* The end of nand.c in the check program: the gates the installer passes
++ * before its first write, one line each, read only.
++ *   NAME ok|bad VALUE
++ * Nothing in it names the unit: no serial number is read. */
++static int failed;
++static void line(const char *name, int ok, const char *format, ...)
++	__attribute__((format(printf, 3, 4)));
++static void line(const char *name, int ok, const char *format, ...)
++{
++	char text[1600];
++	va_list args;
++	va_start(args, format);
++	vsnprintf(text, sizeof(text), format, args);
++	va_end(args);
++	for (char *c = text; *c; c++)
++		if ((unsigned char)*c < ' ' || (unsigned char)*c > '~')
++			*c = '?';
++	printf("%s %s %s\n", name, ok ? "ok" : "bad", text);
++	if (!ok)
++		failed = 1;
++}
++/* Which unit this is: said, not demanded. The installer's bootstrap stops here
++ * without a word when the partition string differs; the check is for finding
++ * exactly that out, and it writes nothing either way. */
++int fpvos_stock_runtime_valid(void)
++{
++	return 1;
++}
++static void app_version(char *out, size_t size)
++{
++	char text[256];
++	snprintf(out, size, "?");
++	FILE *f = fopen("/etc/app.version", "r");
++	while (f && fgets(text, sizeof(text), f))
++		if (!strncmp(text, "BOARD_TYPE=", 11)) {
++			text[strcspn(text, "\r\n")] = 0;
++			snprintf(out, size, "%.40s", text + 11);
++		}
++	if (f)
++		fclose(f);
++}
++static void report_board(int known)
++{
++	char model[128] = "?", type[64], cmdline[4096] = "";
++	struct utsname uts;
++	read_text("/proc/device-tree/model", model, sizeof(model));
++	app_version(type, sizeof(type));
++	int kernel = !uname(&uts) && (!strcmp(uts.release, "4.9.38") || !strncmp(uts.release, "4.9.38-", 7));
++	read_text("/proc/cmdline", cmdline, sizeof(cmdline));
++	line("model", !strcmp(model, "Artosyn, Proxima Development Board"), "%s", model);
++	line("kernel", kernel, "%s", uts.release);
++	line("board", !strcmp(type, "Gnd"), "BOARD_TYPE=%s", type);
++	/* only this argument: the rest of the command line is nobody's business */
++	char *map = strstr(cmdline, "mtdparts=");
++	if (map)
++		map[strcspn(map, " ")] = 0;
++	int same = map && !strncmp(map, stock_mtd_prefix, sizeof(stock_mtd_prefix) - 1) &&
++		   (!map[sizeof(stock_mtd_prefix) - 1] || map[sizeof(stock_mtd_prefix) - 1] == ',');
++	line("mtdparts", same, "%s", same ? "as expected" : map ? map : "none");
++	line("identity", known, "%s", known ? "accepted" : "the installer would refuse this unit");
++}
++static void report_part(struct part *p, const char *name, uint32_t offset)
++{
++	struct mtd_info_user info;
++	if (open_part(p, 0) || ioctl(p->fd, MEMGETINFO, &info)) {
++		line(name, 0, "not found, or with another size or geometry");
++		return;
++	}
++	unsigned bad = 0, first = 0;
++	for (loff_t at = 0; at < p->size; at += BLOCK)
++		if (ioctl(p->fd, MEMGETBADBLOCK, &at) && !bad++)
++			first = at;
++	int writable = !!(info.flags & MTD_WRITEABLE);
++	if (bad)
++		line(name, 0, "0x%x+0x%x, %u bad blocks, first at 0x%x", offset, p->size, bad, first);
++	else
++		line(name, writable, "0x%x+0x%x, no bad blocks%s", offset, p->size,
++		     writable ? "" : ", read-only in this kernel");
++}
++int main(int argc, char **argv)
++{
++	int report = argc == 2 && !strcmp(argv[1], "report");
++	if (geteuid() || (!report && (argc != 2 || strcmp(argv[1], "preflight")))) {
++		fprintf(stderr, "Gnd401 check program: preflight or report; it cannot install\n");
++		return 2;
++	}
++	int known = board();
++	if (report)
++		report_board(known);
++	else if (!known) {
++		fprintf(stderr, "Gnd401 root-only NAND backend\n");
++		return 2;
++	}
++	if (!known)
++		return 1;
++	int gpt = !open_part(&parts[0], 0) && !layout();
++	if (report) {
++		line("gpt", gpt, "%s", gpt ? stock_bank ? "Caddx runs from userapp1" : "Caddx runs from userapp0"
++					   : "invalid geometry, checksum or bank selection");
++		if (!gpt)
++			return 1;
++		report_part(&parts[1], "nand-kernel", parts[1].offset);
++		report_part(&parts[2], "nand-dtb", parts[2].offset);
++		report_part(&parts[3], stock_bank ? "nand-userapp0" : "nand-userapp1", parts[3].offset);
++		int free_target = !writable_ubi_detached();
++		line("ubi", free_target, "%s", free_target ? "nothing uses the target area" : "something uses the target area");
++		return failed;
++	}
++	if (!gpt) {
++		fprintf(stderr, "invalid GPT geometry/CRC/generation/bank selection; no writes\n");
++		return 1;
++	}
++	for (unsigned i = 1; i < 4; i++)
++		if (open_part(&parts[i], 0)) {
++			fprintf(stderr, "NAND geometry/name/offset/bad-block preflight failed: %s\n", parts[i].name);
++			return 1;
++		}
++	if (writable_ubi_detached()) {
++		fprintf(stderr, "unsafe UBI attachment; no writes\n");
++		return 1;
++	}
++	return 0;
++}
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/nand.c b/br-external/package/fpvos-update/backends/ascent-f401/nand.c
+index 8f36a2a..a076508 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/nand.c
++++ b/br-external/package/fpvos-update/backends/ascent-f401/nand.c
+@@ -31,7 +31,25 @@
+ #include <sys/utsname.h>
+ #include <unistd.h>
+ #include "layout.h"
++#ifndef FPVOS_CHECK_ONLY
+ #include "stock-root.h"
++#else
++#include <stdarg.h>
++/* The check program (check/) shares this file's gates and nothing else: no
++ * code of it may name a call that changes a NAND, or it does not compile. */
++#undef MEMERASE
++#undef MEMERASE64
++#undef MEMWRITE
++#undef MEMWRITEOOB
++#undef MEMWRITEOOB64
++#undef MEMLOCK
++#undef MEMUNLOCK
++#undef MEMSETBADBLOCK
++#undef MTDFILEMODE
++#undef OTPLOCK
++#pragma GCC poison MEMERASE MEMERASE64 MEMWRITE MEMWRITEOOB MEMWRITEOOB64 MEMLOCK MEMUNLOCK MEMSETBADBLOCK
++#pragma GCC poison MTDFILEMODE OTPLOCK pwrite pwrite64 pwritev writev mmap execl execv execve popen system
++#endif
+ 
+ #define BLOCK 0x20000U
+ #define PAGE 2048U
+@@ -56,7 +74,9 @@ static struct part parts[] = {
+     {"dtb", 0x1140000, 0x60000, -1},
+     {"fpvos", 0x26a0000, 0x1500000, -1},
+ };
++#ifndef FPVOS_CHECK_ONLY
+ static unsigned char buffer[BLOCK], comparison[BLOCK];
++#endif
+ /* Stock exposes the same physical ranges through cmdline partitions. */
+ static int stock_runtime;
+ static unsigned stock_bank;
+@@ -65,6 +85,7 @@ static const char stock_mtd_prefix[] =
+     "256k(gpt0),256k(gpt1),512K(vendor),6M(factory),512K(bl31),384K(env0),"
+     "384K(env1),1M(uboot0),1M(uboot1),6M(kernel),384K(dtb),21M(userapp0),21M(userapp1),"
+     "22M(usr_data0),22M(usr_data1),22M(fpv_data)";
++#ifndef FPVOS_CHECK_ONLY
+ static void progress(unsigned percent, int state, const char *text)
+ {
+ 	FILE *f = fopen(WORK "/status.new", "w");
+@@ -76,11 +97,16 @@ static void progress(unsigned percent, int state, const char *text)
+ 	fclose(f);
+ 	rename(WORK "/status.new", WORK "/status");
+ }
++#endif
+ static int exact(int fd, void *data, size_t len, off_t at, int writing)
+ {
+ 	unsigned char *p = data;
+ 	while (len) {
++#ifndef FPVOS_CHECK_ONLY
+ 		ssize_t n = writing ? pwrite(fd, p, len, at) : pread(fd, p, len, at);
++#else
++		ssize_t n = writing ? -1 : pread(fd, p, len, at);
++#endif
+ 		if (n < 0 && errno == EINTR)
+ 			continue;
+ 		if (n <= 0)
+@@ -139,7 +165,11 @@ static int open_part(struct part *p, int writing)
+ 	closedir(d);
+ 	if (!node[0])
+ 		return -1;
++#ifndef FPVOS_CHECK_ONLY
+ 	p->fd = open(node, (writing ? O_RDWR : O_RDONLY) | O_SYNC | O_CLOEXEC);
++#else
++	p->fd = writing ? -1 : open(node, O_RDONLY | O_CLOEXEC);
++#endif
+ 	if (p->fd < 0)
+ 		return -1;
+ 	struct mtd_info_user info;
+@@ -189,10 +219,12 @@ static int board(void)
+ 	return 1;
+ }
+ 
++#ifndef FPVOS_CHECK_ONLY
+ int fpvos_stock_runtime_valid(void)
+ {
+ 	return board() && stock_runtime;
+ }
++#endif
+ 
+ static int writable_ubi_detached(void)
+ {
+@@ -237,6 +269,7 @@ static int layout(void)
+ 	parts[3].offset = stock_bank ? 0x11a0000 : 0x26a0000;
+ 	return 0;
+ }
++#ifndef FPVOS_CHECK_ONLY
+ static int verify(const char *package, const char *directory)
+ {
+ 	pid_t p = fork();
+@@ -760,3 +793,6 @@ int main(int argc, char **argv)
+ 	}
+ 	return result;
+ }
++#else
++#include "check/nand-check.h"
++#endif
+diff --git a/tools/fpvos-update/build-check-f401.sh b/tools/fpvos-update/build-check-f401.sh
+new file mode 100755
+index 0000000..36243f7
+--- /dev/null
++++ b/tools/fpvos-update/build-check-f401.sh
+@@ -0,0 +1,22 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0-or-later
++# build-check-f401.sh BUSYBOX OUT: the Ascent Goggles' "check only" program
++# (backends/ascent-f401/check). Neither the receiver, the package verifier nor
++# the installer goes in. CC: a static AArch64 compiler.
++set -eu
++busybox=$(realpath "$1") out=$(realpath -m "$2") CC=${CC:-aarch64-linux-gnu-gcc}
++src=$(realpath "$(dirname "$0")/../../br-external/package/fpvos-update")
++work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
++cp -r "$src"/. "$work"; cd "$work"; b=backends/ascent-f401
++mkdir resources; cp $b/profile.json $b/update-helper $b/check/bootstrap-ram.sh resources/
++cc() { $CC -mno-outline-atomics -O2 -Wall -Wextra -Werror -Isrc "$@"; }
++python3 generate-profile.py $b/profile.json profile.c
++cc -DFPVOS_CHECK_ONLY -ffunction-sections -Dmain=fpvos_nand_main -c $b/nand.c -o nand.o
++python3 embed-bootstrap.py "$busybox" resources resources.c
++cat >none.c <<'E'
++#include "board.h"
++int fpvos_board_image_valid(unsigned i, const unsigned char *d, size_t n, unsigned k) { (void)i; (void)d; (void)n; (void)k; return 0; }
++E
++cc -static -s -o fpvos-update $b/check/check.c nand.o none.c profile.c resources.c src/bootstrap-common.c $b/bootstrap.c
++[ -z "${OBJECT:-}" ] || cp nand.o "$OBJECT"
++install -D -m 0755 fpvos-update "$out"
+diff --git a/tools/fpvos-update/tests/test_check_f401.py b/tools/fpvos-update/tests/test_check_f401.py
+new file mode 100644
+index 0000000..295b271
+--- /dev/null
++++ b/tools/fpvos-update/tests/test_check_f401.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-or-later
++"""The Ascent Goggles' check program cannot write a NAND: what is not in it.
++BUSYBOX: a static AArch64 busybox. Needs aarch64-linux-gnu-gcc and objdump."""
++import os, re, shutil, subprocess, tempfile, unittest
++from pathlib import Path
++ROOT = Path(__file__).resolve().parents[3]
++B = 'br-external/package/fpvos-update/backends/ascent-f401/'
++BUSYBOX = os.environ.get('BUSYBOX')
++def tool(*a): return subprocess.run(['aarch64-linux-gnu-' + a[0], *map(str, a[1:])], capture_output=True, text=True, check=True).stdout
++
++@unittest.skipUnless(BUSYBOX and shutil.which('aarch64-linux-gnu-gcc'), 'BUSYBOX and the cross compiler')
++class Check(unittest.TestCase):
++    def build(self, change=lambda tree: None):
++        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); t = Path(t.name)
++        for d in ('br-external/package/fpvos-update', 'tools/fpvos-update'): shutil.copytree(ROOT / d, t / d)
++        change(t)
++        r = subprocess.run([t / 'tools/fpvos-update/build-check-f401.sh', BUSYBOX, t / 'out'], env={**os.environ, 'OBJECT': str(t / 'nand.o')}, capture_output=True, text=True)
++        return r, t
++    def test_no_way_to_write(self):
++        r, t = self.build(); self.assertEqual(r.returncode, 0, r.stderr)
++        used = set(tool('nm', '-u', t / 'nand.o').split())
++        for name in ('pwrite', 'pwrite64', 'write', 'writev', 'pwritev', 'mmap', 'mmap64', 'execl', 'execv', 'execve', 'popen', 'system', 'fork', 'sendfile', 'splice', 'copy_file_range', 'syscall', 'rename', 'unlink'):
++            self.assertNotIn(name, used)
++        # the only MTD requests in it: MEMGETINFO (1) and MEMGETBADBLOCK (11)
++        code = tool('objdump', '-dr', t / 'nand.o')
++        requests = {int(x, 16) for x in re.findall(r'\bmovk?\s+[wx]\d+, #0x(4d[0-9a-f]{2})\b', code)}
++        self.assertEqual(requests, {0x4d01, 0x4d0b})
++        b = (t / 'out').read_bytes()
++        for text in (b'writing kernel', b'writing device tree', b'writing fpvOS root', b'FPVOCTL1', b'installer starting'):
++            self.assertNotIn(text, b)
++    def test_a_write_does_not_compile(self):
++        for line in ('ioctl(3, MEMERASE, 0);', 'pwrite(3, "", 1, 0);', 'ioctl(3, MEMWRITE, 0);'):
++            def change(t, line=line):
++                p = t / B / 'check/nand-check.h'; s = p.read_text(); a = '	int known = board();\n'
++                self.assertEqual(s.count(a), 1); p.write_text(s.replace(a, a + '	' + line + '\n'))
++            r, _ = self.build(change); self.assertNotEqual(r.returncode, 0, line)
++    def test_read_only_nodes(self):
++        s = (ROOT / B / 'check/bootstrap-ram.sh').read_text()
++        self.assertIn('c 90 $((number * 2 + 1))', s); self.assertNotIn('--bind /dev', s); self.assertEqual(s.count('c 90'), 1)
++if __name__ == '__main__': unittest.main()
+-- 
+2.43.0
+

@@ -1,0 +1,65 @@
+From f0a2f5c12da8bcc553a000cd98c39e089252767e Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:25:08 +0100
+Subject: [PATCH 05/13] Ascent VRX: a stock kernel need not end at 256 bytes to
+ be restored
+
+Caddx pads its kernels to 32 bytes. 18.21.10's happens to end at a multiple
+of 256; another version's restore would be refused before any write.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-vrx/images.c |  4 +++-
+ tools/fpvos-update/tests/test_update.py       | 22 +++++++++++++++++++
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-vrx/images.c b/br-external/package/fpvos-update/backends/ascent-vrx/images.c
+index 13defd6..9a3806f 100644
+--- a/br-external/package/fpvos-update/backends/ascent-vrx/images.c
++++ b/br-external/package/fpvos-update/backends/ascent-vrx/images.c
+@@ -106,6 +106,8 @@ int fpvos_board_image_valid(unsigned index, const unsigned char *b, size_t n, un
+ 		return 0;
+ 	if (index == 2)
+ 		return n == 64 + len && len >= 2 && h[64] == 0x1f && h[65] == 0x8b;
+-	return n % 256 == 0 && n - skip - 64 - len < 256 &&
++	/* fpvOS pads its kernels to 256 bytes, Caddx pads its own to 32: 18.21.10's
++	 * ends at 256 by chance, another version's restore would be refused. */
++	return (kind || n % 256 == 0) && n - skip - 64 - len < 256 &&
+ 	       zeros(h + 64 + len, n - skip - 64 - len);
+ }
+diff --git a/tools/fpvos-update/tests/test_update.py b/tools/fpvos-update/tests/test_update.py
+index 700b070..c5d1abb 100644
+--- a/tools/fpvos-update/tests/test_update.py
++++ b/tools/fpvos-update/tests/test_update.py
+@@ -743,6 +743,28 @@ if [ "$1" = install ]; then echo '100 4 installed' > "{self.dir / 'stage/status'
+         with self.assertRaisesRegex(ValueError, 'full-partition'):
+             PACKAGE.build(self.dir, BOARD, vendor_restore=True)
+ 
++    def test_vendor_restore_kernel_padded_to_32(self):
++        """Caddx pads its kernels to 32 bytes: the image need not end at 256."""
++        self.fixture()
++        stock = bytearray((self.dir / 'images/kernel.img').read_bytes())
++        n = 128 + struct.unpack_from('>I', stock, 64 + 12)[0]
++        end = n + 1
++        end += -end % 32
++        if end % 256 == 0:
++            end += 32
++        struct.pack_into('>II', stock, 64+16, 0x200a0000, 0x200a0000)
++        struct.pack_into('>I', stock, 64+4, 0)
++        struct.pack_into('>I', stock, 64+4, zlib.crc32(stock[64:128]))
++        dtb = (self.dir / 'images/ascent-gnd485.dtb').read_bytes()
++        (self.dir / 'dtb.before.bin').write_bytes(dtb + b'\xff' * (0x60000-len(dtb)))
++        for last, good in ((0, True), (1, False)):
++            kernel = stock[:n] + bytes(end - n - 1) + bytes([last])
++            struct.pack_into('<III', kernel, 12, 0x200a0000, end - 64, 0)
++            struct.pack_into('<I', kernel, 32, sum(kernel[64:]))
++            (self.dir / 'kernel.before.bin').write_bytes(kernel + b'\xff' * (0x600000-end))
++            data = PACKAGE.build(self.dir, BOARD, vendor_restore=True)
++            self.assertEqual(self.verify_package(data) == 0, good, (end, last))
++
+     def test_package_integrity_board_and_size(self):
+         data = self.fixture()
+         self.assertEqual(self.verify_package(data), 0)
+-- 
+2.43.0
+

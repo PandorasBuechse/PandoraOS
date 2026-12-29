@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:29:51 +0100
+Subject: [PATCH 3/3] Ascent VRX: of a changed kernel or device tree only the
+ blocks that differ are written
+
+One copy each: the fewer blocks, the shorter the time in which nothing on
+the NAND boots. The NAND ends up as before, byte for byte.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-vrx/nand.c   | 49 ++++++++++++++++++-
+ tools/fpvos-update/tests/nand_sim.c           |  2 +-
+ 2 files changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+index 28b2f44..c2f3336 100644
+--- a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
++++ b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+@@ -340,6 +340,51 @@ done:
+ 	close(f);
+ 	return result;
+ }
++/* For the kernel and the device tree, of which there is one copy each: only
++ * the erase blocks that differ are written, which shortens the time in which
++ * nothing on the NAND boots. The result is what write_image() leaves, 0xff
++ * behind the image included. A block that cannot be read, or not without
++ * uncorrectable errors, counts as different. */
++static int write_changed(struct part *p, const char *file)
++{
++	int f = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	struct stat st;
++	int result = -1;
++	unsigned written = 0;
++	if (f < 0)
++		return -1;
++	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
++	    (uint64_t)st.st_size > p->size || good_range(p, 0, p->size))
++		goto done;
++	for (uint32_t at = 0; at < p->size; at += BLOCK) {
++		size_t n = at >= st.st_size ? 0 : st.st_size - at;
++		if (n > BLOCK)
++			n = BLOCK;
++		memset(buffer, 0xff, sizeof(buffer));
++		if (n && exact(f, buffer, n, at, 0))
++			goto done;
++		struct mtd_ecc_stats before, after;
++		if (!ioctl(p->fd, ECCGETSTATS, &before) &&
++		    !exact(p->fd, comparison, BLOCK, at, 0) &&
++		    !ioctl(p->fd, ECCGETSTATS, &after) && after.failed == before.failed &&
++		    !memcmp(buffer, comparison, BLOCK))
++			continue;
++		struct erase_info_user erase = {.start = at, .length = BLOCK};
++		if (ioctl(p->fd, MEMERASE, &erase))
++			goto done;
++		written++;
++		memset(comparison, 0xff, PAGE);
++		for (uint32_t page = 0; page < BLOCK; page += PAGE)
++			if (memcmp(buffer + page, comparison, PAGE) &&
++			    exact(p->fd, buffer + page, PAGE, at + page, 1))
++				goto done;
++	}
++	fprintf(stderr, "%s: %u of %u blocks written\n", p->name, written, p->size / BLOCK);
++	result = compare_range(p, 0, file);
++done:
++	close(f);
++	return result;
++}
+ static int control_read(uint64_t *sequence, unsigned *mode, int *slot)
+ {
+ 	if (good_range(&parts[3], 0, DATA_START)) return -2;
+@@ -541,7 +586,7 @@ static int install(const char *source)
+ 	if (compare_range(&parts[2], 0, dtb)) {
+ 		progress(60, 3, "writing device tree");
+ 		changed[1] = 1;
+-		if (write_image(&parts[2], 0, dtb, 0))
++		if (write_changed(&parts[2], dtb))
+ 			goto restore;
+ 	} else {
+ 		fprintf(stderr, "device tree unchanged on the NAND; not written\n");
+@@ -549,7 +594,7 @@ static int install(const char *source)
+ 	if (compare_range(&parts[1], 0, kernel)) {
+ 		progress(75, 3, "writing kernel");
+ 		changed[0] = 1;
+-		if (write_image(&parts[1], 0, kernel, 0))
++		if (write_changed(&parts[1], kernel))
+ 			goto restore;
+ 	} else {
+ 		fprintf(stderr, "kernel unchanged on the NAND; not written\n");
+diff --git a/tools/fpvos-update/tests/nand_sim.c b/tools/fpvos-update/tests/nand_sim.c
+index 6530d41..ece688e 100644
+--- a/tools/fpvos-update/tests/nand_sim.c
++++ b/tools/fpvos-update/tests/nand_sim.c
+@@ -147,7 +147,7 @@ int main(int argc, char **argv)
+         off_t at = kind == 3 ? 0 : st.st_size - 1;
+         unsigned char c; assert(__real_pread(parts[1].fd, &c, 1, at) == 1);
+         c ^= 1; assert(__real_pwrite(parts[1].fd, &c, 1, at) == 1);
+-        assert(install(argv[2]) == 0 && erased_part[1] > 0 && erased_part[2] == 0);
++        assert(install(argv[2]) == 0 && erased_part[1] == 1 && erased_part[2] == 0);
+         assert(compare_range(&parts[1], 0, "images/kernel.img") == 0);
+         return 0;
+     }

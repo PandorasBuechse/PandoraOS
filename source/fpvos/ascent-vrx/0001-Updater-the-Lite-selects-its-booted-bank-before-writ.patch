@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:44:42 -0500
+Subject: [PATCH 1/3] Updater: the Lite selects its booted bank before writing;
+ the Ascent VRX skips unchanged images and reports a restore as writing
+
+From: Gee <gehee@users.noreply.github.com>
+
+- Lite: an install with no restart since left the boot record naming the
+  bank about to be rewritten. The booted bank is selected again first.
+- Ascent VRX: a kernel or device tree the NAND already holds is not
+  rewritten, so a root-only update has no window where nothing boots.
+- Ascent VRX: the restoration after a failed write reports state 3, so an
+  installer killed during it leaves the reboot blocked (-2).
+
+(cherry picked from commit 2685b584fa6ceb7cde9f25d6933a1b81401524b2)
+---
+ .../fpvos-update/backends/ascent-lite/lite.c  | 36 +++++++++++++++++++
+ .../fpvos-update/backends/ascent-vrx/nand.c   | 33 ++++++++++++-----
+ docs/AR9311.md                                |  5 ++-
+ tools/fpvos-update/tests/nand_sim.c           | 22 +++++++++++-
+ tools/fpvos-update/tests/test_lite.py         | 28 +++++++++++++++
+ tools/fpvos-update/tests/test_nand.py         | 16 +++++++++
+ 6 files changed, 129 insertions(+), 11 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-lite/lite.c b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+index 4f8a902..2d85e42 100644
+--- a/br-external/package/fpvos-update/backends/ascent-lite/lite.c
++++ b/br-external/package/fpvos-update/backends/ascent-lite/lite.c
+@@ -728,6 +728,25 @@ static int select_bank(int bank)
+ 	return good ? 0 : -1;
+ }
+ 
++/* The bank the boot record names: the first intact record, as U-Boot and
++ * ar_bsel read it; -1 when none is. */
++static int selected_bank(void)
++{
++	struct mtd m;
++	int bank = -1;
++	if (mtd_open(&m, 2))
++		return -1;
++	for (unsigned b = 0; b < mtd_blocks(&m) && bank < 0; b++) {
++		if (mtd_bad(&m, b) || mtd_read(&m, b, back, m.writesize))
++			continue;
++		if (!memcmp(back, "BSEL", 4) && back[4] < 2 && back[5] == (0xff ^ back[4]) &&
++		    !memcmp(back + 6, "\xee\x98\x0c\x53", 4))
++			bank = back[4];
++	}
++	close(m.fd);
++	return bank;
++}
++
+ /* Bank b's kernel, rootfs and app volume (stock's /proc/mtd). */
+ static const int bank_mtd[2][SECTIONS] = {{0, 1, 3, 6, 8}, {0, 1, 4, 7, 9}};
+ 
+@@ -925,6 +944,23 @@ static int install(const char *path)
+ 			return 1;
+ 		}
+ 	}
++	/* The record names the booted bank while the other one is written. An
++	 * install with no restart since names the bank about to be rewritten:
++	 * the booted bank, which is running and so boots, is selected again
++	 * first, or a power cut mid-write would boot a half-written bank. */
++	int selected = selected_bank();
++	if (selected != booted) {
++		fprintf(stderr, "fpvos-update: the boot record names bank %d, not the booted %d: selecting bank %d before writing bank %d\n",
++			selected, booted, booted, bank);
++		status(4, 3, "selecting bank %d while bank %d is written", booted, bank);
++		if (select_bank(booted)) {
++			if (failure[0])
++				status(0, -1, "install failed: %s", failure);
++			else
++				status(0, -1, "install failed: the boot bank record did not write");
++			return 1;
++		}
++	}
+ 	status(5, 3, "writing bank %d", bank);
+ 	/* First the app volume's first block erased: from here until it is
+ 	 * written, last, the bank is never taken for stock (stock_firmware). */
+diff --git a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+index 712afef..7f0e76c 100644
+--- a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
++++ b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+@@ -534,14 +534,26 @@ static int install(const char *source)
+ 		if (write_image(&parts[3], DATA_START, package, 1))
+ 			goto restore;
+ 	}
+-	progress(60, 3, "writing device tree");
+-	changed[1] = 1;
+-	if (write_image(&parts[2], 0, dtb, 0))
+-		goto restore;
+-	progress(75, 3, "writing kernel");
+-	changed[0] = 1;
+-	if (write_image(&parts[1], 0, kernel, 0))
+-		goto restore;
++	/* The device tree and kernel partitions are stock's too, one copy each:
++	 * while one is rewritten nothing on the NAND boots. One that already
++	 * holds the image (most updates change the root alone) is not touched,
++	 * which takes that window away. */
++	if (compare_range(&parts[2], 0, dtb)) {
++		progress(60, 3, "writing device tree");
++		changed[1] = 1;
++		if (write_image(&parts[2], 0, dtb, 0))
++			goto restore;
++	} else {
++		fprintf(stderr, "device tree unchanged on the NAND; not written\n");
++	}
++	if (compare_range(&parts[1], 0, kernel)) {
++		progress(75, 3, "writing kernel");
++		changed[0] = 1;
++		if (write_image(&parts[1], 0, kernel, 0))
++			goto restore;
++	} else {
++		fprintf(stderr, "kernel unchanged on the NAND; not written\n");
++	}
+ 	if (!kind && control_write(0))
+ 		goto restore;
+ 	progress(100, 4,
+@@ -550,7 +562,10 @@ static int install(const char *source)
+ 	result = 0;
+ 	goto done;
+ restore:
+-	progress(0, -1, "write failed; restoring saved regions");
++	/* Still writing (state 3), not failed: if the installer is killed while
++	 * restoring, the receiver blocks the reboot (state -2) as for a kill
++	 * mid-write, rather than allow one into a half-restored kernel/DTB. */
++	progress(0, 3, "write failed; restoring saved regions");
+ 	for (unsigned i = 0; i < 3; i++)
+ 		if (changed[i]) {
+ 			unsigned part = i == 2 ? 3 : i + 1;
+diff --git a/docs/AR9311.md b/docs/AR9311.md
+index 9d7f2ea..99ed38c 100644
+--- a/docs/AR9311.md
++++ b/docs/AR9311.md
+@@ -437,7 +437,10 @@ keeps affected regions in RAM for attempted restoration after write failures.
+ Uploads are capped at the board profile limit before staging begins.
+ The first two eraseblocks of the inactive bank hold redundant clean-mode records.
+ 
+-**Shared kernel/DTB writes are not power-loss atomic.** This is not whole-system
++**Shared kernel/DTB writes are not power-loss atomic.** A kernel or DTB the NAND
++already holds is not rewritten, so an update that changes the root alone has no
++such window. The restoration after a failed write reports itself as writing:
++an installer killed during it leaves the reboot blocked. This is not whole-system
+ A/B or boot-health rollback. Keep original host backups and the U-Boot USB RAM
+ recovery path available. An invalid root bundle leaves recovery running; damage
+ to the kernel/DTB may require reloading them from the host. If restoration fails,
+diff --git a/tools/fpvos-update/tests/nand_sim.c b/tools/fpvos-update/tests/nand_sim.c
+index ce51421..a1def8a 100644
+--- a/tools/fpvos-update/tests/nand_sim.c
++++ b/tools/fpvos-update/tests/nand_sim.c
+@@ -11,6 +11,8 @@ static int failed;
+ static int read_fault;
+ ssize_t __real_pwrite(int, const void *, size_t, off_t);
+ static int erased_blocks;
++static int erased_part[4];
++static int capture_restoring;
+ static int bad_part = -1;
+ static loff_t bad_offset;
+ static int mutation;
+@@ -59,6 +61,16 @@ int __wrap_ioctl(int fd, unsigned long cmd, ...)
+     if (cmd == ECCGETSTATS) { mutate_staging(); memset(arg, 0, sizeof(struct mtd_ecc_stats)); return 0; }
+     if (cmd == MEMERASE) {
+         erased_blocks++;
++        erased_part[part]++;
++        /* the first erase after the fault is the restoration's: keep the
++         * status the installer reported for it */
++        if (capture_restoring && failed == 1) {
++            capture_restoring = 0;
++            char s[128] = {0};
++            FILE *in = fopen(WORK "/status", "r"), *out = fopen("status-restoring", "w");
++            assert(in && out && fgets(s, sizeof(s), in) && fputs(s, out) >= 0);
++            fclose(in); fclose(out);
++        }
+         struct erase_info_user *e = arg;
+         assert(part != 0 && e->length == BLOCK && e->start % BLOCK == 0);
+         assert(e->start + e->length <= parts[part].size);
+@@ -99,6 +111,14 @@ int main(int argc, char **argv)
+         assert(install(argv[2]) == -1 && erased_blocks == 0);
+         return 0;
+     }
++    if (!strcmp(argv[1], "again")) {
++        /* an update whose kernel and device tree the NAND already holds */
++        assert(install(argv[2]) == 0);
++        memset(erased_part, 0, sizeof(erased_part));
++        assert(install(argv[2]) == 0);
++        assert(erased_part[1] == 0 && erased_part[2] == 0 && erased_part[3] > 0);
++        return 0;
++    }
+     staged = argv[2];
+     if (!strncmp(argv[1], "mutate", 6)) mutation = atoi(argv[1] + 6);
+     if (!strncmp(argv[1], "bad", 3)) {
+@@ -122,7 +142,7 @@ int main(int argc, char **argv)
+         bad_part = 3;
+         bad_offset = strstr(argv[1], "tail") ? parts[3].size - BLOCK : 0;
+     }
+-    if (!strncmp(argv[1], "fail", 4)) fail_part = atoi(argv[1] + 4);
++    if (!strncmp(argv[1], "fail", 4)) { fail_part = atoi(argv[1] + 4); capture_restoring = 1; }
+     int result = install(argv[2]);
+     assert(fail_part < 0 ? result == 0 : (result == -1 && failed));
+     return 0;
+diff --git a/tools/fpvos-update/tests/test_lite.py b/tools/fpvos-update/tests/test_lite.py
+index 28d84d6..d858395 100644
+--- a/tools/fpvos-update/tests/test_lite.py
++++ b/tools/fpvos-update/tests/test_lite.py
+@@ -688,6 +688,34 @@ class Tests(unittest.TestCase):
+         for n in (0, 1, 3, 5, 6, 8):
+             self.assertEqual(u.mtd(n), before[n], f'mtd{n} changed')
+ 
++    def test_second_install_without_a_restart_selects_the_booted_bank_first(self):
++        """Installed, not restarted, installed again: the record names bank 0, the
++        one about to be rewritten. The booted bank 1 is selected again before
++        bank 0 is touched, so a power cut anywhere in the second install still
++        boots bank 1 or a whole bank 0."""
++        u = self.unit()
++        sections, image = self.image_for(u)
++        self.assertEqual(u.install(image), (0, 'installed in bank 0'))
++        self.assert_selected(u, 0)
++        installed = {n: u.mtd(n) for n in range(10)}
++        img = u.root / 'tmp/image'
++        # the record rewritten: an erase and a write per block of sel
++        record = 2 * (len(u.mtd(2)) // BLOCK)
++        for cut in (record, record + 1, record + 5, record + 30):
++            for n, data in installed.items():
++                u.put(n, data)
++            img.write_bytes(image)
++            r = subprocess.run([str(u.exe), 'install', str(img)],
++                               env=u.environ(FPVOS_LITE_HELPER='1', FPVOS_LITE_CUT_AFTER=str(cut)), capture_output=True)
++            self.assertEqual(r.returncode, 99, f'cut {cut}')
++            self.assert_selected(u, 1)
++        # uninterrupted, it ends with bank 0 written and selected again
++        for n, data in installed.items():
++            u.put(n, data)
++        self.assertEqual(u.install(image), (0, 'installed in bank 0'))
++        self.assert_bank(u, 0, sections)
++        self.assert_selected(u, 0)
++
+     def test_booted_bank_unknown_refused(self):
+         """Neither or both /run/bootsel files: no bank is known to be free."""
+         u = self.unit()
+diff --git a/tools/fpvos-update/tests/test_nand.py b/tools/fpvos-update/tests/test_nand.py
+index 957f54a..54b1300 100644
+--- a/tools/fpvos-update/tests/test_nand.py
++++ b/tools/fpvos-update/tests/test_nand.py
+@@ -67,6 +67,22 @@ class NandTests(unittest.TestCase):
+                 self.assertEqual(self.hashes(), self.before)
+                 self.assertIn('previous affected regions restored', (self.dir / 'work/status').read_text())
+ 
++    def test_restoring_is_reported_as_writing(self):
++        """Killed while restoring, the receiver blocks the reboot only if the last
++        report was "writing" (state 3): the restoration reports that."""
++        for part in (3, 2, 1):
++            with self.subTest(part=part):
++                self.run_sim(f'fail{part}')
++                self.assertEqual((self.dir / 'status-restoring').read_text().split(' ', 2)[:2], ['0', '3'])
++
++    def test_kernel_and_dtb_already_on_the_nand_are_not_rewritten(self):
++        """The second install of the same bundle erases neither shared partition:
++        a root-only update has no window where nothing boots."""
++        result = self.run_sim('again')
++        self.assertIn(b'kernel unchanged on the NAND', result.stderr)
++        self.assertIn(b'device tree unchanged on the NAND', result.stderr)
++        self.assertIn('100 4', (self.dir / 'work/status').read_text())
++
+     def test_torn_control_preserves_previous_record(self):
+         self.run_sim('control')
+         self.assertEqual(self.hashes()[:3], self.before[:3])

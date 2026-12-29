@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:28:31 +0100
+Subject: [PATCH 2/3] Ascent VRX: an empty image never counts as already on the
+ NAND; tests for a doubtful comparison
+
+ECC errors, a read error and a single wrong bit at either end make the
+kernel be written again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../fpvos-update/backends/ascent-vrx/nand.c   |  2 +-
+ tools/fpvos-update/build-zig.sh               | 21 ++++++++++++
+ tools/fpvos-update/tests/nand_sim.c           | 34 ++++++++++++++++++-
+ tools/fpvos-update/tests/test_nand.py         |  5 +++
+ 4 files changed, 60 insertions(+), 2 deletions(-)
+ create mode 100755 tools/fpvos-update/build-zig.sh
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+index 7f0e76c..28b2f44 100644
+--- a/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
++++ b/br-external/package/fpvos-update/backends/ascent-vrx/nand.c
+@@ -276,7 +276,7 @@ static int compare_range(struct part *p, uint32_t start, const char *file)
+ 	int result = -1;
+ 	if (f < 0)
+ 		return -1;
+-	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || start > p->size ||
++	if (fstat(f, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || start > p->size ||
+ 	    (uint64_t)st.st_size > p->size - start || good_range(p, start, st.st_size))
+ 		goto done;
+ 	struct mtd_ecc_stats before, after;
+diff --git a/tools/fpvos-update/build-zig.sh b/tools/fpvos-update/build-zig.sh
+new file mode 100755
+index 0000000..f16f8fa
+--- /dev/null
++++ b/tools/fpvos-update/build-zig.sh
+@@ -0,0 +1,21 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0-or-later
++# build-zig.sh BUSYBOX OUT: the Ascent VRX's fpvos-update without Buildroot, the
++# steps of br-external/package/fpvos-update/fpvos-update.mk with zig as the
++# compiler (static, musl). BUSYBOX: the static AArch64 one of the released root.
++set -eu
++busybox=$(realpath "$1") out=$(realpath -m "$2")
++src=$(realpath "$(dirname "$0")/../../br-external/package/fpvos-update")
++work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
++cp -r "$src"/. "$work"; cd "$work"
++b=backends/ascent-vrx
++cc() { python3 -m ziglang cc -target aarch64-linux-musl -mcpu=cortex_a53 -O2 -g0 -fno-sanitize=undefined \
++	-Wall -Wextra -Werror -Isrc "$@"; }
++python3 generate-profile.py $b/profile.json profile.c
++cc -Dmain=fpvos_receiver_main -c src/receiver.c -o receiver.o
++cc -Dmain=fpvos_verify_main -c src/verify.c -o verify.o
++cc -Dmain=fpvos_nand_main -c $b/nand.c -o nand.o
++python3 embed-bootstrap.py "$busybox" $b bootstrap-resources.c
++cc src/main.c receiver.o verify.o profile.c src/bootstrap-common.c $b/bootstrap.c \
++	bootstrap-resources.c nand.o $b/images.c -static -s -o fpvos-update
++install -D -m 0755 fpvos-update "$out"
+diff --git a/tools/fpvos-update/tests/nand_sim.c b/tools/fpvos-update/tests/nand_sim.c
+index a1def8a..6530d41 100644
+--- a/tools/fpvos-update/tests/nand_sim.c
++++ b/tools/fpvos-update/tests/nand_sim.c
+@@ -9,6 +9,9 @@
+ static int fail_part = -1;
+ static int failed;
+ static int read_fault;
++/* compare: 1 = uncorrectable errors, 2 = read error, on the kernel part */
++static int doubt;
++static unsigned ecc_failed;
+ ssize_t __real_pwrite(int, const void *, size_t, off_t);
+ static int erased_blocks;
+ static int erased_part[4];
+@@ -35,6 +38,8 @@ ssize_t __wrap_pread(int fd, void *data, size_t n, off_t off)
+     if (read_fault && fd == parts[3].fd) {
+         read_fault = 0; errno = EIO; return -1;
+     }
++    if (doubt == 2 && fd == parts[1].fd && !erased_part[1]) { errno = EIO; return -1; }
++    if (doubt == 1 && fd == parts[1].fd && !erased_part[1]) ecc_failed++;
+     return __real_pread(fd, data, n, off);
+ }
+ ssize_t __wrap_pwrite(int fd, const void *data, size_t n, off_t off)
+@@ -58,7 +63,7 @@ int __wrap_ioctl(int fd, unsigned long cmd, ...)
+     for (int i = 0; i < 4; i++) if (fd == parts[i].fd) part = i;
+     assert(part >= 0);
+     if (cmd == MEMGETBADBLOCK) return part == bad_part && *(loff_t *)arg == bad_offset;
+-    if (cmd == ECCGETSTATS) { mutate_staging(); memset(arg, 0, sizeof(struct mtd_ecc_stats)); return 0; }
++    if (cmd == ECCGETSTATS) { mutate_staging(); memset(arg, 0, sizeof(struct mtd_ecc_stats)); ((struct mtd_ecc_stats *)arg)->failed = ecc_failed; return 0; }
+     if (cmd == MEMERASE) {
+         erased_blocks++;
+         erased_part[part]++;
+@@ -119,6 +124,33 @@ int main(int argc, char **argv)
+         assert(erased_part[1] == 0 && erased_part[2] == 0 && erased_part[3] > 0);
+         return 0;
+     }
++    if (!strncmp(argv[1], "doubt", 5)) {
++        /* the kernel is there, but reading it leaves a doubt: written again.
++         * 1/2: seen by the comparison itself (the backup would refuse first),
++         * 3/4: one bit off at the start/end of the image, 5: an empty image */
++        int kind = atoi(argv[1] + 5);
++        assert(install(argv[2]) == 0);
++        memset(erased_part, 0, sizeof(erased_part));
++        if (kind < 3) {
++            doubt = kind;
++            assert(compare_range(&parts[1], 0, "images/kernel.img") == -1);
++            doubt = 0;
++            assert(compare_range(&parts[1], 0, "images/kernel.img") == 0);
++            return 0;
++        }
++        if (kind == 5) {
++            int f = open("empty", O_WRONLY | O_CREAT, 0600);
++            assert(f >= 0 && !close(f) && compare_range(&parts[1], 0, "empty") == -1);
++            return 0;
++        }
++        struct stat st; assert(!stat("images/kernel.img", &st));
++        off_t at = kind == 3 ? 0 : st.st_size - 1;
++        unsigned char c; assert(__real_pread(parts[1].fd, &c, 1, at) == 1);
++        c ^= 1; assert(__real_pwrite(parts[1].fd, &c, 1, at) == 1);
++        assert(install(argv[2]) == 0 && erased_part[1] > 0 && erased_part[2] == 0);
++        assert(compare_range(&parts[1], 0, "images/kernel.img") == 0);
++        return 0;
++    }
+     staged = argv[2];
+     if (!strncmp(argv[1], "mutate", 6)) mutation = atoi(argv[1] + 6);
+     if (!strncmp(argv[1], "bad", 3)) {
+diff --git a/tools/fpvos-update/tests/test_nand.py b/tools/fpvos-update/tests/test_nand.py
+index 54b1300..bea7106 100644
+--- a/tools/fpvos-update/tests/test_nand.py
++++ b/tools/fpvos-update/tests/test_nand.py
+@@ -83,6 +83,11 @@ class NandTests(unittest.TestCase):
+         self.assertIn(b'device tree unchanged on the NAND', result.stderr)
+         self.assertIn('100 4', (self.dir / 'work/status').read_text())
+ 
++    def test_a_doubt_about_the_kernel_on_the_nand_writes_it_again(self):
++        for kind in range(1, 6):
++            with self.subTest(kind=kind):
++                self.run_sim(f'doubt{kind}')
++
+     def test_torn_control_preserves_previous_record(self):
+         self.run_sim('control')
+         self.assertEqual(self.hashes()[:3], self.before[:3])

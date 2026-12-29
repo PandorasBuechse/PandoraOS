@@ -1,0 +1,139 @@
+From 9934540204b97839555f63e302c7d5400a24ac1e Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:52:57 +0100
+Subject: [PATCH 11/13] Goggles check: read Caddx' own system and say its
+ SHA-256, for the way back
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../backends/ascent-f401/check/check.c        | 29 ++++++++++++++++++-
+ .../backends/ascent-f401/check/nand-check.h   | 26 +++++++++++++++--
+ tools/fpvos-update/tests/test_check_f401.py   |  5 ++++
+ 3 files changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+index e075157..bba0d22 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/check.c
+@@ -113,13 +113,31 @@ static size_t take(const char *file, char *out, size_t size)
+ 	out[n] = 0;
+ 	return n;
+ }
++/* The way back to Caddx takes only the kernel that belongs to the system still
++ * on the unit, known by the SHA-256 of that system. The page compares it; here
++ * it is only read. It goes through a pipe: no copy of it in the RAM disk. */
++static int kept_system(char *text, size_t size)
++{
++	int r = run(REPORT ".system", STDOUT_FILENO, (char *[]){"/bin/sh", "-c",
++		"set -o pipefail; /usr/sbin/ar9311-nandctl stock-root 2>" REPORT ".why | sha256sum", NULL});
++	take(REPORT ".system", text, size);
++	if (!r && strspn(text, "0123456789abcdef") == 64) {
++		text[64] = 0;
++		return 1;
++	}
++	take(REPORT ".why", text, size);
++	text[strcspn(text, "\r\n")] = 0;
++	if (!text[0])
++		snprintf(text, size, "not readable");
++	return 0;
++}
+ /* The installer's own readiness check first, by its own helper; then the gates one by one. */
+ static void make_report(void)
+ {
+ 	char reason[128];
+ 	int gates = run(REPORT, STDOUT_FILENO, (char *[]){"/usr/sbin/ar9311-nandctl", "report", NULL});
+ 	int ready = run(REPORT ".helper", STDERR_FILENO, (char *[]){HELPER, "clean", NULL});
+-	size_t used = take(REPORT, report, sizeof(report) - 256);
++	size_t used = take(REPORT, report, sizeof(report) - 512);
+ 	take(REPORT ".helper", reason, sizeof(reason));
+ 	reason[strcspn(reason, "\r\n")] = 0;
+ 	/* The helper does not look for bad blocks: whatever a gate found is in the way too. */
+@@ -127,6 +145,15 @@ static void make_report(void)
+ 		ready = 1;
+ 		snprintf(reason, sizeof(reason), "a check above failed");
+ 	}
++	if (!ready) { /* else the answer is no already */
++		char system[128];
++		int read = kept_system(system, sizeof(system));
++		used += snprintf(report + used, sizeof(report) - used, "caddx-system %s %s\n", read ? "ok" : "bad", system);
++		if (!read) {
++			ready = 1;
++			snprintf(reason, sizeof(reason), "a check above failed");
++		}
++	}
+ 	snprintf(report + used, sizeof(report) - used, "ready %s %s\nresult %s\n", ready ? "bad" : "ok",
+ 		 ready ? reason[0] ? reason : "readiness check failed" : "the installer would start",
+ 		 ready ? "bad" : "ok");
+diff --git a/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+index a9b7fa5..94673b5 100644
+--- a/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
++++ b/br-external/package/fpvos-update/backends/ascent-f401/check/nand-check.h
+@@ -3,6 +3,7 @@
+  * before its first write, one line each, read only.
+  *   NAME ok|bad VALUE
+  * Nothing in it names the unit: no serial number is read. */
++#include "../stock-root.h" /* after the poisoned names: it reads only */
+ static int failed;
+ static char cmdline[4096], *map; /* the kernel's mtdparts argument, or NULL */
+ static void line(const char *name, int ok, const char *format, ...)
+@@ -158,11 +159,30 @@ static void report_part(struct part *p, const char *name, uint32_t offset)
+ 		line(name, writable, "0x%x+0x%x, no bad blocks%s", offset, p->size,
+ 		     writable ? "" : ", read-only in this kernel");
+ }
++static int bad_block(int fd, off_t at)
++{
++	loff_t where = at;
++	return ioctl(fd, MEMGETBADBLOCK, &where) != 0;
++}
++/* Caddx' own system, to stdout and put together as the installer's stock-root
++ * does it later: its SHA-256 decides about the way back to Caddx, so it is
++ * known before anything is installed. Under Caddx' kernel its partition is the
++ * running bank's; it is only read. */
++static int kept_system(void)
++{
++	struct part kept = {stock_bank ? "userapp1" : "userapp0", stock_bank ? 0x26a0000 : 0x11a0000, 0x1500000, -1};
++	if (open_part(&kept, 0)) {
++		fprintf(stderr, "stock bank: partition not found\n");
++		return 1;
++	}
++	return ar9311_stock_root(kept.fd, kept.size, bad_block, stdout) ? 1 : 0;
++}
+ int main(int argc, char **argv)
+ {
++	int system_only = argc == 2 && !strcmp(argv[1], "stock-root");
+ 	int report = argc == 2 && !strcmp(argv[1], "report");
+-	if (geteuid() || (!report && (argc != 2 || strcmp(argv[1], "preflight")))) {
+-		fprintf(stderr, "Gnd401 check program: preflight or report; it cannot install\n");
++	if (geteuid() || (!report && !system_only && (argc != 2 || strcmp(argv[1], "preflight")))) {
++		fprintf(stderr, "Gnd401 check program: preflight, report or stock-root; it cannot install\n");
+ 		return 2;
+ 	}
+ 	int known = board();
+@@ -212,6 +232,8 @@ int main(int argc, char **argv)
+ 		fprintf(stderr, "invalid GPT geometry/CRC/generation/bank selection; no writes\n");
+ 		return 1;
+ 	}
++	if (system_only)
++		return kept_system();
+ 	for (unsigned i = 1; i < 4; i++)
+ 		if (open_part(&parts[i], 0)) {
+ 			fprintf(stderr, "NAND geometry/name/offset/bad-block preflight failed: %s\n", parts[i].name);
+diff --git a/tools/fpvos-update/tests/test_check_f401.py b/tools/fpvos-update/tests/test_check_f401.py
+index 08b288d..28d92df 100644
+--- a/tools/fpvos-update/tests/test_check_f401.py
++++ b/tools/fpvos-update/tests/test_check_f401.py
+@@ -29,6 +29,11 @@ class Check(unittest.TestCase):
+         b = (t / 'out').read_bytes()
+         for text in (b'writing kernel', b'writing device tree', b'writing fpvOS root', b'FPVOCTL1', b'installer starting'):
+             self.assertNotIn(text, b)
++    def test_system_is_only_read(self):
++        # Caddx' own system: opened for reading, given to a pipe, nothing kept
++        s = (ROOT / B / 'check/nand-check.h').read_text(); k = s[s.index('static int kept_system'):s.index('int main(')]
++        self.assertIn('open_part(&kept, 0)', k); self.assertIn('bad_block, stdout)', k)
++        c = (ROOT / B / 'check/check.c').read_text(); self.assertIn('ar9311-nandctl stock-root 2>" REPORT ".why | sha256sum"', c)
+     def test_a_write_does_not_compile(self):
+         for line in ('ioctl(3, MEMERASE, 0);', 'pwrite(3, "", 1, 0);', 'ioctl(3, MEMWRITE, 0);'):
+             def change(t, line=line):
+-- 
+2.43.0
+

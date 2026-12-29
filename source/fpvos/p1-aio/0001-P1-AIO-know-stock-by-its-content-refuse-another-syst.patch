@@ -1,0 +1,1098 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:21:31 +0100
+Subject: [PATCH 1/2] P1 AIO: know stock by its content, refuse another system
+ in its layout
+
+stock_intact() took any OTRA kernel, device tree and squashfs for BETAFPV's.
+On a unit with OpenIPC active on bank 1 (a tester's, 2026-12-09) that would
+have put fpvOS over the only BETAFPV, on bank 0. Now the bank's images and
+the boot loaders must be 2.1.2's by their MD5; the installer checks the same.
+The updater reports what runs only when the boot loader's part_info says it
+was started by fpvOS's record.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ br-external/board/p1-aio/README.md            |   3 +-
+ br-external/board/p1-aio/install.sh           |  39 ++-
+ br-external/board/p1-aio/post-image.sh        |   4 +-
+ br-external/board/p1-aio/stock-2.1.2.md5      |  11 +
+ .../board/p1-aio/tests/install-sim-bank1.sh   | 243 ------------------
+ br-external/board/p1-aio/tests/install-sim.sh | 190 --------------
+ .../fpvos-update/backends/p1-aio/gen-gpt.py   |  18 +-
+ .../fpvos-update/backends/p1-aio/nor.c        | 200 +++++++++++++-
+ pandora/bau-updater.sh                        |  16 ++
+ tools/fpvos-update/tests/test_p1_aio.py       | 110 +++++++-
+ 10 files changed, 375 insertions(+), 459 deletions(-)
+ create mode 100644 br-external/board/p1-aio/stock-2.1.2.md5
+ delete mode 100644 br-external/board/p1-aio/tests/install-sim-bank1.sh
+ delete mode 100755 br-external/board/p1-aio/tests/install-sim.sh
+ create mode 100755 pandora/bau-updater.sh
+
+diff --git a/br-external/board/p1-aio/README.md b/br-external/board/p1-aio/README.md
+index 1aeefd1..fd89fc5 100644
+--- a/br-external/board/p1-aio/README.md
++++ b/br-external/board/p1-aio/README.md
+@@ -348,7 +348,8 @@ already there for the initrd). If it grows past the partition, the cheap cuts
+ are `KALLSYMS`, `IKCONFIG` and `DEBUG_FS`. They are kept for now because they
+ help read an oops on a board nothing has run on.
+ 
+-`tests/install-sim.sh` runs `install.sh` with stock 2.1.2's own busybox (a
++PandoraOS: the board model (pruefstand, geraete/p1-aio) took the place of
++`tests/install-sim.sh`, which ran `install.sh` with stock 2.1.2's own busybox (a
+ chroot of stock's root) on a simulated stock flash: files for `/dev/mtdN`, a
+ `flash_erase` that writes 0xff. It checks that each image lands in bank 1, that
+ bank 0 and record 0 are untouched, that `select` refuses before `bank1`, that
+diff --git a/br-external/board/p1-aio/install.sh b/br-external/board/p1-aio/install.sh
+index 418b90e..6567ad6 100755
+--- a/br-external/board/p1-aio/install.sh
++++ b/br-external/board/p1-aio/install.sh
+@@ -96,6 +96,7 @@ else
+     die "stock is not running from bank 0 or bank 1 (userapp0, userapp1)"
+ fi
+ own=$((1 - stock))
++[ "$(sed -n 's/.*part_info=\([0-9]*\).*/\1/p' /proc/cmdline)" != "" ] || die "the boot loader gave no part_info: stock was not started from the flash"
+ # GPT record 0 and the backup record made for it, checked here on the unit as
+ # well as where the bundle was made (mkgptbank.py's checks, in stock's shell).
+ sum() { md5sum | cut -d' ' -f1; }
+@@ -126,6 +127,40 @@ layoutu() { # a record 0 stock's updater wrote: also without each entry's last 4
+     piece "$1" 2688 14720
+ }
+ ones() { tr '\000' '\377' < /dev/zero | head -c "$1" | md5sum | cut -d' ' -f1; }
++# The bank stock runs from, both SPLs and its U-Boot are BETAFPV 2.1.2's by
++# their content (stock-2.1.2.md5), each whole partition; or, on a bank stock's
++# updater wrote over an older system, up to the image's end by its own header,
++# rounded up as it was packed, and erased flash for the rest.
++be32() { set -- $(dd if="$1" bs=4 skip="$2" count=1 2>/dev/null | od -A n -t u1); echo $((($1 << 24) + ($2 << 16) + ($3 << 8) + $4)); }
++le32() { set -- $(dd if="$1" bs=4 skip="$2" count=1 2>/dev/null | od -A n -t u1); echo $((($4 << 24) + ($3 << 16) + ($2 << 8) + $1)); }
++known() { # name mtd-number
++    set -- "$1" "$2" $(sed -n "s/^$1  *//p" stock-2.1.2.md5)
++    [ $# = 4 ] || die "stock-2.1.2.md5 has no $1"
++    [ "$(sum < /dev/mtd$2)" != "$4" ] || return 0
++    case "$1" in
++        kernel) set -- "$@" $((128 + $(be32 /dev/mtd$2 19))) ;;
++        dtb) set -- "$@" "$(be32 /dev/mtd$2 1)" ;;
++        userapp) set -- "$@" "$(le32 /dev/mtd$2 10)" ;;
++        *) return 1 ;;
++    esac
++    for round in 512 4096 65536 131072; do
++        end=$((($5 + round - 1) / round * round))
++        [ $end -gt 0 ] && [ $end -lt $(($3)) ] || continue
++        [ "$({ dd if=/dev/mtd$2 bs=512 count=$((end / 512)) 2>/dev/null; tr '\000' '\377' < /dev/zero | head -c $(($3 - end)); } | sum)" != "$4" ] || return 0
++    done
++    return 1
++}
++say "checking BETAFPV's system on bank $stock"
++for part in "spl 2" "spl 3" "uboot $((10 + stock))" "kernel $((12 + stock))" "dtb $((14 + stock))" "userapp $((16 + stock))"; do
++    known $part || die "bank $stock or the boot loader is not BETAFPV 2.1.2's (${part% *}, mtd${part#* }): nothing is written over a unit fpvOS does not know"
++done
++# A boot record may carry the bundle's hash ("FPVOSHA1", its SHA-256 in hex, a
++# CRC-32) in the 76 bytes its area leaves free: with it, the updater reports
++# what runs after the first start already.
++stamp_ok() { # file offset
++    [ "$(piece "$1" "$2" 76 | sum)" = "$(ones 76)" ] && return 0
++    [ "$(piece "$1" "$2" 8)" = FPVOSHA1 ] && [ "$(piece "$1" "$2" 72 | crc)" = "$(piece "$1" $(($2 + 72)) 4 | hex)" ]
++}
+ if [ $stock = 0 ]; then
+ dd if=/dev/mtd4 bs=512 count=34 2>/dev/null > gpt0.now
+ gpt0=$(sha256sum < gpt0.now | cut -d' ' -f1)
+@@ -155,7 +190,7 @@ piece gpt-tail.bin 3584 16384 > gpt1.entries
+ set -- $(cmp -l gpt0.entries gpt1.entries)
+ moved="$*"
+ same_header() { piece "$1" "$2" 16; piece "$1" $(($2 + 40)) 32; piece "$1" $(($2 + 80)) 8; piece "$1" $(($2 + 92)) 420; }
+-[ "$(wc -c < gpt-tail.bin)" = 20480 ] && [ "$(piece gpt-tail.bin 0 3584 | sum)" = "$(tr '\000' '\377' < /dev/zero | head -c 3584 | sum)" ] &&
++[ "$(wc -c < gpt-tail.bin)" = 20480 ] && stamp_ok gpt-tail.bin 0 && [ "$(piece gpt-tail.bin 76 3508 | sum)" = "$(ones 3508)" ] &&
+     [ "$moved" = "950 200 0 1078 0 200 1206 200 0 1334 0 200 1462 200 0 1590 0 200" ] &&
+     [ "$(same_header gpt0.now 512 | sum)" = "$(same_header gpt-tail.bin 19968 | sum)" ] &&
+     [ "$({ piece gpt-tail.bin 19988 20; piece gpt-tail.bin 20040 8; } | sum)" = "$place" ] &&
+@@ -233,7 +268,7 @@ piece gpt-head.bin 1024 16384 > gpt0.entries
+ set -- $(cmp -l gpt1.entries gpt0.entries)
+ moved="$*"
+ same_header1() { piece "$1" "$2" 16; piece "$1" $(($2 + 40)) 32; piece "$1" $(($2 + 80)) 8; }
+-[ "$(wc -c < gpt-head.bin)" = 20480 ] && [ "$(piece gpt-head.bin 17408 3072 | sum)" = "$(ones 3072)" ] &&
++[ "$(wc -c < gpt-head.bin)" = 20480 ] && stamp_ok gpt-head.bin 17408 && [ "$(piece gpt-head.bin 17484 2996 | sum)" = "$(ones 2996)" ] &&
+     [ "$(piece gpt-head.bin 0 512 | sum)" = "$mbr" ] &&
+     [ "$(piece gpt-head.bin 604 420 | sum)" = "$(head -c 420 /dev/zero | sum)" ] &&
+     [ "$moved" = "950 0 200 1078 200 0 1206 0 200 1334 200 0 1462 0 200 1590 200 0" ] &&
+diff --git a/br-external/board/p1-aio/post-image.sh b/br-external/board/p1-aio/post-image.sh
+index fe53b14..1b3b482 100755
+--- a/br-external/board/p1-aio/post-image.sh
++++ b/br-external/board/p1-aio/post-image.sh
+@@ -63,9 +63,9 @@ pad "$BINARIES_DIR/rootfs.squashfs" "$out/rootfs.squashfs"
+ # (the Flasher Companion makes both for the unit it installs on).
+ python3 "$board/mkgptbank.py" "$board/stock-2.1.2-gpt-primary.bin" "$out/gpt-tail.bin"
+ echo "$(sha256sum < "$board/stock-2.1.2-gpt-primary.bin" | cut -d' ' -f1)" > "$out/gpt0.sha256"
+-cp "$board/install.sh" "$board/install-README.txt" "$board/proc-mtd.expected" "$out/"
++cp "$board/install.sh" "$board/install-README.txt" "$board/proc-mtd.expected" "$board/stock-2.1.2.md5" "$out/"
+ mv "$out/install-README.txt" "$out/README.txt"
+-(cd "$out" && sha256sum kernel.img betafpv-p1-aio.dtb rootfs.squashfs gpt-tail.bin gpt0.sha256 install.sh proc-mtd.expected > SHA256SUMS)
++(cd "$out" && sha256sum kernel.img betafpv-p1-aio.dtb rootfs.squashfs gpt-tail.bin gpt0.sha256 install.sh proc-mtd.expected stock-2.1.2.md5 > SHA256SUMS)
+ # Plain ustar, owned by root, no host metadata: stock's busybox 1.25 tar unpacks it.
+ tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --sort=name \
+     -C "$BINARIES_DIR" -cf "$out.tar" fpvos-p1-aio-install
+diff --git a/br-external/board/p1-aio/stock-2.1.2.md5 b/br-external/board/p1-aio/stock-2.1.2.md5
+new file mode 100644
+index 0000000..1c22b93
+--- /dev/null
++++ b/br-external/board/p1-aio/stock-2.1.2.md5
+@@ -0,0 +1,11 @@
++# BETAFPV's P1 AIO firmware 2.1.2 (kernel 4.9.38 of 2026-08-05) by content: the
++# MD5 of each whole partition, as read from a unit in its factory state
++# (2026-12-09, a tester's aio-report-stock and three later reports of the same
++# unit). Both banks carry the same images, so a name stands for either bank.
++# Checksums only: nothing of BETAFPV's is in here.
++# name     size of the partition  MD5
++spl        0x040000  7a0d215f53ecc88b216b6066903d16f0
++uboot      0x0a0000  5d5ff2a32511a1c1001274bd76ca20b8
++kernel     0x3a0000  cc8b1b66c4d55ef54cc9c5636cd0c6d8
++dtb        0x040000  8575bfb698fe8d12dfeefcb9ffae471e
++userapp    0x830000  56059e8b24d162893a07bd77bdff0265
+diff --git a/br-external/board/p1-aio/tests/install-sim-bank1.sh b/br-external/board/p1-aio/tests/install-sim-bank1.sh
+deleted file mode 100644
+index 8f16c16..0000000
+--- a/br-external/board/p1-aio/tests/install-sim-bank1.sh
++++ /dev/null
+@@ -1,243 +0,0 @@
+-#!/bin/sh
+-# install-sim.sh's other half: a unit whose stock 2.1.2 runs from bank 1, by
+-# the backup GPT record, with record 0 erased (a tester's, 2026-12-04:
+-# stock-2.1.2-gpt-backup-bank1.bin). fpvOS must go to bank 0 and be selected
+-# by record 0, with stock's bank 1 and its backup record never written.
+-#   install-sim-bank1.sh <stock-root-dir> <fpvos-p1-aio-install.tar> <work-dir> [factory]
+-# With "factory", the unit's backup record is in the factory's form (a
+-# tester's, 2026-12-22: stock-2.1.2-gpt-backup-bank1-factory.bin).
+-# Run as root on an arm64 host or container (chroot).
+-set -eu
+-stock=$1 tar=$2 w=$3
+-here=$(cd "$(dirname "$0")/.." && pwd)
+-form=${4:+-$4}
+-unit=$here/stock-2.1.2-gpt-backup-bank1$form.bin
+-other=$here/stock-2.1.2-gpt-backup-bank1.bin
+-[ -n "$form" ] || other=$here/stock-2.1.2-gpt-backup-bank1-factory.bin
+-rm -rf "$w"; mkdir -p "$w"
+-cp -a "$stock" "$w/root"
+-r=$w/root
+-mkdir -p "$r/proc" "$r/dev" "$r/tmp" "$r/usr/usrdata" "$r/sys/class/mtd"
+-rm -f "$r/dev/zero" "$r/dev/null"
+-mknod "$r/dev/zero" c 1 5; mknod "$r/dev/null" c 1 3
+-printf '{\n\t"software_version":     "2.1.2.rel"\n}\n' > "$r/usr/usrdata/sdk_version.json"
+-cp "$here/proc-mtd.expected" "$r/proc/mtd"
+-echo 'console=ttyS0,1152000 loglevel=1,quiet mem=128m root=/dev/mtdblock17 rootfstype=squashfs rootwait ro mtdparts=artosyn_qspi:... part_info=5463' > "$r/proc/cmdline"
+-tail -n +2 "$here/proc-mtd.expected" | while read -r dev size erase name; do
+-    n=${dev#mtd}; n=${n%:}; name=${name#\"}; name=${name%\"}
+-    d=$r/sys/class/mtd/mtd$n; mkdir -p "$d"
+-    echo "$name" > "$d/name"; echo nor > "$d/type"; echo $((0x$size)) > "$d/size"
+-    head -c $((0x$size)) /dev/zero | tr '\000' '\377' > "$r/dev/mtd$n"
+-done
+-# Stock's backup record at the flash's end; record 0 (mtd4) erased. Stock in
+-# bank 1 and an older one in bank 0, as marks to find again.
+-dd if="$unit" of="$r/dev/mtd0" bs=4096 seek=$((0x1ffb000 / 4096)) conv=notrunc 2>/dev/null
+-for n in 13 15 17; do printf 'stock on bank 1, mtd%s' $n | dd of="$r/dev/mtd$n" conv=notrunc 2>/dev/null; done
+-for n in 12 14 16; do printf 'an older stock on bank 0, mtd%s' $n | dd of="$r/dev/mtd$n" conv=notrunc 2>/dev/null; done
+-cat > "$r/etc/flash_erase" <<'EOF'
+-#!/bin/sh
+-# simulated mtd-utils flash_erase: -q DEV START COUNT, 4 KiB sectors -> 0xff
+-[ "$1" = -q ] && shift
+-dev=$1 start=$2 count=$3
+-head -c $((count * 4096)) /dev/zero | tr '\000' '\377' |
+-    dd of="$dev" bs=4096 seek=$((start / 4096)) conv=notrunc 2>/dev/null
+-EOF
+-chmod +x "$r/etc/flash_erase"
+-
+-# The bundle for this unit, as the Flasher Companion makes it: the build's,
+-# with gpt-head.bin (mkgptbank.py --from-backup on its backup record) and
+-# gpt1.sha256 in place of gpt-tail.bin and gpt0.sha256.
+-u=$w/unit; mkdir -p "$u"; tar -xf "$tar" -C "$u"; b=$u/fpvos-p1-aio-install
+-rm -f "$b/gpt-tail.bin" "$b/gpt0.sha256"
+-python3 "$here/mkgptbank.py" --from-backup "$unit" "$b/gpt-head.bin"
+-sha256sum < "$unit" | cut -d' ' -f1 > "$b/gpt1.sha256"
+-pack() {
+-    (cd "$b" && sha256sum kernel.img betafpv-p1-aio.dtb rootfs.squashfs gpt-head.bin gpt1.sha256 install.sh proc-mtd.expected > SHA256SUMS)
+-    tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --sort=name -C "$u" -cf "$1" fpvos-p1-aio-install
+-}
+-pack "$w/unit.tar"
+-bundle=$w/unit.tar
+-run() { chroot "$r" /bin/sh -c "cd /tmp && rm -rf fpvos-p1-aio-install && tar -xf - && sh fpvos-p1-aio-install/install.sh $1" < "$bundle"; }
+-
+-fail=0
+-ff() { head -c "$1" /dev/zero | tr '\000' '\377'; }
+-sumof() { md5sum | cut -d' ' -f1; }
+-headsum() { dd if="$r/dev/mtd4" bs=4096 count=5 2>/dev/null | sumof; }
+-# What must never change: stock's bank 1, its backup record and everything
+-# else of the flash's own file, and the partitions fpvOS has no business in.
+-stocks() { for n in 0 1 2 3 5 6 7 8 9 10 11 13 15 17; do md5sum < "$r/dev/mtd$n"; done | sumof; }
+-stock_before=$(stocks)
+-untouched() { [ "$(stocks)" = "$stock_before" ] && echo "PASS stock's bank 1, its record and the rest untouched ($1)" || { echo "FAIL stock's side changed ($1)"; fail=1; }; }
+-
+-echo "== the reference bundle (a bank-0 unit's) refuses"
+-if bundle=$tar run check 2>&1 | grep -q "STOP: stock runs from bank 1 here, and this bundle is for a unit on bank 0"; then echo PASS; else echo FAIL; fail=1; fi
+-echo "== check"; run check
+-[ "$(headsum)" = "$(ff 20480 | sumof)" ] && echo "PASS check wrote nothing" || { echo "FAIL check wrote"; fail=1; }
+-echo "== select before stage 1 refuses"
+-if run select 2>&1 | grep -q 'does not hold this bundle'; then echo PASS; else echo FAIL; fail=1; fi
+-echo "== bank1 (stage 1: here it writes bank 0)"; run bank1 | tee "$w/stage1.log"
+-grep -q 'fpvOS: bank 0 written and verified' "$w/stage1.log" && echo PASS || { echo FAIL; fail=1; }
+-[ "$(headsum)" = "$(ff 20480 | sumof)" ] && echo "PASS stage 1 leaves the gpt partition erased" || { echo "FAIL stage 1 wrote the gpt partition"; fail=1; }
+-untouched "stage 1"
+-echo "== select"; run select | tee "$w/stage2.log"
+-grep -q 'fpvOS: selected' "$w/stage2.log" && grep -q 'Stock stays on bank 1' "$w/stage2.log" && echo PASS || { echo FAIL; fail=1; }
+-same() { # file dev
+-    n=$(wc -c < "$1")
+-    dd if="$2" bs=4096 count=$(( n / 4096 )) 2>/dev/null > "$w/x"
+-    cmp -s "$1" "$w/x" && echo "PASS $(basename "$1") at $(basename "$2")" || { echo "FAIL $(basename "$1") at $(basename "$2")"; fail=1; }
+-}
+-same "$b/kernel.img" "$r/dev/mtd12"
+-same "$b/betafpv-p1-aio.dtb" "$r/dev/mtd14"
+-same "$b/rootfs.squashfs" "$r/dev/mtd16"
+-same "$b/gpt-head.bin" "$r/dev/mtd4"
+-cmp -s "$here/tests/gpt-head-bank1$form.bin" "$b/gpt-head.bin" && echo "PASS the record is the fixture's" || { echo "FAIL record differs from the fixture"; fail=1; }
+-[ "$(dd if="$r/dev/mtd4" bs=4096 skip=5 2>/dev/null | sumof)" = "$(ff $((0x10000 - 0x5000)) | sumof)" ] &&
+-    echo "PASS the rest of the gpt partition untouched" || { echo "FAIL the gpt partition written past the record"; fail=1; }
+-untouched "stage 2"
+-# What the boot loader would do with the two records now (its rule, read from
+-# stock's SPL): each valid by signature, header CRC, own LBA and entries CRC;
+-# the higher generation wins, record 0 on a tie.
+-python3 - "$r/dev/mtd4" "$r/dev/mtd0" <<'PY' && echo "PASS the SPL's rule picks record 0, bank 0" || { echo "FAIL the SPL's rule"; fail=1; }
+-import struct, sys, zlib
+-r0 = open(sys.argv[1], 'rb').read(0x4400)
+-f = open(sys.argv[2], 'rb'); f.seek(0x2000000 - 0x4200); t = f.read(0x4200)
+-r1 = bytes(512) + t[0x4000:] + t[:0x4000]          # as the SPL lays record 1 out
+-def valid(r, backup):
+-    h = r[512:604]
+-    if h[:8] != b'EFI PART': return False
+-    c = bytearray(h); c[16:20] = bytes(4)
+-    if zlib.crc32(c) != struct.unpack_from('<I', h, 16)[0]: return False
+-    my, last = struct.unpack_from('<Q', h, 24)[0], struct.unpack_from('<Q', h, 48)[0]
+-    if my != (last + 0x21 if backup else 1): return False
+-    n, size = struct.unpack_from('<II', h, 80)
+-    return zlib.crc32(r[1024:1024 + n * size]) == struct.unpack_from('<I', h, 88)[0]
+-gen = lambda r: struct.unpack_from('<I', r, 532)[0]
+-assert valid(r0, False) and valid(r1, True), (valid(r0, False), valid(r1, True))
+-pick = r0 if gen(r0) >= gen(r1) else r1
+-assert pick is r0 and gen(r0) == 2 and gen(r1) == 1
+-active = set()
+-for i in range(13):
+-    e = pick[1024 + i * 128:][:128]
+-    if struct.unpack_from('<Q', e, 48)[0] >> 47 & 1:
+-        active.add(e[56:].decode('utf-16-le', 'replace').split('\0')[0])
+-assert active == {'vendor', 'factory', 'usr_data', 'env1', 'uboot1', 'kernel0', 'dtb0', 'userapp0'}, active
+-PY
+-
+-echo "== the whole record with stock running is reported"
+-if run check 2>&1 | grep -q "the gpt partition holds fpvOS's whole boot record, yet stock is running"; then echo PASS; else echo FAIL; fail=1; fi
+-echo "== the record without its first sector (a cut erase) is known, and stage 1 erases it"
+-ff 4096 | dd of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-before=$(headsum)
+-if run check 2>&1 | grep -q "the gpt partition holds part of fpvOS's boot record"; then echo PASS; else echo FAIL; fail=1; fi
+-[ "$(headsum)" = "$before" ] && echo "PASS check wrote nothing" || { echo "FAIL check changed the gpt partition"; fail=1; }
+-run bank1 > "$w/again.log" 2>&1 || { cat "$w/again.log"; echo FAIL; fail=1; }
+-grep -q "erasing what is left of fpvOS's boot record" "$w/again.log" && [ "$(headsum)" = "$(ff 20480 | sumof)" ] &&
+-    echo "PASS stage 1 erased it and ran" || { echo "FAIL leftovers not erased"; fail=1; }
+-echo "== a record cut before its header (a cut write) is known too"
+-dd if="$b/gpt-head.bin" of="$r/dev/mtd4" bs=512 skip=2 seek=2 conv=notrunc 2>/dev/null
+-if run check 2>&1 | grep -q "the gpt partition holds part of fpvOS's boot record"; then echo PASS; else echo FAIL; fail=1; fi
+-run select > "$w/again2.log" 2>&1 || { cat "$w/again2.log"; echo FAIL; fail=1; }
+-same "$b/gpt-head.bin" "$r/dev/mtd4"
+-echo "== something else in the gpt partition refuses"
+-printf 'not fpvOS' | dd of="$r/dev/mtd4" bs=1 seek=$((0x2000)) conv=notrunc 2>/dev/null
+-before=$(headsum)
+-if run bank1 2>&1 | grep -q "STOP: the gpt partition holds something that is not fpvOS's"; then echo PASS; else echo FAIL; fail=1; fi
+-[ "$(headsum)" = "$before" ] && echo "PASS nothing written" || { echo "FAIL the gpt partition was written"; fail=1; }
+-ff 20480 | dd of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-untouched "the leftovers"
+-
+-# What only the unit can catch: a bundle whose sums and record-1 SHA-256 are
+-# right, with a record 0 that is not that record with bank 0 selected.
+-crcs() { python3 - "$1" <<'PY'
+-import struct, sys, zlib
+-d = bytearray(open(sys.argv[1], 'rb').read())
+-struct.pack_into('<I', d, 512 + 88, zlib.crc32(bytes(d[1024:1024 + 16384])))
+-d[528:532] = bytes(4); struct.pack_into('<I', d, 528, zlib.crc32(bytes(d[512:604])))
+-open(sys.argv[1], 'wb').write(d)
+-PY
+-}
+-poke() { printf "$3" | dd of="$1" bs=1 seek=$(($2)) conv=notrunc 2>/dev/null; }
+-t=$b/gpt-head.bin; good=$w/head.good; cp "$t" "$good"
+-before=$(headsum)
+-refuses() {
+-    pack "$w/bad.tar"
+-    if bundle=$w/bad.tar run select 2>&1 | grep -q "STOP: the bundle's boot record (gpt-head.bin) is not this unit's"; then
+-        [ "$(headsum)" = "$before" ] && echo "PASS refused: $1" || { echo "FAIL written: $1"; fail=1; }
+-    else echo "FAIL not refused: $1"; fail=1; fi
+-    cp "$good" "$t"
+-}
+-echo "== a record 0 that is not this unit's backup record with bank 0 selected refuses"
+-poke "$t" "1024 + 5 * 128 + 53" '\200'; poke "$t" "1024 + 6 * 128 + 53" '\000'; crcs "$t"; refuses "uboot0 made active too"
+-poke "$t" "1024 + 11 * 128 + 53" '\000'; crcs "$t"; refuses "userapp0 not active"
+-poke "$t" "1024 + 8 * 128 + 53" '\200'; crcs "$t"; refuses "kernel1 left active"
+-poke "$t" "1024 + 7 * 128 + 32" '\201'; crcs "$t"; refuses "kernel0 moved"
+-poke "$t" "512 + 20" '\003'; crcs "$t"; refuses "generation 3"
+-poke "$t" "512 + 24" '\002'; crcs "$t"; refuses "not at LBA 1"
+-poke "$t" "512 + 72" '\003'; crcs "$t"; refuses "the entries placed elsewhere"
+-poke "$t" "512 + 56" '\125'; crcs "$t"; refuses "another disk GUID"
+-poke "$t" "1024 + 16" '\125'; crcs "$t"; refuses "another partition GUID"
+-poke "$t" "1024 + 3 * 128 + 126" '\125'; crcs "$t"; refuses "an entry's last bytes changed"
+-poke "$t" "1024 + 100 * 128 + 16" '\125'; crcs "$t"; refuses "a GUID in an unused entry"
+-poke "$t" "1024 + 300" '\125'; refuses "entries their CRC does not cover"
+-poke "$t" "512 + 40" '\201'; refuses "a header its CRC does not cover"
+-poke "$t" 100 '\001'; refuses "another protective MBR"
+-python3 "$here/mkgptbank.py" --from-backup "$other" "$t"; refuses "a record 0 in the other form"
+-poke "$t" 18000 '\000'; refuses "something after the record"
+-python3 "$here/mkgptbank.py" "$here/stock-2.1.2-gpt-primary.bin" "$w/tail.f" && head -c 20480 "$w/tail.f" > "$t"; refuses "a bank-0 unit's backup record in its place"
+-
+-echo "== a backup record that is not the bundle's, or not such a unit's, refuses"
+-taildev() { dd if="$1" of="$r/dev/mtd0" bs=4096 seek=$((0x1ffb000 / 4096)) conv=notrunc 2>/dev/null; }
+-odd=$w/odd.bin; cp "$unit" "$odd"; poke "$odd" "0x4e00 + 56" '\125'
+-python3 - "$odd" <<'PY'
+-import struct, sys, zlib
+-d = bytearray(open(sys.argv[1], 'rb').read()); d[0x4e10:0x4e14] = bytes(4)
+-struct.pack_into('<I', d, 0x4e10, zlib.crc32(bytes(d[0x4e00:0x4e5c]))); open(sys.argv[1], 'wb').write(d)
+-PY
+-taildev "$odd"
+-run check > "$w/gpt1.log" 2>&1 && { echo "FAIL check passed"; fail=1; }
+-grep -q "STOP: GPT record 1 is not the one this bundle was made for" "$w/gpt1.log" && grep -q '^fpvOS: gpt1 004e30 ' "$w/gpt1.log" &&
+-    echo "PASS another unit's record refused, with its bytes" || { cat "$w/gpt1.log"; echo FAIL; fail=1; }
+-# the right SHA-256 for a record that is not the layout: uboot0 active instead of uboot1
+-cp "$unit" "$odd"; poke "$odd" "0xe00 + 5 * 128 + 53" '\200'; poke "$odd" "0xe00 + 6 * 128 + 53" '\000'
+-python3 - "$odd" <<'PY'
+-import struct, sys, zlib
+-d = bytearray(open(sys.argv[1], 'rb').read())
+-struct.pack_into('<I', d, 0x4e00 + 88, zlib.crc32(bytes(d[0xe00:0x4e00]))); d[0x4e10:0x4e14] = bytes(4)
+-struct.pack_into('<I', d, 0x4e10, zlib.crc32(bytes(d[0x4e00:0x4e5c]))); open(sys.argv[1], 'wb').write(d)
+-PY
+-taildev "$odd"
+-sha256sum < "$odd" | cut -d' ' -f1 > "$b/gpt1.sha256"; pack "$w/odd.tar"
+-if bundle=$w/odd.tar run select 2>&1 | grep -q "STOP: GPT record 1 is not a bank-1 stock 2.1.2 unit's"; then
+-    [ "$(headsum)" = "$before" ] && echo "PASS another layout refused" || { echo "FAIL written"; fail=1; }
+-else echo FAIL; fail=1; fi
+-# Each form's flags are checked, and in the factory's the leftover bytes too.
+-cp "$unit" "$odd"; poke "$odd" "0xe00 + 2 * 128 + 120" '\003'; crcs1() { python3 - "$1" <<'PY'
+-import struct, sys, zlib
+-d = bytearray(open(sys.argv[1], 'rb').read())
+-struct.pack_into('<I', d, 0x4e00 + 88, zlib.crc32(bytes(d[0xe00:0x4e00]))); d[0x4e10:0x4e14] = bytes(4)
+-struct.pack_into('<I', d, 0x4e10, zlib.crc32(bytes(d[0x4e00:0x4e5c]))); open(sys.argv[1], 'wb').write(d)
+-PY
+-}
+-odd_refuses() { # what
+-    crcs1 "$odd"; taildev "$odd"; sha256sum < "$odd" | cut -d' ' -f1 > "$b/gpt1.sha256"; pack "$w/odd.tar"
+-    if bundle=$w/odd.tar run select 2>&1 | grep -q "STOP: GPT record 1 is not a bank-1 stock 2.1.2 unit's"; then
+-        [ "$(headsum)" = "$before" ] && echo "PASS refused: $1" || { echo "FAIL written: $1"; fail=1; }
+-    else echo "FAIL not refused: $1"; fail=1; fi
+-}
+-odd_refuses "an entry's flag changed"
+-if [ -n "$form" ]; then
+-    cp "$unit" "$odd"; poke "$odd" "0xe00 + 2 * 128 + 124" '\125'; odd_refuses "leftover bytes in the factory's form"
+-fi
+-taildev "$unit"
+-sha256sum < "$unit" | cut -d' ' -f1 > "$b/gpt1.sha256"
+-untouched "the refusals"
+-
+-echo "== this unit's bundle on a unit that runs stock from bank 0 refuses"
+-sed -i 's/mtdblock17/mtdblock16/' "$r/proc/cmdline"
+-if run check 2>&1 | grep -q "STOP: stock runs from bank 0 here, and this bundle is for a unit on bank 1"; then echo PASS; else echo FAIL; fail=1; fi
+-sed -i 's/mtdblock16/mtdblock17/' "$r/proc/cmdline"
+-echo "== and once more, whole: check, stage 1, stage 2"
+-for m in check bank1 select; do run $m > "$w/final-$m.log" 2>&1 || { cat "$w/final-$m.log"; echo "FAIL $m"; fail=1; }; done
+-same "$good" "$r/dev/mtd4"
+-untouched "the end"
+-exit $fail
+diff --git a/br-external/board/p1-aio/tests/install-sim.sh b/br-external/board/p1-aio/tests/install-sim.sh
+deleted file mode 100755
+index 3e3feaf..0000000
+--- a/br-external/board/p1-aio/tests/install-sim.sh
++++ /dev/null
+@@ -1,190 +0,0 @@
+-#!/bin/sh
+-# Runs install.sh with stock 2.1.2's own busybox and tools (an arm64 chroot of
+-# stock's root) against a simulated stock AIO: /proc, /sys/class/mtd and
+-# /dev/mtdN are files, flash_erase writes 0xff. Then checks what "install"
+-# left on the simulated flash, and that a second run refuses.
+-#   install-sim.sh <stock-root-dir> <fpvos-p1-aio-install.tar> <work-dir>
+-# Run as root on an arm64 host or container (chroot).
+-set -eu
+-stock=$1 tar=$2 w=$3
+-here=$(cd "$(dirname "$0")/.." && pwd)
+-rm -rf "$w"; mkdir -p "$w"
+-cp -a "$stock" "$w/root"
+-r=$w/root
+-mkdir -p "$r/proc" "$r/dev" "$r/tmp" "$r/usr/usrdata" "$r/sys/class/mtd"
+-rm -f "$r/dev/zero" "$r/dev/null"
+-mknod "$r/dev/zero" c 1 5; mknod "$r/dev/null" c 1 3
+-printf '{\n\t"software_version":     "2.1.2.rel"\n}\n' > "$r/usr/usrdata/sdk_version.json"
+-cp "$here/proc-mtd.expected" "$r/proc/mtd"
+-echo 'console=ttyS0,1152000 loglevel=1,quiet mem=128m root=/dev/mtdblock16 rootfstype=squashfs rootwait ro mtdparts=artosyn_qspi:... part_info=2735' > "$r/proc/cmdline"
+-# mtd devices: index name size (hex), from stock's /proc/mtd
+-tail -n +2 "$here/proc-mtd.expected" | while read -r dev size erase name; do
+-    n=${dev#mtd}; n=${n%:}; name=${name#\"}; name=${name%\"}
+-    d=$r/sys/class/mtd/mtd$n; mkdir -p "$d"
+-    echo "$name" > "$d/name"; echo nor > "$d/type"; echo $((0x$size)) > "$d/size"
+-    head -c $((0x$size)) /dev/zero | tr '\000' '\377' > "$r/dev/mtd$n"
+-done
+-# stock's GPT record 0 at the start of the gpt partition (mtd4)
+-dd if="$here/stock-2.1.2-gpt-primary.bin" of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-cat > "$r/etc/flash_erase" <<'EOF'
+-#!/bin/sh
+-# simulated mtd-utils flash_erase: -q DEV START COUNT, 4 KiB sectors -> 0xff
+-[ "$1" = -q ] && shift
+-dev=$1 start=$2 count=$3
+-head -c $((count * 4096)) /dev/zero | tr '\000' '\377' |
+-    dd of="$dev" bs=4096 seek=$((start / 4096)) conv=notrunc 2>/dev/null
+-EOF
+-chmod +x "$r/etc/flash_erase"
+-# No link onto the PATH: stock has none, and install.sh must not need one.
+-
+-run() { chroot "$r" /bin/sh -c "cd /tmp && rm -rf fpvos-p1-aio-install && tar -xf - && sh fpvos-p1-aio-install/install.sh $1" < "${bundle:-$tar}"; }
+-
+-echo "== check"; run check
+-echo "== select before stage 1 refuses"
+-if run select 2>&1 | grep -q 'does not hold this bundle'; then echo PASS; else echo FAIL; exit 1; fi
+-echo "== bank1"; run bank1
+-[ "$(dd if="$r/dev/mtd0" bs=4096 skip=$((0x1ffb000 / 4096)) count=5 2>/dev/null | tr -d '\377' | wc -c)" = 0 ] &&
+-    echo "PASS stage 1 leaves the backup GPT area erased" || { echo "FAIL stage 1 wrote the GPT area"; exit 1; }
+-echo "== select"; run select
+-b=$w/bundle; mkdir -p "$b"; tar -xf "$tar" -C "$b"; b=$b/fpvos-p1-aio-install
+-fail=0
+-same() { # file dev offset
+-    n=$(wc -c < "$1")
+-    if cmp -s "$1" "$(dd if="$2" bs=4096 skip=$(( $3 / 4096 )) count=$(( n / 4096 )) 2>/dev/null | cat > "$w/x"; echo "$w/x")"; then
+-        echo "PASS $(basename "$1") at $(basename "$2")+$3"
+-    else
+-        echo "FAIL $(basename "$1") at $(basename "$2")+$3"; fail=1
+-    fi
+-}
+-same "$b/kernel.img" "$r/dev/mtd13" 0
+-same "$b/betafpv-p1-aio.dtb" "$r/dev/mtd15" 0
+-same "$b/rootfs.squashfs" "$r/dev/mtd17" 0
+-same "$b/gpt-tail.bin" "$r/dev/mtd0" $((0x1ffb000))
+-cmp -s "$here/stock-2.1.2-gpt-primary.bin" "$(dd if="$r/dev/mtd4" bs=512 count=34 2>/dev/null > "$w/x"; echo "$w/x")" &&
+-    echo "PASS GPT record 0 untouched" || { echo "FAIL GPT record 0 changed"; fail=1; }
+-for n in 12 14 16; do
+-    [ "$(tr -d '\377' < "$r/dev/mtd$n" | wc -c)" = 0 ] && echo "PASS bank 0 mtd$n untouched" || { echo "FAIL mtd$n written"; fail=1; }
+-done
+-# The backup area after a cut erase or write of fpvOS's record (stock boots:
+-# no whole record). The record's own leftovers are erased by the next
+-# install; anything else is refused.
+-tailsum() { dd if="$r/dev/mtd0" bs=4096 skip=$((0x1ffb000 / 4096)) count=5 2>/dev/null | md5sum | cut -d' ' -f1; }
+-ff() { head -c "$1" /dev/zero | tr '\000' '\377'; }
+-echo "== the whole record with stock running is reported"
+-if run check 2>&1 | grep -q "holds fpvOS's whole boot record, yet stock is running"; then echo PASS; else echo FAIL; fail=1; fi
+-echo "== the record without its header (a cut erase) is known, and stage 1 erases it"
+-ff 4096 | dd of="$r/dev/mtd0" bs=4096 seek=$((0x1fff000 / 4096)) conv=notrunc 2>/dev/null
+-before=$(tailsum)
+-if run check 2>&1 | grep -q "holds part of fpvOS's boot record"; then echo PASS; else echo FAIL; fail=1; fi
+-[ "$(tailsum)" = "$before" ] && echo "PASS check wrote nothing" || { echo "FAIL check changed the backup area"; fail=1; }
+-run bank1 > "$w/again.log" 2>&1 || { cat "$w/again.log"; echo FAIL; fail=1; }
+-grep -q "erasing what is left of fpvOS's boot record" "$w/again.log" && [ "$(tailsum)" = "$(ff 20480 | md5sum | cut -d' ' -f1)" ] &&
+-    echo "PASS stage 1 erased it and ran" || { echo "FAIL leftovers not erased"; fail=1; }
+-echo "== something else in the backup area refuses"
+-printf 'not fpvOS' | dd of="$r/dev/mtd0" bs=1 seek=$((0x1ffd000)) conv=notrunc 2>/dev/null
+-before=$(tailsum)
+-if run bank1 2>&1 | grep -q "STOP: the backup GPT area holds something that is not fpvOS's"; then echo PASS; else echo FAIL; fail=1; fi
+-[ "$(tailsum)" = "$before" ] && echo "PASS nothing written" || { echo "FAIL the backup area was written"; fail=1; }
+-echo "== another GPT record 0 refuses, and its bytes are in the output"
+-printf '\125' | dd of="$r/dev/mtd4" bs=1 seek=$((512 + 56)) conv=notrunc 2>/dev/null
+-gpt0=$(dd if="$r/dev/mtd4" bs=512 count=34 2>/dev/null | sha256sum | cut -d' ' -f1)
+-before=$(tailsum)
+-run check > "$w/gpt0.log" 2>&1 && { echo "FAIL check passed"; fail=1; }
+-grep -q "STOP: GPT record 0 is not the one this bundle was made for" "$w/gpt0.log" &&
+-    grep -q "fpvOS: GPT record 0 SHA-256 $gpt0, this bundle's" "$w/gpt0.log" &&
+-    grep -q '^fpvOS: gpt0 000230 .* 55 ' "$w/gpt0.log" &&
+-    [ "$(grep -c '^fpvOS: gpt0 ' "$w/gpt0.log")" -lt 400 ] &&
+-    echo "PASS refused, with the record ($(grep -c '^fpvOS: gpt0 ' "$w/gpt0.log") lines)" || { cat "$w/gpt0.log"; echo FAIL; fail=1; }
+-[ "$(tailsum)" = "$before" ] && [ ! -e "$r/tmp/fpvos-gpt0.bin" ] && echo "PASS nothing written" || { echo "FAIL something was left or written"; fail=1; }
+-# Another unit (a second tester's record 0: its own GUIDs). The reference
+-# unit's bundle refuses it; the bundle made for it, as the Flasher Companion
+-# makes one (gpt-tail.bin from mkgptbank.py on its record, gpt0.sha256 the
+-# record's), installs, with that unit's backup record.
+-echo "== another unit: the reference bundle refuses, its own installs"
+-unit2=$here/tests/stock-2.1.2-gpt-primary-unit2.bin
+-dd if="$unit2" of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-ff 20480 | dd of="$r/dev/mtd0" bs=4096 seek=$((0x1ffb000 / 4096)) conv=notrunc 2>/dev/null
+-if run check 2>&1 | grep -q "STOP: GPT record 0 is not the one this bundle was made for"; then echo PASS; else echo FAIL; fail=1; fi
+-u=$w/unit2; mkdir -p "$u"; tar -xf "$tar" -C "$u"
+-# pack: the bundle directory $u as it is, with its sums made again -> $1
+-pack() {
+-    (cd "$u/fpvos-p1-aio-install" && sha256sum kernel.img betafpv-p1-aio.dtb rootfs.squashfs gpt-tail.bin gpt0.sha256 install.sh proc-mtd.expected > SHA256SUMS)
+-    tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --sort=name -C "$u" -cf "$1" fpvos-p1-aio-install
+-}
+-python3 "$here/mkgptbank.py" "$unit2" "$u/fpvos-p1-aio-install/gpt-tail.bin"
+-sha256sum < "$unit2" | cut -d' ' -f1 > "$u/fpvos-p1-aio-install/gpt0.sha256"
+-pack "$w/unit2.tar"
+-# What only the unit can catch: a bundle whose sums and record-0 SHA-256 are
+-# right, with a boot record that is not that record 0 with bank 1 selected.
+-# crcs: a tail's (or with "0", a record 0's) two CRCs made to hold again.
+-crcs() { python3 - "$@" <<'PY'
+-import struct, sys, zlib
+-f, rec0 = sys.argv[1], len(sys.argv) > 2
+-d = bytearray(open(f, 'rb').read()); h, e = (512, 1024) if rec0 else (0x4e00, 0xe00)
+-struct.pack_into('<I', d, h + 88, zlib.crc32(bytes(d[e:e + 16384])))
+-d[h + 16:h + 20] = bytes(4); struct.pack_into('<I', d, h + 16, zlib.crc32(bytes(d[h:h + 92])))
+-open(f, 'wb').write(d)
+-PY
+-}
+-poke() { printf "$3" | dd of="$1" bs=1 seek=$(($2)) conv=notrunc 2>/dev/null; }
+-good=$w/tail2.good; cp "$u/fpvos-p1-aio-install/gpt-tail.bin" "$good"
+-before=$(tailsum)
+-refuses() { # what: the bundle in $u, packed, stops at the boot record check with nothing written
+-    pack "$w/bad.tar"
+-    if bundle=$w/bad.tar run select 2>&1 | grep -q "STOP: the bundle's boot record (gpt-tail.bin) is not this unit's"; then
+-        [ "$(tailsum)" = "$before" ] && echo "PASS refused: $1" || { echo "FAIL written: $1"; fail=1; }
+-    else echo "FAIL not refused: $1"; fail=1; fi
+-    cp "$good" "$u/fpvos-p1-aio-install/gpt-tail.bin"
+-}
+-t=$u/fpvos-p1-aio-install/gpt-tail.bin
+-python3 "$here/mkgptbank.py" "$here/stock-2.1.2-gpt-primary.bin" "$t"; refuses "another unit's boot record"
+-poke "$t" "0xe00 + 5 * 128 + 53" '\000'; poke "$t" "0xe00 + 6 * 128 + 53" '\200'; crcs "$t"; refuses "uboot1 made active too"
+-poke "$t" "0xe00 + 12 * 128 + 53" '\000'; crcs "$t"; refuses "userapp1 not active"
+-poke "$t" "0xe00 + 8 * 128 + 32" '\201'; crcs "$t"; refuses "kernel1 moved"
+-poke "$t" "0x4e00 + 20" '\003'; crcs "$t"; refuses "generation 3"
+-poke "$t" "0x4e00 + 72" '\140'; crcs "$t"; refuses "the entries placed elsewhere"
+-poke "$t" "0x4e00 + 56" '\125'; crcs "$t"; refuses "another disk GUID"
+-poke "$t" "0xe00 + 16" '\125'; crcs "$t"; refuses "another partition GUID"
+-poke "$t" "0xe00 + 100 * 128 + 16" '\125'; crcs "$t"; refuses "a GUID in an unused entry"
+-poke "$t" "0xe00 + 300" '\125'; refuses "entries their CRC does not cover"
+-poke "$t" "0x4e00 + 40" '\201'; refuses "a header its CRC does not cover"
+-poke "$t" 100 '\000'; refuses "something before the record"
+-echo "== a record 0 that is not stock's layout refuses, whatever the bundle says"
+-odd=$w/odd.bin; cp "$unit2" "$odd"; poke "$odd" "1024 + 8 * 128 + 40" '\200'; crcs "$odd" 0
+-dd if="$odd" of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-sha256sum < "$odd" | cut -d' ' -f1 > "$u/fpvos-p1-aio-install/gpt0.sha256"; pack "$w/odd.tar"
+-if bundle=$w/odd.tar run select 2>&1 | grep -q "STOP: GPT record 0 is not stock 2.1.2's (its layout, or a CRC of it)"; then
+-    [ "$(tailsum)" = "$before" ] && echo PASS || { echo "FAIL written"; fail=1; }
+-else echo FAIL; fail=1; fi
+-dd if="$unit2" of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-sha256sum < "$unit2" | cut -d' ' -f1 > "$u/fpvos-p1-aio-install/gpt0.sha256"
+-bundle=$w/unit2.tar
+-for m in check bank1 select; do run $m > "$w/unit2-$m.log" 2>&1 || { cat "$w/unit2-$m.log"; echo "FAIL $m"; fail=1; }; done
+-cmp -s "$here/tests/gpt-tail-unit2.bin" "$(dd if="$r/dev/mtd0" bs=4096 skip=$((0x1ffb000 / 4096)) count=5 2>/dev/null > "$w/x"; echo "$w/x")" &&
+-    echo "PASS the unit's own backup record" || { echo "FAIL backup record"; fail=1; }
+-cmp -s "$unit2" "$(dd if="$r/dev/mtd4" bs=512 count=34 2>/dev/null > "$w/x"; echo "$w/x")" &&
+-    echo "PASS its record 0 untouched" || { echo "FAIL its record 0 changed"; fail=1; }
+-# A unit stock's own updater moved back to bank 0 (a tester's, 2026-12-05):
+-# its record 0 in the updater's form. The bundle made for it installs, with
+-# its backup record in that form too; one not in that form refuses.
+-echo "== a record 0 stock's updater wrote: its own bundle installs"
+-upd=$here/stock-2.1.2-gpt-primary-updater.bin
+-dd if="$upd" of="$r/dev/mtd4" conv=notrunc 2>/dev/null
+-ff 20480 | dd of="$r/dev/mtd0" bs=4096 seek=$((0x1ffb000 / 4096)) conv=notrunc 2>/dev/null
+-python3 "$here/mkgptbank.py" "$upd" "$t"
+-sha256sum < "$upd" | cut -d' ' -f1 > "$u/fpvos-p1-aio-install/gpt0.sha256"
+-pack "$w/upd.tar"
+-good=$w/tailu.good; cp "$t" "$good"
+-before=$(tailsum)
+-poke "$t" "0x4e00 + 24" '\177\373'; crcs "$t"; refuses "its own LBA where the factory's record puts it"
+-poke "$t" "0x4e00 + 200" '\000'; refuses "zeros after the header (the factory's form)"
+-poke "$t" "0xe00 + 3 * 128 + 124" '\125'; crcs "$t"; refuses "an entry's leftover bytes not the record 0's"
+-poke "$t" "0xe00 + 7 * 128 + 120" '\000'; crcs "$t"; refuses "an entry's flag changed"
+-bundle=$w/upd.tar
+-for m in check bank1 select; do run $m > "$w/upd-$m.log" 2>&1 || { cat "$w/upd-$m.log"; echo "FAIL $m"; fail=1; }; done
+-cmp -s "$here/tests/gpt-tail-updater.bin" "$(dd if="$r/dev/mtd0" bs=4096 skip=$((0x1ffb000 / 4096)) count=5 2>/dev/null > "$w/x"; echo "$w/x")" &&
+-    echo "PASS the unit's own backup record, in the updater's form" || { echo "FAIL backup record"; fail=1; }
+-cmp -s "$upd" "$(dd if="$r/dev/mtd4" bs=512 count=34 2>/dev/null > "$w/x"; echo "$w/x")" &&
+-    echo "PASS its record 0 untouched" || { echo "FAIL its record 0 changed"; fail=1; }
+-bundle=
+-exit $fail
+diff --git a/br-external/package/fpvos-update/backends/p1-aio/gen-gpt.py b/br-external/package/fpvos-update/backends/p1-aio/gen-gpt.py
+index daccee4..b9dfac5 100755
+--- a/br-external/package/fpvos-update/backends/p1-aio/gen-gpt.py
++++ b/br-external/package/fpvos-update/backends/p1-aio/gen-gpt.py
+@@ -16,8 +16,11 @@ and for a unit whose stock runs from bank 1 by a record 1 in the factory's form:
+   aio_gpt_headf      the gpt partition's first 0x5000 bytes that select bank 0
+                      (mkgptbank.py --from-backup)
+   aio_stock1f_tail   the flash's last 0x5000 bytes they are made from
+-  gen-gpt.py <board/p1-aio directory> <output .c>
++and what tells stock's own images from another system's in the same layout:
++  aio_known          the MD5s of stock 2.1.2's partitions (stock-2.1.2.md5)
++  gen-gpt.py <board/p1-aio directory> <output .c> [<other .md5 list>]
+ """
++import re
+ import subprocess
+ import sys
+ import tempfile
+@@ -60,8 +63,19 @@ def table(name, data):
+     return f'const unsigned char {name}[{len(data)}] = {{\n' + ',\n'.join(rows) + '\n};\n'
+ 
+ 
++KNOWN = ('spl', 'uboot', 'kernel', 'dtb', 'userapp')
++known = {}
++for line in Path(sys.argv[3] if len(sys.argv) > 3 else board / 'stock-2.1.2.md5').read_text().splitlines():
++    if line.split('#')[0].strip():
++        name, size, md5 = line.split()
++        assert name in KNOWN and name not in known and re.fullmatch('[0-9a-f]{32}', md5), line
++        known[name] = bytes.fromhex(md5)
++assert set(known) == set(KNOWN), 'stock-2.1.2.md5 is not complete'
++
+ out.write_text('/* Generated by gen-gpt.py from board/p1-aio. */\n'
+                + table('aio_gpt_tail', tail) + table('aio_stock_record0', record0)
+                + table('aio_gpt_head', head) + table('aio_stock1_tail', stock1)
+                + table('aio_gpt_tailu', tailu) + table('aio_stock_record0u', recordu)
+-               + table('aio_gpt_headf', headf) + table('aio_stock1f_tail', stock1f))
++               + table('aio_gpt_headf', headf) + table('aio_stock1f_tail', stock1f)
++               + 'const unsigned char aio_known[5][16] = {\n'
++               + ',\n'.join('{' + ', '.join(f'0x{b:02x}' for b in known[n]) + '}' for n in KNOWN) + '\n};\n')
+diff --git a/br-external/package/fpvos-update/backends/p1-aio/nor.c b/br-external/package/fpvos-update/backends/p1-aio/nor.c
+index 16ea654..baca9fd 100644
+--- a/br-external/package/fpvos-update/backends/p1-aio/nor.c
++++ b/br-external/package/fpvos-update/backends/p1-aio/nor.c
+@@ -14,7 +14,9 @@
+  * record 1 carries the unit's own: it is made here from the unit's record 0,
+  * as board/p1-aio/mkgptbank.py and the Flasher Companion make it.
+  *
+- *   nand preflight       the layout is stock 2.1.2's and its bank intact
++ *   nand preflight       the layout is stock 2.1.2's, its bank holds stock
++ *                        2.1.2 byte for byte, and the boot loaders are the
++ *                        known ones
+  *   nand install PKG     a verified bundle onto bank 1, power-safely:
+  *                        the tail is erased first (stock selected), bank 1
+  *                        is written and read back, then the tail is written
+@@ -94,6 +96,9 @@
+ #ifndef AIO_IDENTITY
+ #define AIO_IDENTITY "/etc/fpvos-installed-sha256"
+ #endif
++#ifndef AIO_CMDLINE
++#define AIO_CMDLINE "/proc/cmdline"
++#endif
+ #ifndef AIO_VERIFY
+ #define AIO_VERIFY "/usr/libexec/fpvos-update-verify"
+ #endif
+@@ -138,6 +143,13 @@ extern const unsigned char aio_gpt_tailu[TAIL_SIZE];
+ extern const unsigned char aio_stock1f_tail[TAIL_SIZE];
+ extern const unsigned char aio_gpt_headf[TAIL_SIZE];
+ 
++/* Stock 2.1.2's partitions by content (board/p1-aio/stock-2.1.2.md5). */
++enum { K_SPL, K_UBOOT, K_KERNEL, K_DTB, K_USERAPP };
++extern const unsigned char aio_known[5][16];
++static const uint32_t SPL_AT[2] = {0x10000, 0x50000}, UBOOT_AT[2] = {0x280000, 0x320000};
++#define SPL_SIZE 0x40000u
++#define UBOOT_SIZE 0xa0000u
++
+ /* Which way round the unit is, set by unit(): the bank stock runs from (-1
+  * until known, and nothing is erasable until then), fpvOS's own bank, and
+  * where fpvOS's boot record goes, OWN_SIZE bytes at own_at: the tail, or the
+@@ -587,14 +599,173 @@ static int unit(int fd)
+     return bank < 0 ? -1 : 0;
+ }
+ 
+-/* Stock's bank looks intact: an OTRA kernel, a device tree, a squashfs. */
++/* ---- MD5 (RFC 1321), to compare with the checksums of stock's partitions ---- */
++
++struct md5 {
++    uint32_t s[4];
++    uint64_t n;
++    unsigned char b[64];
++};
++
++static void md5_block(uint32_t s[4], const unsigned char *p)
++{
++    static const uint32_t K[64] = {
++        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
++        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
++        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
++        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
++        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
++        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
++        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
++        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
++    static const unsigned char R[16] = {7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
++    uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
++    for (unsigned i = 0; i < 64; i++) {
++        uint32_t f;
++        unsigned g;
++        if (i < 16) f = (b & c) | (~b & d), g = i;
++        else if (i < 32) f = (d & b) | (~d & c), g = (5 * i + 1) % 16;
++        else if (i < 48) f = b ^ c ^ d, g = (3 * i + 5) % 16;
++        else f = c ^ (b | ~d), g = 7 * i % 16;
++        f += a + K[i] + fpvos_get_le32(p + 4 * g);
++        unsigned r = R[i / 16 * 4 + i % 4];
++        a = d, d = c, c = b, b += f << r | f >> (32 - r);
++    }
++    s[0] += a, s[1] += b, s[2] += c, s[3] += d;
++}
++
++static void md5_start(struct md5 *m)
++{
++    static const uint32_t s[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
++    memcpy(m->s, s, sizeof(s));
++    m->n = 0;
++}
++
++static void md5_add(struct md5 *m, const unsigned char *p, size_t n)
++{
++    while (n) {
++        size_t at = m->n % 64, k = 64 - at < n ? 64 - at : n;
++        memcpy(m->b + at, p, k);
++        m->n += k, p += k, n -= k;
++        if (at + k == 64) md5_block(m->s, m->b);
++    }
++}
++
++static int md5_is(struct md5 m, const unsigned char want[16])
++{
++    static const unsigned char pad[64] = {0x80};
++    unsigned char len[8], got[16];
++    uint64_t bits = m.n * 8;
++    for (unsigned i = 0; i < 8; i++) len[i] = (unsigned char)(bits >> 8 * i);
++    md5_add(&m, pad, 1 + (119 - m.n % 64) % 64);
++    md5_add(&m, len, 8);
++    for (unsigned i = 0; i < 4; i++) fpvos_put_le32(got + 4 * i, m.s[i]);
++    return !memcmp(got, want, 16);
++}
++
++/* Where the image in a partition ends, by its own header: 0 when it has none. */
++static uint32_t image_end(int fd, uint32_t off, unsigned which)
++{
++    unsigned char h[128];
++    if (rd(fd, off, h, sizeof(h))) return 0;
++    if (which == K_KERNEL && !memcmp(h, "OTRA", 4) && !memcmp(h + 64, "\x27\x05\x19\x56", 4))
++        return 128u + ((uint32_t)h[76] << 24 | (uint32_t)h[77] << 16 | (uint32_t)h[78] << 8 | h[79]);
++    if (which == K_DTB && !memcmp(h, "\xd0\x0d\xfe\xed", 4))
++        return (uint32_t)h[4] << 24 | (uint32_t)h[5] << 16 | (uint32_t)h[6] << 8 | h[7];
++    if (which == K_USERAPP && !memcmp(h, "hsqs", 4) && !fpvos_get_le32(h + 44)) return fpvos_get_le32(h + 40);
++    return 0;
++}
++
++/* Is this partition stock 2.1.2's, byte for byte? 1 yes, 0 no, -1 unreadable.
++ * Its MD5 is a factory unit's, whose flash is erased behind the image. A bank
++ * stock's updater wrote may hold an older, longer image's end there: so the
++ * same is asked of the partition with everything past the image's end (as
++ * packed: rounded up to 512 bytes, 4, 64 or 128 KiB) taken as erased. Either
++ * way it is stock's very image. */
++static int is_known(int fd, uint32_t off, uint32_t size, unsigned which)
++{
++    static const uint32_t ROUND[4] = {512, 0x1000, 0x10000, 0x20000};
++    struct md5 whole, cut[4];
++    unsigned char b[SECTOR], ff[SECTOR];
++    uint32_t end = image_end(fd, off, which), stop[4];
++    memset(ff, 0xff, sizeof(ff));
++    md5_start(&whole);
++    for (unsigned i = 0; i < 4; i++) {
++        md5_start(&cut[i]);
++        stop[i] = end && end <= size ? (end + ROUND[i] - 1) / ROUND[i] * ROUND[i] : 0;
++    }
++    for (uint32_t at = 0; at < size; at += SECTOR) {
++        if (rd(fd, off + at, b, SECTOR)) return -1;
++        md5_add(&whole, b, SECTOR);
++        for (unsigned i = 0; i < 4; i++) {
++            uint32_t n = at >= stop[i] ? 0 : stop[i] - at < SECTOR ? stop[i] - at : SECTOR;
++            if (!stop[i]) continue;
++            md5_add(&cut[i], b, n);
++            md5_add(&cut[i], ff, SECTOR - n);
++        }
++    }
++    int yes = md5_is(whole, aio_known[which]);
++    for (unsigned i = 0; i < 4 && !yes; i++) yes = stop[i] && md5_is(cut[i], aio_known[which]);
++    return yes;
++}
++
++/* Stock's bank holds stock: kernel, device tree and system are BETAFPV's
++ * 2.1.2, by their content. Their first bytes would not do: another system in
++ * the same layout (OpenIPC, which also writes a boot record in the factory's
++ * form) starts with the same ones, and taking it for stock would erase the
++ * real stock on the other bank. */
+ static int stock_intact(int fd)
+ {
+-    unsigned char k[4], d[4], u[4];
+-    if (stock_bank < 0 || rd(fd, stock_parts[0].offset, k, 4) || rd(fd, stock_parts[1].offset, d, 4) ||
+-        rd(fd, stock_parts[2].offset, u, 4))
++    if (stock_bank < 0) return 0;
++    for (unsigned i = 0; i < 3; i++)
++        if (is_known(fd, stock_parts[i].offset, stock_parts[i].size, K_KERNEL + i) != 1) {
++            fprintf(stderr, "P1 AIO: %s is not BETAFPV 2.1.2's\n", stock_parts[i].name);
++            return 0;
++        }
++    return 1;
++}
++
++/* The two SPLs, and the U-Boot the unit's record names (the USB loader is in
++ * it), are the ones all of this was read from and tried with. Another SPL
++ * could choose its bank in another way. */
++static int loaders_known(int fd)
++{
++    for (unsigned i = 0; i < 2; i++)
++        if (is_known(fd, SPL_AT[i], SPL_SIZE, K_SPL) != 1) return 0;
++    return is_known(fd, UBOOT_AT[stock_bank ? 1 : 0], UBOOT_SIZE, K_UBOOT) == 1;
++}
++
++/* The SPL's part_info for a unit that fpvOS's record starts: a bit for each
++ * entry that is active in it (attribute bit 47). */
++static unsigned own_part_info(void)
++{
++    const unsigned char *e = unit_own + (stock_bank ? R0_ENTRIES : RECORD_AT);
++    unsigned mask = 0;
++    for (unsigned i = 0; i < USED_ENTRIES; i++)
++        if (e[i * 128 + 53] & 0x80) mask |= 1u << i;
++    return mask;
++}
++
++/* Did the SPL start this system by fpvOS's record? Its part_info and the root
++ * it chose, from the kernel's command line. 1 yes, 0 no: a start from RAM has
++ * no part_info, and another value is another record. */
++static int started_by_own(void)
++{
++    char line[2048], root[32];
++    FILE *f = fopen(AIO_CMDLINE, "re");
++    size_t n = f ? fread(line, 1, sizeof(line) - 1, f) : 0;
++    if (f) fclose(f);
++    line[n] = 0;
++    snprintf(root, sizeof(root), "root=/dev/mtdblock%u ", own_bank[2].mtd);
++    const char *p = strstr(line, "part_info=");
++    if (!p) {
++        say("started from RAM: the boot loader gave no part_info");
+         return 0;
+-    return !memcmp(k, "OTRA", 4) && !memcmp(d, "\xd0\x0d\xfe\xed", 4) && !memcmp(u, "hsqs", 4);
++    }
++    unsigned long got = strtoul(p + 10, NULL, 10);
++    if (got == own_part_info() && strstr(line, root)) return 1;
++    fprintf(stderr, "P1 AIO: started with part_info=%lu, %u expected: not by fpvOS's boot record\n", got, own_part_info());
++    return 0;
+ }
+ 
+ /* Where fpvOS's boot record goes (the tail, or the head): 0 erased (stock
+@@ -722,7 +893,12 @@ static int preflight(int fd)
+ {
+     if (layout() || unit(fd)) return -1;
+     if (!stock_intact(fd)) {
+-        say(stock_bank ? "bank 1 does not hold an intact stock system" : "bank 0 does not hold an intact stock system");
++        say(stock_bank ? "bank 1 does not hold BETAFPV 2.1.2 (another system, or damaged); nothing was changed"
++                       : "bank 0 does not hold BETAFPV 2.1.2 (another system, or damaged); nothing was changed");
++        return -1;
++    }
++    if (!loaders_known(fd)) {
++        say("the boot loader is not BETAFPV 2.1.2's; nothing was changed");
+         return -1;
+     }
+     unsigned char own[OWN_SIZE];
+@@ -827,7 +1003,9 @@ out:
+     return rc;
+ }
+ 
+-/* 0 stock selected (now or already), 4 no intact stock to return to, else 1. */
++/* 0 stock selected (now or already), 4 no intact stock to return to, else 1.
++ * Not without stock's own content on its bank: its kernel has no boot guard,
++ * so a unit sent to a damaged stock would have no way back. */
+ static int stock(int fd)
+ {
+     if (layout() || unit(fd)) return 1;
+@@ -854,12 +1032,14 @@ static int stock(int fd)
+     return 0;
+ }
+ 
+-/* Startup: what the receiver reports as installed. Never fails the boot. */
++/* Startup: what the receiver reports as installed, and only when the SPL did
++ * start it by fpvOS's record: so the flasher's check of what runs is a check
++ * of the boot loader's choice too. Never fails the boot. */
+ static int boot(int fd)
+ {
+     unsigned char own[OWN_SIZE];
+     char hex[65];
+-    if (unit(fd) || own_state(fd, own) != 1 || !stamped(own + stamp_at, hex)) return 0;
++    if (unit(fd) || own_state(fd, own) != 1 || !stamped(own + stamp_at, hex) || !started_by_own()) return 0;
+     char tmp[256];
+     snprintf(tmp, sizeof(tmp), "%s.new", AIO_IDENTITY);
+     FILE *f = fopen(tmp, "we");
+diff --git a/pandora/bau-updater.sh b/pandora/bau-updater.sh
+new file mode 100755
+index 0000000..43edadd
+--- /dev/null
++++ b/pandora/bau-updater.sh
+@@ -0,0 +1,16 @@
++#!/bin/sh
++# Baut fpvos-update (Empfaenger, Pruefer, NOR-Werkzeug) fuer den P1 AIO ohne Buildroot:
++#   bau-updater.sh ARBEITSORDNER LIBFDT_INCLUDE LIBFDT_A
++# LIBFDT_* aus Ubuntus libfdt-dev:arm64 (1.7.0). Ergebnis: ARBEITSORDNER/fpvos-update (statisch, aarch64).
++set -eu
++t=$(cd "$(dirname "$0")/.." && pwd); w=$1; inc=$2; lib=$3
++p=$t/br-external/package/fpvos-update; b=$p/backends/p1-aio; mkdir -p "$w"
++cc="aarch64-linux-gnu-gcc -Os -mcpu=cortex-a53 -Wall -Wextra -Werror -I$p/src -I$inc"
++python3 "$p/generate-profile.py" "$b/profile.json" "$w/profile.c"
++python3 "$b/gen-gpt.py" "$t/br-external/board/p1-aio" "$w/aio-gpt.c"
++$cc -Dmain=fpvos_receiver_main -c "$p/src/receiver.c" -o "$w/receiver.o"
++$cc -Dmain=fpvos_verify_main -c "$p/src/verify.c" -o "$w/verify.o"
++$cc -Dmain=fpvos_nand_main -c "$b/nor.c" -o "$w/nor.o"
++$cc "$p/src/main.c" "$w/receiver.o" "$w/verify.o" "$w/profile.c" "$b/images.c" "$b/stubs.c" "$w/aio-gpt.c" "$w/nor.o" "$lib" \
++    -static -Wl,--build-id=none -o "$w/fpvos-update"
++aarch64-linux-gnu-strip --remove-section=.comment --remove-section=.note "$w/fpvos-update"
+diff --git a/tools/fpvos-update/tests/test_p1_aio.py b/tools/fpvos-update/tests/test_p1_aio.py
+index d552f3d..488dbd5 100644
+--- a/tools/fpvos-update/tests/test_p1_aio.py
++++ b/tools/fpvos-update/tests/test_p1_aio.py
+@@ -94,6 +94,36 @@ def bundle(directory, seed=b'one', release='2026.12.test', **images):
+     return path, data
+ 
+ 
++def stock_images():
++    """Images that start like BETAFPV's (an OTRA kernel, a device tree, a
++    squashfs) and stand in for them; each with its size in its header."""
++    body = hashlib.sha512(b'stock').digest()
++    k = bytearray(b'OTRA' + bytes(60) + b'\x27\x05\x19\x56' + bytes(60) + body * 40000)
++    struct.pack_into('>I', k, 76, len(k) - 128)
++    k += bytes(-len(k) % 512)
++    d = b'\xd0\x0d\xfe\xed' + struct.pack('>I', 18588) + (body * 300)[:18580]
++    u = b'hsqs' + bytes(36) + struct.pack('<Q', 48 + 64 * 90000 + 7) + body * 90000 + b'end.end'
++    u += bytes(-len(u) % 0x1000)
++    return {'spl': b'spl' + body * 3000, 'uboot': b'uboot' + body * 9000, 'kernel': bytes(k), 'dtb': d, 'userapp': u}
++
++
++STOCK = stock_images()
++KNOWN_SIZE = {'spl': 0x40000, 'uboot': 0xa0000, 'kernel': 0x3a0000, 'dtb': 0x40000, 'userapp': 0x830000}
++WHERE = {'spl': (0x10000, 0x50000), 'uboot': (0x280000, 0x320000), 'kernel': (0x3c0000, 0x760000),
++         'dtb': (0xb00000, 0xb40000), 'userapp': (0xb80000, 0x13b0000)}
++
++
++def put_bank(flash, bank, images=STOCK, names=('uboot', 'kernel', 'dtb', 'userapp')):
++    for n in names:
++        at, size = WHERE[n][bank], KNOWN_SIZE[n]
++        flash[at:at + size] = images[n] + b'\xff' * (size - len(images[n]))
++
++
++def openipc_images():
++    """Another system in the same layout: the same first bytes, another content."""
++    return {n: (v[:128] + hashlib.sha512(b'openipc').digest() * (len(v) // 64 - 2)) for n, v in STOCK.items()}
++
++
+ class Base(unittest.TestCase):
+     """The build, the simulated NOR and the checks; no tests of its own."""
+ 
+@@ -106,13 +136,18 @@ class Base(unittest.TestCase):
+         (d / 'include/libfdt.h').write_text(FDT_STUB)
+         subprocess.run([sys.executable, str(PKG / 'generate-profile.py'), str(BACKEND / 'profile.json'),
+                         str(d / 'profile.c')], check=True)
+-        subprocess.run([sys.executable, str(BACKEND / 'gen-gpt.py'), str(BOARD_DIR), str(d / 'aio-gpt.c')], check=True)
++        (d / 'known.md5').write_text(''.join(
++            f"{n} {size:#x} {hashlib.md5(STOCK[n] + bytes([255]) * (size - len(STOCK[n]))).hexdigest()}\n"
++            for n, size in KNOWN_SIZE.items()))
++        subprocess.run([sys.executable, str(BACKEND / 'gen-gpt.py'), str(BOARD_DIR), str(d / 'aio-gpt.c'),
++                        str(d / 'known.md5')], check=True)
++        (d / 'cmdline').write_text('console=ttyS0 root=/dev/mtdblock17 rootfstype=squashfs ro part_info=5423\n')
+         cc = ['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(SRC), '-I' + str(d / 'include')]
+         subprocess.run(cc + [str(SRC / 'verify.c'), str(d / 'profile.c'), str(BACKEND / 'images.c'),
+                              '-o', str(d / 'verify')], check=True)
+         subprocess.run(cc + ['-DAIO_FILE_TEST', f'-DAIO_FLASH="{d}/flash"', f'-DAIO_SYSFS="{d}/sysfs"',
+                              f'-DAIO_WORK="{cls.work}"', f'-DAIO_IDENTITY="{d}/identity"',
+-                             f'-DAIO_VERIFY="{d}/verify"', str(BACKEND / 'nor.c'), str(d / 'profile.c'),
++                             f'-DAIO_VERIFY="{d}/verify"', f'-DAIO_CMDLINE="{d}/cmdline"', str(BACKEND / 'nor.c'), str(d / 'profile.c'),
+                              str(d / 'aio-gpt.c'), '-o', str(d / 'nor')], check=True)
+         # The unit's own build: the real MTD erase, as Buildroot compiles it.
+         subprocess.run(cc + ['-c', str(BACKEND / 'nor.c'), '-o', str(d / 'nor-target.o')], check=True)
+@@ -142,11 +177,12 @@ class Base(unittest.TestCase):
+         for i, (offset, size) in enumerate([(0, 0x90000), (0xa0000, 0x160000), (0x200000, 0x1c0000)]):
+             flash[offset:offset + size] = bytes([0x11 * (i + 1)]) * size
+         flash[0x90000:0x90000 + len(RECORD0)] = RECORD0
+-        flash[0x3c0000:0x3c0004] = b'OTRA'
+-        flash[0xb00000:0xb00004] = b'\xd0\x0d\xfe\xed'
+-        flash[0xb80000:0xb80004] = b'hsqs'
++        for bank in (0, 1):
++            put_bank(flash, bank, names=('spl', 'uboot'))
++        put_bank(flash, 0)
+         (self.d / 'flash').write_bytes(flash)
+         self.stock = bytes(flash)
++        self.booted(5423, 17)
+         if self.work.exists():
+             shutil.rmtree(self.work)
+         self.work.mkdir(mode=0o700)
+@@ -157,6 +193,10 @@ class Base(unittest.TestCase):
+         return subprocess.run([str(self.d / 'nor'), *map(str, args)], capture_output=True, text=True,
+                               env={**os.environ, **(env or {})}).returncode
+ 
++    def booted(self, part_info, root):
++        info = '' if part_info is None else f' part_info={part_info}'
++        (self.d / 'cmdline').write_text(f'console=ttyS0 root=/dev/mtdblock{root} rootfstype=squashfs ro{info}\n')
++
+     def flash(self):
+         return (self.d / 'flash').read_bytes()
+ 
+@@ -329,6 +369,39 @@ class Nor(Base):
+         self.assertEqual(self.nor('boot'), 0)
+         self.assertFalse((self.d / 'identity').exists(), 'stock selected: no fpvOS bundle reported')
+ 
++    def test_stock_is_known_by_its_whole_content(self):
++        """One byte anywhere in stock's images, loaders included, and it is
++        not BETAFPV 2.1.2: refused. What lies behind an image's end is not the
++        image: a bank stock's updater wrote may hold an older one's there."""
++        path, _ = bundle(self.d / 'b1')
++        for n in ('spl', 'uboot', 'kernel', 'dtb', 'userapp'):
++            for at in ([0, 1] if n == 'spl' else [0]):
++                with self.subTest(n, bank=at):
++                    f = bytearray(self.stock)
++                    f[WHERE[n][at] + len(STOCK[n]) // 2] ^= 1
++                    (self.d / 'flash').write_bytes(f)
++                    self.assertEqual(self.nor('preflight'), 1)
++                    self.assertEqual(self.nor('install', path), 1)
++                    self.assertEqual(self.flash(), bytes(f))
++        f = bytearray(self.stock)
++        for n in ('kernel', 'dtb', 'userapp'):
++            end = WHERE[n][0] + KNOWN_SIZE[n]
++            f[end - 0x8000:end] = b'\x5a' * 0x8000
++        (self.d / 'flash').write_bytes(f)
++        self.assertEqual(self.nor('preflight'), 0)
++
++    def test_what_runs_is_reported_only_if_the_boot_loader_chose_it(self):
++        path, data = bundle(self.d / 'b1')
++        self.assertEqual(self.nor('install', path), 0)
++        for info, root in ((5463, 17), (2735, 16), (2767, 16), (5423, 16), (None, 17)):
++            with self.subTest(part_info=info, root=root):
++                self.booted(info, root)
++                self.assertEqual(self.nor('boot'), 0)
++                self.assertFalse((self.d / 'identity').exists())
++        self.booted(5423, 17)
++        self.assertEqual(self.nor('boot'), 0)
++        self.assertTrue((self.d / 'identity').exists())
++
+     def test_a_power_cut_while_bank_one_is_written_leaves_stock_selected(self):
+         path, data = bundle(self.d / 'b1')
+         self.assertEqual(self.nor('install', path), 0)
+@@ -612,9 +685,9 @@ class Bank1Unit:
+         for i, (offset, size) in enumerate([(0, 0x90000), (0xa0000, 0x160000), (0x200000, 0x1c0000)]):
+             flash[offset:offset + size] = bytes([0x11 * (i + 1)]) * size
+         flash[TAIL:] = self.stock1
+-        for (_, offset, size), magic, fill in zip(BANK1, (b'OTRA', b'\xd0\x0d\xfe\xed', b'hsqs'), (0x21, 0x22, 0x23)):
+-            flash[offset:offset + size // 2] = bytes([fill]) * (size // 2)
+-            flash[offset:offset + 4] = magic
++        for bank in (0, 1):
++            put_bank(flash, bank, names=('spl', 'uboot'))
++        put_bank(flash, 1)
+         for (_, offset, size), magic, fill in zip(BANK0, (b'OTRA', b'\xd0\x0d\xfe\xed', b'hsqs'), (0x31, 0x32, 0x33)):
+             n = size - 0x100000 if size > 0x100000 else size // 2      # the root: 7 MiB, past 16 MiB
+             flash[offset:offset + n] = bytes([fill]) * n
+@@ -622,6 +695,7 @@ class Bank1Unit:
+         assert BANK0[2][1] + BANK0[2][2] - 0x100000 > ABOVE
+         (self.d / 'flash').write_bytes(flash)
+         self.stock = bytes(flash)
++        self.booted(2775, 16)
+         self.assertEqual(spl_choice(self.stock), (1, STOCK_ON_1))
+ 
+     def assert_stock_untouched(self, flash):
+@@ -840,7 +914,7 @@ class NorBank1(Bank1Unit, Base):
+         then not fpvOS's, and nothing is written."""
+         f = bytearray(self.stock)
+         f[HEAD:HEAD + len(RECORD0)] = RECORD0
+-        f[0x3c0000:0x3c0004] = b'OTRA'
++        put_bank(f, 0)
+         (self.d / 'flash').write_bytes(f)
+         path, _ = bundle(self.d / 'b1')
+         for cmd in (('preflight',), ('install', path), ('stock',)):
+@@ -901,6 +975,24 @@ class FactoryForm:
+ class NorBank1Factory(FactoryForm, NorBank1):
+     """The NOR tool alone, on such a unit."""
+ 
++    def test_openipc_on_bank_one_is_not_stock(self):
++        """A tester's unit, 2026-12-09: OpenIPC on bank 1, selected by a
++        record in the factory's form, and BETAFPV's 2.1.2 on bank 0. By their
++        first bytes OpenIPC's images are stock's; taking them for stock would
++        put fpvOS over the only BETAFPV on the unit. Nothing may be written."""
++        f = bytearray(self.stock)
++        put_bank(f, 0)
++        put_bank(f, 1, openipc_images(), ('kernel', 'dtb', 'userapp'))
++        self.assertEqual([bytes(f[WHERE[n][1]:WHERE[n][1] + 4]) for n in ('kernel', 'dtb', 'userapp')],
++                         [b'OTRA', b'\xd0\x0d\xfe\xed', b'hsqs'])
++        (self.d / 'flash').write_bytes(f)
++        path, _ = bundle(self.d / 'b1')
++        for cmd in (('preflight',), ('install', path)):
++            self.assertEqual(self.nor(*cmd), 1)
++            self.assertEqual(self.flash(), bytes(f))
++        self.assertEqual(self.nor('stock'), 4, 'no stock on the bank the record names')
++        self.assertEqual(self.flash(), bytes(f))
++
+     def test_its_records_are_the_factorys_but_for_the_bank(self):
+         """Record 1 is the factory's record 0 with bank 1 active; the record
+         0 fpvOS makes differs from the factory's in its generation, and in

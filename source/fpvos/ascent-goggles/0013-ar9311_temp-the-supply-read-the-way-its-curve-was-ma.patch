@@ -1,0 +1,374 @@
+From 2ee3331e6f4d066fbb20c670d0bdf6fd7fa989e1 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:23:43 +0100
+Subject: [PATCH 13/13] ar9311_temp: the supply read the way its curve was made
+ for
+
+Stock's fit is for codes taken with ADC_EN off; with it on, 8 V came out as
+0 on the Ascent Goggles. The goggles take the ratio of the one meter reading
+there is, the Ascent VRX is read with the bit off. vin_raw gives both codes.
+
+Read out of stock's programs and checked against a model, not on a unit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ br-external/board/ascent-f401/README.md       |  15 ++-
+ .../package/ar9311-temp/src/ar9311_temp.c     | 110 +++++++++++++++---
+ br-external/package/ar9311-temp/tests/run.sh  |   4 +
+ .../package/ar9311-temp/tests/vin_test.c      | 103 ++++++++++++++++
+ 4 files changed, 208 insertions(+), 24 deletions(-)
+ create mode 100755 br-external/package/ar9311-temp/tests/run.sh
+ create mode 100644 br-external/package/ar9311-temp/tests/vin_test.c
+
+diff --git a/br-external/board/ascent-f401/README.md b/br-external/board/ascent-f401/README.md
+index c2647d4..cf8424a 100644
+--- a/br-external/board/ascent-f401/README.md
++++ b/br-external/board/ascent-f401/README.md
+@@ -58,12 +58,15 @@ one, and the keys are the I2C-1 0x54 ladder, not the SoC ADC).
+   The reader is kestrel-gnd's gnd401 block (separate repo).
+ - Clock: external PCF8563 on i2c1 0x51, verified keeping time
+   across power-off. The SoC RTC never ticks and is disabled.
+-- Battery/supply: SoC ADC ch 1, read by ar9311_temp as hwmon in0_input,
+-  with stock's own fit for board 401 (`artosyn,vin-fit` on `&soc_temp`).
+-  The pull request's one-point ratio (15216 per mille, from 8.102 V on a
+-  meter) has 30 mV per code where stock has 57, so it is right near 8 V
+-  only. Not checked against a meter here. `&adc` (IIO) stays disabled so
+-  ar9311_temp is the SAR ADC's only sampler, as on the VRX.
++- Battery/supply: SoC ADC ch 1, read by ar9311_temp as hwmon in0_input.
++  Stock's fit for board 401 (`artosyn,vin-fit` on `&soc_temp`) is for codes
++  taken with bit 7 of the ADC's first register off, as ar_ldy_gnd leaves it,
++  and stock adds 150 mV to it; with the bit on, as this driver had it, 8 V
++  came out as 0. The driver now uses the pull request's ratio on this board
++  (15216 per mille, one point, 8.102 V on a meter, taken in the driver's own
++  way). `vin_raw` beside in0_input has the codes of both ways. The cause is
++  read out of the programs, not measured on a unit. `&adc` (IIO) stays
++  disabled so ar9311_temp is the SAR ADC's only sampler, as on the VRX.
+ - Radio: pin-mux differs from the VRX in 10 of 29 pins
+   (`radio.md`, `radio-pinmux.json`, `radio.json` derived from the
+   stock ground config; the MACs in it are vendor placeholders,
+diff --git a/br-external/package/ar9311-temp/src/ar9311_temp.c b/br-external/package/ar9311-temp/src/ar9311_temp.c
+index cd0e04d..37a2f3c 100644
+--- a/br-external/package/ar9311-temp/src/ar9311_temp.c
++++ b/br-external/package/ar9311-temp/src/ar9311_temp.c
+@@ -23,6 +23,18 @@
+ // the Ascent VRX (ar_ldy_gnd's fpv_gnd_fitting_raw_voltage, board 485):
+ // triplets <last-code slope-uV-per-code offset-uV>, the first whose last code
+ // is at or above the reading applies: mV = (code * slope - offset) / 1000.
++//
++// That fit is for codes taken with ADC_EN off. ar_ldy_gnd writes CTRL = 1 when
++// it reads the chip's temperature (fpv_sys_get_cpu_temp), so the bit U-Boot had
++// set is off from then on, and libhal_adc, which reads the supply, leaves CTRL
++// alone. With the bit on the codes are others: a pull request's meter reading on
++// the Ascent Goggles (8.102 V, 179 codes under the reference, 246 with the P1's
++// reference of 425) comes out below 0 V in the goggles' fit. So for a fit the
++// bit goes off for the reading. The goggles (board 401) take the ratio of that
++// meter reading instead, the only one there is, and stay with the bit on;
++// their device tree, which an update does not write, still has the fit alone.
++// vin_raw (sysfs) has the codes of both ways and what either makes of them.
++#include <linux/delay.h>
+ #include <linux/hwmon.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
+@@ -31,6 +43,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/sort.h>
++#include <linux/sysfs.h>
+ 
+ #define CTRL		0x00
+ #define CTRL_EN		BIT(0)
+@@ -50,6 +63,10 @@
+ #define ADC_WINDOW	0x214
+ #define ADC_SAMPLES	64		/* the vendor DT's samp-count */
+ #define ADC_REF_MV	887		/* stock P1 adc.sh: code 425 */
++#define ADC_REF_MIN	300		/* a reference outside these is none */
++#define ADC_REF_MAX	700
++#define F401_RATIO	15216		/* fpvOS pull request 63: 8.102 V on a meter */
++#define F401_FIT_UV	150000		/* stock adds 150 mV to the fit on board 401 */
+ #define ADC_SLOPE_UV	1980		/* (1180 - 887) mV over (573 - 425) codes */
+ 
+ struct ar9311_temp {
+@@ -59,7 +76,8 @@ struct ar9311_temp {
+ 	u32 vin_ratio;			/* per mille, 0: no in0 */
+ 	int vin_ref;			/* the channel's reference code */
+ 	u32 vin_fit[3][3];		/* <last code, uV per code, uV offset> */
+-	int vin_fits;			/* 0: the ratio applies */
++	int vin_fits;			/* 0: no fit */
++	bool vin_metered;		/* the ratio applies though there is a fit */
+ };
+ 
+ static int cmp_u16(const void *a, const void *b)
+@@ -82,14 +100,19 @@ static unsigned int ar9311_temp_code(struct ar9311_temp *t)
+ }
+ 
+ /* One reading of a channel as the vendor takes it: select, open a burst, 16
+- * reads to settle, ADC_SAMPLES kept, close; the outer eighths dropped. */
+-static int ar9311_adc_code(struct ar9311_temp *t, u32 channel, bool ref)
++ * reads to settle, ADC_SAMPLES kept, close; the outer eighths dropped.
++ * stock: with ADC_EN off meanwhile, as ar_ldy_gnd has it. */
++static int ar9311_adc_code(struct ar9311_temp *t, u32 channel, bool ref, bool stock)
+ {
+ 	u16 s[ADC_SAMPLES];
+ 	unsigned int sum = 0;
+ 	int i;
+ 
+ 	mutex_lock(&t->adc_lock);
++	if (stock) {
++		writel(readl(t->regs + CTRL) & ~ADC_EN, t->regs + CTRL);
++		usleep_range(3000, 4000);
++	}
+ 	if (ref)
+ 		writel(readl(t->regs + ADC_CALIB) | ADC_CALIB_REF, t->regs + ADC_CALIB);
+ 	writel(channel & 0xff, t->regs + ADC_CHAN);
+@@ -101,6 +124,8 @@ static int ar9311_adc_code(struct ar9311_temp *t, u32 channel, bool ref)
+ 	writel(1, t->regs + ADC_SAMPLE);
+ 	if (ref)
+ 		writel(readl(t->regs + ADC_CALIB) & ~ADC_CALIB_REF, t->regs + ADC_CALIB);
++	if (stock)
++		writel(readl(t->regs + CTRL) | ADC_EN, t->regs + CTRL);
+ 	mutex_unlock(&t->adc_lock);
+ 
+ 	sort(s, ADC_SAMPLES, sizeof(s[0]), cmp_u16, NULL);
+@@ -109,22 +134,66 @@ static int ar9311_adc_code(struct ar9311_temp *t, u32 channel, bool ref)
+ 	return DIV_ROUND_CLOSEST(sum, ADC_SAMPLES - ADC_SAMPLES / 4);
+ }
+ 
+-static long ar9311_vin_mv(struct ar9311_temp *t)
++static long ar9311_fit_mv(struct ar9311_temp *t, long code)
+ {
+-	long code = ar9311_adc_code(t, t->vin_channel, false), pin_uv;
++	long uv;
+ 	int i;
+ 
+-	if (t->vin_fits) {
+-		for (i = 0; i < t->vin_fits - 1 && code > t->vin_fit[i][0]; i++)
+-			;
+-		pin_uv = code * (long)t->vin_fit[i][1] - (long)t->vin_fit[i][2];
+-		return pin_uv <= 0 ? 0 : pin_uv / 1000;
+-	}
+-	pin_uv = ADC_REF_MV * 1000L + (code - t->vin_ref) * ADC_SLOPE_UV;
++	for (i = 0; i < t->vin_fits - 1 && code > t->vin_fit[i][0]; i++)
++		;
++	uv = code * (long)t->vin_fit[i][1] - (long)t->vin_fit[i][2];
++	return uv <= 0 ? 0 : uv / 1000;
++}
++
++static long ar9311_ratio_mv(struct ar9311_temp *t, long code)
++{
++	long pin_uv = ADC_REF_MV * 1000L + (code - t->vin_ref) * ADC_SLOPE_UV;
+ 
+ 	return pin_uv <= 0 ? 0 : pin_uv * t->vin_ratio / 1000000;
+ }
+ 
++static bool ar9311_ref_ok(struct ar9311_temp *t)
++{
++	return t->vin_ref >= ADC_REF_MIN && t->vin_ref <= ADC_REF_MAX;
++}
++
++static int ar9311_vin_mv(struct ar9311_temp *t, long *mv)
++{
++	bool fit = t->vin_fits && !t->vin_metered;
++	int code;
++
++	if (t->vin_metered && !ar9311_ref_ok(t))	/* the ratio counts from it */
++		return -ENODATA;
++	code = ar9311_adc_code(t, t->vin_channel, false, fit);
++	*mv = fit ? ar9311_fit_mv(t, code) : ar9311_ratio_mv(t, code);
++	return 0;
++}
++
++/* For the log: what the block gives in either way, whatever in0 is made of. */
++static ssize_t vin_raw_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct ar9311_temp *t = dev_get_drvdata(dev);
++	int on, off = -1;
++
++	if (!t->vin_ratio)
++		return -ENODATA;
++	on = ar9311_adc_code(t, t->vin_channel, false, false);
++	if (t->vin_fits)
++		off = ar9311_adc_code(t, t->vin_channel, false, true);
++	return sysfs_emit(buf, "ch %u ctrl %#x ref %d code %d = %ld mV, as stock %d = %ld mV, in0 by %s\n",
++			  t->vin_channel, readl(t->regs + CTRL), t->vin_ref, on,
++			  t->vin_metered || !t->vin_fits ? ar9311_ratio_mv(t, on) : -1L, off,
++			  t->vin_fits ? ar9311_fit_mv(t, off) : -1L,
++			  t->vin_fits && !t->vin_metered ? "fit" : "ratio");
++}
++static DEVICE_ATTR_RO(vin_raw);
++
++static struct attribute *ar9311_temp_attrs[] = {
++	&dev_attr_vin_raw.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(ar9311_temp);
++
+ /* The vendor probe's order: data path reset, reference off, burst closed,
+  * then the enable (CTRL is shared with the temperature engine: one bit). */
+ static void ar9311_adc_init(struct ar9311_temp *t)
+@@ -133,7 +202,7 @@ static void ar9311_adc_init(struct ar9311_temp *t)
+ 	writel(readl(t->regs + ADC_CALIB) & ~ADC_CALIB_REF, t->regs + ADC_CALIB);
+ 	writel(1, t->regs + ADC_SAMPLE);
+ 	writel(readl(t->regs + CTRL) | ADC_EN, t->regs + CTRL);
+-	t->vin_ref = ar9311_adc_code(t, t->vin_channel, true);
++	t->vin_ref = ar9311_adc_code(t, t->vin_channel, true, false);
+ }
+ 
+ static umode_t ar9311_temp_visible(const void *data, enum hwmon_sensor_types type,
+@@ -153,10 +222,8 @@ static int ar9311_temp_read(struct device *dev, enum hwmon_sensor_types type,
+ {
+ 	struct ar9311_temp *t = dev_get_drvdata(dev);
+ 
+-	if (type == hwmon_in && attr == hwmon_in_input) {
+-		*val = ar9311_vin_mv(t);
+-		return 0;
+-	}
++	if (type == hwmon_in && attr == hwmon_in_input)
++		return ar9311_vin_mv(t, val);
+ 	if (type != hwmon_temp || attr != hwmon_temp_input)
+ 		return -EOPNOTSUPP;
+ 	/* millidegrees: (code * 5320 - 1373400) / 10 */
+@@ -217,6 +284,12 @@ static int ar9311_temp_probe(struct platform_device *pdev)
+ 	    !of_property_read_u32_array(dev->of_node, "artosyn,vin-fit", &t->vin_fit[0][0], n)) {
+ 		t->vin_fits = n / 3;
+ 		t->vin_ratio = 1000;	/* in0 shown; the fit gives its value */
++		if (of_machine_is_compatible("caddx,ascent-f401")) {
++			t->vin_metered = true;
++			t->vin_ratio = F401_RATIO;
++			for (int i = 0; i < t->vin_fits; i++)
++				t->vin_fit[i][2] -= F401_FIT_UV;
++		}
+ 	}
+ 	if (!of_property_read_u32(dev->of_node, "artosyn,vin-channel", &t->vin_channel) &&
+ 	    (t->vin_fits ||
+@@ -242,7 +315,8 @@ static int ar9311_temp_probe(struct platform_device *pdev)
+ 		t->vin_fits = 0;
+ 		t->vin_ratio = 0;
+ 	}
+-	hw = devm_hwmon_device_register_with_info(dev, "ar9311_temp", t, &ar9311_temp_chip, NULL);
++	hw = devm_hwmon_device_register_with_info(dev, "ar9311_temp", t, &ar9311_temp_chip,
++						  ar9311_temp_groups);
+ 	return PTR_ERR_OR_ZERO(hw);
+ }
+ 
+diff --git a/br-external/package/ar9311-temp/tests/run.sh b/br-external/package/ar9311-temp/tests/run.sh
+new file mode 100755
+index 0000000..50e21c5
+--- /dev/null
++++ b/br-external/package/ar9311-temp/tests/run.sh
+@@ -0,0 +1,4 @@
++#!/bin/sh
++# run.sh [DRIVER.c] - builds vin_test.c with the driver and runs it
++set -e; H=$(cd "$(dirname "$0")" && pwd); O=$(mktemp -d); trap 'rm -rf "$O"' EXIT
++grep -v '^#include' "${1:-$H/../src/ar9311_temp.c}" > "$O/vin_driver.inc"; cc -w -I"$O" -o "$O/t" "$H/vin_test.c" -lm; "$O/t"
+diff --git a/br-external/package/ar9311-temp/tests/vin_test.c b/br-external/package/ar9311-temp/tests/vin_test.c
+new file mode 100644
+index 0000000..31d489c
+--- /dev/null
++++ b/br-external/package/ar9311-temp/tests/vin_test.c
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// The supply reading of ar9311_temp.c on a PC, against a block of registers
++// that behaves as far as it is known: with ADC_EN on, codes along the P1's two
++// points; with it off, codes that stock's fit for the board turns into the
++// voltage. That model is an assumption (no unit was measured both ways): the
++// test shows what the driver makes of it, not what the chip does.
++//   cc -o vin_test vin_test.c && ./vin_test
++#include <errno.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/types.h>
++typedef uint16_t u16; typedef uint32_t u32; typedef uint16_t umode_t;
++#define __iomem
++#define BIT(n) (1u << (n))
++#define DIV_ROUND_CLOSEST(a, b) (((a) + (b) / 2) / (b))
++#define GFP_KERNEL 0
++#define IORESOURCE_MEM 0
++#define EXTRA(...)
++struct mutex { int n; }; struct attribute { int x; };
++struct device_node { int x; }; struct device { struct device_node *of_node; void *data; };
++struct platform_device { struct device dev; };
++struct resource { unsigned long start; };
++struct device_attribute { struct attribute attr; ssize_t (*show)(struct device *, struct device_attribute *, char *); };
++struct attribute_group { struct attribute **attrs; };
++struct of_device_id { const char *compatible; };
++struct platform_driver { int (*probe)(struct platform_device *); struct { const char *name; const struct of_device_id *of_match_table; } driver; };
++enum hwmon_sensor_types { hwmon_temp, hwmon_in }; enum { hwmon_temp_input, hwmon_in_input, hwmon_in_label };
++struct hwmon_ops { umode_t (*is_visible)(const void *, enum hwmon_sensor_types, u32, int); int (*read)(struct device *, enum hwmon_sensor_types, u32, int, long *);
++	int (*read_string)(struct device *, enum hwmon_sensor_types, u32, int, const char **); };
++struct hwmon_channel_info { int x; }; struct hwmon_chip_info { const struct hwmon_ops *ops; const struct hwmon_channel_info *const *info; };
++#define HWMON_CHANNEL_INFO(...) (&(const struct hwmon_channel_info){ 0 })
++#define DEVICE_ATTR_RO(n) struct device_attribute dev_attr_##n = { .show = n##_show }
++#define ATTRIBUTE_GROUPS(n) static const struct attribute_group n##_group = { n##_attrs }; static const struct attribute_group *n##_groups[] = { &n##_group, NULL }
++#define MODULE_DEVICE_TABLE(a, b)
++#define MODULE_DESCRIPTION(a)
++#define MODULE_LICENSE(a)
++#define module_platform_driver(d) struct platform_driver *the_driver = &d
++#define dev_warn(d, ...) ((void)(d))
++#define dev_info(d, ...) ((void)(d))
++#define PTR_ERR_OR_ZERO(p) ((p) ? 0 : -1)
++#define sysfs_emit sprintf
++
++static uint32_t R[0x21c / 4]; static double volts; static const char *board; static u32 fit[9]; static int slept;
++static bool stock_mode(void) { return !(R[0] & 0x80); }
++static u32 readl(const void *p)
++{
++	unsigned at = (unsigned)((const char *)p - (const char *)R);
++	if (at != 0x210) return R[at / 4];
++	if (R[0x2c / 4] & 8) return 425;                                   // the reference
++	if (R[0x24 / 4] != 1 || R[0x18 / 4]) return 0;                      // another channel, or no burst
++	if (!stock_mode()) return (u32)lround(425 + (volts * 1000 / 15.216 - 887) / 1.98);
++	if (slept < 1000) return 3;                                         // read at once after the switch
++	double add = strstr(board, "f401") ? 150 : 0;
++	for (int i = 0; i < 9; i += 3) { double c = (volts * 1000 - add + fit[i + 2] / 1e3) / (fit[i + 1] / 1e3); if (c <= fit[i] || i == 6) return (u32)lround(c); }
++	return 0;
++}
++static void writel(u32 v, void *p) { unsigned at = (unsigned)((char *)p - (char *)R); if (at == 0 && ((v ^ R[0]) & 0x80)) slept = 0; R[at / 4] = v; }
++static void usleep_range(int a, int b) { (void)b; slept += a; }
++static void mutex_init(struct mutex *m) { m->n = 0; }
++static void mutex_lock(struct mutex *m) { if (m->n++) abort(); }
++static void mutex_unlock(struct mutex *m) { if (--m->n) abort(); }
++static void sort(void *b, size_t n, size_t s, int (*c)(const void *, const void *), void *x) { (void)x; qsort(b, n, s, c); }
++static void *dev_get_drvdata(struct device *d) { return d->data; }
++static void *devm_kzalloc(struct device *d, size_t n, int f) { (void)d; (void)f; return calloc(1, n); }
++static struct resource res = { 0 };
++static struct resource *platform_get_resource(struct platform_device *p, int a, int b) { (void)p; (void)a; (void)b; return &res; }
++static unsigned long resource_size(struct resource *r) { (void)r; return sizeof R; }
++static void *devm_ioremap(struct device *d, unsigned long a, unsigned long n) { (void)d; (void)a; (void)n; return R; }
++static int of_property_count_u32_elems(struct device_node *n, const char *p) { (void)n; (void)p; return 9; }
++static int of_property_read_u32_array(struct device_node *n, const char *p, u32 *o, int c) { (void)n; (void)p; memcpy(o, fit, c * 4); return 0; }
++static int of_property_read_u32(struct device_node *n, const char *p, u32 *o) { (void)n; if (strcmp(p, "artosyn,vin-channel")) return -1; *o = 1; return 0; }
++static bool of_machine_is_compatible(const char *c) { return !strcmp(c, board); }
++static struct device hw; static const struct attribute_group **groups;
++static struct device *devm_hwmon_device_register_with_info(struct device *d, const char *n, void *t, const struct hwmon_chip_info *c, const struct attribute_group **g)
++{ (void)d; (void)n; (void)c; hw.data = t; groups = g; return &hw; }
++#include "vin_driver.inc"   // the driver without its #include lines
++
++int main(void)
++{
++	static const struct { const char *board; u32 fit[9]; } b[] = {
++		{ "caddx,ascent-f401", { 400, 57520, 14186860, 493, 53740, 12663860, 1023, 46730, 9172160 } },
++		{ "caddx,ascent-gnd485", { 476, 53530, 12415200, 671, 44800, 8260260, 1023, 48470, 10810400 } } };
++	int bad = 0;
++	for (int k = 0; k < 2; k++) {
++		struct platform_device p = { 0 }; char line[256];
++		board = b[k].board; memcpy(fit, b[k].fit, sizeof fit); memset(R, 0, sizeof R); volts = 8;
++		if (the_driver->probe(&p)) return 1;
++		for (volts = 6.0; volts <= 26.0; volts += 0.35) {
++			long mv = 0; u32 before = R[0];
++			if (ar9311_temp_read(&hw, hwmon_in, hwmon_in_input, 0, &mv)) mv = -1;
++			if (fabs(mv - volts * 1000) > 80 || R[0] != before) { bad++; printf("%s %.2f V: %ld mV\n", board, volts, mv); }
++		}
++		volts = 8.102; vin_raw_show(&hw, NULL, line); printf("%s 8.102 V: %s", board, line);
++		if (R[0] != 0x81) { bad++; puts("CTRL not as before"); }
++	}
++	volts = 8.102; ((struct ar9311_temp *)hw.data)->vin_metered = true; ((struct ar9311_temp *)hw.data)->vin_ref = 0;
++	long mv; if (ar9311_temp_read(&hw, hwmon_in, hwmon_in_input, 0, &mv) != -ENODATA) { bad++; puts("a ratio without its reference"); }
++	puts(bad ? "FAILED" : "ok"); return bad != 0;
++}
+-- 
+2.43.0
+

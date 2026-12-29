@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 PandorasBuechse
 // PandoraOS games: a small libretro frontend for the VRX - one emulator core
 // linked in (QuickNES for the NES, Gambatte for the Game Boy), its picture
 // and sound through pandora_io. The pilot's own ROMs, from the SD card.
-// Battery saves (.srm) next to the ROM. GPL v3 (the cores keep their own
+// Battery saves (.srm) next to the ROM. GPL v2 or later (the cores keep their own
 // licences; each emulator is a program of its own).
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "libretro.h"
 #include "miniz.h"
@@ -172,6 +176,11 @@ static void srm_load(void) {
     srm_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!mem || !srm_size) return;
     srm_copy = malloc(srm_size);
+    // A whole one still beside it: the game was killed before it was put in place.
+    char tmp[sizeof srm_path + 8];
+    snprintf(tmp, sizeof tmp, "%s.tmp", srm_path);
+    struct stat st;
+    if (stat(tmp, &st) == 0 && (size_t)st.st_size == srm_size) rename(tmp, srm_path);
     FILE* f = fopen(srm_path, "rb");
     if (f) {
         const size_t n = fread(mem, 1, srm_size, f);
@@ -186,10 +195,21 @@ static void srm_save(int force) {
     if (!mem || !srm_size || !srm_copy) return;
     if (!force && memcmp(mem, srm_copy, srm_size) == 0) return;
     if (memcmp(mem, srm_copy, srm_size) == 0) return;
-    FILE* f = fopen(srm_path, "wb");
-    if (!f) return;
-    fwrite(mem, 1, srm_size, f);
-    fclose(f);
+    // Beside it first, then in its place: a full card or a switch-off while
+    // writing leaves the save there was.
+    char tmp[sizeof srm_path + 8];
+    snprintf(tmp, sizeof tmp, "%s.tmp", srm_path);
+    FILE* f = fopen(tmp, "wb");
+    int ok = f != NULL;
+    if (f) {
+        ok = fwrite(mem, 1, srm_size, f) == srm_size && fflush(f) == 0 && fsync(fileno(f)) == 0;
+        if (fclose(f) != 0) ok = 0;
+    }
+    if (!ok || rename(tmp, srm_path) != 0) {
+        unlink(tmp);
+        printf("game: save NOT written (card full?)\n");
+        return;
+    }
     memcpy(srm_copy, mem, srm_size);
     printf("game: save written\n");
 }
