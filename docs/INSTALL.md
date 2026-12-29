@@ -40,7 +40,7 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 <a id="beta"></a>
 ## Beta testen
 
-Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8/PandoraOS-Patcher.exe).
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8.1/PandoraOS-Patcher.exe).
 
 ## Erste Schritte
 
