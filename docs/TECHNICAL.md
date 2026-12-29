@@ -1,6 +1,9 @@
 # PandoraOS – technical documentation
 
-Covers PandoraOS 1.7.1 (VRX Pro), PandoraOS Air 1.7 (Ascent Lite+), Patcher 1.7.1.
+Covers PandoraOS 2.0 (VRX Pro) and PandoraOS Air 1.14 (Ascent Lite+). The menu paths are those of the VRX Pro, the other receivers still have the old menu.
+
+The measurements come from earlier versions and were not repeated for 2.0. [Analog reception](#18-analog-reception-experimental) is at the end.
+
 For anyone who wants to know exactly what runs on which chip. The source for everything here is in [`source/`](../source/).
 
 🇩🇪 [Deutsche Version](TECHNIK.md) · [↩ back to the README](../README.en.md)
@@ -24,6 +27,7 @@ For anyone who wants to know exactly what runs on which chip. The source for eve
 15. [Air unit brick protection](#15-air-unit-brick-protection)
 16. [Logs and measurements](#16-logs-and-measurements)
 17. [Source code](#17-source-code)
+18. [Analog reception (experimental)](#18-analog-reception-experimental)
 
 ---
 
@@ -55,8 +59,8 @@ The air unit's original configuration files are never changed. What PandoraOS ch
 
 ## 3. Radio (AR8030, Open8030)
 
-**Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS sets this to 3 (up to 1.5.2: 2). At the edge that gives about 25 ms, but now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
-- Setting: LINK › Radio Retries: OFF (0, experimental), LOW (2), 3 (default, BALANCED), 6, 12, NORMAL (100). 3, 6 and 12 need Air 1.4.1 or later.
+**Retries.** From the factory the air unit resends a lost video packet up to 100 times. At the edge of range the picture then arrives more than half a second late (measured about 600 ms). PandoraOS retries 6 times in the BALANCED profile (up to 1.12.5: 3, up to 1.5.2: 2). With 2 retries the edge measured about 25 ms; with 6 it has not been measured in flight. In return, now and then strips go missing, which the VRX repairs (see [Healing](#6-healing-missing-strips)).
+- Setting: SIGNAL › Radio Retries (CUSTOM profile): OFF, LOW (2), 3, 6 (BALANCED), 12, NORMAL (100). The air unit's radio treats OFF as 4. 3, 6 and 12 need Air 1.4.1 or later.
 - The value is written to a copy of the radio configuration in the air unit's RAM and applies after the air unit's next power cycle.
 - Safety net: if the air unit finds no VRX for 2 minutes with OFF, it goes back to 3. If the radio chip doesn't come up with the new value, the air unit starts with the original configuration.
 
@@ -64,11 +68,11 @@ The air unit's original configuration files are never changed. What PandoraOS ch
 - LOW LATENCY: a radio step with errors is locked for 2.5 s instead of 10 s, at most 15 s instead of 80 s. After a dip the picture is sharp again right away.
 - RANGE (an added fourth profile): only lowers the rate after many errors, at most MCS 6. With good signal it still runs MCS 8 at 40 MHz.
 
-**Bandwidth:** 40 / 20 / 10 MHz. Less bandwidth concentrates the transmit power, about +3 dB per halving, with less bitrate.
+**Bandwidth:** 40 / 20 MHz on the VRX Pro. Its radio refuses 10 MHz. Less bandwidth concentrates the transmit power, about +3 dB per halving, with less bitrate.
 
 **Radio frame:** SHORT or STANDARD. STANDARD gives about +3 dB on the uplink and costs a few milliseconds.
 
-**Bitrate:** The video bitrate is capped at 65 % of the measured link capacity so peaks don't get stuck in the radio.
+**Bitrate:** The video bitrate is capped at 65 % of the measured link capacity so peaks don't get stuck in the radio (85 % with the GLITCH breakup style). The ceiling since Air 1.7.3 is 25 Mbit/s, more than 20 only at 40 MHz with good signal.
 
 [↑ Back to contents](#contents)
 
@@ -81,11 +85,11 @@ The VRX sends the air unit its own commands over the uplink. The air unit confir
 | `0x4B` | base layer on/off |
 | `0x4C` | encoder profile and heal speed |
 
-**Intra refresh (heal speed):** Instead of full keyframes the encoder refreshes a few columns per frame with intra blocks. NORMAL 4, FAST 6, FASTEST 8 columns. With 8 a picture error is gone after about 16 frames instead of 32, at about 10 % more bitrate.
+**Intra refresh (heal speed):** Instead of full keyframes the encoder refreshes a few columns per frame with intra blocks. NORMAL 4, FAST 6, FASTEST 8 columns. At 1280 pixels wide (40 columns) the picture is refreshed once every 10, 7 or 5 frames by calculation. More columns cost more bitrate; how much has not been measured.
 
 **Encoder profile:** STANDARD, DETAIL (finer block decisions on a good link) and RANGE (on a thin link the edge of the picture gets coarser instead of flat grey). These only live in the air unit's RAM; the VRX sends them again after every connect.
 
-**Base layer:** An extra coarse 256×144 picture at about 2 % of the bitrate (150–1500 kbit/s, follows the main encoder). The VRX tests it as one of three repair options. On the hardware it arrives 20–30 ms after its frame, so it is rarely picked. The log shows the delay as `baselate=`.
+**Base layer:** An extra coarse 256×144 picture at a twelfth of the main encoder's bitrate (at least 150, at most 1500 kbit/s). The VRX tests it as one of three repair options. On the hardware it arrives 20–30 ms after its frame, so it is rarely picked. The log shows the delay as `baselate=`.
 
 **Slices:** Every frame is encoded and sent in several strips. A lost packet costs one strip, not the whole frame.
 
@@ -125,9 +129,9 @@ The VRX hands each frame to the display about 1.2 ms before the next screen refr
 
 **The problem:** Radio doesn't arrive evenly. When two frames land before the same refresh, only the newer one is shown. Without smoothing that was 8–10 % of all frames: small stutters, even with good signal.
 
-**Smoothing:** The older frame is shown, the newer one a refresh later (10 ms at 100 Hz). Frames never shown drop to about 1 %. On average this costs about 3 ms. If the VRX falls behind for longer, it catches up after at most 250 ms by skipping a frame again. Off in the LATENCY profile.
+**Smoothing:** The older frame is shown, the newer one a refresh later (10 ms at 100 Hz). Frames never shown drop to about 1 %. On average this costs about 3 ms. If the VRX falls behind for longer, it catches up after at most 250 ms by skipping a frame again. With Camera Sync it is 30 ms. Off in the LATENCY profile.
 
-Measured camera to screen, 720p100 with smoothing: median 27–31 ms.
+Measured camera to screen, 720p100 with smoothing: median 27–31 ms (version 1.7). With Camera Sync (since 1.7.2) about 26 ms.
 
 [↑ Back to contents](#contents)
 
@@ -142,16 +146,16 @@ The RK3568 has an NPU that the Caddx firmware doesn't use. PandoraOS runs a dete
 **Per frame:**
 1. The decoder puts the finished frame in memory. kestrel-gnd passes it to the detection thread (`detect::offer`) without holding up the display.
 2. The NV12 frame is scaled to 512×288 RGB (NHWC, uint8).
-3. The NPU takes about 15 ms, about 25 ms with preparation. That gives about 18 frames per second.
-4. Detections from 0.25 are decoded. A person is shown from 0.40, a vehicle from 0.30.
-5. A frame only appears once the object was found in 2 of 3 frames in a row (overlap IoU ≥ 0.2), so false alarms don't flash up.
+3. The NPU takes about 15 ms, about 25 ms with preparation.
+4. Detections from 0.25 are decoded. A person is shown from 0.40, a vehicle from 0.35 (smoothed score).
+5. A frame only appears once the object was found three times. It goes when the score falls below 0.25 or the object is missing for five frames, so false alarms don't flash up.
 6. The HUD draws corner frames (orange person, yellow vehicle) and PERSON / VEHICLE at the top.
 
 Picture latency doesn't change: measured 26–33 ms before and after.
 
 **Search order:** first the 512×288 model, then a 320 one, each first in `npu/` on the card (`/media/dvr/npu`), then in `/usr/share/pandora/npu`. Your own model on the card takes priority, but a 512 model is always picked before a 320 one.
 
-**Setting:** DISPLAY › Object Warning: OFF / PERSONS / ALL.
+**Setting:** HUD//ALERTS › Object Warning: OFF / PERSONS / ALL.
 
 [↑ Back to contents](#contents)
 
@@ -175,7 +179,7 @@ The recording is the picture as it reaches the screen, with the HUD, up to 1080p
 
 ## 10. Night mode
 
-DISPLAY › Night Mode: OFF, NORMAL, STRONG, S/W.
+SCREEN//LOOK › Night Mode: OFF, NORMAL, STRONG, S/W.
 
 - **Exposure:** With a PandoraOS air unit the VRX raises the exposure cap it sends to the air unit: to 6 ms at NORMAL, to 8 ms at STRONG and S/W. The exposure never gets longer than a frame. The price is a little more motion blur and about 2 ms latency, at night only.
 - **Curve:** With PandoraOS Air the air unit lifts the shadows in the image processor (ISP), before the encoder. With another air unit the VRX does it on the screen.
@@ -190,7 +194,7 @@ DISPLAY › Night Mode: OFF, NORMAL, STRONG, S/W.
 
 ## 11. Your radio as a remote
 
-SYSTEM › RADIO CONTROL: Night Switch, Record Switch (each OFF or AUX1–AUX12) and Stick Menu (ON / OFF, default ON). Needs PandoraOS Air 1.7.
+INFO//WI-FI › RADIO CONTROL: Night Switch, Record Switch (each OFF or AUX1–AUX12) and Stick Menu (ON / OFF, default ON). Needs PandoraOS Air 1.7.
 
 - **Air unit:** it has always asked the flight controller over MSP for battery, GPS, status and so on. From Air 1.7 on, `MSP_RC` (105) is in the tables too, and the answer goes to the VRX as it is. There are two tables: on the ground (disarmed) the channels come about 20 times a second (18 with the flight controller's IMU), in flight 10 times (8 without a camera IMU). When the table changes, the schedule starts over. Nothing to set in Betaflight.
 - **VRX:** reads the channels from the MSP answer and the arm state from `MSP_STATUS`. It only evaluates on a new report, every 25 ms.
@@ -215,18 +219,18 @@ SYSTEM › RADIO CONTROL: Night Switch, Record Switch (each OFF or AUX1–AUX12)
 
 All settings live in `/etc/kestrel/kestrel-gnd.yaml`. After every change the VRX writes a copy to `PandoraOS/settings-backup.yaml` on the card. After a fresh flash it restores it on first boot.
 
-**Profiles** (LINK › Profile) set several values at once:
+**Profiles** (SIGNAL › Profile) set several values at once:
 
 | Profile | link profile, bandwidth, radio frame, encoder, heal speed, retries, smoothing, missing strips |
 |---|---|
-| LATENCY | as little delay as possible, no retries, no smoothing |
-| BALANCED | default: 40 MHz, good bitrate, 3 retries, smoothing on |
-| QUALITY | best picture close in |
-| RANGE | RANGE link profile, less bitrate |
+| LATENCY | as little delay as possible, 3 retries, no smoothing |
+| BALANCED | default: 40 MHz, good bitrate, 6 retries, smoothing on |
+| QUALITY | best picture close in, 6 retries |
+| RANGE | RANGE link profile, 20 MHz on the VRX Pro, less bitrate, up to 100 retries |
 | CADDX ORIGINAL | like the stock firmware |
 | CUSTOM | every value by hand |
 
-The exact values per profile are in patch `0043-PandoraOS-1.5-test-1-RADIO-Profile…` and in the patcher's settings list (`settings-catalog.json`, inside the recipe).
+The exact values per profile are in the source in `hud/osd_detail.hpp` (`kLinkPresets`) and in the patcher's settings list (`settings-catalog.json`, inside the recipe).
 
 [↑ Back to contents](#contents)
 
@@ -295,7 +299,7 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 
 | Folder | Content |
 |---|---|
-| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (sound), 0054 = 1.7 (radio control, night mode, HUD temperatures), 0055 = 1.7.1 (phone page, live view fix) |
+| `source/vrx/kestrel-gnd/` | patch series on kestrel-gnd (fpvOS), numbered, 0043–0047 = 1.5, 0048–0050 = 1.5.1, 0051 = 1.5.2, 0052 = 1.5.3, 0053 = 1.6 (sound), 0054 = 1.7 (radio control, night mode, HUD temperatures), 0055 = 1.7.1 (phone page, live view fix), up to 0246 = 1.12.6. All folders: [`source/README.md`](../source/README.md) |
 | `source/air/kestrel-air/` | patch series on kestrel-air, 0018 = Air 1.4.1, 0019 = Air 1.6 (sound, `pandora-air/audio/pandora_audio.c`), 0020 = Air 1.7 (night mode in the ISP, the radio's channels) |
 | `source/vrx/rootfs/` | changes to the VRX root file system |
 | `source/vrx/npu/` | building the detection model |
@@ -303,5 +307,17 @@ The VRX writes a log to the SD card (`PandoraOS_…`). Useful lines:
 | `source/patcher/` | patcher (Go), UI, recipe tools |
 
 License: GPL v3 like fpvOS. Detection model: YOLOv8n, AGPL-3.0. The NPU runtime belongs to Rockchip and is only downloaded by the patcher.
+
+[↑ Back to contents](#contents)
+
+## 18. Analog reception (experimental)
+
+New in 2.0 on the VRX Pro, P1 HD VRX and P1 VRX Nano. On the P1 VRX Nano a tester has used it on the bench. There is no feedback yet from a real VRX Pro or P1 HD VRX.
+
+- **Receiver:** the part that decodes the analog signal comes from [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir (PAL and NTSC, 5.8 GHz). kestrel-gnd loads a different firmware into the radio chip for it. Switching takes about 15 seconds without a picture.
+- **Output:** the picture goes through the same output as the digital one, so HUD, menu and screen recording are the same.
+- **CPU:** it runs at full clock while receiving. On leaving, the VRX puts the old values back, after a crash at the next start.
+- **Reading the OSD (VRX Pro):** the flight controller's OSD has a fixed grid of 30 columns. The VRX finds the grid, recognises the font and reads the characters a few times a second. What it can't recognise for certain it leaves out.
+- **Horizon (VRX Pro):** the VRX works out roll and pitch from the dots of the horizon bar. With default settings Betaflight's bar ends at 40° of roll and 20° of pitch. If it can't be read reliably, it stays in the picture.
 
 [↑ Back to contents](#contents)

@@ -19,7 +19,7 @@ PandoraOS wird mit dem **PandoraOS Patcher** (Windows) installiert. Der Patcher 
    - Auf Wunsch werden die Dateien der Karte vorher nach `Dokumente\PandoraOS-Sicherung` gesichert.
    - Windows fragt nach Admin-Rechten: **Ja**. Fragt Windows „Datenträger formatieren?“: **Abbrechen**.
 3. **Air Unit (PandoraOS Air 1.14):** Am besten per USB, nur so kommen auch die neue Funkfirmware und der neue Updater drauf. Läuft schon Air 1.12, bietet der VRX Air 1.14 nach dem Verbinden auch über Funk an, dann kommt nur das Air-Programm. Ist die Caddx-Firmware älter als 16.4.4, zuerst mit dem PC Tool von Caddx aktualisieren. Ältere Air-Versionen laufen weiter, nur ohne die neueren Funktionen. Rechts müssen beim Brick-Schutz nur grüne Haken stehen. Die Air Unit per USB direkt an den PC stecken, **Verbinden**, sie in der Liste wählen, dann **Air Unit patchen**. Startet sie zwischendurch neu: **Air Unit erneut auswählen**.
-4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **SYSTEM › Version** muss `1.12.6` stehen, unter **INFO › Air-App** `pandora-1.14` (oder die alte Version, wenn du die Air Unit nicht aktualisiert hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
+4. Karte in den VRX Pro stecken und einschalten. Beim allerersten Start kommt die **Sprachauswahl** (▲▼ wählen, OK bestätigen). Unter **INFOS//WLAN › Version** (am P1 SYSTEM) muss `2.0` stehen, unter **INFOS//WLAN › Air-App** `pandora-1.14` (oder die alte Version, wenn du die Air Unit nicht aktualisiert hast), unter **VIDEO › Fehlende Streifen** `REPARIEREN`.
 
 ![PandoraOS Patcher](media/patcher.jpg)
 
@@ -40,20 +40,20 @@ Auf die VRX Pro selbst wird **nichts** geschrieben. Ohne Karte startet sie die O
 <a id="beta"></a>
 ## Beta testen
 
-Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8.1/PandoraOS-Patcher.exe).
+Was neu ist, für welche Geräte es die Beta gibt, die Installation und der Weg zurück stehen im [Beta-Bereich der README](../README.md#beta). Nimm dafür den [Patcher der 2.0](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0/PandoraOS-Patcher.exe).
 
 ## Erste Schritte
 
-- **SYSTEM › Pilotenname**: dein Name im Startbildschirm.
-- **SYSTEM › Region und Land**: Damit die Kanalseite die Regeln deines Landes kennt.
-- **LINK › Profil**: BALANCED (Standard), LATENZ, QUALITÄT, REICHWEITE oder CADDX ORIGINAL stellt Funk, Encoder, Heilung und Wiederholungen zusammen ein. Unter EIGENE gibt es alle Einzelwerte. Nach einer Änderung der Funk-Wiederholungen die Air Unit aus- und einschalten (der VRX erinnert dich mit einem roten Banner).
+- **INFOS//WLAN › Pilotenname**: dein Name im Startbildschirm.
+- **INFOS//WLAN › Region und Land**: Damit die Kanalseite die Regeln deines Landes kennt.
+- **FUNK › Profil**: BALANCED (Standard), LATENZ, QUALITÄT, REICHWEITE oder CADDX ORIGINAL stellt Funk, Encoder, Heilung und Wiederholungen zusammen ein. Unter EIGENE gibt es alle Einzelwerte. Nach einer Änderung der Funk-Wiederholungen die Air Unit aus- und einschalten (der VRX erinnert dich mit einem roten Banner).
 - **AUFNAHME › Ton**: AN (Standard) nimmt das Mikrofon der Air Unit mit auf (braucht PandoraOS Air 1.6 oder neuer).
-- **SYSTEM › FUNKE**: Nachtmodus und Aufnahme auf einen Schalter der Funke legen. Das Menü mit den Sticks ist schon an: Drohne nicht scharf, Gas in die Mitte, Yaw rechts und Pitch hoch eine Sekunde halten (braucht PandoraOS Air 1.7).
+- **INFOS//WLAN › FUNKE**: Nachtmodus und Aufnahme auf einen Schalter der Funke legen. Das Menü mit den Sticks ist schon an: Drohne nicht scharf, Gas in die Mitte, Yaw rechts und Pitch hoch eine Sekunde halten (braucht PandoraOS Air 1.7).
 - **VIDEO › Fehlende Streifen**: REPARIEREN (Standard), RAUSCHEN, GRAU oder BILD.
-- **HUD › HUD-Editor**: Blöcke ein-/ausblenden oder verschieben.
-- **LINK › Antennen-Check**: Antennen prüfen.
-- **LINK › Drohnenfinder**: Drohne wiederfinden.
-- **Flugberichte am Handy**: SYSTEM › WLAN-Hotspot einschalten und **vorher eine externe Antenne an den uFL-Anschluss stecken**. Dann mit dem Handy verbinden und auf **FLÜGE** tippen.
+- **HUD//WARNUNGEN › HUD-Editor**: Blöcke ein-/ausblenden oder verschieben.
+- **FUNK › Antennen-Check**: Antennen prüfen.
+- **FUNK › Drohnenfinder**: Drohne wiederfinden.
+- **Flugberichte am Handy**: INFOS//WLAN › WLAN einschalten und **vorher eine externe Antenne an den uFL-Anschluss stecken**. Dann mit dem Handy verbinden und auf **FLÜGE** tippen.
 
 ## Zurück zur Originalfirmware
 

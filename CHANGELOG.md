@@ -1,5 +1,95 @@
 # Changelog
 
+## 2.0: Analogempfang, AR-Spiele, Heim-WLAN und neue Menüs
+Neu sind vor allem Analogempfang, 13 AR-Spiele, Heim-WLAN und neue Menüs. Das meiste davon gibt es nur auf dem VRX Pro. Auf dem P1 HD VRX und P1 VRX Nano kommt der Analogempfang dazu.
+
+### Digitales HUD im analogen Modus
+
+Auf dem **VRX Pro** liegen die HUD-Stile von PandoraOS auch über dem analogen Bild. Der VRX liest dafür das Betaflight-OSD, das der Flugcontroller ins Bild schreibt. Den Horizont zeichnet der HUD-Stil aus dem Balken im OSD selbst, der Balken verschwindet.
+
+- Im Betaflight Configurator muss unter OSD der künstliche Horizont eingeschaltet sein.
+- Ist der Balken gerade nicht sicher zu lesen, steht er wieder im Bild. Mit „Horizont“ auf BILD bleibt er immer stehen.
+- Dass die Drohne scharf ist, erkennt der VRX im ANALOG-Betrieb nur an einer Flugzeit im OSD.
+
+### Analogempfang *(experimentell)*
+
+Der **VRX Pro**, der **P1 HD VRX** und der **P1 VRX Nano** empfangen jetzt normales analoges 5,8-GHz-Video, ohne Zusatzhardware. Du wählst es im Menü. Der Empfang baut auf [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir auf.
+
+- **Einschalten am VRX Pro:** Menü, Seite FUNK, ANALOG, OK und noch einmal OK. Am P1 steht die Wahl im Reiter VIDEO SYSTEM. Beim Umschalten ist rund 15 Sekunden kein Bild da.
+- **Band und Kanal stellst du selbst ein.** Einen Kanalsuchlauf gibt es nicht. Ohne Sender siehst du Schnee.
+- **Der VRX startet danach immer in ANALOG**, auch nach dem Aus- und Einschalten.
+- **Zurück zu Digital:** im Menü, oder BACK 5 Sekunden halten (geht auch ohne Bild), oder BACK beim Einschalten halten.
+- **Funkwerte im ANALOG-Betrieb geändert?** Dann starte den VRX danach neu.
+
+**Was noch nicht perfekt ist:** Auf dem P1 VRX Nano meldet ein Tester einzelne Punkte auf kräftigem Blau und kurzen Schnee, wenn das Signal einbricht. Vom VRX Pro und vom P1 HD VRX gibt es zum Analogempfang noch keine Rückmeldung von einem echten Gerät.
+
+### 13 AR-Spiele ohne GPS
+
+Die Spiele werden ins Livebild gezeichnet, mit 8-Bit-Tönen und Bestwerten. Es gibt sie nur auf dem **VRX Pro** und nur im digitalen Betrieb mit einer Ascent Air Unit. Sie sind neu und noch wenig geflogen.
+
+PANDORA’S BOX, LID RUSH, DROP A BOX, NEON TWIN, WINGMATE, LOCKPICK, MOTHERSHIP, BOX STACK, LIGHT LASSO, SNAP LIDS, KEY RING, SHOW OFF und RADIO WEATHER.
+
+- **So startest du:** Seite SPIELE//RENNEN//TRICKS, „AR-Spiele“, Spiel wählen. **Erst danach armen**, dann mindestens einen halben Meter steigen.
+- Warst du schon scharf, disarme und arme noch einmal.
+- Die Spiele wissen nicht, wo Bäume und Wände sind. Such dir freie Fläche.
+
+### Neue Menüs mit 7 Seiten
+
+Auf dem **VRX Pro** hat das Menü jetzt sieben Seiten: FUNK, VIDEO, HUD//WARNUNGEN, ANZEIGE//LOOK, AUFNAHME, SPIELE//RENNEN//TRICKS und INFOS//WLAN. Eine kleine Drohne fliegt an der gewählten Zeile mit.
+
+**Auf allen anderen Empfängern ist das Menü noch das alte.** Dort heißen die Reiter so: RADIO (jetzt FUNK), HUD und DISPLAY (jetzt HUD//WARNUNGEN und ANZEIGE//LOOK), DVR (jetzt AUFNAHME), TRICKS & RENNEN (jetzt SPIELE//RENNEN//TRICKS), SYSTEM und INFO (jetzt überwiegend INFOS//WLAN).
+
+### Heim-WLAN
+
+Der **VRX Pro** kann sich mit einem vorhandenen WLAN oder dem Hotspot deines Handys verbinden. Das Livebild, Aufnahmen und Flugberichte öffnest du dann im Browser, geschützt mit einem Code. Es geht nur 2,4 GHz, 5-GHz-Netze sieht der VRX nicht.
+
+> **⚠ Nur mit externer WLAN-Antenne.** Schraub den VRX auf und steck eine kleine 2,4-GHz-Antenne mit U.FL-Stecker an den kleinen grünen WLAN-Chip, bevor du WLAN einschaltest. Die Antennen außen am Gehäuse sind nur für das Videobild. Ohne eigene Antenne kann der WLAN-Chip kaputtgehen.
+
+> **⚠ „WLAN im Flug“ ist ab Werk AUS.** Schalte es ein, wenn andere dir beim Fliegen zusehen sollen, sonst geht WLAN beim Armen aus. WLAN und ELRS mit 2,4 GHz nutzen dasselbe Band. Bei mir gab es im Flug keine Probleme, prüfe deine Steuerung trotzdem zuerst am Boden.
+
+- **Einschalten:** Seite INFOS//WLAN, „WLAN“ auf HEIM-WLAN, Netz wählen, Kennwort eingeben. Der VRX zeigt dann seine Adresse und den Code.
+- Nach jedem Start des VRX ist WLAN aus.
+- Mit „WLAN im Flug“ AUS verlieren Zuschauer das Bild, sobald du armst.
+- Fliegst du ANALOG, lass WLAN aus.
+
+### Event-Zentrale im Patcher
+
+Ein PC im selben Netz holt das Livebild einmal vom VRX und gibt es an Zuschauer weiter. Sie öffnen es im Browser mit einem eigenen Code.
+
+- VRX Pro ins Heim-WLAN bringen, im Patcher auf EVENT-ZENTRALE klicken, Adresse und Code des VRX eintragen, starten.
+- Schließ den PC am besten per Kabel an den Router an.
+- Bei schwachem WLAN kam im Test nur alle paar Sekunden ein Bild. 2.0 sendet dann weniger, das ist bisher nur am PC geprüft.
+
+### HUD-Editor für jeden Stil und zwei neue Cockpits
+
+Beides gibt es auf dem **VRX Pro**:
+
+- **HUD-Editor:** Die Teile jedes HUD-Stils lassen sich verschieben und ausblenden, jeder Stil merkt sich sein eigenes Layout. Instrumente in einem Cockpit bleiben an ihrem Platz.
+- **REALISTIC CHOPPER** und **REALISTIC CHOPPER WIDE**: zwei weitere Hubschrauber-Cockpits. Mit CHOPPER, CHOPPER SLIM und FIGHTER JET sind es jetzt fünf.
+
+### Patcher und Handy-App
+
+- **Nexus X5 oder X5S erkennen:** Das klappt jetzt auch, wenn der Beschleunigungssensor in Betaflight ausgeschaltet ist. Vorher brach der Patcher mit einer Fehlermeldung ab.
+- **Android-App 2.0:** Sie schreibt PandoraOS 2.0 für den VRX Pro auf die Karte, mit denselben Einstellungen wie der Windows-Patcher. Die Event-Zentrale gibt es nur im Windows-Patcher. Die App 2.0 ist bisher nur am PC geprüft.
+
+### Bekannte Fehler und was getestet ist
+
+- **Flugbericht:** Direkt nach dem Armen kann er eine zu große Entfernung übernehmen.
+- **Getestet auf dem VRX Pro:** zwei kurze Flüge mit der Testversion, aus der 2.0 entstand, und einer Ascent Lite+ (Air 1.14), 0 von 4180 Bildern verloren. Heim-WLAN und ein AR-Spiel liefen damit auch.
+- **Getestet auf dem P1 VRX Nano:** Der Analogempfang lief bei einem Tester am Tisch, mit der Testversion, aus der 2.0 dort entstand. 2.0 nimmt für Digital die Funkfirmware der 1.12.6. Beides zusammen lief noch auf keinem echten P1.
+- **BETAFPV VR04 HD (ohne Pro):** ist keine Beta mehr und bekommt die 1.12.6. Lief schon auf einer echten Brille: Einbau, Neustart, Menüs, Tasten, Helligkeit, Kopplung mit einer Ascent Lite, flüssiges Livebild und Aufnahme. Die Aufnahmen ließen sich im Browser ansehen und herunterladen, mit Telemetrie, und am PC von der SD-Karte lesen. Rund 10 Minuten ohne Absturz. Aufnahmen in der Brille abspielen geht nicht, dafür reicht ihr Speicher nicht. Zum Fliegen und zum Rückweg auf die Original-Firmware gibt es noch keine Rückmeldung.
+- **Andere Geräte:** Die Empfänger in der Beta bekommen weiter 1.12.6 (die Ascent Goggles eine eigene Testversion), die Air Units Air 1.14.
+
+### Danke
+
+**MarioFPV** ist ein herausragender Tester. Ohne die vielen Tests, Aufnahmen und Logs vom P1 VRX Nano gäbe es den Analogempfang dort nicht.
+
+Danke auch an Phosporite für gute Ideen, an gehee für [fpvOS](https://github.com/gehee/fpvOS), an abdukir für [AnalogAscention](https://github.com/abdukir/AnalogAscention) und an mh1412 und gehee für Open8030.
+
+### Caddx Ascent Goggles: öffentliche Beta (v2.0-beta1)
+
+**⚠ Ascent Goggles: Der Strom darf beim Einbau nicht ausfallen.** Sonst können die Goggles unbrauchbar werden. Der Rückweg zur Caddx-Firmware ist nur an nachgebauten Geräten geprüft, nie an echten Goggles. Du brauchst Caddx 18.21.10 oder neuer, den Patcher für Windows, eine USB-Verbindung (ab Werk ist außen kein USB-Anschluss) und externen Strom. Schalte im Patcher unter „Weitere Optionen“ den Beta-Schalter ein. Die Datei liegt in einem eigenen Vorab-Release: [v2.0-beta1](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0-beta1).
+
 ## 1.12.8.1: nur die Handy-App ist neu (29.12.2026)
 Bitte aktualisieren, wenn du mit der App Karten formatierst. Wurde die Karte gewechselt, während die Sicherheitsfrage offen war, konnte die App das falsche Laufwerk treffen. Jetzt bricht sie ab und bittet dich, die Karte neu auszuwählen. Kann sie die Dateien auf einer Karte nicht lesen, sagt sie das jetzt, statt eine leere Karte zu melden. Firmware und Windows-Patcher bleiben gleich.
 
