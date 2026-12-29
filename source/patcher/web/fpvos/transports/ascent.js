@@ -164,6 +164,7 @@ export function parseDeviceInfo(p) {
     maxChunk: i32(p, 0),
     sdk: cstr(p, 4, 32),
     name: cstr(p, 36, 64),
+    tree: cstr(p, 68, 32),   // fpvOS from 2026.12 on: the unit's device tree; empty before
     cpuTemp: i32(p, 100),
     firmware: cstr(p, 104, 64),
     serial: cstr(p, 168, 32),
@@ -349,7 +350,8 @@ export class Session {
         seqs.add(seq);
         if (attempt > 0) this.log(`no reply to ${cmdName(cmd)}, sending it again (${attempt})`, 'warn');
         try {
-          await this.link.write(encodeFrame({ cmd, seq, retry: attempt, payload }));
+          await withTimeout(this.link.write(encodeFrame({ cmd, seq, retry: attempt, payload })),
+            Math.max(1, deadline - Date.now()), 'the unit stopped taking data.');
         } catch (e) {
           throw new LinkLostError(`Writing to the unit failed: ${e.message}`);
         }
@@ -361,7 +363,7 @@ export class Session {
           }
           return f;
         }
-        if (Date.now() >= deadline) throw new TimeoutError(`The unit did not answer ${cmdName(cmd)}.`);
+        if (retryMs <= 0 || Date.now() >= deadline) throw new TimeoutError(`The unit did not answer ${cmdName(cmd)}.`);
       }
     } finally {
       waiter.cancel();

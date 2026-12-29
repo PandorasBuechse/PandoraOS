@@ -50,9 +50,11 @@ const contains = (bytes, text) => {
 };
 
 export async function parseP1GndBundle(bytes) {
+  // fpvOS from 2026.12 on (the VR04 HD Pro): the root is a squashfs
+  const root = contains(bytes.subarray(304, 336), 'rootfs.squashfs\0') ? 'rootfs.squashfs' : 'rootfs.cpio.gz';
   const r = await parseFpvosBundle(bytes, {
     board: BOARD, boardName: 'BETAFPV P1 ground unit / P1_GND', maxSize: 25165824,
-    names: ['kernel.img', 'p1-gnd.dtb', 'rootfs.cpio.gz'],
+    names: ['kernel.img', 'p1-gnd.dtb', root],
     limits: [6291456, 61440, 16777216],
   });
   const dtb = r.sections.find((s) => s.name === 'p1-gnd.dtb');
@@ -62,6 +64,8 @@ export async function parseP1GndBundle(bytes) {
     const unit = P1_GND_UNITS.find((u) => contains(tree, `${u.compatible}\0`));
     if (unit) r.unit = { id: unit.id, name: unit.name };
   }
+  // a bridge to that format (p1.js): starts into the recovery in its kernel, not into a system
+  r.bridge = r.versionText === 'PandoraOS bridge';
   return r;
 }
 

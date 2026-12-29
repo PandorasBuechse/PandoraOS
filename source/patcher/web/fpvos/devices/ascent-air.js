@@ -72,9 +72,12 @@ export function parseAirImage(bytes, fileName = '') {
 
 const matchesAir = (info) => /^(Ascent_H_Sky|Ascent_Lite(?:_?\+|_plus)?|Ascent_Lite_Plus)$/i.test(info.name ?? '')
   && (!info.firmware || /^Ascent_H_Sky(?:_\d+_\d+_\d+)?$/i.test(info.firmware));
+const unitSn = (info) => ({ ...info, serial: (info.serial ?? '').replace(/^-?\d+_(?=.)/, '') });
 function airNormalMatches(current, before) {
   if (!matchesAir(current) || !matchesAir(before)) return false;
-  if (sameFactoryIdentity(current, before)) return true;
+  // The serial number is "<chip>_<sn>". Caddx's updater and ours number the chip
+  // differently on some units (seen in the model), so only the part after it counts.
+  if (sameFactoryIdentity(unitSn(current), unitSn(before))) return true;
   // Newer Lite firmware changes the presentation of the same factory data.
   // Limit compatibility to the observed H_Sky/Lite transition, serial prefix,
   // and trailing 1.0 -> 1.1 report; board and main hardware revision stay exact.

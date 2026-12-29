@@ -83,7 +83,15 @@ export async function ASCENT_WAIT_INSTALL(ctx) {
     if (s.status < 0) throw new Error(`The unit reports update failure (status ${s.status})${s.detail ? `: ${s.detail}` : '.'}`);
     percent = s.percent;
     if (/fail|error|err\b/i.test(s.detail)) throw new Error(`The unit reports: ${s.detail}`);
-    if (s.percent > 99) break;
+    if (s.percent > 99) {
+      // PandoraOS: fpvOS's and our updater restart on the poll that reads status 4. One
+      // that still says 3 here has not reaped its installer: ask once more, or it stays on.
+      if (s.status === 3 && s.detail.startsWith('installed in bank')) {
+        await sleep(ctx.profile.transport.timeouts.poll);
+        await ctx.session.request(CMD.UPGRADE_STATUS).catch(() => {});
+      }
+      break;
+    }
     if (Date.now() - started > ctx.profile.transport.timeouts.install) throw new TimeoutError('The install did not finish within 10 minutes.');
     ctx.step('install', 0.82 + 0.16 * Math.max(0, Math.min(99, s.percent)) / 100,
       `Writing the firmware to flash (${Math.max(0, s.percent)}%)`);
@@ -115,7 +123,7 @@ export function VERIFY_INSTALLED_FIRMWARE(ctx) {
       const identity = ({ name, hardware, serial }) => JSON.stringify({ name, hardware, serial });
       throw new Error(`The reconnected device does not match the original hardware profile/identity. Before: ${identity(ctx.originalDevice)}; after: ${identity(after)}.`);
     }
-    if (after.firmware !== ctx.image.parsed.remoteName.replace(/\.img$/, '')) {
+    if (after.firmware !== (ctx.image.parsed.reportsAs ?? ctx.image.parsed.remoteName.replace(/\.img$/, ''))) {
       throw new Error(`Installed firmware does not match the requested image: ${after.firmware || 'unknown'}.`);
     }
   }

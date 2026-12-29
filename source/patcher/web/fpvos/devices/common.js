@@ -12,7 +12,9 @@ export const stockFirmware = (info) => {
 // (fpvOS scripts/fpvos-version): the release tag, VERSION+gHASH[-dirty]
 // between tags, and git describe's -K-gHASH on builds before 2026.11.
 // Updaters before that say "development" or leave it empty: no version then.
-export const fpvosVersion = (info) => (info.sdk && info.sdk !== 'development' ? `fpvOS ${info.sdk}` : 'fpvOS');
+// PandoraOS says its own name there ("PandoraOS Air 1.14"): shown as it is.
+export const fpvosVersion = (info) => (/^PandoraOS\b/.test(info.sdk ?? '') ? info.sdk
+  : info.sdk && info.sdk !== 'development' ? `fpvOS ${info.sdk}` : 'fpvOS');
 // YYYY.MM[.betaN] and, for git describe's form, how many commits past it.
 export function parseFpvosVersion(sdk) {
   const m = /^(\d{4})\.(\d{1,2})(?:\.beta(\d+))?(?:-(\d+)-g[0-9a-f]+|\+g[0-9a-f]+)?(?:-dirty)?$/.exec(sdk ?? '');

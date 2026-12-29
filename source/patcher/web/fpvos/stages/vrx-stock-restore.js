@@ -7,6 +7,7 @@
 import { lzo1xDecompress } from '../lzo.js';
 import { crc32 } from '../checksum.js';
 import { CMD } from '../transports/ascent.js';
+import { GOGGLES_SYSTEM } from '../devices/goggles-system.js';
 
 // The stock systems of Caddx's VRX releases (UBI volume 0 of userapp0, cut at
 // the SquashFS's bytes_used): what a VRX on fpvOS reports for each, with the
@@ -18,11 +19,16 @@ export const VRX_STOCK_ROOTS = Object.freeze({
   '65ecb4824e8cf0b497f504a39117d00ea18a5108285f032c65dc2e078f1f18b9': { version: '17.5.8', built: '2026-05-13' },
   'f5348a8537d1ca4b24807bbe88bd4d9eb8220dbd0bd52dd17fa5368c3f0136cc': { version: '17.5.8', built: '2026-04-20' },
   'b76427f86a9800ee3428bee38d48a9e32fef8e169e8543fdf94a7eb35ff128a5': { version: '16.5.7', built: '2026-01-22' },
+  // the Ascent Goggles' (Ascent_L_Gnd), from Caddx's zip of 18.21.10
+  [GOGGLES_SYSTEM]: { version: '18.21.10', built: '2026-08-14' },
 });
 
 const PEB = 0x20000;
 const KERNEL = { name: 'kernel', file: 'kernel.img', size: 0x600000 };
-const DTB = { name: 'dtb', file: 'ascent-gnd485.dtb', size: 0x60000 };
+const DTB = { name: 'dtb', size: 0x60000 };
+// what differs between the units: the number and the device tree's name in the bundle, and whether
+// the updater there needs the kernel padded (padKernel); the goggles' takes Caddx's kernel as it is
+const UNITS = Object.freeze({ 'ascent-vrx': { board: 485, dtb: 'ascent-gnd485.dtb', pad: true }, 'ascent-goggles': { board: 401, dtb: 'ascent-f401.dtb' } });
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 const sha256 = async (bytes) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 
@@ -76,19 +82,34 @@ export function stockRoot(ubi) {
   return out;
 }
 
+// Caddx pads its kernels to 32 bytes, the updater on the VRX takes only a kernel that ends at a
+// multiple of 256, as fpvOS pads its own, and refused the way back otherwise. So the kernel gets
+// zeros up to there and the new length in its header (Artosyn's OTRA: length at 16, sum of all
+// bytes at 32, no signature; zeros leave the sum as it is). A kernel that fits stays as it is.
+export function padKernel(kernel) {
+  const v = new DataView(kernel.buffer, kernel.byteOffset, kernel.byteLength);
+  if (kernel.length < 128 || String.fromCharCode(...kernel.subarray(0, 4)) !== 'OTRA') return kernel;
+  const end = 64 + v.getUint32(16, true), to = Math.ceil(end / 256) * 256;
+  if (end === to || to > kernel.length || to - 128 - v.getUint32(76) >= 256) return kernel;
+  const out = kernel.slice();
+  out.fill(0, end, to);
+  new DataView(out.buffer).setUint32(16, to - 64, true);
+  return out;
+}
+
 // The kind-1 bundle fpvOS's tools/fpvos-update/package.py makes from
 // full-partition backups, made from the image instead.
-async function restoreBundle(kernel, dtb, label) {
+async function restoreBundle(kernel, dtb, label, unit) {
   const header = new Uint8Array(512);
   const v = new DataView(header.buffer);
   header.set(new TextEncoder().encode('FPVOSUP1'));
   v.setUint32(8, 1, true);
-  v.setUint32(12, 485, true);
+  v.setUint32(12, unit.board, true);
   v.setUint32(16, 512 + kernel.length + dtb.length, true);
   v.setUint32(20, 2, true);
   header.set(new TextEncoder().encode(label), 24);
   v.setUint32(88, 1, true);
-  const parts = [[KERNEL.file, kernel], [DTB.file, dtb]];
+  const parts = [[KERNEL.file, kernel], [unit.dtb, dtb]];
   for (const [i, [name, data]] of parts.entries()) {
     const at = 96 + 104 * i;
     header.set(new TextEncoder().encode(name), at);
@@ -104,6 +125,8 @@ async function restoreBundle(kernel, dtb, label) {
 // What a Caddx VRX image gives back: its version, its stock system's
 // fingerprint, and the restoration bundle of its kernel and device tree.
 export async function vrxStockRestore(bytes, parsed) {
+  const unit = UNITS[parsed.profileId ?? 'ascent-vrx'];
+  if (!unit) throw new Error('This image has no stock kernel, device tree or system to go back to.');
   if (parsed.errors?.length) throw new Error(parsed.errors[0]);
   const kernel = partitionData(bytes, parsed, KERNEL.name), dtb = partitionData(bytes, parsed, DTB.name);
   const root = partitionData(bytes, parsed, 'userapp0') ?? partitionData(bytes, parsed, 'userapp1');
@@ -111,7 +134,7 @@ export async function vrxStockRestore(bytes, parsed) {
     throw new Error('This Caddx VRX image has no stock kernel, device tree or system to go back to.');
   }
   const version = parsed.versionText;
-  return { version, fingerprint: await sha256(stockRoot(root)), bundle: await restoreBundle(kernel, dtb, `Caddx stock ${version}`) };
+  return { version, fingerprint: await sha256(stockRoot(root)), bundle: await restoreBundle(unit.pad ? padKernel(kernel) : kernel, dtb, `Caddx stock ${version}`, unit) };
 }
 
 // The unit's own stock system: its fingerprint, or why it has none to give

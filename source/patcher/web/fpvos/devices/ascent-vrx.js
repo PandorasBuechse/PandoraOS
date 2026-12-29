@@ -42,7 +42,10 @@ export function verifyDigestTail(signature, digest, key = VRX_PUBLIC_KEY) {
   return result.toString(16).padStart(512, '0').slice(-64) === hex(digest);
 }
 
-export async function parseVrx(bytes, fileName = '', { publicKey = VRX_PUBLIC_KEY } = {}) {
+export const VRX_UNIT = Object.freeze({ board: 5, name: 'Ascent VRX (G_Gnd)', prefix: 'Ascent_G_Gnd', what: 'Standard Ascent VRX' });
+// `unit`: another AR9311 ground unit with the same container, layout and trust
+// key (ascent-goggles.js); the VRX without it.
+export async function parseVrx(bytes, fileName = '', { publicKey = VRX_PUBLIC_KEY, unit = VRX_UNIT } = {}) {
   const r = { errors: [], warnings: [], sections: [], segments: [] };
   const fail = (text) => r.errors.push(text);
   if (bytes.length < BODY || td.decode(bytes.subarray(0, 4)) !== 'ASW\0') {
@@ -51,11 +54,11 @@ export async function parseVrx(bytes, fileName = '', { publicKey = VRX_PUBLIC_KE
   }
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   r.board = v.getUint32(4, true);
-  r.boardName = 'Ascent VRX (G_Gnd)';
+  r.boardName = unit.name;
   r.version = [8, 12, 16].map((o) => v.getUint32(o, true));
   r.versionText = r.version.join('.');
-  r.remoteName = `Ascent_G_Gnd_${r.version.join('_')}.img`;
-  if (r.board !== 5) fail(`Standard Ascent VRX needs ASW board 5, not board ${r.board}.`);
+  r.remoteName = `${unit.prefix}_${r.version.join('_')}.img`;
+  if (r.board !== unit.board) fail(`${unit.what} needs ASW board ${unit.board}, not board ${r.board}.`);
   if (td.decode(bytes.subarray(OTRA, OTRA + 4)) !== 'OTRA'
     || v.getUint16(OTRA + 4, true) !== 0x0101
     || bytes[OTRA + 6] !== 2 || bytes[OTRA + 7] !== 2

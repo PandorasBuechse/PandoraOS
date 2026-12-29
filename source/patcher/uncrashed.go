@@ -539,6 +539,9 @@ func apiUncrashedCopy(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	b, _ := json.MarshalIndent(t, "", " ")
 	if err := os.WriteFile(filepath.Join(dir, slug+".json"), b, 0o644); err != nil {
+		if isFull(err) {
+			return nil, errCardFull
+		}
 		return nil, err
 	}
 	writeCardDate(filepath.Dir(dir)) // PandoraOS/date.txt: the VRX's date for the season greeting

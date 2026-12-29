@@ -4,14 +4,16 @@ import { aswBoard, compareVersions } from './firmware.js';
 import { openFirmware } from './archive.js';
 import { md5hex } from './transports/ascent.js';
 import { formatBytes } from './devices/common.js';
+import { AR9311_PAIRS } from './devices/ascent-goggles.js';
 import { supportsAr9311Bootstrap } from './stages/ar9311-bootstrap.js';
+import { CHECK_ONLY } from '../freigabe.js';
 
 export async function prepareFirmware(file, { profile = null, onProgress = () => {} } = {}) {
   const opened = await openFirmware(file, {
     wanted: (name) => profile ? profile.meta.image.pattern.test(name)
-      || profile.meta.id === 'ascent-vrx' && getProfile('fpvos-ar9311').meta.image.pattern.test(name)
-      // a VRX on fpvOS goes back to stock from Caddx's VRX image (app.js caddxRestore)
-      || profile.meta.id === 'fpvos-ar9311' && getProfile('ascent-vrx').meta.image.pattern.test(name)
+      // a unit on stock takes its fpvOS bundle; on fpvOS it goes back to stock from Caddx's image (app.js)
+      || Object.entries(AR9311_PAIRS).some(([stock, fpvos]) => profile.meta.id === stock && getProfile(fpvos).meta.image.pattern.test(name)
+        || profile.meta.id === fpvos && getProfile(stock).meta.image.pattern.test(name))
       : PROFILES.some((p) => p.meta.image.pattern.test(name)),
     family: (name) => profileForFileName(name)?.meta.id, onProgress,
   });
@@ -33,7 +35,7 @@ export async function prepareFirmware(file, { profile = null, onProgress = () =>
 
 // What a file this page cannot flash is, and what the connected unit takes:
 // the vendor's download holds images for every Ascent product side by side.
-const ASW_PRODUCTS = { 1: 'the Ascent L_Gnd ground unit', 3: 'the Ascent air unit', 5: 'the Ascent VRX' };
+const ASW_PRODUCTS = { 1: 'the Ascent Goggles', 3: 'the Ascent air unit', 5: 'the Ascent VRX' };
 function unsupportedImage(bytes, profile) {
   const board = aswBoard(bytes);
   const rk = bytes.length >= 4 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RKFW';
@@ -60,6 +62,8 @@ export function installResult({ model, release, secs, now, answers = () => true 
   return { ok: true, text: `Installed in ${secs} s. Your ${model} is restarting: ${tells ? `reconnect it to check that it runs fpvOS ${release}` : 'the goggle\'s INFO tab will say which firmware it runs'}.` };
 }
 
+export const GOGGLES_LOCKED = 'For the Ascent Goggles this version only has the check. Installing will come once it has been tested on real goggles.';
+
 export function evaluateSelection({ info = null, profile = null, image = null, selectedProfile = null, unlockOverride = null } = {}) {
   const parsed = image?.parsed;
   const issues = [];
@@ -69,13 +73,17 @@ export function evaluateSelection({ info = null, profile = null, image = null, s
   for (const text of parsed?.warnings ?? []) issues.push({ level: 'warn', text });
   if (info && !profile) issues.push({ level: 'error', text: `This page cannot flash this device: it answered as ${info.name || info.firmware || 'an unknown device'}${info.hardware ? ` (${info.hardware})` : ''}.` });
   if (profile && selectedProfile && profile !== selectedProfile) issues.push({ level: 'error', text: `The selected profile (${selectedProfile.meta.name}) does not match the connected ${profile.meta.name}.` });
+  // PandoraOS: no fpvOS/PandoraOS package goes on the Ascent Goggles, from Caddx's firmware or over an
+  // installed one, while they are in CHECK_ONLY. The way back to Caddx (kind 1) stays open.
+  if (CHECK_ONLY.includes('cx10') && AR9311_PAIRS['ascent-goggles'] === parsed?.profileId && parsed.kind !== 1) issues.push({ level: 'error', text: GOGGLES_LOCKED });
   const target = selectedProfile ?? profile;
-  const bootstrapRequested = profile?.meta.id === 'ascent-vrx' && parsed?.profileId === 'fpvos-ar9311' && parsed.kind === 0;
+  const bootstrapRequested = !!AR9311_PAIRS[profile?.meta.id] && parsed?.profileId === AR9311_PAIRS[profile.meta.id] && parsed.kind === 0;
   const bootstrapSelected = bootstrapRequested && supportsAr9311Bootstrap(info);
   if (bootstrapRequested) {
     issues.push(bootstrapSelected
       ? { level: 'warn', text: 'Experimental stock-to-fpvOS bootstrap: stages the bundled RAM updater and changes USB identity. Disconnect other VRXs and explicitly select this unit’s RAM updater. Shared kernel/DTB writes are not power-loss atomic. No backup export is performed.' }
-      : { level: 'error', text: 'The bundled bootstrap requires a healthy normal-mode standard VRX on stock 17.5.3, 17.5.8 or 18.21.10.' });
+      : { level: 'error', text: profile.meta.id === 'ascent-goggles' ? 'The bundled bootstrap requires healthy normal-mode Ascent Goggles on stock 18.21.10.'
+        : 'The bundled bootstrap requires a healthy normal-mode standard VRX on stock 17.5.3, 17.5.8 or 18.21.10.' });
   }
   if (target && parsed?.profileId && target.meta.id !== parsed.profileId && !(bootstrapRequested && target === profile)) issues.push({ level: 'error', text: `This image is for ${getProfile(parsed.profileId).meta.name}, not ${target.meta.name}.` });
   const have = info && profile ? profile.meta.deviceVersion(info) : null;
@@ -88,7 +96,7 @@ export function evaluateSelection({ info = null, profile = null, image = null, s
   const automaticUnlock = unlockAvailable && matching && downgrade && (!selectedProfile || selectedProfile === profile);
   const unlockSelected = unlockAvailable && (unlockOverride ?? automaticUnlock);
   const maxChunk = profile?.transport.maxChunk ?? 0;
-  const executionProfile = bootstrapSelected ? getProfile('fpvos-ar9311') : profile;
+  const executionProfile = bootstrapSelected ? getProfile(AR9311_PAIRS[profile.meta.id]) : profile;
   return Object.freeze({ profile, executionProfile, bootstrapSelected, issues: Object.freeze(issues), downgrade, unlockAvailable, automaticUnlock, unlockSelected,
     currentVersion: have, canFlash: !!(info && profile && matching && image.md5 && !issues.some((c) => c.level === 'error')),
     chunkSize: info?.maxChunk > 0 ? Math.min(info.maxChunk, maxChunk) : maxChunk });
