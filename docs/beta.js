@@ -281,12 +281,12 @@
   var root = d.querySelector('details.nx-beta');
   if (!root) return;
 
-  // #beta and every other anchor in here opens the box. New browsers do that alone, older ones do not.
+  // #beta and every other anchor in a closed box opens it, the long version further down too. New browsers do that alone, older ones do not.
   var visit = function () {
-    var id = location.hash.slice(1), t = id && d.getElementById(id);
-    if (!t || !root.contains(t) || root.open) return;
-    root.open = true;
-    t.scrollIntoView();
+    var id = location.hash.slice(1), t = id && d.getElementById(id), shut = false, e;
+    for (e = t; e; e = e.parentElement) if (e.tagName === 'DETAILS' && !e.open) { e.open = true; shut = true; }
+    if (id === 'beta-lang') { e = t.querySelector('details'); if (e) e.open = true; }
+    if (shut) t.scrollIntoView();
   };
   addEventListener('hashchange', visit);
   // the same link once more after closing it again: no hashchange then
