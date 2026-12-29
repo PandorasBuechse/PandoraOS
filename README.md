@@ -4,7 +4,7 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **Release 1.12.8** mit **PandoraOS 1.12.6** (VRX Pro, P1 HD VRX, P1 VRX Nano), **PandoraOS Air 1.14** (Ascent Lite und Lite+) und **Patcher 1.12.8**.
+Aktuell: **Release 1.12.8.1** mit **PandoraOS 1.12.6** (VRX Pro, P1 HD VRX, P1 VRX Nano), **PandoraOS Air 1.14** (Ascent Lite und Lite+) und **Patcher 1.12.8**.
 
 <a id="beta"></a>
 <details>
@@ -22,7 +22,7 @@ Am PC sind die Pakete für diese Geräte geprüft, auf echten Geräten fehlt der
 
 Bei **allen Geräten außer dem VRX Pro** wird der interne Speicher beschrieben. Geht dabei etwas schief, kann das Gerät kaputt sein. Probier es dort nur aus, wenn du ein totes Gerät verschmerzen kannst.
 
-**[⬇ Patcher 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.8) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Patcher 1.12.8](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8.1/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.8.1) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
 #### Neue Geräte, noch nie auf einem echten ausprobiert
 
@@ -107,7 +107,7 @@ Stand: 27. Dezember 2026. Unter „Lief schon“ steht nur, was auf echten Gerä
 
 #### So bekommst du die Beta
 
-1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8/PandoraOS-Patcher.exe) laden und starten. SteadyDigital, Draco VRX, VR04 und Ascent Goggles gehen nur mit dem Patcher am PC, nicht mit der Handy-App.
+1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8.1/PandoraOS-Patcher.exe) laden und starten. SteadyDigital, Draco VRX, VR04 und Ascent Goggles gehen nur mit dem Patcher am PC, nicht mit der Handy-App.
 2. **Sprache wählen:** Oben rechts: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Chinesisch oder Japanisch.
 3. **Beta-Schalter umlegen:** Der große Schalter liegt unter **Weitere Optionen** und ist ab Werk aus. Geht die Büchse auf, erscheinen die Geräte, die noch getestet werden, und ältere Versionen.
 4. **VRX:** Links dein Gerät und die Version 1.12.6 wählen. **P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VRX und VR04:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an.
@@ -149,6 +149,7 @@ Reagiert ein Gerät nach der Installation nicht mehr: Strom anlassen und im Disc
 - **Zurück auf die BETAFPV-Firmware geht weiter**, falls PandoraOS schon auf deinem P1 AIO läuft.
 - Nimm für das P1 AIO bitte keinen älteren Patcher, der würde PandoraOS noch installieren.
 - **Handy-App:** Die Korrektur aus der App 1.12.7.1 ist mit drin. Mit manchen Kartenlesern (NS1081) brach die App 1.12.7 beim Prüfen der Karte ab.
+- **Handy-App 1.12.8.1 (29.12.2026):** Bitte aktualisieren, wenn du mit der App Karten formatierst. Wurde die Karte gewechselt, während die Sicherheitsfrage offen war, konnte die App das falsche Laufwerk treffen. Jetzt bricht sie ab und bittet dich, die Karte neu auszuwählen. Kann sie die Dateien auf einer Karte nicht lesen, sagt sie das jetzt, statt eine leere Karte zu melden. Firmware und Windows-Patcher bleiben gleich.
 
 **Alle anderen Geräte sind nicht betroffen.** Die Firmware ist unverändert die 1.12.6, die Air Unit bleibt auf Air 1.14. Unter SYSTEM › Version steht deshalb weiter `1.12.6`. Hast du die schon drauf, musst du auf dem Gerät nichts neu installieren.
 
@@ -282,7 +283,7 @@ Das war neu in der 1.12.5 für VRX Pro und Ascent Lite+. In der 1.12.6 ist alles
 - **Nur ein Spiel gleichzeitig**: Trick-Zähler und Rennen laufen nicht mehr zusammen.
 - **Behoben**: Über eine Menüzeile zu gehen verstellt nichts mehr, und eine beschädigte Aufnahme bringt den VRX nicht mehr zum Absturz.
 - **Patcher**: in sieben Sprachen. Unser Paket ist nur noch 30 MB groß. Beim ersten Mal lädt der Patcher dazu rund 66 MB von fpvOS und rund 350 MB von Caddx. Für die Air Unit sind es rund 16 MB.
-- **Patcher fürs Android-Handy**, als Anhang im Release. Er lief bisher auf einem echten Handy. [Was du brauchst und was damit geht](#handy-app).
+- **Patcher fürs Android-Handy**, als Anhang im Release. Er lief bisher auf zwei echten Handys. [Was du brauchst und was damit geht](#handy-app).
 
 **Was geprüft ist:** Am 26. Dezember habe ich meine Ascent Lite+ mit dem VRX Pro über Funk von Air 1.12 auf 1.14 aktualisiert und bin danach zweimal geflogen, 18 und 36 Sekunden, bis 19 m weit. Laut Log ging kein Bild verloren und die Verbindung riss nie ab. Während das Update gesendet wird, ruckelt das Bild, das ist normal. Diese Version unterscheidet sich davon nur in einer Zeile im Log. Noch nicht auf echter Hardware geprüft: große Entfernung, lange Flüge und Air 1.14 mit diesem Patcher per USB. Abriss und Wiederverbinden sowie Air 1.12 und 1.13 sind in nachgebauten Geräten am PC geprüft. Erst ohne Propeller testen, mit einem Lüfter auf der Air Unit, danach nah und niedrig fliegen.
 
@@ -643,7 +644,7 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 <a id="handy-app"></a>
 #### Patcher fürs Android-Handy
 
-Er liegt dem Release bei: [PandoraOS-Patcher-Android-1.12.8.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8/PandoraOS-Patcher-Android-1.12.8.apk) (rund 5,2 MB). Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Andere Handys und Kartenleser sind noch nicht ausprobiert.
+Er liegt dem Release bei: [PandoraOS-Patcher-Android-1.12.8.1.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v1.12.8.1/PandoraOS-Patcher-Android-1.12.8.1.apk) (rund 5,2 MB). Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Die App 1.12.8.1 läuft auch auf einem zweiten Handy. Ob sie dort eine Karte geschrieben hat, ist nicht gemeldet. Mehr ist noch nicht ausprobiert.
 
 Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG-Adapter und mindestens 25 % Akku oder das Ladegerät. Für die Karte des VRX Pro brauchst du außerdem einen USB-Kartenleser, der Kartenschacht im Handy geht dafür nicht, dazu rund 2 GB freien Speicher und beim ersten Mal etwa 450 MB Download. Neue Versionen meldet die App, installieren musst du sie selbst.
 
@@ -700,7 +701,7 @@ Was genau auf welchem Chip geändert wurde (Funk, Encoder, Decoder, Heilung, NPU
 
 ## Lizenz und Quellcode
 
-GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die Build-Skripte liegen in [`source/`](source/) (Stand 1.12.8), Nachbau in [source/README.md](source/README.md). Der Quellcode liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.8) bei. Erkennungsmodell: YOLOv8n von Ultralytics (AGPL-3.0). Die NPU-Laufzeit `librknnrt.so` ist von Rockchip und wird nur vom Patcher geladen. Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
+GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die Build-Skripte liegen in [`source/`](source/) (Stand 1.12.8), Nachbau in [source/README.md](source/README.md). Der Quellcode liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.8.1) bei. Erkennungsmodell: YOLOv8n von Ultralytics (AGPL-3.0). Die NPU-Laufzeit `librknnrt.so` ist von Rockchip und wird nur vom Patcher geladen. Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
 **Code von anderen, den PandoraOS nutzt:** [fpvOS](https://github.com/gehee/fpvOS) von gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). Im VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) für Streckendateien, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) für die Unterschriften der Flugdateien, [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir (GPL v3) als Vorlage für die USB-Kamera, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) für Warntöne und Sprachansagen über HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) und [stb_image](https://github.com/nothings/stb) (gemeinfrei / MIT) für Aufnahmen und Bilder, der [QR-Code-Generator](https://www.nayuki.io/page/qr-code-generator-library) von Project Nayuki (MIT), die EGL- und OpenGL-ES-Header der Khronos Group (Apache-2.0 / MIT) und die Hershey-Schriften (A. V. Hershey, gemeinfrei) über [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) für den Feiertagsgruß. Ziffern und Buchstaben in den Bildern der Cockpits: [B612](https://github.com/polarsys/b612), [Barlow Condensed](https://github.com/jpt/barlow) und [DSEG7 Classic](https://www.keshikan.net/fonts-e.html) (alle SIL OFL 1.1). Spiele: [doomgeneric](https://github.com/ozkl/doomgeneric), die OPL-Musik von [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) mit Nuked OPL3, [Freedoom](https://freedoom.github.io/), die libretro-Kerne [QuickNES](https://github.com/libretro/QuickNES_Core) und [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Sprachansagen erzeugt mit [Piper](https://github.com/rhasspy/piper), Stimmen: Thorsten (CC0), LJ Speech und John (gemeinfrei). Im Patcher: [Go](https://go.dev/) mit [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 oder später), [modernc.org/libc und libz](https://gitlab.com/cznic), golang.org/x/sys und deren kleinen Hilfspaketen (BSD / MIT). Bestenliste: [OpenCV](https://opencv.org/) und [NumPy](https://numpy.org/) für die Videoprüfung, der Server läuft auf Cloudflare Workers. In den Paketen für P1 und Ascent VRX zusätzlich: ar_libre (GPL v2 oder später) und Bibliotheken aus Ubuntu 24.04 (glibc, cairo, FreeType und andere), Liste und Lizenzen in den Paketen.
 

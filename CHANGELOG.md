@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.12.8.1: nur die Handy-App ist neu (29.12.2026)
+Bitte aktualisieren, wenn du mit der App Karten formatierst. Wurde die Karte gewechselt, während die Sicherheitsfrage offen war, konnte die App das falsche Laufwerk treffen. Jetzt bricht sie ab und bittet dich, die Karte neu auszuwählen. Kann sie die Dateien auf einer Karte nicht lesen, sagt sie das jetzt, statt eine leere Karte zu melden. Firmware und Windows-Patcher bleiben gleich.
+
 ## 1.12.8: Patcher 1.12.8, Firmware 1.12.6 und Air 1.14 unverändert
 1.12.8 ist eine kleine Version. Neu ist nur der Patcher, für Windows und als Handy-App:
 
