@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:55 +0100
+Subject: [PATCH 42/52] radio: an MCS drop never raises the bitrate
+
+It set 70 % of the new target, also where the queue guard had already gone
+below that (review-1122/air, simulated: 14-15 % less time over an 80 ms queue).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/radio/radio.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/radio/radio.c b/src/radio/radio.c
+index 498db6e..4faddd0 100644
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -251,7 +251,8 @@ static void handle_event(int type, const uint8_t *d, uint32_t len) {
+             printf("radio: mcs=%d, throughput=%d kbps\n", m, thr);
+             if (m < prev_mcs && r_hooks.set_bitrate) {   // down at once
+                 int kbps = (int)(radio_tgt_bitrate() * 0.7);
+-                r_hooks.set_bitrate(kbps < 128 ? 128 : kbps);
++                if (kbps < 128) kbps = 128;
++                if (kbps < video_kbps()) r_hooks.set_bitrate(kbps);   // only ever down
+             }
+             prev_mcs = m;
+         }
+-- 
+2.43.0
+

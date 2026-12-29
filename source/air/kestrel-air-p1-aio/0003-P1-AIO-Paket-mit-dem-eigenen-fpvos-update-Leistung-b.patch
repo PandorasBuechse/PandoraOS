@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:29:08 +0100
+Subject: [PATCH 3/3] P1 AIO: Paket mit dem eigenen fpvos-update, Leistung beim
+ Start auf 22 dBm begrenzt
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tools/p1-aio/pack_aio.py | 28 +++++++++++++++++++---------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/tools/p1-aio/pack_aio.py b/tools/p1-aio/pack_aio.py
+index 5da7d6b..e26296c 100644
+--- a/tools/p1-aio/pack_aio.py
++++ b/tools/p1-aio/pack_aio.py
+@@ -1,7 +1,8 @@
+ #!/usr/bin/env python3
+-"""pack_aio.py KESTREL_AIR VERSION BASE.fwu OUT_DIR [NOT_PUBLIC_DIR]
++"""pack_aio.py KESTREL_AIR FPVOS_UPDATE VERSION BASE.fwu OUT_DIR [NOT_PUBLIC_DIR]
+ 
+-PandoraOS Air for the BETAFPV P1 AIO: our program and two of fpvOS's start scripts (GPL v3) put into fpvOS's public
++PandoraOS Air for the BETAFPV P1 AIO: our program, fpvOS's updater with our safety checks (GPL,
++bau/fpvos-aio: pandora/bau-updater.sh) and two of its start scripts (GPL v3) put into fpvOS's public
+ bundle. Writes OUT_DIR/PandoraOS-VERSION-P1-AIO.pandora-p1 (our part only) and, into NOT_PUBLIC_DIR, the finished .fwu
+ (it holds parts of BETAFPV and Artosyn from fpvOS's bundle: never on GitHub). Kernel and device tree stay fpvOS's.
+ The patcher's way back from the part to the .fwu: assemble(), below. Format: hardware/p1-aio/STAND.md."""
+@@ -13,7 +14,7 @@ BASE = ('fpvos-p1-aio-2026.12.beta1.fwu', 5789245, 'f0fc2fbd792ae80a960ea9347ceb
+ BOARD, NAMES, LIMITS, BUNDLE = 0x50314149, ('kernel.img', 'betafpv-p1-aio.dtb', 'rootfs.squashfs'), (0x3a0000, 0x40000, 0x830000), 16777216
+ # A unit whose stock runs from bank 1 takes the root in userapp0, and nothing of fpvOS's at or above 16 MiB (its nor.c)
+ ROOT_MAX = 0x1000000 - 0xb80000
+-PROG = 'usrdata/fpv/air/kestrel-air'
++PROG, UPDATER = 'usrdata/fpv/air/kestrel-air', 'usr/sbin/fpvos-update'
+ def split(b):
+     magic, v, board, size, n = struct.unpack_from('<8sIIII', b)
+     assert (magic, v, board, size, n) == (b'FPVOSUP1', 1, BOARD, len(b), 3), 'not a P1 AIO bundle'
+@@ -34,11 +35,12 @@ def bundle(label, secs):
+ def edit(t, pairs):
+     for a, b in pairs: assert t.count(a) == 1, a; t = t.replace(a, b)
+     return t.encode()
+-def ours(root, prog, label):
++def ours(root, prog, updater, label):
+     """What changes in the system, by path. As on the P1 Air (tools/p1/pack.py): a radio chip that hangs is reset by the
+     launcher (the app leaves the mark), and without a usable calibration the app keeps to the low power it started with."""
+     run, radio = 'usr/bin/kestrel-air-run', 'etc/init.d/S44ar9311-radio'
+-    return {PROG: prog, PROG + '.version': (label + '\n').encode(),
++    assert updater[:4] == b'\x7fELF' and updater[18] == 183 and b"boot loader is not BETAFPV 2.1.2's" in updater, 'not our updater for aarch64'
++    return {PROG: prog, PROG + '.version': (label + '\n').encode(), UPDATER: updater,
+         run: edit(root.read(run).decode(), [("[ -c /dev/arlink0 ] || {", '''lost=/run/kestrel-air/radio-lost
+ if [ -e "$lost" ] || { [ -d /sys/module/arlink ] && [ ! -c /dev/arlink0 ]; }; then
+     rm -f "$lost"
+@@ -47,7 +49,15 @@ if [ -e "$lost" ] || { [ -d /sys/module/arlink ] && [ ! -c /dev/arlink0 ]; }; th
+ fi
+ [ -c /dev/arlink0 ] || {''')]),
+         radio: edit(root.read(radio).decode(), [('/run/ar9311-radio/config.json "$calibration_fallback_power" || exit 1\n',
+-            '/run/ar9311-radio/config.json "$calibration_fallback_power" || exit 1\n\t\t\t\techo "$calibration_fallback_power" > /run/ar9311-radio/max-dbm || exit 1\n')])}
++            '/run/ar9311-radio/config.json "$calibration_fallback_power" || exit 1\n\t\t\t\techo "$calibration_fallback_power" > /run/ar9311-radio/max-dbm || exit 1\n'),
++            # BETAFPV's config for these boards ends at 22 dBm; fpvOS's base has the P1 Air's 23
++            ('\t\t\t# The image supplies this firmware-loader link into /run.\n', """\t\t\tsed -i 's/_init":23\\([,}]\\)/_init":22\\1/g; s/_reset":23\\([,}]\\)/_reset":22\\1/g; s/"pwr_range":\\[5,23\\]/"pwr_range":[5,22]/' /run/ar9311-radio/config.json || exit 1
++\t\t\t! grep -Eq '(_init|_reset)":(2[3-9]|3)|"pwr_range":\\[[0-9]+,(2[3-9]|3)' /run/ar9311-radio/config.json || {
++\t\t\t\techo "Radio: more than 22 dBm in the configuration; leaving radio stopped" >&2
++\t\t\t\texit 1
++\t\t\t}
++\t\t\t# The image supplies this firmware-loader link into /run.\n"""),
++            ("grep -iE 'arlink|mmc0'", "grep -iE 'arlink|mmc[01]'")])}
+ def assemble(part, base):
+     """What the patcher does: the .pandora-p1 (bytes) and fpvOS's bundle (bytes) to the finished .fwu."""
+     z = zipfile.ZipFile(io.BytesIO(part)); m = json.loads(z.read('manifest.json'))
+@@ -58,10 +68,10 @@ def assemble(part, base):
+     assert len(p['super']) == 96 and 96 < q['keep'] <= len(r)
+     out = bundle(m['label'], [k, d, p['super'] + r[96:q['keep']] + p['tail']])
+     assert (len(out), sha(out)) == (m['out']['size'], m['out']['sha256']); return out
+-def main(prog, version, base, out, private=None):
++def main(prog, updater, version, base, out, private=None):
+     B = open(base, 'rb').read(); assert (os.path.basename(base), len(B), sha(B)) == BASE, 'not the public base bundle'
+     label = f'PandoraOS Air {version}'; P = open(prog, 'rb').read(); assert f'pandora-{version}\0'.encode() in P, 'the program is another version'
+-    k, d, r = split(B); old = sqfs.Image(r); new = ours(old, P, label); sb, keep, tail = sqfs.replace(r, new); root = sqfs.join(r, sb, keep, tail)
++    k, d, r = split(B); old = sqfs.Image(r); new = ours(old, P, open(updater, 'rb').read(), label); sb, keep, tail = sqfs.replace(r, new); root = sqfs.join(r, sb, keep, tail)
+     im = sqfs.Image(root); assert im.path == old.path
+     for p, n in old.path.items():      # every other file: the same inode, byte for byte; ours read back
+         a, b = old.node[n], im.node[n]
+@@ -82,5 +92,5 @@ def main(prog, version, base, out, private=None):
+     print(f'{name}: part {len(f.getvalue())}, bundle {len(F)}, root {len(root)} (free: {LIMITS[2] - len(root)}, with stock on bank 1 {ROOT_MAX - len(root)}), kernel {len(k)}, tree {len(d)}')
+     print(sha(f.getvalue()), 'part'); print(sha(F), 'bundle')
+ if __name__ == '__main__':
+-    if len(sys.argv) not in (5, 6): sys.exit(__doc__)
++    if len(sys.argv) not in (6, 7): sys.exit(__doc__)
+     main(*sys.argv[1:])

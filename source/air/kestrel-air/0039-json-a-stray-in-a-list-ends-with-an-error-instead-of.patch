@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:52:57 +0100
+Subject: [PATCH 39/52] json: a stray } in a list ends with an error instead of
+ an endless loop
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/common/json.c | 2 ++
+ tests/test_json.c | 7 +++++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/src/common/json.c b/src/common/json.c
+index 331bf84..c7d7e01 100644
+--- a/src/common/json.c
++++ b/src/common/json.c
+@@ -61,12 +61,14 @@ json_node *json_parse(const char **pp) {
+                 p = skip(p);
+                 if (*p == ':') p++;
+             }
++            const char *at = p;
+             json_node *k = json_parse(&p);
+             k->key = key;
+             *tail = k;
+             tail = &k->next;
+             p = skip(p);
+             if (*p == ',') p = skip(p + 1);
++            if (p == at) break;   // a '}' in an array: no value here, and none further on
+         }
+         if (*p == end) p++;
+     } else if (*p == '"') {
+diff --git a/tests/test_json.c b/tests/test_json.c
+index e9da630..f5cb3f1 100644
+--- a/tests/test_json.c
++++ b/tests/test_json.c
+@@ -32,4 +32,11 @@ void test_json(void) {
+     unlink(path);
+     json_free(root);
+     CHECK(json_slurp("/nonexistent/kestrel-air") == NULL);
++
++    // A '}' where an array goes on: the end of what can be read, not for ever.
++    p = "{\"mac\": [\"0x01\", \"0x02\"}";
++    root = json_parse(&p);
++    CHECK(root->type == 'o' && root->kids && !strcmp(root->kids->key, "mac"));
++    CHECK(root->kids->kids && json_num(root->kids->kids->next) == 2);
++    json_free(root);
+ }
+-- 
+2.43.0
+

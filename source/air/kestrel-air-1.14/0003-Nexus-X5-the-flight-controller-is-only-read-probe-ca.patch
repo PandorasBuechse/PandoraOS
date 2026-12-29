@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:26:37 +0100
+Subject: [PATCH 3/4] Nexus X5: the flight controller is only read,
+ --probe-camera for the start script
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/app/app.c            |  1 +
+ src/main.c               |  5 +++++
+ src/unit/fc.c            |  5 +++++
+ src/unit/fc.h            |  2 ++
+ src/unit/model.c         |  2 ++
+ src/unit/model.h         |  1 +
+ tests/fc/test_fc_multi.c | 18 ++++++++++++++++++
+ 7 files changed, 34 insertions(+)
+
+diff --git a/src/app/app.c b/src/app/app.c
+index 35ee657..2894e21 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -154,6 +154,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
+ #endif
+         ground_start();
+     }
++    fc_read_only = model_fc_read_only();
+     if (platform_fc_device()) fc_start(platform_fc_device());
+     board_start();
+     if (!radio_init_failed) ready(1);
+diff --git a/src/main.c b/src/main.c
+index 9b62765..4a287f9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -5,6 +5,7 @@
+ // ar_libre's client library, with no radio daemon.
+ #include "video/video.h"
+ #include "camera/image.h"
++#include "camera/pipeline.h"
+ #include "imu/imu.h"
+ #include "app/app.h"
+ 
+@@ -32,6 +33,8 @@ static void usage(void) {
+     "                                samples in the video as H.265 SEI messages; else the flight\n"
+     "                                controller's (Lite+, P1: MSP_RAW_IMU, 20 a second)\n"
+     "    --imu-dev PATH            - --imu on another spidev node\n"
++    "    --probe-camera            - Look for the image sensor only: status 0 one kestrel-air\n"
++    "                                runs, 3 one it does not know (air/start.sh, on the Nexus X5)\n"
+     "    --bb-verbose              - Per-stage timing and radio events in the log\n"
+     "    --help                    - This text\n"
+     "\n"
+@@ -73,6 +76,8 @@ int main(int argc, char *argv[]) {
+       imu_dev = v;
+     } else if (!strcmp(a, "--bb-verbose")) {
+       video_verbose = 1;
++    } else if (!strcmp(a, "--probe-camera")) {
++      return camera_sensor_probe() ? 0 : 3;
+     } else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
+       usage();
+       return 0;
+diff --git a/src/unit/fc.c b/src/unit/fc.c
+index 5d90515..e2fda71 100644
+--- a/src/unit/fc.c
++++ b/src/unit/fc.c
+@@ -282,6 +282,7 @@ static void *rx_thread(void *arg) {
+ }
+ 
+ int fc_imu;
++int fc_read_only;
+ 
+ // PandoraOS Air 1.8.1: an MSP v1 request the ground asked for (KA_CMD_FC_MSP).
+ // Reading the flight modes' ranges and setting one - nothing else gets through,
+@@ -292,6 +293,10 @@ int fc_msp_request(uint8_t fn, const uint8_t *payload, int n) {
+         printf("fc: MSP %u from the ground refused (%d bytes)\n", fn, n);
+         return -1;
+     }
++    if (fc_read_only && fn != 34) {
++        printf("fc: MSP %u from the ground refused: this board's flight controller is only read\n", fn);
++        return -1;
++    }
+     if (flying) {   // never while armed
+         printf("fc: MSP %u from the ground refused: armed\n", fn);
+         return -1;
+diff --git a/src/unit/fc.h b/src/unit/fc.h
+index 4c230d4..4253c37 100644
+--- a/src/unit/fc.h
++++ b/src/unit/fc.h
+@@ -6,6 +6,8 @@
+ // Set before fc_start: poll the flight controller's IMU (MSP_RAW_IMU) for the ground,
+ // the IMU data of a unit with none on its camera (KA_FEAT_FC_IMU: the Lite+, the P1).
+ extern int fc_imu;
++// Set before fc_start: only read from the flight controller, whatever the ground asks.
++extern int fc_read_only;
+ 
+ int  fc_start(const char *dev);
+ int  fc_flying(void);
+diff --git a/src/unit/model.c b/src/unit/model.c
+index 85fb040..a93a88a 100644
+--- a/src/unit/model.c
++++ b/src/unit/model.c
+@@ -76,6 +76,7 @@ int model_init(const char *board_type_file) {
+ int model_radio_defaults(void) { return 0; }
+ int model_board_type(void) { return 0; }
+ int model_prj(void) { return 0; }
++int model_fc_read_only(void) { return 0; }
+ int model_fem_switch(void) { return 0; }
+ int model_four_offsets(void) { return 0; }
+ // Stock P1's radio config: pwr_range [5, 23], starting at 23 (200 mW); its
+@@ -101,6 +102,7 @@ const char *model_name(void) { return "BETAFPV P1 Air"; }
+ int model_radio_defaults(void) { return 1; }
+ int model_board_type(void) { return models[cur].board_type; }
+ int model_prj(void) { return models[cur].prj; }
++int model_fc_read_only(void) { return models[cur].board_type == 4722; }
+ int model_fem_switch(void) { return models[cur].board_type == 472; }
+ int model_four_offsets(void) { return models[cur].board_type != 482; }
+ // The Lite has no high-power front end: 100 mW is its top, as stock offers.
+diff --git a/src/unit/model.h b/src/unit/model.h
+index c00b747..e881826 100644
+--- a/src/unit/model.h
++++ b/src/unit/model.h
+@@ -6,6 +6,7 @@
+ int  model_init(const char *board_type_file);  // 0, or -1: a board kestrel-air does not run on
+ int  model_board_type(void);    // stock's board type: 482 (Lite), 472 (Lite+) or 4722 (Nexus X5)
+ int  model_prj(void);           // stock's project number for it: 4, 7 or 10
++int  model_fc_read_only(void);   // the flight controller is only read: the Nexus X5, where it is on the same board
+ int  model_fem_switch(void);    // a front end switched to high power above 23 dBm: the Lite+
+ int  model_four_offsets(void);  // four TX power offsets: the Lite+ and the Nexus X5
+ int  model_max_dbm(void);       // the unit's top TX power: Lite 19, Lite+ and Nexus X5 26, P1 Air 23
+diff --git a/tests/fc/test_fc_multi.c b/tests/fc/test_fc_multi.c
+index 9bd5ab0..e9dbc83 100644
+--- a/tests/fc/test_fc_multi.c
++++ b/tests/fc/test_fc_multi.c
+@@ -178,6 +178,24 @@ int main(void) {
+     CHECK(multi_state == -1);
+     printf("not answered: multi state %d after 1.6 s\n", multi_state);
+ 
++    // a request from the ground: the modes' ranges read and set, nothing else; on a board
++    // whose flight controller is only read (fc_read_only) not even that is set
++    flying = 0; bf_mode = 0;
++    const uint8_t range[5] = { 0, 1, 2, 3, 4 };
++    for (int ro = 0; ro < 2; ro++) {
++        fc_read_only = ro;
++        usleep(100000);
++        reset_counts();
++        int sent = 0;
++        for (int f = 0; f < 256; f++) sent += fc_msp_request((uint8_t)f, range, 5) == 0;
++        CHECK(fc_msp_request(34, NULL, 0) == 0);
++        usleep(300000);
++        CHECK(sent == !ro);
++        CHECK(req_count[35] == !ro && req_count[34] == 1);
++        // what the unit asks by itself reads: every number 100 to 199, or 1 to 34, or 230
++        for (int f = 0; f < 256; f++) if (req_count[f] && f != 35) CHECK((f >= 100 && f < 200) || (f >= 1 && f <= 34) || f == 230);
++    }
++
+     printf("%d checks, %d failed\n", checks, failed);
+     return failed ? 1 : 0;
+ }

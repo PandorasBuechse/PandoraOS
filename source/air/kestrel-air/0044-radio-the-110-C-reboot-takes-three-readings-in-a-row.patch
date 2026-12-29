@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:55 +0100
+Subject: [PATCH 44/52] radio: the 110 C reboot takes three readings in a row
+
+One wrong reading of the sensor rebooted the unit, in flight too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/radio/adc.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/radio/adc.c b/src/radio/adc.c
+index 9cff642..b3b3503 100644
+--- a/src/radio/adc.c
++++ b/src/radio/adc.c
+@@ -58,7 +58,10 @@ void *r_adc_thread(void *arg) {
+         int t = platform_cpu_temp_x100();
+         shared.cpu_temp_x100 = t;
+         if (t != INT_MIN && t < 11000) shared.cpu_hot = t >= 9000;   // the LED warning, nothing else
+-        if (t != INT_MIN && t >= 11000) {
++        // Three readings in a row (1.5 s): one wrong one is no reboot in flight.
++        static int hot;
++        if (t != INT_MIN) hot = t >= 11000 ? hot + 1 : 0;
++        if (hot >= 3) {
+             printf("radio: SoC at %d.%02d C: rebooting\n", t / 100, t % 100);
+             if (system("reboot") != 0) { /* nothing more to do */ }
+             sleep(2);
+-- 
+2.43.0
+

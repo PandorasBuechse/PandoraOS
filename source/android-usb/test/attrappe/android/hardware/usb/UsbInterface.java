@@ -1,0 +1,2 @@
+package android.hardware.usb; public class UsbInterface { int id, c, s, p; UsbEndpoint[] e; public UsbInterface(int id, int c, int s, int p, UsbEndpoint... e) { this.id = id; this.c = c; this.s = s; this.p = p; this.e = e; }
+ public int getId() { return id; } public int getInterfaceClass() { return c; } public int getInterfaceSubclass() { return s; } public int getInterfaceProtocol() { return p; } public int getEndpointCount() { return e.length; } public UsbEndpoint getEndpoint(int i) { return e[i]; } }

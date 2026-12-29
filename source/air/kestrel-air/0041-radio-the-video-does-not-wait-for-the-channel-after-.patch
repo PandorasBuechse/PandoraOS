@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:55 +0100
+Subject: [PATCH 41/52] radio: the video does not wait for the channel after a
+ dropout
+
+At link-up the channel was set first, 0.5 s of waits, and only then the send
+path marked free. Now the other way round (review-1122/air, simulated: 501 ms
+to 0).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/radio/radio.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/radio/radio.c b/src/radio/radio.c
+index c46adfc..498db6e 100644
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -228,12 +228,17 @@ static void handle_event(int type, const uint8_t *d, uint32_t len) {
+                 prev_mcs = m;
+             }
+             disconnect_at = 0;
+-            if (r_air_freq) radio_set_freq(r_is_hop, r_air_freq);
+             radio_total_video_send = 0;
+             reconnect_count++;
+             r_connected = 1;
+             video_link(1);
+             frameclock_reframe();             // a new link, its own frame
++            // Last: it takes half a second, which held the video back after
++            // every short dropout.
++            if (r_air_freq) {
++                radio_set_freq(r_is_hop, r_air_freq);
++                frameclock_reframe();
++            }
+         } else {
+             if (!disconnect_at) disconnect_at = mono_ms() + 1000;   // connected stays set for up to 1 s
+             video_link(0);
+-- 
+2.43.0
+

@@ -1,0 +1,29 @@
+# Source for the Ascent Goggles (CX10)
+
+In the build scripts `PANDORA_HOME` is the working folder, above `work/bau/`.
+
+Part of the source folder of PandoraOS 2.0. The package for the goggles is a public beta, **PandoraOS 2.0 Beta 1**, at the release [v2.0-beta1](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0-beta1); its complete source, the ground app included, is `PandoraOS-2.0-beta1-Source.tar` there. The patcher shows the goggles once the switch for beta versions is on. Earlier test versions have run on two real pairs of goggles, with live video and flights. The way back to Caddx has only run on rebuilt units, never on real goggles. Nothing in here is a file of Caddx; the goggles' radio settings are taken from Caddx's own firmware on the user's PC.
+
+| Folder | What | Applies to |
+|---|---|---|
+| `vrx/kestrel-gnd/` | the ground app; the packer `tools/p1/pack_cx10.py` is in patch 0246. The state of the beta is 0001 to 0245 and one more patch, `vrx/kestrel-gnd-ascent-goggles/`, in the source package of the beta | [gehee/kestrel-gnd](https://github.com/gehee/kestrel-gnd) |
+| `patcher/` | the Windows patcher 2.0; the installer and the check program for the goggles are in it as binaries, `web/fpvos/assets/ar9311-updater/f401-v1` and `f401-check-v1`. The first is built with `kernel/ascent-goggles/build/updater.sh`, the second with `tools/fpvos-update/build-check-f401.sh BUSYBOX OUT` of the patched fpvOS tree; both come out byte for byte | |
+| `fpvos/ascent-goggles/` | 13 patches to fpvOS: the board (from [fpvOS PR #63](https://github.com/gehee/fpvOS/pull/63) by devil120442-creator, with other output registers), its updater backend `backends/ascent-f401/`, the way back to Caddx, the check program `backends/ascent-f401/check/` | after the 3 patches in `fpvos/ascent-vrx/` |
+| `kernel/ascent-goggles/` | Linux 6.18.36: two patches more than the Ascent VRX (`patches/3-ascent-goggles`), after `1-common` and `2-ascent-vrx`; the complete configuration; device tree; the modules outside Linux (`modules/`); the build scripts as used (`build/`) | `linux-6.18.36.tar.xz` |
+| `open8030/ascent-goggles/ascent-f401.c` | the radio firmware's profile, copied to `profiles/`; `funk.sh` builds it with `-DAR_PINS_BEFORE_FACTORY`, for the beta also with `-DAR_FACTORY_OPTIONAL` (`build/goggles-e3.sh`) | [gehee/Open8030](https://github.com/gehee/Open8030) at `6efc12c` |
+
+Left out: `br-external/board/ascent-f401/gm8827c-init.json`, a register table for the display's bridge chip that was read out of Caddx's program. Nothing here uses it: no driver is bound to the chip, and the kernel, the updater and the package are built without it. Also left out: `radio-pinmux.json`, a list of 29 pin numbers of the radio, for the same reason; only the board's texts mention it. Both are in [fpvOS PR #63](https://github.com/gehee/fpvOS/pull/63). The board's `README.md` still mentions them, and the board's test `tests/test_board401.py` reads the register table: without that file the test stops with `FileNotFoundError`. To run the test, take the file from the pull request.
+
+## Kernel and rescue system
+
+The kernel is built from source with Ubuntu's `aarch64-linux-gnu-gcc`: `build/kernel.sh vorbereiten`, `konf.py`, `kbau.sh`, `fertig.sh`. The build machine has no flex and bison: `kernel.sh` stops at `olddefconfig` there, and `konf.py` works out the configuration with Zephyr’s kconfiglib instead. That one doesn’t know the keyword `transitional`, and only the older `option modules`, so `kernel.sh` changes these lines in the Kconfig files. All kernel modules of the package are built with it. The paths in the scripts are those of the build machine.
+
+- `modules/ar9311-radio`, `ar9311-temp`, `ar9311-ge2d`: fpvOS, folder `br-external/package/`
+- `modules/mmc`: `dw_mci-artosyn.c` and `artosyn_gpio.c`, with the patches of fpvOS's package `ar9311-mmc` already in them
+- `arlink.ko`: [gehee/ar_libre](https://github.com/gehee/ar_libre) at `aa94f45` (`ar_libre-aa94f45.tar.xz`) with `modules/ar_libre-patches`
+
+The rescue system inside the kernel is the one of the Ascent VRX package with five files changed (`build/rettung.py`): the updater, its helper, two default files and the version. BusyBox 1.37.0 and Dropbear 2025.89 in it are those of fpvOS's public package, built from `busybox-1.37.0.tar.bz2`, `dropbear-2025.89.tar.bz2` and `buildroot-2025.11.3.tar.xz`.
+
+The updater (`build/updater.sh`) also holds the BusyBox binary of fpvOS's package, for the installation from Caddx's firmware.
+
+The archives named here are attached to the 1.12.5 Beta 2 release: <https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2>. Licences: `licenses/` of this source folder; kernel, modules and updater GPL-2.0(-or-later), radio firmware MIT, the rest GPL-3.0.

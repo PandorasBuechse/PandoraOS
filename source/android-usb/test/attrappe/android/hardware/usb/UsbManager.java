@@ -1,0 +1,4 @@
+package android.hardware.usb; import java.util.*; import android.app.PendingIntent; import android.content.*;
+public class UsbManager { public HashMap<String, UsbDevice> l = new HashMap<String, UsbDevice>(); public Set<UsbDevice> ok = new HashSet<UsbDevice>(); public boolean answer = true; public PendingIntent last;
+ public HashMap<String, UsbDevice> getDeviceList() { return l; } public boolean hasPermission(UsbDevice d) { return ok.contains(d); } public UsbDeviceConnection openDevice(UsbDevice d) { return d.conn; }
+ public void requestPermission(UsbDevice d, PendingIntent p) { last = p; if (answer) ok.add(d); for (Map.Entry<BroadcastReceiver, IntentFilter> e : new ArrayList<Map.Entry<BroadcastReceiver, IntentFilter>>(p.c.recv.entrySet())) if (e.getValue().a.equals(p.i.action)) e.getKey().onReceive(p.c, p.i); } }

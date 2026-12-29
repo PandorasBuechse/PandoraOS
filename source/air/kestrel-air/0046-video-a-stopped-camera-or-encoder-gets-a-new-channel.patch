@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:09:09 +0100
+Subject: [PATCH 46/52] video: a stopped camera or encoder gets a new channel
+
+With the link up and nothing pausing the encoder, 1.5 s without a packet asks
+for a new encoder channel, then after 3, 6 and 12 s. Until now only a counter
+went up and the picture stayed away until the unit was started again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Makefile           |  2 +-
+ src/video/stall.c  | 12 ++++++++++++
+ src/video/stall.h  | 18 ++++++++++++++++++
+ src/video/video.c  | 10 ++++++++++
+ tests/check.h      |  1 +
+ tests/main.c       |  1 +
+ tests/test_stall.c | 30 ++++++++++++++++++++++++++++++
+ 7 files changed, 73 insertions(+), 1 deletion(-)
+ create mode 100644 src/video/stall.c
+ create mode 100644 src/video/stall.h
+ create mode 100644 tests/test_stall.c
+
+diff --git a/Makefile b/Makefile
+index f7b5759..4d90f3a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -118,7 +118,7 @@ $(BUILD_DIR)/%.o: %.c
+ HOSTCC ?= cc
+ TEST_SRCS = $(wildcard tests/*.c) $(SRC_DIR)/ground/frame.c $(SRC_DIR)/common/crc.c \
+ 	$(SRC_DIR)/common/json.c $(SRC_DIR)/common/file.c $(SRC_DIR)/video/ring.c $(SRC_DIR)/app/settings.c \
+-	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/video/latq.c $(SRC_DIR)/camera/aeroute.c
++	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/video/latq.c $(SRC_DIR)/camera/aeroute.c $(SRC_DIR)/video/stall.c
+ tests/run: $(TEST_SRCS) $(wildcard tests/*.h) $(wildcard protocol/*.h)
+ 	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -I$(SRC_DIR) -Iprotocol -Itests -o $@ $(TEST_SRCS) -lm
+ test: tests/run
+diff --git a/src/video/stall.c b/src/video/stall.c
+new file mode 100644
+index 0000000..7c2f750
+--- /dev/null
++++ b/src/video/stall.c
+@@ -0,0 +1,12 @@
++#include "video/stall.h"
++
++int stall_step(stall_state *s, uint32_t now, int got, int due) {
++    if (got) { s->count = 0; s->wait_ms = STALL_FIRST_MS; }
++    if (!s->wait_ms) s->wait_ms = STALL_FIRST_MS;
++    if (got || !due || !s->since) { s->since = now ? now : 1; return 0; }
++    if (now - s->since < s->wait_ms) return 0;
++    s->since = now ? now : 1;
++    s->wait_ms = s->wait_ms * 2 > STALL_MAX_MS ? STALL_MAX_MS : s->wait_ms * 2;
++    s->count++;
++    return 1;
++}
+diff --git a/src/video/stall.h b/src/video/stall.h
+new file mode 100644
+index 0000000..81fc4fe
+--- /dev/null
++++ b/src/video/stall.h
+@@ -0,0 +1,18 @@
++// No video though there should be: when to build a new encoder channel.
++// Plain arithmetic, no SDK: tests/test_stall.c.
++#pragma once
++#include <stdint.h>
++
++typedef struct {
++    uint32_t since;     // the last packet, or the last time none was due (0: none yet)
++    uint32_t wait_ms;   // how long without one now counts, 0: not yet set
++    unsigned count;     // new channels asked for since the last packet
++} stall_state;
++
++#define STALL_FIRST_MS 1500    // over every pause of a running encoder
++#define STALL_MAX_MS   12000
++
++// One call per wait for a packet: got one, and whether one is due (link up,
++// nothing pausing the encoder). 1: none for too long, build a new channel.
++// Each try waits twice as long as the one before.
++int stall_step(stall_state *s, uint32_t now, int got, int due);
+diff --git a/src/video/video.c b/src/video/video.c
+index faa6900..78979be 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -14,6 +14,7 @@
+ #include "video/video.h"
+ #include "radio/fsync.h"
+ #include "video/latq.h"
++#include "video/stall.h"
+ #include "video/slices.h"
+ #include "video/internal.h"
+ #include "video/ring.h"
+@@ -303,6 +304,7 @@ static void *read_thread(void *arg) {
+     int cnt = 0, slice_idx = 0, first = 1;
+     uint8_t *pkt = NULL;
+     uint32_t coef_t = 0;
++    stall_state stall = { 0, 0, 0 };
+ 
+     for (;;) {
+         if (cmd_req) {
+@@ -343,6 +345,7 @@ static void *read_thread(void *arg) {
+             first = 1;
+             stash_len = 0;
+             slice_idx = 0;        // ours: the new channel starts a new picture
++            stall.since = 0;      // and its wait counts from here
+             p_bytes = 0;
+             continue;
+         }
+@@ -407,6 +410,13 @@ static void *read_thread(void *arg) {
+         uint8_t *payload = pkt + HDR + EXT;
+         int r = stream_get(payload + stash_len, PKT_MAX - HDR - EXT - 4 - stash_len, &f, 50);
+         uint64_t t_got = mono_us();
++        // Ours: the camera or the encoder has stopped - a new channel, also in
++        // the middle of a picture (whose other slices will not come).
++        if (stall_step(&stall, raw_ms(), r > 0, radio_connected() && !busy && !cmd_req)) {
++            printf("video: no picture for too long, link up, nothing paused: new encoder channel (%u)\n", stall.count);
++            slice_idx = 0;
++            venc_recreate = 1;
++        }
+         if (r < 1) {
+             shared.venc_get_fail++;
+             usleep(5000);
+diff --git a/tests/check.h b/tests/check.h
+index 8d30fb9..6a1b666 100644
+--- a/tests/check.h
++++ b/tests/check.h
+@@ -21,3 +21,4 @@ void test_aptrack(void);
+ void test_power(void);
+ void test_audio(void);
+ void test_aeroute(void);
++void test_stall(void);
+diff --git a/tests/main.c b/tests/main.c
+index 6e28976..ae7309f 100644
+--- a/tests/main.c
++++ b/tests/main.c
+@@ -19,6 +19,7 @@ int main(void) {
+     test_power();
+     test_audio();
+     test_aeroute();
++    test_stall();
+     printf("%d checks, %d failed\n", checks, failures);
+     return failures != 0;
+ }
+diff --git a/tests/test_stall.c b/tests/test_stall.c
+new file mode 100644
+index 0000000..8c8a6fc
+--- /dev/null
++++ b/tests/test_stall.c
+@@ -0,0 +1,30 @@
++#include "check.h"
++#include "video/stall.h"
++
++void test_stall(void) {
++    stall_state s = { 0, 0, 0 };
++    uint32_t t = 0xfffff000u;            // over the counter's wrap
++    int n = 0;
++    for (int i = 0; i < 1000; i++, t += 5) n += stall_step(&s, t, 1, 1);
++    CHECK(n == 0);
++    // Paused (link down, a full queue) for a minute, then 1.4 s without a packet: nothing.
++    for (int i = 0; i < 1000; i++, t += 55) n += stall_step(&s, t, 0, 0);
++    for (int i = 0; i < 1400 / 55; i++, t += 55) n += stall_step(&s, t, 0, 1);
++    CHECK(n == 0);
++    n += stall_step(&s, t, 1, 1);
++    // Stopped: 1.5, 3, 6, 12, 12 s.
++    const uint32_t t0 = t;
++    uint32_t at[5] = { 0 };
++    for (int i = 0; i < 40000 / 55; i++, t += 55)
++        if (stall_step(&s, t, 0, 1) && n < 5) at[n++] = t - t0;
++    CHECK(n == 5 && s.count == 5);
++    CHECK(at[0] >= 1500 && at[0] < 1600);
++    CHECK(at[1] - at[0] >= 3000 && at[1] - at[0] < 3100);
++    CHECK(at[4] - at[3] >= 12000 && at[4] - at[3] < 12100);
++    // A channel stopped for long and made new (since = 0): its wait starts there.
++    t += 60000; s.since = 0;
++    CHECK(stall_step(&s, t, 0, 1) == 0 && stall_step(&s, t + 55, 0, 1) == 0);
++    // Back, and the next stop counts from the start.
++    stall_step(&s, t, 1, 1);
++    CHECK(s.count == 0 && s.wait_ms == STALL_FIRST_MS);
++}
+-- 
+2.43.0
+

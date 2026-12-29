@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:55 +0100
+Subject: [PATCH 45/52] video: the repair stream's rate is set again on a new
+ channel
+
+The rate it last set outlived the channel, so a new one stayed at its 250 kbps
+start until the wanted rate moved by a tenth.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/video/baselayer.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/video/baselayer.c b/src/video/baselayer.c
+index 0e9c890..3a4813c 100644
+--- a/src/video/baselayer.c
++++ b/src/video/baselayer.c
+@@ -100,7 +100,7 @@ static void *base_thread(void *arg) {
+     (void)arg;
+     static ot_venc_pack packs[8];
+     static uint8_t buf[0x10000];
+-    int up = 0;
++    int up = 0, cur_kbps = 0;   // cur_kbps: the channel's rate, 0 for a new one
+     for (;;) {
+         if (!want || !venc_running) {
+             if (up) { base_destroy(); up = 0; puts("base: off"); }
+@@ -113,6 +113,7 @@ static void *base_thread(void *arg) {
+             if (!base_vpss_ok) { state = 2; usleep(1000000); continue; }
+             if (base_create()) { usleep(1000000); continue; }
+             up = 1;
++            cur_kbps = 0;
+             state = 1;
+         }
+         // PandoraOS 1.4 test 5: the base layer's rate follows the main
+@@ -121,7 +122,6 @@ static void *base_thread(void *arg) {
+         // picture, and the ground's repair with it lost 5 dB against
+         // leaving the previous picture (VRX test 7b self-check).
+         {
+-            static int cur_kbps = 0;
+             int k = venc_kbps / env_int("KA_BASE_DIV", 12);
+             if (k < env_int("KA_BASE_MIN_KBPS", 150)) k = env_int("KA_BASE_MIN_KBPS", 150);
+             if (k > env_int("KA_BASE_MAX_KBPS", 1500)) k = env_int("KA_BASE_MAX_KBPS", 1500);
+-- 
+2.43.0
+

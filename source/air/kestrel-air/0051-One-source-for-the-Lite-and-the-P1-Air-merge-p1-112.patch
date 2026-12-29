@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:59:07 +0100
+Subject: [PATCH 51/52] One source for the Lite+ and the P1 Air: merge p1-112
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Makefile                       |  2 +-
+ src/app/app.c                  |  2 ++
+ src/app/config.c               | 15 ++++++++----
+ src/backends/ar9311/encoder.c  | 42 ++++++++++++++++++++++++++++++----
+ src/backends/ar9311/pandora.c  | 23 +++++++++++++++++++
+ src/backends/ar9311/pipeline.c | 32 ++++++++++++++++++++++----
+ src/ground/commands.c          |  2 ++
+ src/ground/reports.c           | 29 ++++++++++++++++++++---
+ src/radio/client.c             |  6 +++++
+ src/unit/model.c               | 16 ++++++++++++-
+ 10 files changed, 150 insertions(+), 19 deletions(-)
+ create mode 100644 src/backends/ar9311/pandora.c
+
+diff --git a/Makefile b/Makefile
+index 4d90f3a..b95334d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -31,7 +31,7 @@ $(error BACKEND must be hisilicon or ar9311)
+ endif
+ SRCS = $(SRC_DIR)/main.c $(wildcard $(SRC_DIR)/*/*.c) $(wildcard $(SRC_DIR)/backends/$(BACKEND)/*.c)
+ ifeq ($(BACKEND),ar9311)
+-SRCS := $(filter-out src/camera/pipeline.c src/camera/image.c src/video/encoder.c,$(SRCS))
++SRCS := $(filter-out src/camera/pipeline.c src/camera/image.c src/video/encoder.c src/video/baselayer.c,$(SRCS))
+ CFLAGS += -DKA_PLATFORM_AR9311
+ endif
+ BUILD_DIR = .build/$(BACKEND)
+diff --git a/src/app/app.c b/src/app/app.c
+index 9234b14..35ee657 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -149,7 +149,9 @@ int app_run(volatile sig_atomic_t *keep_running) {
+     } else {
+         video_start();
+         audio_start();   // PandoraOS: the microphone (audio/audio.c), sent only when asked
++#ifndef KA_PLATFORM_AR9311
+         ota_init();      // PandoraOS Air 1.8.1-t3: the air update (ground/ota.h)
++#endif
+         ground_start();
+     }
+     if (platform_fc_device()) fc_start(platform_fc_device());
+diff --git a/src/app/config.c b/src/app/config.c
+index f4e15c7..59e98ac 100644
+--- a/src/app/config.c
++++ b/src/app/config.c
+@@ -42,6 +42,7 @@ static struct { const char *key; int val; } keys[] = {
+ };
+ #define NKEYS ((int)(sizeof(keys) / sizeof(keys[0])))
+ static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t save_mtx = PTHREAD_MUTEX_INITIALIZER;   // one save at a time; taken before mtx
+ 
+ // ---- fpv_config ----------------------------------------------------------
+ 
+@@ -82,18 +83,24 @@ void cfg_set(const char *key, int val) {
+     pthread_mutex_unlock(&mtx);
+ }
+ 
+-static void write_settings(FILE *f, const void *unused) {
+-    (void)unused;
++static void write_settings(FILE *f, const void *values) {
++    const int *val = values;
+     fprintf(f, "{\n");
+     for (int i = 0; i < NKEYS; i++)
+-        fprintf(f, "    \"%s\": %d%s\n", keys[i].key, keys[i].val, i + 1 < NKEYS ? "," : "");
++        fprintf(f, "    \"%s\": %d%s\n", keys[i].key, val[i], i + 1 < NKEYS ? "," : "");
+     fprintf(f, "}");
+ }
+ 
+ int cfg_save(void) {
++    // The flash write (two fsyncs) without mtx: the video threads read
++    // settings for every slice (cfg_get) and would wait for it.
++    int val[NKEYS];
++    pthread_mutex_lock(&save_mtx);
+     pthread_mutex_lock(&mtx);
+-    int rc = file_replace(CFG_PATH, write_settings, NULL);
++    for (int i = 0; i < NKEYS; i++) val[i] = keys[i].val;
+     pthread_mutex_unlock(&mtx);
++    int rc = file_replace(CFG_PATH, write_settings, val);
++    pthread_mutex_unlock(&save_mtx);
+     return rc;
+ }
+ 
+diff --git a/src/backends/ar9311/encoder.c b/src/backends/ar9311/encoder.c
+index f490df0..5c233ae 100644
+--- a/src/backends/ar9311/encoder.c
++++ b/src/backends/ar9311/encoder.c
+@@ -98,6 +98,7 @@ static const uint8_t early_mark[8] = {0x01, 0xfe, 0x02, 0xfd, 0x03, 0xfc, 0x04,
+ static uint8_t *camera_y[BUFFERS];
+ static unsigned requeue;          // buffers done with, their last row still to land
+ static uint64_t landed_at[BUFFERS];   // when each buffer's last row has landed (mono us)
++static uint32_t line_ps_now;      // a row's time, for when a mark is due
+ static uint32_t land_us;          // the stamp -> its frame's last row landed
+ static unsigned early_n, early_past;  // pictures released at their row, and already past it
+ static uint64_t early_wait_us[STRIPS_MAX];
+@@ -453,6 +454,7 @@ int venc_create(int kbps) {
+ 		if (early_row < 0 || early_row >= (int)f->height) early_row = 0;
+ 		uint32_t line = 0, rows = 0, exp = 0;
+ 		if (early_row && ar9311_sensor_timing(&line, &rows, &exp)) early_row = 0;
++		line_ps_now = line;
+ 		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60
+ 		memset(landed_at, 0, sizeof(landed_at));
+ 		y_stride = f->plane_fmt[0].bytesperline;
+@@ -525,6 +527,7 @@ void venc_input_enable(int on) { enabled=on; }
+ static size_t slice_end(const uint8_t *d, size_t len, size_t at) {
+     int vcl = 0;
+     for (size_t i = at; i + 3 < len; i++) {
++        if (d[i + 2] > 1) { i += 2; continue; }   // no start code begins at i, i+1 or i+2
+         if (d[i] || d[i + 1] || d[i + 2] != 1) continue;
+         const size_t start = i > at && !d[i - 1] ? i - 1 : i;
+         if (((d[i + 3] >> 1) & 0x3f) < 32) {
+@@ -700,11 +703,30 @@ static int get_frame(uint8_t *dst,uint32_t room,vframe *out) {
+         if(release_landed(0)) return -1;
+         if(waiting<0 && !held[w]) { if(give_back((unsigned)w)) return recover("camera QBUF"); returned++; }
+     }
+-    if(!warmup && ar9311_controls_alive()) { errno=EIO; return recover("camera controller exited"); }
++    // Every 20 ms is enough to see a controller gone: each look is 2 waitpid.
++    static uint64_t looked;
++    if(!warmup && mono_us()-looked>=20000 && (looked=mono_us(),ar9311_controls_alive())) { errno=EIO; return recover("camera controller exited"); }
+     if(pic.on) return next_slice(dst,room,out);
+     if(mono_us()-progress>5000000) { errno=ETIMEDOUT; return recover("camera/encoder stalled"); }
+     return 0;
+ }
++// How long the next wait may be: 2 ms at most, less where a row is due - to
++// 0.7 ms before the waiting buffer's next mark, then 0.2 ms at a time until it
++// is seen - or a buffer to go back to the camera.
++static long wait_us(void) {
++    const uint64_t now=mono_us();
++    uint64_t due=now+2000;
++    if(waiting>=0) {
++        uint64_t t=now;
++        if(waiting_next<nmarks)
++            t=(uint64_t)waiting_stamp.tv_sec*1000000+waiting_stamp.tv_usec+
++              (uint64_t)mark_row[waiting_next]*line_ps_now/1000000-700;
++        if(t<due) due=t;
++    }
++    for(unsigned i=0;requeue && i<BUFFERS;i++)
++        if((requeue>>i&1) && landed_at[i]<due) due=landed_at[i];
++    return due>now+200 ? (long)(due-now) : 200;
++}
+ int stream_get(uint8_t *dst,uint32_t room,vframe *out,int timeout_ms) {
+     uint64_t until=mono_us()+(uint64_t)timeout_ms*1000;
+     int r=0;
+@@ -714,9 +736,16 @@ int stream_get(uint8_t *dst,uint32_t room,vframe *out,int timeout_ms) {
+         if(r || mono_us()>=until) break;
+         struct pollfd pf[1+STRIPS_MAX]={{capture_fd,POLLIN,0}};
+         for(int k=0;k<nstrips;k++) pf[1+k]=(struct pollfd){strip[k].fd,POLLIN,0};
+-        // 0.2 ms while a buffer waits for its rows to land, else 2 ms
+-        struct timespec ts={0,waiting>=0 || requeue?200000:2000000};
+-        if(ppoll(pf,(nfds_t)(1+nstrips),&ts,NULL)<0 && errno!=EINTR) { r=recover("video poll"); break; }
++        const nfds_t n=(nfds_t)(1+nstrips);
++        struct timespec ts={0,wait_us()*1000};
++        // Not held while waiting: a bitrate cut or a keyframe asked for by
++        // another thread goes in at once. Only this thread makes and stops
++        // channels; a fault another thread meets (recover) ends the loop.
++        pthread_mutex_unlock(&venc_mtx);
++        const int bad=ppoll(pf,n,&ts,NULL)<0 && errno!=EINTR;
++        const int err=errno;
++        pthread_mutex_lock(&venc_mtx);
++        if(bad && venc_running) { errno=err; r=recover("video poll"); break; }
+     }
+     pthread_mutex_unlock(&venc_mtx);
+     return r;
+@@ -734,13 +763,16 @@ void roi_update(int on) {
+     if (side < 0) { side = env_int("KA_FOCUS_QP", 6); side = side < 1 ? 1 : side > 25 ? 25 : side; }
+     const int mode = cfg_get("ch0_focus_en", 0);
+     const int want = mode == 1 || (mode == 0 && on && radio_mcs() < 1) ? side : 0;
+-    if (want == side_qp_now) return;
++    pthread_mutex_lock(&venc_mtx);
++    if (!venc_running || want == side_qp_now) { pthread_mutex_unlock(&venc_mtx); return; }
+     for (int k = 0; k < nstrips; k++)
+         if (strip[k].fd >= 0 && set_control(strip[k].fd, V4L2_CID_WAVE5_SIDE_QP, want)) {
+             perror("video: focus (encoder side QP)");
++            pthread_mutex_unlock(&venc_mtx);
+             return;
+         }
+     side_qp_now = want;
++    pthread_mutex_unlock(&venc_mtx);
+     if (want) printf("video: focus on: the sides %d QP coarser\n", want);
+     else puts("video: focus off");
+ }
+diff --git a/src/backends/ar9311/pandora.c b/src/backends/ar9311/pandora.c
+new file mode 100644
+index 0000000..b99f468
+--- /dev/null
++++ b/src/backends/ar9311/pandora.c
+@@ -0,0 +1,23 @@
++// PandoraOS Air (BETAFPV P1 Air, AR9311): what the PandoraOS parts built for
++// the Ascent Lite+'s CV610 ask of the camera and encoder, where this unit has
++// none of it. The VRX sees it in the info: no camtrim= (Camera Sync stays on
++// the VRX), basepk=0 and base state 0 (no base layer: missing slices are
++// repaired from the old picture only).
++#include <stdio.h>
++#include "camera/pipeline.h"
++#include "video/video.h"
++
++int camera_trim(int n) { (void)n; return 0; }
++int camera_trim_now(void) { return 0; }
++int camera_trim_frac(int n) { (void)n; return 0; }
++
++static int base_want;
++void baselayer_set(int on) {
++    on = on ? 1 : 0;
++    if (on == base_want) return;
++    base_want = on;
++    printf("base: asked %s by the ground - no second encoder channel on this unit\n", on ? "on" : "off");
++}
++int baselayer_on(void) { return 0; }
++int baselayer_state(void) { return 0; }
++unsigned baselayer_sent(void) { return 0; }
+diff --git a/src/backends/ar9311/pipeline.c b/src/backends/ar9311/pipeline.c
+index e94be62..3da72ed 100644
+--- a/src/backends/ar9311/pipeline.c
++++ b/src/backends/ar9311/pipeline.c
+@@ -5,6 +5,7 @@
+ #include "camera/image.h"
+ #include <dirent.h>
+ #include <fcntl.h>
++#include <pthread.h>
+ #include <stdlib.h>
+ #include <linux/v4l2-subdev.h>
+ #include <linux/videodev2.h>
+@@ -38,6 +39,27 @@ int ar9311_node(const char *name, char *path, size_t size) {
+     if (n != 1) fprintf(stderr, "camera: expected one %s node, found %d\n", name, n);
+     return n == 1 ? 0 : -1;
+ }
++// The sensor's node, looked up once: the scan reads every video node's name,
++// and the video thread asks for the exposure ten times a second at 60 fps.
++// Forgotten around a driver reload, and when it cannot be opened.
++static pthread_mutex_t sensor_mtx = PTHREAD_MUTEX_INITIALIZER;
++static char sensor_path[128];
++static void sensor_forget(void) {
++    pthread_mutex_lock(&sensor_mtx);
++    sensor_path[0] = 0;
++    pthread_mutex_unlock(&sensor_mtx);
++}
++static int sensor_open(int flags) {
++    int fd = -1;
++    pthread_mutex_lock(&sensor_mtx);
++    if (sensor_path[0]) fd = open(sensor_path, flags);
++    if (fd < 0) {
++        if (ar9311_node("sc231ai", sensor_path, sizeof(sensor_path))) sensor_path[0] = 0;
++        else fd = open(sensor_path, flags);
++    }
++    pthread_mutex_unlock(&sensor_mtx);
++    return fd;
++}
+ int camera_sensor_probe(void) { char p[128]; return ar9311_node("sc231ai", p, sizeof(p)); }
+ 
+ // The sensor's mode is chosen when its driver loads (fpvOS sc231ai's mode
+@@ -65,7 +87,9 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
+         printf("camera: sensor mode %s -> %s, reloading the camera drivers\n",
+                loaded_mode[0] ? loaded_mode : "?", want);
+         snprintf(cmd, sizeof(cmd), "ar9311-camera-load %s", want);
+-        if (system(cmd) != 0 || sensor_mode(loaded_mode, sizeof(loaded_mode)) ||
++        const int rc = system(cmd);
++        sensor_forget();   // the numbers may have changed
++        if (rc != 0 || sensor_mode(loaded_mode, sizeof(loaded_mode)) ||
+             strcmp(loaded_mode, want)) {
+             fprintf(stderr, "camera: could not load the sensor in %s\n", want);
+             return -1;
+@@ -122,9 +146,7 @@ int camera_has_720p90(void) {
+ static uint32_t frame_lines;   // rows + vertical blanking, as last read
+ 
+ int ar9311_sensor_timing(uint32_t *line_ps, uint32_t *rows, uint32_t *exposure_lines) {
+-    char path[128];
+-    if (ar9311_node("sc231ai", path, sizeof(path))) return -1;
+-    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    int fd = sensor_open(O_RDONLY | O_CLOEXEC);
+     if (fd < 0) return -1;
+     struct v4l2_subdev_format f = { .which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0 };
+     struct v4l2_ext_control c[4] = {
+@@ -135,7 +157,7 @@ int ar9311_sensor_timing(uint32_t *line_ps, uint32_t *rows, uint32_t *exposure_l
+     int ok = !ioctl(fd, VIDIOC_SUBDEV_G_FMT, &f) && !ioctl(fd, VIDIOC_G_EXT_CTRLS, &cs) &&
+              c[0].value64 > 0 && c[1].value >= 0 && c[2].value > 0 && f.format.height > 0;
+     close(fd);
+-    if (!ok) return -1;
++    if (!ok) { sensor_forget(); return -1; }
+     *line_ps = (uint32_t)((f.format.width + (uint64_t)c[1].value) * 1000000000000ull / (uint64_t)c[0].value64);
+     *rows = f.format.height;
+     *exposure_lines = (uint32_t)c[2].value;
+diff --git a/src/ground/commands.c b/src/ground/commands.c
+index b460b43..a4df253 100644
+--- a/src/ground/commands.c
++++ b/src/ground/commands.c
+@@ -344,7 +344,9 @@ void dispatch(const uint8_t *p, int len) {
+     case KA_CMD_RF_RATE:  if (len >= 3) fsync_ground_rate((int16_t)(p[1] | p[2] << 8)); break;   // PandoraOS Air 1.10.1-fs4
+     case KA_CMD_FC_MSP:   if (len >= 2) fc_msp_request(p[1], p + 2, len - 2); break;   // PandoraOS Air 1.8.1
+     case KA_CMD_BLACKBOX: blackbox_request(); break;                       // PandoraOS Air 1.8.1-t3
++#ifndef KA_PLATFORM_AR9311   // not on the P1 Air: nothing there an update over the link could replace
+     case KA_CMD_OTA:      if (len >= 2) ota_command(p + 1, len - 1); break;    // PandoraOS Air 1.8.1-t3
++#endif
+     case KA_CMD_BREAKUP:  if (len >= 2) video_set_breakup(p[1]); break;
+     case KA_CMD_RETX:     if (len >= 2) retx_set_level(p[1]); break;
+     case KA_CMD_AUDIO:    if (len >= 2) audio_set(p[1]); break;   // PandoraOS: the microphone
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index 3145d42..8b09802 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -169,13 +169,18 @@ static void send_info(void) {
+         // keeps it at 20 MHz then).
+         char fw[64] = "";
+         first_line("/sys/module/arlink/parameters/fw_name", fw, sizeof(fw));
++#ifdef KA_PLATFORM_AR9311
++        const char *base_cap = "";          // no base layer here (backends/ar9311/pandora.c)
++#else
++        const char *base_cap = "base=1\n";
++#endif
+         m[0] = KA_MSG_INFO;
+         len = 1 + snprintf(m + 1, sizeof(m) - 1,
+                            "app=kestrel-air\nver=%s\nos=%s\nradio=%s\nkernel=%s\nstock=%s\n"
+-                           "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\nbase=1\n",
++                           "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\n%s",
+                            KA_VERSION, os, radio, u.release, stock,
+                            model_board_type(), model_name(), camera_sensor_name(), hw_ver,
+-                           strstr(fw, "open8030") ? "open8030" : "stock");
++                           strstr(fw, "open8030") ? "open8030" : "stock", base_cap);
+         if (len > (int)sizeof(m)) len = sizeof(m);
+         printf("ground: info:");
+         for (char *k = m + 1, *e; k < m + len && (e = memchr(k, '\n', (size_t)(m + len - k))); k = e + 1)
+@@ -206,13 +211,25 @@ static void send_info(void) {
+     // PandoraOS: Radio Retries (KA_CMD_RETX): what the radio booted with,
+     // and whether the safety net put the saved value back to 6.
+     char retx[80];
++#ifdef KA_PLATFORM_AR9311
++    // The P1 Air has no start.sh that sets the retries (they stay the radio's own) and its
++    // encoder does not read the profile: not reported, so the goggle does not offer them -
++    // nor ask for a restart that would never help.
++    snprintf(retx, sizeof(retx), "grey=1\n");
++#else
+     snprintf(retx, sizeof(retx), "retx=1\nretx_ext=1\nretx_now=%d\ngrey=1\n%s", retx_active(),
+              retx_reverted() ? "retx_reverted=1\n" : "");
++#endif
+     retx_info_sent();
+     // PandoraOS 1.4: the encoder profile (KA_CMD_ENC_PROFILE), the TX power
+     // applied and the thermal cap (ground/tuneprofile.c).
++#ifdef KA_PLATFORM_AR9311
++    char prof[64] = "";
++#else
+     char prof[64] = "prof=1\n";
+-    tuneprofile_info(prof + 7, (int)sizeof(prof) - 7);
++#endif
++    const size_t prof_n = strlen(prof);
++    tuneprofile_info(prof + prof_n, (int)(sizeof(prof) - prof_n));
+     // PandoraOS 1.4 test 2: base pictures sent so far (0 until the ground asks).
+     snprintf(prof + strlen(prof), sizeof(prof) - strlen(prof), "basepk=%u\n", baselayer_sent());
+     // PandoraOS: the microphone (audio/audio.c): audio=1 and its rate while
+@@ -222,12 +239,18 @@ static void send_info(void) {
+     // PandoraOS Air 1.8: Camera Sync taken (KA_CMD_CAM_TRIM), the lines it holds now.
+     {
+         const size_t l = strlen(aud);
++#ifdef KA_PLATFORM_AR9311
++        // The P1 Air: no Camera Sync (backends/ar9311/pandora.c) and no update over the
++        // link: its program is part of the bank's image, not a file that can be replaced.
++        snprintf(aud + l, sizeof(aud) - l, "fcmsp=1\nbbox=1\n");
++#else
+         snprintf(aud + l, sizeof(aud) - l, "camtrim=%d\ncamfrac=1\nfcmsp=1\n", camera_trim_now());
+         // PandoraOS Air 1.8.1-t3: the crash assistant's black box, the air update over
+         // the link, and whether this one runs on trial / which one it can go back to.
+         const size_t l2 = strlen(aud);
+         snprintf(aud + l2, sizeof(aud) - l2, "bbox=1\nota=1\n%s%s%s%s", ota_trial() ? "otatrial=1\n" : "",
+                  ota_prev_version()[0] ? "otaprev=" : "", ota_prev_version(), ota_prev_version()[0] ? "\n" : "");
++#endif
+     }
+     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
+                                  "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+diff --git a/src/radio/client.c b/src/radio/client.c
+index 99b3b8b..c4d8198 100644
+--- a/src/radio/client.c
++++ b/src/radio/client.c
+@@ -206,6 +206,12 @@ void bbc_close(bbc_sock *s) {
+ static void radio_lost(const char *why) {
+     printf("radio: %s: exiting so the unit restarts\n", why);
+     fflush(stdout);
++#ifdef KA_PLATFORM_AR9311
++    // The P1's supervisor starts the app again and does not reboot: its launcher
++    // (kestrel-air-run) resets the chip when it finds this.
++    FILE *m = fopen("/run/kestrel-air/radio-lost", "w");
++    if (m) fclose(m);
++#endif
+     _exit(2);
+ }
+ 
+diff --git a/src/unit/model.c b/src/unit/model.c
+index 466cefc..4bee3e4 100644
+--- a/src/unit/model.c
++++ b/src/unit/model.c
+@@ -71,7 +71,21 @@ int model_prj(void) { return 0; }
+ int model_lite_plus(void) { return 0; }
+ // Stock P1's radio config: pwr_range [5, 23], starting at 23 (200 mW); its
+ // calibration rows stop changing above 26.
+-int model_max_dbm(void) { return 23; }
++// Without factory calibration S44ar9311-radio starts the radio on board
++// defaults and leaves its lower limit here.
++#ifndef MAX_DBM_FILE
++#define MAX_DBM_FILE "/run/ar9311-radio/max-dbm"
++#endif
++int model_max_dbm(void) {
++    static int max;
++    if (!max) {
++        int v = 0;
++        FILE *f = fopen(MAX_DBM_FILE, "r");
++        if (f) { if (fscanf(f, "%d", &v) != 1) v = 9; fclose(f); }
++        max = !f || v > 23 ? 23 : v < 9 ? 9 : v;
++    }
++    return max;
++}
+ int model_cam_imu(void) { return 0; }
+ const char *model_name(void) { return "BETAFPV P1 Air"; }
+ #else
+-- 
+2.43.0
+

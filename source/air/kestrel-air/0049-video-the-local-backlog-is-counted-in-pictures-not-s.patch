@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:23:09 +0100
+Subject: [PATCH 49/52] video: the local backlog is counted in pictures, not
+ slices; a pause ends as soon as the ring has drained
+
+With 8 slices a picture 16 queued packets were 20 ms: a short stop of the radio
+paused the encoder and the picture stood for 70-90 ms. The limits are stock's
+again (5 and 8 pictures). The pauses are counted and said in the info: encpause=.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/ground/reports.c |  2 ++
+ src/video/video.c    | 40 ++++++++++++++++++++++++++++++++++++----
+ src/video/video.h    |  1 +
+ 3 files changed, 39 insertions(+), 4 deletions(-)
+
+diff --git a/src/ground/reports.c b/src/ground/reports.c
+index a372150..3145d42 100644
+--- a/src/ground/reports.c
++++ b/src/ground/reports.c
+@@ -256,6 +256,8 @@ static void send_info(void) {
+     }
+     // PandoraOS Air 1.10.1: the 97% window at 100 fps (camera_win97).
+     if (camera_win97() && n2 < (int)sizeof(out) - 24) n2 += snprintf(out + n2, sizeof(out) - (size_t)n2, "win97=1\ncamneg=1\n");   // camneg: Camera Sync may ask shorter frames too (the window mode runs up to 120)
++    // PandoraOS Air 1.13-t2: how often the encoder was paused, and for how long (video_pauses).
++    if (n2 < (int)sizeof(out) - 64) n2 += video_pauses(out + n2, (int)sizeof(out) - n2);
+     ground_send((const uint8_t *)out, n2 < (int)sizeof(out) ? n2 : (int)sizeof(out) - 1);
+ }
+ 
+diff --git a/src/video/video.c b/src/video/video.c
+index 78979be..a1f17bf 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -71,17 +71,26 @@ uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
+ static int fps_coef = 10;
+ 
+ 
++// Stock's limits, 10 and 16 packets, are 5 and 8 pictures of its two slices.
++// With 8 slices a picture 16 packets are 20 ms: a short stop of the radio
++// paused the encoder, and the picture stood for 70-180 ms. So per two slices.
++static int backlog_unit(void) {
++    const int u = venc_slices_now / 2;
++    return u > 1 ? u : 1;
++}
++
+ // The local backlog marks the send path
+ // busy (the drop thread then pauses the encoder) or trims the bitrate.
+ static void cache_monitor(void) {
+     static int cnt5;
+     int n = ring_count();
+-    if (n >= 16) {
++    const int unit = backlog_unit();
++    if (n >= 16 * unit) {
+         busy |= 2;
+-    } else if (n >= 10) {
++    } else if (n >= 10 * unit) {
+         if (!(fc_bitmap & 8)) return;
+         if (cnt5 == 0) {
+-            if (video_verbose) printf("video: bitrate down, %d pictures queued in the encoder\n", n);
++            if (video_verbose) printf("video: bitrate down, %d packets queued\n", n);
+             venc_down(1);
+         }
+         cnt5 = (cnt5 + 1) % 5;
+@@ -838,21 +847,44 @@ static void *send_thread(void *arg) {
+ // AR9311 left_frames is the pictures in the encoder, at most its 5 camera
+ // buffers (backends/ar9311/encoder.c), so only `busy` pauses it there - a full
+ // encoder already holds every camera buffer and capture waits for one back.
++//
++// Counted for the ground (the info's encpause=): how often, the last one's and
++// the longest one's ms, and what for - `busy`'s bits, 1 for the encoder's own
++// backlog. Not the pauses while the link is down. Written here only.
++static volatile unsigned pause_n, pause_last_ms, pause_max_ms, pause_why;
++
++int video_pauses(char *out, int room) {
++    return snprintf(out, (size_t)room, "encpause=%u,%u,%u,%u\n", pause_n, pause_last_ms, pause_max_ms, pause_why);
++}
++
+ static void *drop_thread(void *arg) {
+     (void)arg;
++    uint32_t since = 0;
++    int why = 0;
+     for (;;) {
+         while (!venc_running) usleep(10000);
+         int enabled = 1;
+         while (venc_running) {
+             latq_tick();
++            // The read thread sits in its 50 ms wait while the encoder is
++            // paused: the pause ends here, as soon as the ring has drained.
++            if ((busy & 2) && !radio_relay_mode() && ring_count() < 10 * backlog_unit()) busy &= ~2;
+             pthread_mutex_lock(&venc_mtx);
+             if (venc_running) {
+                 if (left_frames >= 6 || busy) {
+-                    if (enabled) venc_input_enable(0);
++                    if (enabled) { venc_input_enable(0); since = raw_ms(); why = 0; }
++                    why |= busy | (left_frames >= 6);
+                     enabled = 0;
+                 } else if (!enabled) {
+                     venc_input_enable(1);
+                     enabled = 1;
++                    if (!(why & 4)) {
++                        const unsigned ms = raw_ms() - since;
++                        pause_last_ms = ms;
++                        if (ms > pause_max_ms) pause_max_ms = ms;
++                        pause_why = (unsigned)why;
++                        pause_n++;
++                    }
+                 }
+             }
+             pthread_mutex_unlock(&venc_mtx);
+diff --git a/src/video/video.h b/src/video/video.h
+index 7ac2686..a944211 100644
+--- a/src/video/video.h
++++ b/src/video/video.h
+@@ -15,6 +15,7 @@ void video_enable_idr(int enable);
+ int video_tune_armed(void);  // /tmp/ka-tune armed=1: the FC taken as armed (bench)
+ int video_tune_pwr(void);    // /tmp/ka-tune pwr=N: TX power N dBm (13..26) while armed, -1 none
+ int video_tune_pathb(void);  // /tmp/ka-tune pathb=0: the second TX path off while armed
++int  video_pauses(char *out, int room);  // the encoder's pauses, as the info's line "encpause=n,last ms,longest ms,why"
+ int  video_kbps(void);      // the encoder's bitrate now
+ int  video_tgt_fps(void);
+ int  video_send_start(void);
+-- 
+2.43.0
+

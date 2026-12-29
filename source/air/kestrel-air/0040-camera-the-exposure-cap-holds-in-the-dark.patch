@@ -1,0 +1,520 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:08 +0100
+Subject: [PATCH 40/52] camera: the exposure cap holds in the dark
+
+Max Exposure was put on the AE route only. At each change of the sensor's
+rate (Camera Sync) the vendor's AE library stretches the route's last step to
+the frame's longest exposure, and only the exposure attribute's limit, 8.888 ms
+in the 100 fps bins, stopped it: 8.89 ms with a 4 ms cap in every dark flight.
+
+The limit is now set too, in the bin before its import and after it. With the
+cap as limit up to ISO 12800; past it the exposure may go to 1.5 times the cap
+(max_exposure_dark_us sets another end, the cap itself makes it hard). The log
+says each gain level switch, the route and limit set, and an exposure that is
+over the limit for a second, which sets them again three times at most.
+
+Checked against the vendor's AE library and the OS02K10 driver under qemu.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Makefile                 |   2 +-
+ src/camera/aeroute.c     |  60 ++++++++++++++
+ src/camera/aeroute.h     |  26 ++++++
+ src/camera/image.c       | 171 ++++++++++++++++++++++++++++-----------
+ src/sdk/cv610.h          |  12 +++
+ stubs/vendor-symbols.txt |   2 +
+ tests/check.h            |   1 +
+ tests/main.c             |   1 +
+ tests/test_aeroute.c     |  55 +++++++++++++
+ 9 files changed, 284 insertions(+), 46 deletions(-)
+ create mode 100644 src/camera/aeroute.c
+ create mode 100644 src/camera/aeroute.h
+ create mode 100644 tests/test_aeroute.c
+
+diff --git a/Makefile b/Makefile
+index e6c4414..f7b5759 100644
+--- a/Makefile
++++ b/Makefile
+@@ -118,7 +118,7 @@ $(BUILD_DIR)/%.o: %.c
+ HOSTCC ?= cc
+ TEST_SRCS = $(wildcard tests/*.c) $(SRC_DIR)/ground/frame.c $(SRC_DIR)/common/crc.c \
+ 	$(SRC_DIR)/common/json.c $(SRC_DIR)/common/file.c $(SRC_DIR)/video/ring.c $(SRC_DIR)/app/settings.c \
+-	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/video/latq.c
++	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/video/latq.c $(SRC_DIR)/camera/aeroute.c
+ tests/run: $(TEST_SRCS) $(wildcard tests/*.h) $(wildcard protocol/*.h)
+ 	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -I$(SRC_DIR) -Iprotocol -Itests -o $@ $(TEST_SRCS) -lm
+ test: tests/run
+diff --git a/src/camera/aeroute.c b/src/camera/aeroute.c
+new file mode 100644
+index 0000000..33b69e9
+--- /dev/null
++++ b/src/camera/aeroute.c
+@@ -0,0 +1,60 @@
++#include "camera/aeroute.h"
++
++#include <string.h>
++
++unsigned aeroute_dark_us(unsigned cap_us, unsigned set_us) {
++    if (!cap_us) return 0;
++    if (!set_us) return cap_us + cap_us / 2;
++    return set_us < cap_us ? cap_us : set_us;
++}
++
++static void put(aeroute *r, uint32_t t, uint32_t g) {
++    if (r->n && r->node[r->n - 1].time_us == t && r->node[r->n - 1].gain == g) return;
++    if (r->n < AEROUTE_MAX) r->node[r->n++] = (aeroute_node){ t, g };
++}
++
++// The bins' routes: exposure up to the frame first, then gain. Capped: exposure
++// up to the cap, then gain up to AEROUTE_KNEE_GAIN, then exposure up to the
++// dark limit, then the rest of the gain. The library wants one of the two
++// changed from node to node and none falling, which the bin's nodes give.
++unsigned aeroute_cap(const aeroute *bin, unsigned cap_us, unsigned dark_us, aeroute *out) {
++    *out = *bin;
++    if (!cap_us || !bin->n || bin->n > AEROUTE_MAX) return 0;
++    uint32_t end = 0;
++    for (unsigned i = 0; i < bin->n; i++)
++        if (bin->node[i].time_us > end) end = bin->node[i].time_us;
++    if (cap_us >= end) return end;
++    uint32_t dark = dark_us > end ? end : dark_us;
++
++    aeroute r;
++    memset(&r, 0, sizeof(r));
++    int knee = 0;
++    for (unsigned i = 0; i < bin->n; i++) {
++        uint32_t t = bin->node[i].time_us, g = bin->node[i].gain;
++        if (t > cap_us) t = cap_us;
++        // The gain passes the knee on this stretch, at the cap.
++        if (!knee && dark > cap_us && r.n && t == cap_us && g > AEROUTE_KNEE_GAIN &&
++            r.node[r.n - 1].time_us == cap_us && r.node[r.n - 1].gain < AEROUTE_KNEE_GAIN &&
++            bin->n - i + r.n + 2 <= AEROUTE_MAX) {
++            put(&r, cap_us, AEROUTE_KNEE_GAIN);
++            put(&r, dark, AEROUTE_KNEE_GAIN);
++            knee = 1;
++        }
++        put(&r, knee ? dark : t, g);
++    }
++    *out = r;
++    return knee ? dark : cap_us;
++}
++
++int aewatch_step(aewatch *w, unsigned exp_us, unsigned limit_us) {
++    if (!limit_us || exp_us <= limit_us + limit_us / 10) {
++        w->over = 0;
++        if (w->tries && ++w->held >= 100) w->tries = w->held = 0;
++        return 0;
++    }
++    w->held = 0;
++    if (++w->over < 10) return 0;
++    w->over = 0;
++    if (w->tries > 3) return 0;
++    return ++w->tries > 3 ? -1 : 1;
++}
+diff --git a/src/camera/aeroute.h b/src/camera/aeroute.h
+new file mode 100644
+index 0000000..0f46475
+--- /dev/null
++++ b/src/camera/aeroute.h
+@@ -0,0 +1,26 @@
++// The exposure cap (--max-exposure-us, the goggle's Max Exposure) as an AE
++// route and an exposure limit, and the check that it holds. Plain arithmetic,
++// no SDK: tests/test_aeroute.c.
++#pragma once
++#include <stdint.h>
++
++#define AEROUTE_MAX 16
++#define AEROUTE_KNEE_GAIN 131072u   // 128x (1024 = 1x), ISO 12800
++
++typedef struct { uint32_t time_us, gain; } aeroute_node;
++typedef struct { unsigned n; aeroute_node node[AEROUTE_MAX]; } aeroute;
++
++// The longest exposure in the dark for a cap: what the pilot set
++// (max_exposure_dark_us; never under the cap), or for 0 one and a half times
++// the cap. 0 for no cap.
++unsigned aeroute_dark_us(unsigned cap_us, unsigned set_us);
++
++// The bin's route with the cap on it, and the longest exposure it then allows
++// (0: the bin's own, no cap).
++unsigned aeroute_cap(const aeroute *bin, unsigned cap_us, unsigned dark_us, aeroute *out);
++
++// The limit's check, one call per reading (100 ms): 1 when the exposure has
++// been over the limit for a second and it is to be set again - three times at
++// most, until it has held for ten seconds - and -1, once, when that did not help.
++typedef struct { int over, held, tries; } aewatch;
++int aewatch_step(aewatch *w, unsigned exp_us, unsigned limit_us);
+diff --git a/src/camera/image.c b/src/camera/image.c
+index 1fb13db..2bd88c7 100644
+--- a/src/camera/image.c
++++ b/src/camera/image.c
+@@ -20,6 +20,7 @@
+ 
+ #include "sdk/cv610.h"
+ #include "app/config.h"
++#include "camera/aeroute.h"
+ #include "camera/pipeline.h"
+ 
+ #define PIPE 0
+@@ -73,6 +74,8 @@ static image_isp_info info;
+ static pthread_mutex_t route_mtx = PTHREAD_MUTEX_INITIALIZER;
+ static ot_isp_ae_route bin_route;
+ static int have_route;
++static uint32_t bin_exp_max;           // the bin's own exposure limit (its exposure attribute)
++static volatile unsigned exp_limit;    // the longest exposure allowed now, 0: the bin's own
+ 
+ // Ours: Night Mode (KA_CMD_NIGHT). The loaded bin's gamma is kept, and the
+ // night one made from it: out = bin(x)^g (normalized), the shadows lifted the
+@@ -144,6 +147,33 @@ static void load_stock_tables(void) {
+     if (!have_stock) printf("image: %s not the expected build: no 3DNR presets or manual sharpen\n", STOCK_APP);
+ }
+ 
++// The bin's checksums made again after a change to it.
++static void pq_bin_sum(uint8_t *buf, long size) {
++    // Each of its sections (count at 0; then a 16-byte header with the data's
++    // length at +12, the data) ends with the CRC-32 of header and data, which
++    // the import checks: made again.
++    uint32_t nsec;
++    memcpy(&nsec, buf, 4);
++    long p = 4;
++    for (uint32_t i = 0; i < nsec && p + 16 <= size; i++) {
++        uint32_t len;
++        memcpy(&len, buf + p + 12, 4);
++        // The length is the file's: checked unsigned before it is added, as
++        // a long is 32 bits here and a bad length would wrap end backwards.
++        if (size - p < 20 || len > (uint32_t)(size - p - 20)) break;
++        const long end = p + 16 + (long)len;
++        if (end + 4 > size) break;
++        uint32_t c = 0xffffffffu;
++        for (long k = p; k < end; k++) {
++            c ^= buf[k];
++            for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1)));
++        }
++        c = ~c;
++        memcpy(buf + end, &c, 4);
++        p = end + 4;
++    }
++}
++
+ // Ours: the stock bins are made for the whole 1920x1080 at their rate, and
+ // importing one sets that image mode again (the ISP's public attributes are
+ // in it): with 864p120's 1536x864 window, that put the sensor back in its
+@@ -154,20 +184,20 @@ static void load_stock_tables(void) {
+ // 0x332 holds 2560x1440 - floats at 0x24 and 0x201a8; found against the 60
+ // and 100 fps bins of both sensors), if the whole picture's are there, and
+ // its checksums made again.
+-static void pq_bin_fit(uint8_t *buf, long size) {
++static int pq_bin_fit(uint8_t *buf, long size) {
+     int w, h;
+     camera_capture_size(&w, &h);
+-    if (size < 0x201ac) return;
++    if (size < 0x201ac) return 0;
+     const int window = !(w == 1920 && h == 1080);
+     float r0;
+     memcpy(&r0, buf + 0x24, 4);
+-    if (!window && (int)(r0 + 0.5f) == fps) return;
++    if (!window && (int)(r0 + 0.5f) == fps) return 0;
+     uint32_t a, b;
+     memcpy(&a, buf + 0x1c, 4);
+     memcpy(&b, buf + 0x20, 4);
+     if (a != 1920 || b != 1080) {
+         printf("image: the bin's size is %ux%u, not 1920x1080: not fitted to %dx%d\n", a, b, w, h);
+-        return;
++        return 0;
+     }
+     const uint32_t w32 = (uint32_t)w, h32 = (uint32_t)h;
+     const uint16_t w16 = (uint16_t)w, h16 = (uint16_t)h;
+@@ -182,41 +212,72 @@ static void pq_bin_fit(uint8_t *buf, long size) {
+             if (!memcmp(buf + pairs16[i], full16, 4)) { memcpy(buf + pairs16[i], &w16, 2); memcpy(buf + pairs16[i] + 2, &h16, 2); }
+     }
+     for (unsigned i = 0; i < 2; i++) memcpy(buf + rates[i], &r, 4);
+-    // Each of its sections (count at 0; then a 16-byte header with the data's
+-    // length at +12, the data) ends with the CRC-32 of header and data, which
+-    // the import checks: made again.
+-    uint32_t nsec;
+-    memcpy(&nsec, buf, 4);
+-    long p = 4;
+-    for (uint32_t i = 0; i < nsec && p + 16 <= size; i++) {
+-        uint32_t len;
+-        memcpy(&len, buf + p + 12, 4);
+-        // The length is the file's: checked unsigned before it is added, as
+-        // a long is 32 bits here and a bad length would wrap end backwards.
+-        if (size - p < 20 || len > (uint32_t)(size - p - 20)) break;
+-        const long end = p + 16 + (long)len;
+-        if (end + 4 > size) break;
+-        uint32_t c = 0xffffffffu;
+-        for (long k = p; k < end; k++) {
+-            c ^= buf[k];
+-            for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1)));
+-        }
+-        c = ~c;
+-        memcpy(buf + end, &c, 4);
+-        p = end + 4;
+-    }
+     printf("image: bin fitted to %dx%d@%d\n", w, h, fps);
++    return 1;
+ }
+ 
+-// The bin's route with the exposure cap on it (--max-exposure-us, the goggle's
+-// Max Exposure): its integration times clipped to it, the gains kept, so AE
+-// makes up the difference with gain. 0 leaves stock's route. Under route_mtx.
++// The exposure cap (--max-exposure-us, the goggle's Max Exposure): the bin's
++// route with the cap on it (camera/aeroute.c), so AE makes up the difference
++// with gain, and the exposure attribute's limit with it. The route alone does
++// not hold: at every change of the sensor's rate - Camera Sync makes them all
++// the time - the AE library stretches the route's last step to the new
++// frame's longest exposure, and only the attribute's limit (8.888 ms in the
++// 100 fps bins) stops it there: the 8.89 ms of every dark flight. 0 leaves
++// stock's route and limit. Under route_mtx.
+ static void route_apply_locked(void) {
+-    ot_isp_ae_route r = bin_route;
+-    if (image_max_exposure_us)
+-        for (unsigned i = 0; i < r.total_num; i++)
+-            if (r.route_node[i].int_time > image_max_exposure_us) r.route_node[i].int_time = image_max_exposure_us;
+-    ss_mpi_isp_set_ae_route_attr(PIPE, &r);
++    aeroute in, out;
++    memset(&in, 0, sizeof(in));
++    in.n = bin_route.total_num > AEROUTE_MAX ? AEROUTE_MAX : bin_route.total_num;
++    for (unsigned i = 0; i < in.n; i++)
++        in.node[i] = (aeroute_node){ bin_route.route_node[i].int_time, bin_route.route_node[i].sys_gain };
++    const unsigned cap = image_max_exposure_us;
++    const unsigned limit = aeroute_cap(&in, cap, aeroute_dark_us(cap, (unsigned)cfg_get("max_exposure_dark_us", 0)), &out);
++    ot_isp_ae_route r;
++    memset(&r, 0, sizeof(r));
++    r.total_num = out.n;
++    for (unsigned i = 0; i < out.n; i++) {
++        r.route_node[i].int_time = out.node[i].time_us;
++        r.route_node[i].sys_gain = out.node[i].gain;
++    }
++    const int rr = ss_mpi_isp_set_ae_route_attr(PIPE, &r);
++
++    static ot_isp_exposure_attr a;
++    int ra = ss_mpi_isp_get_exposure_attr(PIPE, &a);
++    const uint32_t was = a.auto_exp_time_max;
++    const uint32_t want = limit && limit < bin_exp_max ? limit : bin_exp_max;
++    if (!ra && want && want >= a.auto_exp_time_min && was != want) {
++        a.auto_exp_time_max = want;
++        ra = ss_mpi_isp_set_exposure_attr(PIPE, &a);
++    }
++    exp_limit = limit;
++    static unsigned last_cap, last_limit;
++    static int last_rr, last_ra;
++    if (cap != last_cap || limit != last_limit || rr != last_rr || ra != last_ra)
++        printf("image: exposure cap %u us, in the dark %u us (bin %u): route 0x%x, limit %u -> %u 0x%x\n",
++               cap, limit, bin_exp_max, (unsigned)rr, was, want, (unsigned)ra);
++    last_cap = cap; last_limit = limit; last_rr = rr; last_ra = ra;
++}
++
++// The cap in the bin itself, before it is imported: no picture is exposed past
++// it between the import and route_apply_locked. The limit (u32 at 0x20038, the
++// shortest behind it) is the bin's own, kept in bin_exp_max; only where it
++// looks like one. Under route_mtx, bin_route read. 1: changed.
++static int pq_bin_cap(uint8_t *buf, long size) {
++    bin_exp_max = 0;
++    if (size < 0x20040) return 0;
++    uint32_t tmax, tmin;
++    memcpy(&tmax, buf + 0x20038, 4);
++    memcpy(&tmin, buf + 0x2003c, 4);
++    if (tmin > 1000 || tmax < 1000 || tmax > 1000000) {
++        printf("image: no exposure limit in the bin (%u..%u)\n", tmin, tmax);
++        return 0;
++    }
++    bin_exp_max = tmax;
++    const unsigned cap = image_max_exposure_us;
++    const uint32_t dark = aeroute_dark_us(cap, (unsigned)cfg_get("max_exposure_dark_us", 0));
++    if (!cap || dark >= tmax || dark < tmin) return 0;
++    memcpy(buf + 0x20038, &dark, 4);
++    return 1;
+ }
+ 
+ // pq_bin_load: the tuning for gain level xg (0..3), frame rate, orientation
+@@ -242,18 +303,22 @@ static int pq_bin_load(int xg) {
+     uint8_t *buf = size >= 10 ? malloc(size) : NULL;
+     int ret = -1;
+     if (buf && fread(buf, 1, size, f) == (size_t)size) {
+-        pq_bin_fit(buf, size);
++        int changed = pq_bin_fit(buf, size);
++        // The bin's AE route and exposure limit: the only exposure limits stock
++        // sets. Kept, and set with the exposure cap on them.
++        pthread_mutex_lock(&route_mtx);
++        memset(&bin_route, 0, sizeof(bin_route));
++        if (size > 0x200aa) bin_route.total_num = buf[0x200aa] > 15 ? 16 : buf[0x200aa];
++        for (unsigned i = 0; i < bin_route.total_num && 0x200ac + 12 * i + 8 <= (unsigned)size; i++) {
++            memcpy(&bin_route.route_node[i].int_time, buf + 0x200ac + 12 * i, 4);
++            memcpy(&bin_route.route_node[i].sys_gain, buf + 0x200ac + 12 * i + 4, 4);
++        }
++        changed |= pq_bin_cap(buf, size);
++        pthread_mutex_unlock(&route_mtx);
++        if (changed) pq_bin_sum(buf, size);
+         pq_bin_param p = { 1, 1, PIPE, { 0, 0, 0 } };
+         if (OT_PQ_BIN_ImportBinData(&p, buf, (uint32_t)size) == 0) {
+-            // The bin's AE route: the only exposure limits stock sets. Kept,
+-            // and set with the exposure cap on it.
+             pthread_mutex_lock(&route_mtx);
+-            memset(&bin_route, 0, sizeof(bin_route));
+-            bin_route.total_num = buf[0x200aa] > 15 ? 16 : buf[0x200aa];
+-            for (unsigned i = 0; i < bin_route.total_num && 0x200ac + 12 * i + 8 <= (unsigned)size; i++) {
+-                memcpy(&bin_route.route_node[i].int_time, buf + 0x200ac + 12 * i, 4);
+-                memcpy(&bin_route.route_node[i].sys_gain, buf + 0x200ac + 12 * i + 4, 4);
+-            }
+             have_route = 1;
+             route_apply_locked();
+             // Ours: the bin's gamma, and the night one on it.
+@@ -644,11 +709,27 @@ static void *isp_thread(void *arg) {
+         // setting mid-stream. Here the new level has to hold for a second.
+         pending = nxt != level ? pending + 1 : 0;
+         if (force || pending >= SWITCH_HOLD) {
+-            if (nxt != level || force) pq_bin_load(nxt);
++            if (nxt != level || force) {
++                printf("image: gain level %d -> %d at ISO %u, exposure %u us\n", level + 1, nxt + 1, exp.iso, exp.exp_time);
++                pq_bin_load(nxt);
++            }
+             level = nxt;
+             pending = 0;
+         }
+ 
++        // The cap is seen to hold: an exposure past it is said, and set again.
++        static aewatch watch;
++        const int act = aewatch_step(&watch, exp.exp_time, exp_limit);
++        if (act) {
++            static ot_isp_exposure_attr a;
++            pthread_mutex_lock(&route_mtx);
++            const int ra = ss_mpi_isp_get_exposure_attr(PIPE, &a);
++            printf("image: exposure %u us over the limit %u us, ISO %u, level %d (attribute 0x%x: %u us): %s\n", exp.exp_time, exp_limit,
++                   exp.iso, level + 1, (unsigned)ra, a.auto_exp_time_max, act > 0 ? "set again" : "it does not hold, left");
++            if (act > 0 && isp_running && have_route) route_apply_locked();
++            pthread_mutex_unlock(&route_mtx);
++        }
++
+         pthread_mutex_lock(&mtx);
+         info.pq_index = level + 1;
+         info.exp_time_us = exp.exp_time;
+diff --git a/src/sdk/cv610.h b/src/sdk/cv610.h
+index 7414e5c..59df617 100644
+--- a/src/sdk/cv610.h
++++ b/src/sdk/cv610.h
+@@ -775,6 +775,16 @@ typedef struct {
+ } ot_isp_exp_info;
+ _Static_assert(sizeof(ot_isp_exp_info) == 5484, "ot_isp_exp_info");
+ 
++// The AE's limits, as ss_mpi_isp_get_exposure_attr fills them (172 bytes read
++// from its code; room kept behind). Only the exposure time's range is ours.
++typedef struct {
++    uint8_t rsv_0[52];
++    uint32_t auto_exp_time_max;
++    uint32_t auto_exp_time_min;
++    uint8_t rsv_60[452];
++} ot_isp_exposure_attr;
++_Static_assert(offsetof(ot_isp_exposure_attr, auto_exp_time_max) == 52, "ot_isp_exposure_attr");
++
+ // White balance.
+ typedef struct {
+     uint16_t r_gain;
+@@ -1251,6 +1261,8 @@ int32_t ss_mpi_isp_set_sharpen_attr(ot_vi_pipe pipe, const ot_isp_sharpen_attr *
+ int32_t ss_mpi_ae_register(ot_vi_pipe pipe, const ot_isp_3a_alg_lib *lib);
+ int32_t ss_mpi_ae_unregister(ot_vi_pipe pipe, const ot_isp_3a_alg_lib *lib);
+ int32_t ss_mpi_isp_set_ae_route_attr(ot_vi_pipe pipe, const ot_isp_ae_route *route);
++int32_t ss_mpi_isp_get_exposure_attr(ot_vi_pipe pipe, ot_isp_exposure_attr *attr);
++int32_t ss_mpi_isp_set_exposure_attr(ot_vi_pipe pipe, const ot_isp_exposure_attr *attr);
+ int32_t ss_mpi_isp_query_exposure_info(ot_vi_pipe pipe, ot_isp_exp_info *info);
+ 
+ // libss_mpi_awb
+diff --git a/stubs/vendor-symbols.txt b/stubs/vendor-symbols.txt
+index 53b23f4..b39332a 100644
+--- a/stubs/vendor-symbols.txt
++++ b/stubs/vendor-symbols.txt
+@@ -86,8 +86,10 @@ libss_mpi_isp.so ss_mpi_isp_set_sharpen_attr
+ 
+ libss_mpi_ae.so ss_mpi_ae_register
+ libss_mpi_ae.so ss_mpi_ae_unregister
++libss_mpi_ae.so ss_mpi_isp_get_exposure_attr
+ libss_mpi_ae.so ss_mpi_isp_query_exposure_info
+ libss_mpi_ae.so ss_mpi_isp_set_ae_route_attr
++libss_mpi_ae.so ss_mpi_isp_set_exposure_attr
+ 
+ libss_mpi_awb.so ss_mpi_awb_register
+ libss_mpi_awb.so ss_mpi_awb_unregister
+diff --git a/tests/check.h b/tests/check.h
+index a20d15a..8d30fb9 100644
+--- a/tests/check.h
++++ b/tests/check.h
+@@ -20,3 +20,4 @@ void test_latq(void);
+ void test_aptrack(void);
+ void test_power(void);
+ void test_audio(void);
++void test_aeroute(void);
+diff --git a/tests/main.c b/tests/main.c
+index 54c43e6..6e28976 100644
+--- a/tests/main.c
++++ b/tests/main.c
+@@ -18,6 +18,7 @@ int main(void) {
+     test_aptrack();
+     test_power();
+     test_audio();
++    test_aeroute();
+     printf("%d checks, %d failed\n", checks, failures);
+     return failures != 0;
+ }
+diff --git a/tests/test_aeroute.c b/tests/test_aeroute.c
+new file mode 100644
+index 0000000..24e2fc6
+--- /dev/null
++++ b/tests/test_aeroute.c
+@@ -0,0 +1,55 @@
++#include "check.h"
++#include "camera/aeroute.h"
++
++// As the library wants a route: one parameter changed per node, none falling.
++static int route_ok(const aeroute *r) {
++    if (!r->n || r->n > AEROUTE_MAX) return 0;
++    for (unsigned i = 1; i < r->n; i++) {
++        const aeroute_node *a = &r->node[i - 1], *b = &r->node[i];
++        if (b->time_us < a->time_us || b->gain < a->gain) return 0;
++        if ((b->time_us != a->time_us) + (b->gain != a->gain) != 1) return 0;
++    }
++    return 1;
++}
++
++void test_aeroute(void) {
++    // The OS02K10's at 100 fps, day and night, every gain level.
++    const aeroute bin = { 5, { { 8, 1024 }, { 1000, 1024 }, { 1000, 4096 }, { 8888, 4096 }, { 8888, 3329024 } } };
++    aeroute r;
++    CHECK(aeroute_dark_us(4000, 0) == 6000);
++    CHECK(aeroute_dark_us(4000, 4000) == 4000);
++    CHECK(aeroute_dark_us(4000, 2000) == 4000);
++    CHECK(aeroute_dark_us(0, 5000) == 0);
++
++    CHECK(aeroute_cap(&bin, 0, 0, &r) == 0 && r.n == 5 && r.node[4].time_us == 8888);
++    CHECK(aeroute_cap(&bin, 9000, 13500, &r) == 8888 && r.n == 5 && r.node[4].time_us == 8888);
++
++    CHECK(aeroute_cap(&bin, 4000, 6000, &r) == 6000);
++    CHECK(route_ok(&r) && r.n == 7);
++    CHECK(r.node[3].time_us == 4000 && r.node[3].gain == 4096);
++    CHECK(r.node[4].time_us == 4000 && r.node[4].gain == AEROUTE_KNEE_GAIN);
++    CHECK(r.node[5].time_us == 6000 && r.node[5].gain == AEROUTE_KNEE_GAIN);
++    CHECK(r.node[6].time_us == 6000 && r.node[6].gain == 3329024);
++
++    CHECK(aeroute_cap(&bin, 4000, 4000, &r) == 4000);   // a hard limit
++    CHECK(route_ok(&r) && r.n == 5 && r.node[4].time_us == 4000 && r.node[4].gain == 3329024);
++    CHECK(aeroute_cap(&bin, 8000, 12000, &r) == 8888 && route_ok(&r));   // never past the bin's own end
++    // Under the bin's first step the caps meet: nodes fall together.
++    CHECK(aeroute_cap(&bin, 1000, 1500, &r) == 1500 && route_ok(&r));
++    CHECK(aeroute_cap(&bin, 500, 750, &r) == 750 && route_ok(&r));
++
++    // The check: a second over it sets it again, three times, then says so once.
++    aewatch w = { 0, 0, 0 };
++    int set = 0, gave_up = 0;
++    for (int i = 0; i < 200; i++) {
++        int a = aewatch_step(&w, 8888, 6000);
++        set += a == 1;
++        gave_up += a == -1;
++    }
++    CHECK(set == 3 && gave_up == 1);
++    for (int i = 0; i < 100; i++) CHECK(aewatch_step(&w, 4000, 6000) == 0);
++    CHECK(w.tries == 0);
++    for (int i = 0; i < 9; i++) CHECK(aewatch_step(&w, 8888, 6000) == 0);
++    CHECK(aewatch_step(&w, 8888, 6000) == 1);
++    CHECK(aewatch_step(&w, 8888, 0) == 0);
++}
+-- 
+2.43.0
+

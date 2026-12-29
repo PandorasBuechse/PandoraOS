@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:23:58 +0100
+Subject: [PATCH 1/4] Nexus X5 / X5S AIO: board type 4722
+
+Project 10, four power offsets as the Lite+, up to 26 dBm, no FEM switch,
+as stock's 18.21.17 air app has it. model_lite_plus() becomes the two things
+it stood for: model_fem_switch() and model_four_offsets(). Not run on a unit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/app/settings.c      |  2 +-
+ src/radio/power.c       |  2 +-
+ src/radio/radio.c       |  4 ++--
+ src/unit/model.c        | 18 ++++++++++++++----
+ src/unit/model.h        | 11 ++++++-----
+ tests/platform/ar9311.c |  2 +-
+ tests/test_model.c      | 10 +++++++---
+ 7 files changed, 32 insertions(+), 17 deletions(-)
+
+diff --git a/src/app/settings.c b/src/app/settings.c
+index b61d2d4..becc110 100644
+--- a/src/app/settings.c
++++ b/src/app/settings.c
+@@ -16,7 +16,7 @@ static const struct { const char *name, *def, *what; } known[] = {
+     { "KA_WB_RED", "required on AR9311", "initial ISP red gain (Q8)" },
+     { "KA_WB_BLUE", "required on AR9311", "initial ISP blue gain (Q8)" },
+     { "KA_WB_ORDER", "required on AR9311", "ISP statistics Bayer order" },
+-    { "KA_BOARD_TYPE", BOARD_TYPE_FILE, "stock's board type: 482 Lite, 472 Lite+; set by air/start.sh (unit/model.c)" },
++    { "KA_BOARD_TYPE", BOARD_TYPE_FILE, "stock's board type: 482 Lite, 472 Lite+, 4722 Nexus X5; set by air/start.sh (unit/model.c)" },
+     { "KA_FOCUS_QP",   "6",            "Focus Mode on the P1: the outer quarters' QP over the centre's, 1-25 (backends/ar9311/encoder.c)" },
+     { "KA_IR",         "4 / 2",        "intra refresh, CTU columns (4) or rows (2) per picture; 0: periodic keyframes (video/encoder.c)" },
+     { "KA_IR_MODE",    "1",            "intra refresh by rows (0) or columns (1)" },
+diff --git a/src/radio/power.c b/src/radio/power.c
+index d5f03b2..ed4caa9 100644
+--- a/src/radio/power.c
++++ b/src/radio/power.c
+@@ -100,7 +100,7 @@ static void set_local_power(int p) {
+     printf("radio: TX power %d dBm (%d mW asked)%s\n", dbm, p, automatic ? ", AUTO from 13 dBm" : "");
+     applied_dbm = dbm;
+     // The Lite+'s front end goes to high power above 23 dBm (stock: 500 mW).
+-    if (model_lite_plus()) {
++    if (model_fem_switch()) {
+         r_set_fem(dbm > 23);
+         if (dbm > 23) usleep(50000);
+     }
+diff --git a/src/radio/radio.c b/src/radio/radio.c
+index 4faddd0..7e22924 100644
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -580,7 +580,7 @@ int radio_start(const radio_hooks *hk) {
+     r_set_rf_path_b(0);
+     r_set_adc_meas(3, 200);
+     r_adc_state = 1;
+-    if (model_lite_plus()) r_set_fem(0);
++    if (model_fem_switch()) r_set_fem(0);
+ 
+     // Retransmission events: window 10, stock's defaults.
+     uint8_t retx[136];
+@@ -624,7 +624,7 @@ int radio_start(const radio_hooks *hk) {
+     int off[4] = { 0, 0, 0, 0 };
+     if (cfg_json_ints("/usrdata/mp_cfg.json", "bb_power_offset", off, 4) < 2)
+         cfg_json_ints("/factory/user_cfg.json", "bb_power_offset", off, 4);
+-    if (model_lite_plus()) {
++    if (model_four_offsets()) {
+         // Four offsets: two groups (0, 1) of the two paths.
+         for (int g = 0; g < 2; g++)
+             for (int path = 0; path < 2; path++) {
+diff --git a/src/unit/model.c b/src/unit/model.c
+index 4bee3e4..85fb040 100644
+--- a/src/unit/model.c
++++ b/src/unit/model.c
+@@ -14,6 +14,13 @@
+ //  - a front-end module (FEM) switched to high power above 23 dBm, low power
+ //    otherwise and at start (radio/power.c).
+ // Not done: the Lite+ also sends audio, which kestrel-air does not.
++//
++// The Nexus X5 / X5S AIO (board type 4722, project number 10; 1.8-2.0 V, known to
++// the stock script from 18.21.17 on) is the Lite+'s radio with its own power
++// calibration (bb_config_sky_cx4722.json). Read from the stock 18.21.17 air app,
++// no unit seen yet: four power offsets as the Lite+, the same power levels, but no
++// FEM switch - stock's fpv_bb_set_local_power does that for project 7 alone.
++//
+ // The radio chip firmware and config (bb_demo_sky_cx472.img and
+ // bb_config_sky_cx472*.json on the Lite+) are picked by air/start.sh.
+ #include "unit/model.h"
+@@ -29,6 +36,7 @@
+ static const struct { int board_type, prj, cam_imu; const char *name; } models[] = {
+     { 482, 4, 1, "Ascent Lite" },
+     { 472, 7, 0, "Ascent Lite+" },
++    { 4722, 10, 0, "Ascent Nexus X5" },   // microphone at the camera, as the Lite+; no IMU known
+ };
+ static int cur;
+ 
+@@ -59,7 +67,7 @@ int model_init(const char *board_type_file) {
+             printf("model: %s (board type %d, from %s)\n", models[i].name, bt, from);
+             return 0;
+         }
+-    printf("model: board type %d (from %s) is not a Lite or Lite+\n", bt, from);
++    printf("model: board type %d (from %s) is not a Lite, Lite+ or Nexus X5\n", bt, from);
+     return -1;
+ }
+ 
+@@ -68,7 +76,8 @@ int model_init(const char *board_type_file) {
+ int model_radio_defaults(void) { return 0; }
+ int model_board_type(void) { return 0; }
+ int model_prj(void) { return 0; }
+-int model_lite_plus(void) { return 0; }
++int model_fem_switch(void) { return 0; }
++int model_four_offsets(void) { return 0; }
+ // Stock P1's radio config: pwr_range [5, 23], starting at 23 (200 mW); its
+ // calibration rows stop changing above 26.
+ // Without factory calibration S44ar9311-radio starts the radio on board
+@@ -92,9 +101,10 @@ const char *model_name(void) { return "BETAFPV P1 Air"; }
+ int model_radio_defaults(void) { return 1; }
+ int model_board_type(void) { return models[cur].board_type; }
+ int model_prj(void) { return models[cur].prj; }
+-int model_lite_plus(void) { return models[cur].board_type == 472; }
++int model_fem_switch(void) { return models[cur].board_type == 472; }
++int model_four_offsets(void) { return models[cur].board_type != 482; }
+ // The Lite has no high-power front end: 100 mW is its top, as stock offers.
+-int model_max_dbm(void) { return model_lite_plus() ? 26 : 19; }
++int model_max_dbm(void) { return models[cur].board_type == 482 ? 19 : 26; }
+ int model_cam_imu(void) { return models[cur].cam_imu; }
+ const char *model_name(void) { return models[cur].name; }
+ 
+diff --git a/src/unit/model.h b/src/unit/model.h
+index aedfb42..c00b747 100644
+--- a/src/unit/model.h
++++ b/src/unit/model.h
+@@ -1,13 +1,14 @@
+-// Which air unit this is: the Ascent Lite or the Ascent Lite+ (see model.c).
++// Which air unit this is: the Ascent Lite, Lite+ or Nexus X5 AIO (see model.c).
+ #pragma once
+ 
+ #define BOARD_TYPE_FILE "/usrdata/fpv/fpv_board_type"
+ 
+ int  model_init(const char *board_type_file);  // 0, or -1: a board kestrel-air does not run on
+-int  model_board_type(void);    // stock's board type: 482 (Lite) or 472 (Lite+)
+-int  model_prj(void);           // stock's project number for it: 4 or 7
+-int  model_lite_plus(void);     // the Lite+: four power offsets, a high-power FEM
+-int  model_max_dbm(void);       // the unit's top TX power: Lite 19, Lite+ 26, P1 Air 23
++int  model_board_type(void);    // stock's board type: 482 (Lite), 472 (Lite+) or 4722 (Nexus X5)
++int  model_prj(void);           // stock's project number for it: 4, 7 or 10
++int  model_fem_switch(void);    // a front end switched to high power above 23 dBm: the Lite+
++int  model_four_offsets(void);  // four TX power offsets: the Lite+ and the Nexus X5
++int  model_max_dbm(void);       // the unit's top TX power: Lite 19, Lite+ and Nexus X5 26, P1 Air 23
+ int  model_cam_imu(void);       // an IMU on the camera head: the Lite yes, the Lite+ no
+ const char *model_name(void);
+ 
+diff --git a/tests/platform/ar9311.c b/tests/platform/ar9311.c
+index 42ec606..aa4e925 100644
+--- a/tests/platform/ar9311.c
++++ b/tests/platform/ar9311.c
+@@ -28,7 +28,7 @@ int main(void) {
+     setenv("KA_BOARD_TYPE", "472", 1);
+     assert(model_init("/nonexistent") == 0);
+     assert(!strcmp(model_name(), "BETAFPV P1 Air"));
+-    assert(!model_lite_plus() && !model_cam_imu() && !model_radio_defaults());
++    assert(!model_fem_switch() && !model_four_offsets() && !model_cam_imu() && !model_radio_defaults());
+     assert(!platform_key_upgrade());
+     assert(!platform_fc_device() || !strcmp(platform_fc_device(), "/dev/ttyS1"));
+     assert(platform_cpu_temp_x100() == INT_MIN && platform_hw_ver_mv() < 0 &&
+diff --git a/tests/test_model.c b/tests/test_model.c
+index 0b2d1c6..355729d 100644
+--- a/tests/test_model.c
++++ b/tests/test_model.c
+@@ -15,20 +15,24 @@ static const char *write_file(const char *text) {
+ void test_model(void) {
+     unsetenv("KA_BOARD_TYPE");
+     CHECK(model_init("/nonexistent") == 0);     // nothing at all: a Lite
+-    CHECK(model_board_type() == 482 && model_prj() == 4 && !model_lite_plus());
++    CHECK(model_board_type() == 482 && model_prj() == 4 && !model_four_offsets());
+     CHECK(model_cam_imu());                      // the Lite's camera head carries the IMU
+ 
+     CHECK(model_init(write_file("472\n")) == 0); // stock's file
+-    CHECK(model_board_type() == 472 && model_prj() == 7 && model_lite_plus());
++    CHECK(model_board_type() == 472 && model_prj() == 7 && model_fem_switch() && model_four_offsets());
+     CHECK(!model_cam_imu());                     // the Lite+'s has a microphone instead
+ 
+     setenv("KA_BOARD_TYPE", "482", 1);          // the variable wins over the file
+     CHECK(model_init(write_file("472\n")) == 0);
+-    CHECK(model_board_type() == 482 && !model_lite_plus());
++    CHECK(model_board_type() == 482 && !model_four_offsets());
+ 
+     setenv("KA_BOARD_TYPE", "472", 1);
+     CHECK(model_init("/nonexistent") == 0 && model_prj() == 7);
+ 
++    setenv("KA_BOARD_TYPE", "4722", 1);         // the Nexus X5: offsets as the Lite+, no FEM switch
++    CHECK(model_init("/nonexistent") == 0 && model_board_type() == 4722 && model_prj() == 10);
++    CHECK(model_four_offsets() && !model_fem_switch() && model_max_dbm() == 26 && !model_cam_imu());
++
+     setenv("KA_BOARD_TYPE", "4861", 1);         // a GT: not ours
+     CHECK(model_init("/nonexistent") == -1);
+     unsetenv("KA_BOARD_TYPE");

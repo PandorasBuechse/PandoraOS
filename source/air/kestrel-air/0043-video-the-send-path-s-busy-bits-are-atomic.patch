@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:08:55 +0100
+Subject: [PATCH 43/52] video: the send path's busy bits are atomic
+
+Three threads set and clear bits of it; a lost clear left the encoder paused
+until the next link event (review-1122/air: 28559 of 5M rounds, now none).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/video/internal.h | 3 ++-
+ src/video/video.c    | 2 +-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/video/internal.h b/src/video/internal.h
+index dd48927..2ec70cc 100644
+--- a/src/video/internal.h
++++ b/src/video/internal.h
+@@ -2,6 +2,7 @@
+ // share. Not for other modules: they use video/video.h.
+ #pragma once
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <stdint.h>
+ 
+ #define CHN 1   // the encoder channel
+@@ -16,7 +17,7 @@ extern volatile int glitch_slices;
+ extern volatile int venc_slices_now;
+ extern int roi_cache[4];
+ extern volatile uint32_t left_frames;        // encoder backlog, as the drop thread sees it
+-extern volatile int busy;                    // bit1 local backlog, bit2 link down
++extern atomic_int busy;                      // bit1 local backlog, bit2 link down
+ extern volatile int cmd_req, cmd_enable;     // send start / stop, taken by the read thread
+ extern uint16_t fc_bitmap;                   // flow-control bitmap
+ 
+diff --git a/src/video/video.c b/src/video/video.c
+index 642e058..faa6900 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -61,7 +61,7 @@ volatile int venc_slices_now;
+ #define GLITCH_SLICES_START 8    // GLITCH's first try; down 8 -> 6 -> 4 -> 3 where the encoder skips
+ int roi_cache[4] = { -1, -1, -1, -1 };
+ volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
+-volatile int busy;               // bit1 local backlog, bit2 link down, bit3 latency (ours)
++atomic_int busy;                 // bit1 local backlog, bit2 link down, bit3 latency (ours)
+ static volatile int send_enabled = 1;
+ static void base_drain(void);
+ static void audio_drain(void);
+-- 
+2.43.0
+

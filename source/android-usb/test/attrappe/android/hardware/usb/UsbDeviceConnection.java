@@ -1,0 +1,2 @@
+package android.hardware.usb; public abstract class UsbDeviceConnection { public abstract boolean claimInterface(UsbInterface i, boolean force); public abstract boolean releaseInterface(UsbInterface i); public abstract boolean setInterface(UsbInterface i); public abstract void close();
+ public abstract int controlTransfer(int t, int r, int v, int i, byte[] b, int l, int to); public abstract int bulkTransfer(UsbEndpoint e, byte[] b, int o, int l, int t); }

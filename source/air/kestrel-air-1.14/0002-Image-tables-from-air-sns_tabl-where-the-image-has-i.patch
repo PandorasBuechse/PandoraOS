@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:57:35 +0100
+Subject: [PATCH 2/4] Image tables from air/sns_tabl where the image has it
+
+An image on another stock build than 18.21.10 (the Nexus X5's) has the 3DNR,
+sharpen and white-balance tables at other offsets of the stock app. That image
+carries them in a file laid out as 18.21.10's; without the file nothing changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/camera/image.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/camera/image.c b/src/camera/image.c
+index 84e4042..4459c05 100644
+--- a/src/camera/image.c
++++ b/src/camera/image.c
+@@ -33,6 +33,10 @@ extern int OT_PQ_BIN_ImportBinData(pq_bin_param *p, uint8_t *buf, uint32_t size)
+ // Tables in the stock binary (build 18.21.10, 2486456 bytes): file offsets.
+ #define STOCK_APP        "/usrdata/fpv/ar_ldyhs_sky"
+ #define STOCK_APP_SIZE   2486456
++// The same tables in a file of that size, for an image on another stock build
++// (the Nexus X5's, 18.21.17: the same bytes elsewhere); the sensor drivers read
++// it too. Not there on the Lite and Lite+.
++#define STOCK_TABLES     "/usrdata/fpv/air/sns_tabl"
+ #define NR_BODY          0x512
+ #define OFF_NR_LOW       0x254616
+ #define OFF_NR_MID       0x254b28
+@@ -123,7 +127,9 @@ static void gamma_apply_locked(void) {
+ }
+ 
+ static void load_stock_tables(void) {
+-    FILE *f = fopen(STOCK_APP, "rb");
++    const char *path = STOCK_TABLES;
++    FILE *f = fopen(path, "rb");
++    if (!f) f = fopen(path = STOCK_APP, "rb");
+     if (!f) return;
+     fseek(f, 0, SEEK_END);
+     if (ftell(f) == STOCK_APP_SIZE) {
+@@ -144,7 +150,7 @@ static void load_stock_tables(void) {
+         }
+     }
+     fclose(f);
+-    if (!have_stock) printf("image: %s not the expected build: no 3DNR presets or manual sharpen\n", STOCK_APP);
++    if (!have_stock) printf("image: %s not the expected build: no 3DNR presets or manual sharpen\n", path);
+ }
+ 
+ // The bin's checksums made again after a change to it.
