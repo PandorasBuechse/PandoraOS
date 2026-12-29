@@ -4,7 +4,7 @@
 
 🇩🇪 **[Deutsche README](README.md)** · 🌐 **[Website](https://pandorasbuechse.github.io/PandoraOS/en/)** · 🪄 **[Patcher for Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Instead of a coffee: WWF](https://donate.panda.org/)**
 
-Current: **release 2.0** with **PandoraOS 2.0** (VRX Pro, P1 HD VRX, P1 VRX Nano), **PandoraOS 1.12.6** (VR04 HD), **PandoraOS Air 1.14** (Ascent Lite and Lite+) and **Patcher 2.0**. What is new [as a video](https://youtu.be/PGVS9tNbAO4) (6:31).
+Current: **release 2.0.1** with **PandoraOS 2.0.1** (P1 HD VRX, P1 VRX Nano, Ascent Goggles), **PandoraOS 2.0** (VRX Pro), **PandoraOS 1.12.6** (VR04 HD), **PandoraOS Air 1.14** (Ascent Lite and Lite+) and **Patcher 2.0.1**. What is new [as a video](https://youtu.be/PGVS9tNbAO4) (6:31).
 
 <a id="beta"></a>
 <details>
@@ -22,7 +22,7 @@ The packages for these devices have been checked on a PC, but testing on real de
 
 On **all devices but the VRX Pro** the internal memory gets written. If that goes wrong, the device can be dead. Only try it there if you can live with that.
 
-**[⬇ Patcher 2.0](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0/PandoraOS-Patcher.exe)** · [Release page](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Patcher 2.0.1](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher.exe)** · [Release page](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0.1) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
 #### New devices, never tried on a real one
 
@@ -36,7 +36,7 @@ On **all devices but the VRX Pro** the internal memory gets written. If that goe
 - **Known fault on SteadyDigital and Draco**: if the system in the package arrives damaged, the device starts its USB rescue, but that refuses every new package. From there, go back to the original firmware with the patcher and install again.
 - **BETAFPV VR04 HD Pro**: riskier than the VR04 HD. From the original firmware it is installed in two steps, and the screen stays black between them. Don’t unplug it then, the patcher carries on by itself. If it stops there, start the installation again. The goggles don’t warn you when their battery runs low here either.
 - **Pick the right VR04.** The VR04 HD (not the Pro) is no longer a beta and is in the list without the beta switch. With the package for the other goggles the screen stays black.
-- **Caddx Ascent Goggles**: **⚠ Ascent Goggles: the power must not fail while installing.** If it does, the goggles can be bricked. The way back to the Caddx firmware has worked for one tester on real goggles so far, otherwise it was only checked on simulated devices. The goggles must run exactly Caddx 18.21.10. You need the patcher for Windows, a USB connection (there is no USB port on the outside from the factory) and external power. Turn on the beta switch in the patcher under “More options”. The file is in a pre-release of its own: [v2.0-beta1](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0-beta1).
+- **Caddx Ascent Goggles**: **⚠ Ascent Goggles: the power must not fail while installing.** If it does, the goggles can be bricked. The way back to the Caddx firmware has worked for one tester on real goggles so far, otherwise it was only checked on simulated devices. The goggles must run exactly Caddx 18.21.10. You need the patcher for Windows, a USB connection (there is no USB port on the outside from the factory) and external power. Since 2.0.1 you no longer need the beta switch for it.
 - **Back to the original firmware** (all but the Ascent Goggles): connect the device over USB, pick it in the patcher and choose the way back to the original firmware. The patcher starts the copy that is still on the device. If that copy is damaged, there is no way back.
 
 The packages for the air units P1 Air Unit and Nexus still come from [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). What is new in 1.12.6 is [further down](#new-1126).
@@ -102,16 +102,16 @@ As of 29 December 2026. “Has run” only lists what worked on real devices, mi
 | **Skyzone SteadyDigital** (beta only) | Nothing, never on a real device | Everything. If the power fails while the firmware is being switched, the device is dead. |
 | **HGLRC Draco VRX** (beta only) | Nothing, never on a real device | Everything. The same weak spot as the SteadyDigital. |
 | **BETAFPV VR04 HD Pro** (beta only) | Nothing, never on a real device | Everything. Riskier than the VR04 HD, because it is installed in two steps. |
-| **Caddx Ascent Goggles** (beta only) | Test versions on two real pairs. With an early test version one tester flew 27 times with an Ascent Lite+ (Air 1.14), 24 flights without losing a picture, up to 53 m away. With the version that is now the beta, one tester did the guided test: 5 of 5 steps good, 18,024 pictures decoded, none dropped, plus a flight indoors. | **⚠ Ascent Goggles: the power must not fail while installing.** If it does, the goggles can be bricked. The way back to the Caddx firmware has worked for one tester on real goggles so far, otherwise it was only checked on simulated devices. The way back to Caddx on real goggles, and long range. With race gates the HUD draws slowly, the live picture keeps running. The goggles show their battery voltage about 0.2 to 0.3 V too high, so the warning comes too late. |
+| **Caddx Ascent Goggles** | Test versions on two real pairs. With an early test version one tester flew 27 times with an Ascent Lite+ (Air 1.14), 24 flights without losing a picture, up to 53 m away. With the version that 2.0.1 was made from, one tester did the guided test: 5 of 5 steps good, 18,024 pictures decoded, none dropped, plus a flight indoors. | **⚠ Ascent Goggles: the power must not fail while installing.** If it does, the goggles can be bricked. The way back to the Caddx firmware has worked for one tester on real goggles so far, otherwise it was only checked on simulated devices. Long range. With race gates the HUD draws slowly, the live picture keeps running. The goggles show their battery voltage about 0.2 to 0.3 V too high, so the warning comes too late. |
 
 #### How to get the beta
 
-1. **Download the patcher:** Get [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0/PandoraOS-Patcher.exe) and start it. The SteadyDigital, Draco VRX, VR04 and Ascent Goggles only work with the patcher on a PC, not with the phone app.
+1. **Download the patcher:** Get [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher.exe) and start it. The SteadyDigital, Draco VRX, VR04 and Ascent Goggles only work with the patcher on a PC, not with the phone app.
 2. **Pick your language:** Top right: English, German, French, Spanish, Italian, Chinese or Japanese.
 3. **Flip the beta switch:** The big switch is under **More options** and is off by default. Once the box opens, you see the devices that are still being tested, and older versions.
-4. **VRX:** Pick your device on the left, then the version: 2.0 for the VRX Pro, P1 HD VRX and P1 VRX Nano, 2.0 Beta 1 for the Ascent Goggles, 1.12.6 for all others. **P1 HD VRX, P1 VRX Nano, Ascent VRX (not the Pro), SteadyDigital, Draco VRX, VR04 and Ascent Goggles:** install over USB and keep the unit on external power the whole time. **VRX Pro:** patch the SD card. Everything on the card is erased, the patcher offers a backup first.
+4. **VRX:** Pick your device on the left, then the version: 2.0 for the VRX Pro, 2.0.1 for the P1 HD VRX, P1 VRX Nano and Ascent Goggles, 1.12.6 for all others. **P1 HD VRX, P1 VRX Nano, Ascent VRX (not the Pro), SteadyDigital, Draco VRX, VR04 and Ascent Goggles:** install over USB and keep the unit on external power the whole time. **VRX Pro:** patch the SD card. Everything on the card is erased, the patcher offers a backup first.
 5. **Air unit:** **Ascent Lite+ and Lite:** if Air 1.14 is already on it, there’s nothing to do. From Air 1.12 on, the VRX offers the update to 1.14 over the radio. For anything older, or if you want the new radio firmware too, pick version 2.0 on the right in the patcher, click **Version from GitHub** and flash it by USB. **P1 Air Unit:** pick it on the right with version 1.12.5 Beta 2 (the list says `1.12.4 (v1.12.5-beta2)`) and install over USB. Its package is the same as in Beta 1, so it’s still called PandoraOS-1.12.4-P1-Air. **P1 AIO:** installing is locked since 1.12.8. **Nexus X5/X5S:** props off, antenna on, and point a fan at the board. Then pick it on the right with version 1.12.5 Beta 2, install over USB and do exactly what the patcher says. Don’t unplug the cable or power until the patcher says so.
-6. **Check and test:** SYSTEM › Version should say `2.0` (P1 HD VRX, P1 VRX Nano) or `1.12.6`, on the VRX Pro `2.0` is under INFO//WI-FI, on the Ascent Goggles it says `2.0-beta1`, and with the Ascent Lite+, Lite and Nexus INFO › Air App says `pandora-1.14`. Then props off first, with a fan on the air unit: does it connect, is the picture there, does it come back after you power-cycle the air unit, do the menu and recording work? Don’t skip the fan, an Ascent Lite+ got to 86 °C without good airflow. After that fly close and low, over open ground.
+6. **Check and test:** SYSTEM › Version should say `2.0.1` (P1 HD VRX, P1 VRX Nano) or `1.12.6`, on the VRX Pro `2.0` is under INFO//WI-FI, on the Ascent Goggles it says `2.0.1`, and with the Ascent Lite+, Lite and Nexus INFO › Air App says `pandora-1.14`. Then props off first, with a fan on the air unit: does it connect, is the picture there, does it come back after you power-cycle the air unit, do the menu and recording work? Don’t skip the fan, an Ascent Lite+ got to 86 °C without good airflow. After that fly close and low, over open ground.
 
 ![The beta switch in the patcher: an open box with neon drones](docs/media/beta-schalter-en.jpg)
 
@@ -125,7 +125,7 @@ As of 29 December 2026. “Has run” only lists what worked on real devices, mi
 - **Ascent VRX (not the Pro)**: under “More for this device” click **Back to Caddx firmware**. The power must not fail here either, and this way back has never run on a real unit.
 - **Caddx Nexus X5/X5S**: under “More for this device” click **Back to Caddx firmware**. If that doesn’t work, there’s also **Rescue: write the Caddx firmware again**. Both need the USB connection and have never run on a real device.
 - **SteadyDigital and Draco VRX**: under “More for this device” click **Back to the stock firmware**. The patcher starts the copy that is still on the device. If that copy is damaged, there is no way back. If the power fails while it does this, the device is dead.
-- **Ascent Goggles**: under “More for this device” click **Back to Caddx firmware**. The patcher needs Caddx’s firmware 18.21.10 for that, and the power must not fail. This has never run on real goggles.
+- **Ascent Goggles**: under “More for this device” click **Back to Caddx firmware**. The patcher needs Caddx’s firmware 18.21.10 for that, and the power must not fail. This has worked once on real goggles.
 
 Turn the beta switch off again and the patcher only shows the normal version and its devices.
 
@@ -141,6 +141,8 @@ If a device stops responding after the installation: leave the power on and tell
 
 <a id="new-1128"></a>
 ## New in 2.0
+
+**2.0.1:** Analog on the P1 HD VRX and P1 VRX Nano was improved. The Ascent Goggles now work without the beta switch. The VRX Pro stays at 2.0.
 
 <a href="https://youtu.be/PGVS9tNbAO4"><img src="docs/media/promo-20-play.jpg" alt="Video: what is new in PandoraOS 2.0" width="560"></a>
 
@@ -170,7 +172,7 @@ The **VRX Pro**, the **P1 HD VRX** and the **P1 VRX Nano** now receive normal an
 - **Back to digital:** in the menu, or hold BACK for 5 seconds (works without a picture too), or hold BACK while switching on.
 - **Changed radio settings while in ANALOG?** Then restart the VRX afterwards.
 
-**What isn’t perfect yet:** on the P1 VRX Nano a tester reports single dots on strong blue and short snow when the signal drops. For the VRX Pro and the P1 HD VRX there is no report on analog reception from a real device yet.
+**What isn’t perfect yet:** on the P1 VRX Nano a tester reports occasional static and, rarely, short picture glitches. On the VRX Pro a tester says analog runs very smoothly. There is no report from a P1 HD VRX yet.
 
 ### 13 AR games without GPS
 
@@ -265,7 +267,7 @@ Both are on the **VRX Pro**:
 - **Tested on the VRX Pro:** two short flights with the test version 2.0 was made from and an Ascent Lite+ (Air 1.14), 0 of 4180 pictures lost. Home WiFi and an AR game ran with it too.
 - **Tested on the P1 VRX Nano:** analog reception ran on a tester’s bench, with the test version 2.0 was made from there. For digital, 2.0 uses the radio firmware of 1.12.6. The two together have not run on a real P1 yet.
 - **BETAFPV VR04 HD (not the Pro):** no longer a beta, it gets 1.12.6. Has run on one real pair of goggles: installing, restarting, menus, buttons, brightness, binding with an Ascent Lite, a smooth live picture and recording. The recordings could be watched and downloaded in the browser, with telemetry, and read from the SD card on a PC. About 10 minutes without a crash. Playing recordings in the goggles doesn’t work, they don’t have enough memory for that. There is no report yet on flying or on the way back to the original firmware.
-- **Other devices:** the receivers in the beta still get 1.12.6 (the Ascent Goggles a test version of their own), the air units Air 1.14.
+- **Other devices:** the receivers in the beta still get 1.12.6, the air units Air 1.14.
 
 ### Thanks
 
@@ -776,7 +778,7 @@ One Windows program writes the SD card and flashes the Ascent Lite+. Before that
 <a id="phone-app"></a>
 #### Patcher for Android phones
 
-It is attached to the release: [PandoraOS-Patcher-Android-2.0.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0/PandoraOS-Patcher-Android-2.0.apk) (about 5.2 MB). For one tester it wrote an SD card for the VRX Pro on a real phone and checked it without errors (Pixel 10a, card reader with NS1081). App 1.12.8.1 also runs on a second phone. Whether it wrote a card there has not been reported. App 2.0 has only been checked on a PC so far. Nothing else has been tried so far.
+It is attached to the release: [PandoraOS-Patcher-Android-2.0.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher-Android-2.0.apk) (about 5.2 MB). For one tester it wrote an SD card for the VRX Pro on a real phone and checked it without errors (Pixel 10a, card reader with NS1081). App 1.12.8.1 also runs on a second phone. Whether it wrote a card there has not been reported. App 2.0 has only been checked on a PC so far. Nothing else has been tried so far.
 
 You need Android 8.0 or newer with 64 bit, a USB data cable or an OTG adapter, and at least 25% battery or the charger. For the VRX Pro’s card you also need a USB card reader, the phone’s own card slot won’t work, plus about 2 GB of free storage and about 450 MB of download the first time. The app tells you about new versions, you install them yourself.
 
@@ -837,7 +839,7 @@ What exactly changed on which chip (radio, encoder, decoder, healing, NPU, radio
 
 ## License and source
 
-GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/) (as of 2.0), rebuild steps in [source/README.md](source/README.md). The source is attached to the [release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
+GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the build scripts are in [`source/`](source/) (as of 2.0.1), rebuild steps in [source/README.md](source/README.md). The source is attached to the [release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0.1). Detection model: YOLOv8n by Ultralytics (AGPL-3.0). The NPU runtime `librknnrt.so` is Rockchip's and is only downloaded by the patcher. Fonts: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
 **Code from others that PandoraOS uses:** [fpvOS](https://github.com/gehee/fpvOS) by gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). On the VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) for track files, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) to sign the flight files, [AnalogAscention](https://github.com/abdukir/AnalogAscention) by abdukir (GPL v3), which the USB camera is modelled on, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) for warning tones and voice prompts over HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) and [stb_image](https://github.com/nothings/stb) (public domain / MIT) for recordings and pictures, Project Nayuki's [QR code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT), the Khronos Group's EGL and OpenGL ES headers (Apache-2.0 / MIT), and the Hershey fonts (A. V. Hershey, public domain) via [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) for the holiday greeting. Figures and letters in the pictures of the cockpits: [B612](https://github.com/polarsys/b612), [Barlow Condensed](https://github.com/jpt/barlow) and [DSEG7 Classic](https://www.keshikan.net/fonts-e.html) (all SIL OFL 1.1). Games: [doomgeneric](https://github.com/ozkl/doomgeneric), the OPL music of [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with Nuked OPL3, [Freedoom](https://freedoom.github.io/), the libretro cores [QuickNES](https://github.com/libretro/QuickNES_Core) and [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Voice prompts made with [Piper](https://github.com/rhasspy/piper), voices: Thorsten (CC0), LJ Speech and John (public domain). In the patcher: [Go](https://go.dev/) with [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 or later), [modernc.org/libc and libz](https://gitlab.com/cznic), golang.org/x/sys and their small helper packages (BSD / MIT). Highscores: [OpenCV](https://opencv.org/) and [NumPy](https://numpy.org/) for the video check, the server runs on Cloudflare Workers. In the packages for the P1 and the Ascent VRX also: ar_libre (GPL v2 or later) and libraries from Ubuntu 24.04 (glibc, cairo, FreeType and others), list and licences inside the packages.
 

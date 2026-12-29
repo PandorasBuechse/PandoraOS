@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1
+- Analog auf dem P1 HD VRX und P1 VRX Nano verbessert.
+- Ascent Goggles ohne Beta-Schalter.
+
 ## 2.0: Analogempfang, AR-Spiele, Heim-WLAN und neue Menüs
 Neu sind vor allem Analogempfang, 13 AR-Spiele, Heim-WLAN und neue Menüs. Das meiste davon gibt es nur auf dem VRX Pro. Auf dem P1 HD VRX und P1 VRX Nano kommt der Analogempfang dazu.
 
