@@ -309,10 +309,11 @@ The P1 HD VRX gets the same package, the patcher can’t tell the two apart. **I
 2. In the patcher pick “BETAFPV P1 HD VRX (+ Nano)” on the left and click **Install PandoraOS**. The VRX has to be on BETAFPV version 2.0.8 or 2.1.4. If yours is different, cancel and ask on Discord. The patcher tells you every step. The first installation only works on a PC, not with the phone app.
 3. To go back, use **Back to BETAFPV firmware** under “More for this device”. The original firmware stays on the device during the installation.
 
-**No picture with the original firmware on the air unit?** If your Ascent Lite or Lite+ still runs Caddx’s firmware, the link to the P1 probably drops again after about a second. That is what happened to a tester with the Ascent Goggles, it hasn’t been tested on the P1 itself. Two ways around it:
+**No picture with the original firmware on the air unit?** If your Ascent Lite or Lite+ still runs Caddx’s firmware, the link to the P1 probably drops again after about a second. That is what happened to a tester with the Ascent Goggles, it hasn’t been tested on the P1 itself. This helps:
 
-- In the VRX menu, set **Link › VRX Radio Firmware** to **STOCK** and confirm with OK. On the Ascent Goggles the picture came up with that. You will probably have to set it again after switching the VRX off and on.
-- Or put PandoraOS Air 1.14 on the Ascent Lite or Lite+. The test on the P1 VRX Nano ran that way.
+- Put PandoraOS Air 1.14 on the Ascent Lite or Lite+. The test on the P1 VRX Nano ran that way.
+
+The setting **Link › VRX Radio Firmware › STOCK** doesn’t help on the P1 yet: because of a bug it has no effect there. This will be fixed. A tester also couldn’t bind a BETAFPV P1 AIO with its original firmware to PandoraOS on the P1 VRX Nano.
 
 <a id="new-1126"></a>
 ## New in 1.12.6
