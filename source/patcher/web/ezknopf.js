@@ -3,8 +3,8 @@
 // see it; with "reduce motion" a still picture. Drone and box as on the web page (docs/drone.js).
 import { TX } from './i18n.js';
 
-const CY='25,245,211',PK='255,43,214',U=17;
-const drohne=(c,X,Y,s,{roll=0,pitch=0,yaw=0,t=0,tint=0}={})=>{
+export const CY='25,245,211',PK='255,43,214',U=17;
+export const drohne=(c,X,Y,s,{roll=0,pitch=0,yaw=0,t=0,tint=0}={})=>{
   const q0=pitch+.52,cr=Math.cos(roll),sr=Math.sin(roll),cp=Math.cos(q0),sp=Math.sin(q0),cy=Math.cos(yaw),sy=Math.sin(yaw);
   const at=(x,y,z)=>{const a=x*cy-z*sy,b=x*sy+z*cy,y2=y*cp-b*sp,z2=y*sp+b*cp,x3=a*cr+y2*sr,y3=-a*sr+y2*cr,k=U*s*(1+z2*.07);return[X+x3*k,Y-y3*k,z2]};
   const path=(p,zu)=>{c.beginPath();p.forEach((v,i)=>i?c.lineTo(v[0],v[1]):c.moveTo(v[0],v[1]));zu&&c.closePath()};
@@ -21,7 +21,7 @@ const drohne=(c,X,Y,s,{roll=0,pitch=0,yaw=0,t=0,tint=0}={})=>{
   box(-.27,.27,-.12,.2,-.62,.6,'#2a1d4a','#150c28','#0d0718',`rgba(${lit},.75)`);box(-.17,.17,.2,.42,-.5,.3,'#3a2a63','#22153f','#170e2c','rgba(255,43,214,.55)');
   const L=at(0,.06,.66);if(L[2]>-.2){c.fillStyle='#05040a';c.beginPath();c.arc(L[0],L[1],3.7*s,0,6.3);c.fill();c.strokeStyle=`rgb(${lit})`;c.lineWidth=1.3*s;c.stroke();c.fillStyle=`rgb(${lit})`;c.beginPath();c.arc(L[0],L[1],1.6*s,0,6.3);c.fill()}
   if(!unter)props();c.restore()};
-const glow=(c,p,col,w,a=1)=>{c.strokeStyle=`rgb(${col})`;for(const[g,l]of[[.10,8],[.22,4],[1,1]]){c.globalAlpha=g*a;c.lineWidth=l*w;c.beginPath();p.forEach((v,i)=>i?c.lineTo(v[0],v[1]):c.moveTo(v[0],v[1]));c.stroke()}c.globalAlpha=1};
+export const glow=(c,p,col,w,a=1)=>{c.strokeStyle=`rgb(${col})`;for(const[g,l]of[[.10,8],[.22,4],[1,1]]){c.globalAlpha=g*a;c.lineWidth=l*w;c.beginPath();p.forEach((v,i)=>i?c.lineTo(v[0],v[1]):c.moveTo(v[0],v[1]));c.stroke()}c.globalAlpha=1};
 const kiste=(c,X,Y,s,auf,t=0)=>{const w=150*s,h=120*s,k=42*s,dy=30*s; // Vorderseite w x h, Tiefe k/dy
   const P=(x,y)=>[X+x,Y+y],v=[P(-w/2-k/2,dy/2),P(w/2-k/2,dy/2),P(w/2-k/2,dy/2+h),P(-w/2-k/2,dy/2+h)],r=[P(w/2-k/2,dy/2),P(w/2+k/2,-dy/2),P(w/2+k/2,-dy/2+h),P(w/2-k/2,dy/2+h)],ob=[v[0],v[1],r[1],P(-w/2+k/2,-dy/2)];
   const fl=(q,f)=>{c.fillStyle=f;c.beginPath();q.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath();c.fill()};

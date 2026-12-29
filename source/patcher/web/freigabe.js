@@ -6,6 +6,7 @@ export const RELEASED = [
   'air', // Caddx Ascent Lite and Lite+
   'p1-gnd', // BETAFPV P1 HD VRX and P1 VRX Nano
   'vr04', // BETAFPV VR04 HD, not the Pro: 1.12.6 has run on one real pair
+  'cx10', // Caddx Ascent Goggles (CX10): has run on two real pairs, the way back to Caddx on one
 ];
 // Devices this version only checks: no package for them is offered, built or installed, the way back to the
 // maker's firmware stays open. Read by the page, the program and tools/release_pruefen.py, like the list above.

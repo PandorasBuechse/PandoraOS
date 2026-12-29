@@ -35,7 +35,7 @@ import (
 )
 
 // Another one at the build: tools/bauen.sh 1.12.5.
-var version = "2.0"
+var version = "2.0.1"
 
 //go:embed web
 var webFS embed.FS
@@ -249,13 +249,13 @@ func routes(port int) http.Handler {
 	api("/api/open", apiOpen)
 	api("/api/rescue", apiRescue)
 	api("/api/caddx/air", apiCaddxAir)
-	api("/api/caddx/vrx", betaOnly(apiCaddxVrx))          // 1.8-avrx1
-	api("/api/vrx/caddx-file", betaOnly(apiVrxCaddxFile)) // 1.8-avrx1
+	api("/api/caddx/vrx", caddxUnitOnly(apiCaddxVrx))          // 1.8-avrx1
+	api("/api/vrx/caddx-file", caddxUnitOnly(apiVrxCaddxFile)) // 1.8-avrx1
 	api("/api/p1/detect", boardOnly(apiP1Detect))         // what runs on it
 	api("/api/p1/unit", boardOnly(apiP1Unit))             // which ground unit: P1 HD VRX or VR04 goggles
 	api("/api/p1/build", boardOnly(apiP1Build))           // the package, put together from ours and fpvOS's
 	api("/api/p1/firmware", boardOnly(apiP1Firmware))     // ... and handed to the page
-	api("/api/p1/plugged", apiP1Plugged)
+	api("/api/usb/who", apiUsbWho)
 	api("/api/p1/aio/install", betaOnly(unlocked(aioBoardRe, apiP1AioInstall))) // 1.12.5: P1 AIO
 	api("/api/p1/aio/select", betaOnly(unlocked(aioBoardRe, apiP1AioSelect)))
 	api("/api/p1/aio/rescue", betaOnly(apiP1AioRescue))

@@ -36,9 +36,9 @@ func TestReleasedLists(t *testing.T) {
 			t.Error("released, but no package in a release:", d)
 		}
 	}
-	want := []string{"air", "sd", "vr04"}
+	want := []string{"air", "cx10", "sd", "vr04"}
 	if released["p1-gnd"] {
-		want = []string{"air", "p1-gnd", "sd", "vr04"}
+		want = []string{"air", "cx10", "p1-gnd", "sd", "vr04"}
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(released)), want) {
 		t.Error("released has changed: README, web page and this line too")
@@ -113,7 +113,7 @@ func TestP1PackDamagedSize(t *testing.T) {
 	}
 }
 
-var testBoards = []string{"vr04-pro", "avrx", "cx10", "p1-aio", "p1-air", "nexus", "steadydigital", "draco"}
+var testBoards = []string{"vr04-pro", "avrx", "p1-aio", "p1-air", "nexus", "steadydigital", "draco"}
 
 // switchedOff: the program with the switch off, fin on GitHub, and nothing of this PC's.
 func switchedOff(t *testing.T, fin *Release, all ...*Release) func(path, body string) (int, string) {
@@ -164,8 +164,8 @@ func relOf(tag string, pre bool, names ...string) *Release {
 func TestSwitchOffAPI(t *testing.T) {
 	p1Is(t, true)
 	v := func(v, end string) string { return "PandoraOS-" + v + end }
-	fin := relOf("v1.12.6", false, v("1.12.6", "-VRXPro.pandora"), "PandoraOS-Air-1.14.pandora", v("1.12.6", "-P1-HD-VRX.pandora-p1"), v("1.12.6", "-VR04-HD.pandora-p1"))
-	pre := relOf("v1.12.7-beta1", true, v("1.12.7-beta1", "-P1-HD-VRX.pandora-p1"))
+	fin := relOf("v1.12.6", false, v("1.12.6", "-VRXPro.pandora"), "PandoraOS-Air-1.14.pandora", v("1.12.6", "-P1-HD-VRX.pandora-p1"), v("1.12.6", "-VR04-HD.pandora-p1"), v("1.12.6", "-AscentGoggles.pandora-p1"), v("1.12.6", "-AscentVRX.pandora-p1"))
+	pre := relOf("v1.12.7-beta1", true, v("1.12.7-beta1", "-P1-HD-VRX.pandora-p1"), v("1.12.7-beta1", "-AscentGoggles.pandora-p1"))
 	call := switchedOff(t, fin, fin, pre)
 	off := errBetaOff.Error()
 	refused := func(path, body string) {
@@ -196,6 +196,29 @@ func TestSwitchOffAPI(t *testing.T) {
 	for _, p := range []string{"/api/p1/aio/install", "/api/p1/aio/select", "/api/p1/sky", "/api/caddx/vrx", "/api/vrx/caddx-file"} {
 		refused(p, `{"board":"p1-gnd"}`)
 	}
+	// Caddx's firmware for the way back: the goggles' alone
+	for _, p := range []string{"/api/caddx/vrx", "/api/vrx/caddx-file"} {
+		for _, u := range []string{"", "?unit=", "?unit=avrx", "?unit=CX10", "?unit=avrx&unit=cx10", "?board=cx10"} {
+			refused(p+u, "")
+		}
+	}
+	mu.Lock()
+	was, had := vrxCaddxPath["cx10"]
+	delete(vrxCaddxPath, "cx10")
+	job = &Job{Kind: "build"} // one at work: past the switch, and nothing is fetched
+	mu.Unlock()
+	if c, s := call("/api/vrx/caddx-file?unit=cx10", ""); c == 200 || !strings.Contains(s, "noch nicht geladen") {
+		t.Error("the goggles' way back:", c, s)
+	}
+	if c, s := call("/api/caddx/vrx?unit=cx10", ""); c == 200 || !strings.Contains(s, "läuft schon") {
+		t.Error("the goggles' way back:", c, s)
+	}
+	mu.Lock()
+	job = nil
+	if had {
+		vrxCaddxPath["cx10"] = was
+	}
+	mu.Unlock()
 
 	// what the page is told: the released devices, in the finished release alone
 	_, s := call("/api/state", "")
@@ -206,11 +229,14 @@ func TestSwitchOffAPI(t *testing.T) {
 	if err := json.Unmarshal([]byte(s), &st); err != nil || st.Beta {
 		t.Fatal(err, s)
 	}
-	if g := slices.Sorted(maps.Keys(st.Options)); !slices.Equal(g, []string{"air", "p1-gnd", "sd", "vr04"}) {
+	if g := slices.Sorted(maps.Keys(st.Options)); !slices.Equal(g, []string{"air", "cx10", "p1-gnd", "sd", "vr04"}) {
 		t.Error("options for", g)
 	}
 	if o := st.Options["p1-gnd"]; len(o) != 1 || o[0].Tag != "v1.12.6" || o[0].Beta {
 		t.Error("P1:", o)
+	}
+	if o := st.Options["cx10"]; len(o) != 1 || o[0].Tag != "v1.12.6" || o[0].Beta {
+		t.Error("goggles:", o)
 	}
 	if c, s := call("/api/p1/detect", `{"board":"p1-gnd"}`); c != 200 || !strings.Contains(s, `"none"`) {
 		t.Error(c, s)
@@ -342,7 +368,7 @@ func TestReleaseComplete(t *testing.T) {
 		g.Close()
 		return b.Bytes()
 	}
-	good := map[string][]byte{"PandoraOS-1.12.6-VRXPro.pandora": []byte("x"), "PandoraOS-Air-1.14.pandora": []byte("x"), "PandoraOS-1.12.6-P1-HD-VRX.pandora-p1": p1Zip("p1-gnd"), "PandoraOS-1.12.6-VR04-HD.pandora-p1": p1Zip("vr04"),
+	good := map[string][]byte{"PandoraOS-1.12.6-VRXPro.pandora": []byte("x"), "PandoraOS-Air-1.14.pandora": []byte("x"), "PandoraOS-1.12.6-P1-HD-VRX.pandora-p1": p1Zip("p1-gnd"), "PandoraOS-1.12.6-VR04-HD.pandora-p1": p1Zip("vr04"), "PandoraOS-1.12.6-AscentGoggles.pandora-p1": p1Zip("cx10"),
 		patcherAsset: []byte("MZ"), "PandoraOS-1.12.6-Quellcode-Patches.tar.gz": src("a/b.c")}
 	run := func(change map[string][]byte, sums func(string) string, args ...string) (string, bool) {
 		d := t.TempDir()

@@ -8,7 +8,7 @@ B = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); W = B + '/web';
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(*a): pass
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory=W)); threading.Thread(target=s.serve_forever, daemon=True).start()
-Z = {'version': '1.13-test1', 'beta': True, 'release': {'tag': 'v1.12.0'}, 'options': {'avrx': [], 'cx10': [], 'sd': [{'tag': 'v1.12.0'}], 'air': [{'tag': 'v1.12.0'}]}, 'writing': {}}
+Z = {'version': '1.13-test1', 'beta': False, 'release': {'tag': 'v1.12.0'}, 'options': {'avrx': [], 'cx10': [], 'sd': [{'tag': 'v1.12.0'}], 'air': []}, 'writing': {}}
 SN = 'GEHEIM4711'; fehl = 0; TRENN = '=' * 40
 def melde(l, fall, ok, was=''):
     global fehl; fehl += not ok; print(l, fall, 'gut' if ok else 'SCHLECHT ' + str(was), flush=True)

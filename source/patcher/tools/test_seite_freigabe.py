@@ -10,7 +10,7 @@ HAUS = os.environ.get('PANDORA_HOME') or os.path.abspath(__file__ + '/../../../.
 B = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); R = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else B; H = HAUS + '/work'
 PAKET = os.environ.get('P1_PAKET', H + '/bau/beta4-bt/paket/PandoraOS-1.12.6-beta1-P1-HD-VRX.pandora-p1'); GRUND = os.environ.get('P1_GRUND', H + '/p1/base')
 ANDERES = os.environ.get('P1_ANDERES', HAUS + '/work/bau/Test-1.13-t6/PandoraOS-1.13-t6-P1-HD-VRX.pandora-p1')
-FREI = bool(re.search(r"(?m)^  'p1-gnd',", open(R + '/web/freigabe.js').read())); LINKS = ['pro', 'p1v', 'vr04'] if FREI else ['pro', 'vr04']
+FREI = bool(re.search(r"(?m)^  'p1-gnd',", open(R + '/web/freigabe.js').read())); LINKS = ['pro', 'cx10', 'p1v', 'vr04'] if FREI else ['pro', 'cx10', 'vr04']
 VR04 = os.environ.get('VR04_GRUND', H + '/bau/vr04/base/fpvos-vr04-hd-2026.11.beta1.fwu'); T = tempfile.mkdtemp(prefix='freigabe-'); USB = T + '/usb'
 bad = 0; BILDER_ = os.environ.get('BILDER')
 def soll(ok, was, *mehr):
@@ -94,7 +94,7 @@ def schalter(g, an):
     g.evaluate("(an) => { const b = document.getElementById('beta-on'); b.checked = an; b.dispatchEvent(new Event('change', { bubbles: true })); }", an)
     if an: g.wait_for_selector('#ask-yes', state='visible'); g.click('#ask-yes')
     g.wait_for_function(f"document.querySelector('#beta-badge').hidden === {str(not an).lower()}"); g.wait_for_timeout(1200)
-BETA = (() if FREI else ('p1v',)) + ('avrx', 'cx10', 'vr04p', 'sky', 'draco', 'p1a', 'p1o', 'nexus'); BOARDS = (() if FREI else ('p1-gnd',)) + ('avrx', 'cx10', 'vr04-pro', 'steadydigital', 'draco', 'p1-air', 'p1-aio', 'nexus')
+BETA = (() if FREI else ('p1v',)) + ('avrx', 'vr04p', 'sky', 'draco', 'p1a', 'p1o', 'nexus'); BOARDS = (() if FREI else ('p1-gnd',)) + ('avrx', 'vr04-pro', 'steadydigital', 'draco', 'p1-air', 'p1-aio', 'nexus')
 
 def aus():
     usb(AUS); p = Patcher(rel('v1.12.7-beta1', True, 'p1'), rel('v1.12.6', False, *ALLE), rel('v1.12.5', False, 'sd', 'air')); g = p.seite(); tok = {}
@@ -112,6 +112,12 @@ def aus():
     # VR04 HD: ohne Schalter da, 1.12.6 vorgewählt, die Verwechslung mit der Pro bleibt gesagt
     g.select_option('#vrx-model', 'vr04'); g.wait_for_timeout(400); v = [x[1] for x in g.evaluate(OPT, 'vr04-ver')]; t = g.inner_text('#box-vr04')
     soll(g.is_hidden('#left-beta') and len(v) == 1 and '1.12.6' in v[0] and 'Beta' not in v[0], 'aus: VR04 HD ohne Beta-Schild, 1.12.6 vorgewählt', v); soll('ohne Pro' in t and 'Bildschirm schwarz' in t, 'aus: VR04 HD warnt vor der Pro', t); BILDER_ and g.screenshot(path=f'{BILDER_}/vr04-aus.png')
+    # Ascent Goggles: ohne Schalter mit Einbau, Prüfung und Rückweg, die Hinweise bleiben; der Ascent VRX in demselben Feld bleibt gesperrt
+    g.select_option('#vrx-model', 'cx10'); g.wait_for_timeout(400); g.evaluate("document.querySelectorAll('#avrx details').forEach(d=>{d.open=true})"); v = [x[1] for x in g.evaluate(OPT, 'vrx-ver')]; t = g.inner_text('#avrx')
+    soll(g.is_hidden('#left-beta') and g.is_hidden('#cx10-lock') and all(g.is_visible(x) for x in ('#vrx-go', '#vrx-connect', '#cx10-check', '#vrx-stock', '#vrx-own')) and g.is_enabled('#vrx-go') and g.is_enabled('#cx10-check') and len(v) == 1 and '1.12.6' in v[0] and 'Beta' not in v[0], 'aus: Goggles ohne Beta-Schild, mit Einbau, Prüfung und Rückweg', v)
+    soll(all(x in t for x in ('zwei echten Ascent Goggles', 'auf einer echten Brille gelungen', 'externem Strom', '18.21.10', 'Nur prüfen, nichts installieren', '0,2 bis 0,3 V', 'keinen Ton')) and 'BETA' not in t, 'aus: Goggles, Hinweise vollständig', t); BILDER_ and g.locator('#sd').screenshot(path=f'{BILDER_}/goggles-frei.png')
+    n = [g.evaluate(API, [w, '']) for w in ('/api/caddx/vrx', '/api/vrx/caddx-file', '/api/caddx/vrx?unit=avrx', '/api/vrx/caddx-file?unit=avrx')]; soll(all(s == 400 and 'noch Beta' in t for s, t in n), 'aus: Rückweg des Ascent VRX gesperrt', n)
+    s, t = g.evaluate(API, ['/api/vrx/caddx-file?unit=cx10', '']); soll(s == 400 and 'noch nicht geladen' in t, 'aus: Rückweg der Goggles offen', s, t)
     # Installation ab BETAFPV
     g.select_option('#vrx-model', 'p1v'); g.wait_for_timeout(500); soll(g.is_hidden('#left-beta') and g.is_visible('#p1-note'), 'aus: P1 ohne Beta-Schild, Hinweis zu den Herstellerdateien da')
     ver = [x[1] for x in g.evaluate(OPT, 'p1v-ver')]; soll(len(ver) == 1 and '1.12.6' in ver[0] and 'Beta' not in ver[0], 'aus: nur das fertige Release', ver); soll('externem Strom' in g.inner_text('#box-p1v'), 'aus: Hinweis auf externen Strom')
@@ -135,20 +141,20 @@ def aus():
     usb(FPVOS)
     for lang in ('de', 'en', 'es', 'fr', 'it', 'ja', 'zh'):
         g = p.seite(lang); l = g.evaluate(OPT, 'vrx-model'); g.select_option('#vrx-model', 'p1v'); g.wait_for_timeout(300); t = g.inner_text('#box-p1v') + g.inner_text('#p1-note'); klick(g, 'p1v'); g.wait_for_selector('#ask-yes', state='visible', timeout=60000); t += g.text_content('#ask-yes') + frage(g)
-        soll([x[0] for x in l] == LINKS and not re.search(r'B[EÊ]TA(?!FPV)', l[1][1], re.I) and 'class="beta"' not in t and (lang == 'de' or not re.search(r'\b(Gerät|nicht|installieren|wird|und|der)\b', re.sub('<[^>]+>', ' ', t))), f'Sprache {lang}', l, t[:1500]); g.click('#ask-no'); g.close()
+        soll([x[0] for x in l] == LINKS and not any(re.search(r'B[EÊ]TA(?!FPV)', x[1], re.I) for x in l) and 'class="beta"' not in t and (lang == 'de' or not re.search(r'\b(Gerät|nicht|installieren|wird|und|der)\b', re.sub('<[^>]+>', ' ', t))), f'Sprache {lang}', l, t[:1500]); g.click('#ask-no'); g.close()
     p.ende()
 
 def umschalten():
     usb(AUS); p = Patcher(rel('v1.12.7-beta1', True, 'p1'), rel('v1.12.6', False, *ALLE)); g = p.seite()
     for runde in (1, 2):
         schalter(g, True); l, r = g.evaluate(OPT, 'vrx-model'), g.evaluate(OPT, 'air-model'); da = [x[0] for x in l + r]
-        soll(all(k in da for k in ('pro', 'p1v', 'ascent') + BETA), f'an ({runde}): alle Geräte da', da); soll(bool(re.search('BETA(?!FPV)', dict(l)['p1v'])) != FREI and all('· BETA' in dict(l + r)[k] for k in BETA), f'an ({runde}): BETA nur an den Beta-Geräten', l, r)
+        soll(all(k in da for k in ('pro', 'cx10', 'p1v', 'ascent') + BETA), f'an ({runde}): alle Geräte da', da); soll(bool(re.search('BETA(?!FPV)', dict(l)['p1v'])) != FREI and all('· BETA' in dict(l + r)[k] for k in BETA), f'an ({runde}): BETA nur an den Beta-Geräten', l, r)
         g.select_option('#vrx-model', 'vr04'); soll(g.is_hidden('#left-beta'), f'an ({runde}): kein Beta-Schild an der VR04 HD'); g.select_option('#vrx-model', 'vr04p'); soll(g.is_visible('#left-beta'), f'an ({runde}): Beta-Schild an der VR04 HD Pro'); g.select_option('#vrx-model', 'p1v'); g.wait_for_timeout(300); ver = [x[1] for x in g.evaluate(OPT, 'p1v-ver')]
         soll(len(ver) == 2 and 'Vorabversion' in ver[0] and '1.12.6' in ver[1] and g.is_hidden('#left-beta') == FREI, f'an ({runde}): Vorabversion und stabile Version zur Wahl', ver)
         for tag, warnt in (('v1.12.7-beta1', True), ('v1.12.6', False)):
             usb(FPVOS); g.select_option('#p1v-ver', tag); klick(g, 'p1v'); g.wait_for_selector('#ask-yes', state='visible', timeout=60000); f = frage(g); soll(('⚠ Vorabversion' in f) == warnt and 'Brick' not in f if FREI else 'class="beta"' in f and 'Brick' in f, f'an ({runde}): {tag} ' + (f'{"mit" if warnt else "ohne"} Warnung vor der Vorabversion' if FREI else 'mit der Warnung für Beta-Geräte'), f); g.click('#ask-no'); g.wait_for_timeout(500)
         g.select_option('#p1v-ver', 'v1.12.7-beta1'); usb(AUS); schalter(g, False); ver = [x[1] for x in g.evaluate(OPT, 'p1v-ver')]; soll(g.input_value('#vrx-model') == 'p1v' and len(ver) == 1 and '1.12.6' in ver[0] if FREI else g.input_value('#vrx-model') == 'pro', f'wieder aus ({runde}): ' + ('P1 bleibt gewählt, nur das fertige Release' if FREI else 'P1 fällt auf den VRX Pro zurück'), ver)
-        schalter(g, True); g.select_option('#vrx-model', 'cx10'); g.select_option('#air-model', 'p1o'); schalter(g, False); soll(g.input_value('#vrx-model') == 'pro' and g.input_value('#air-model') == 'ascent' and [x[0] for x in g.evaluate(OPT, 'vrx-model')] == LINKS, f'wieder aus ({runde}): ein Beta-Gerät fällt auf VRX Pro und Ascent Lite zurück')
+        schalter(g, True); g.select_option('#vrx-model', 'avrx'); g.select_option('#air-model', 'p1o'); schalter(g, False); soll(g.input_value('#vrx-model') == 'pro' and g.input_value('#air-model') == 'ascent' and [x[0] for x in g.evaluate(OPT, 'vrx-model')] == LINKS, f'wieder aus ({runde}): ein Beta-Gerät fällt auf VRX Pro und Ascent Lite zurück')
     g.close(); p.ende()
 
 def brille():

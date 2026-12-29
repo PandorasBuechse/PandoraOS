@@ -90,8 +90,11 @@ def antwort(r):
     if p == '/api/writing' and r.request.post_data: r.fulfill(body='{}', content_type='application/json'); return
     if p.rsplit('/', 1)[-1] in ('file', 'firmware', 'caddx-file'): r.fulfill(body=b'x', headers={'X-File-Name': 'x.fwu' if 'p1' in p else 'x.img', 'Access-Control-Expose-Headers': '*'}); return
     r.fulfill(body=json.dumps(API.get(p, {})), content_type='application/json')
+AIR = Z['options']['air']
 def oeffnen(b, a):
     (sel, was, unit, con), modell, geraet, bild, datei, knopf, fragen, apis, stufen, extra = a
+    Z['beta'] = modell != 'cx10'   # die Goggles gehen ohne den Beta-Schalter, die übrigen Geräte nur mit
+    Z['options']['air'] = AIR if Z['beta'] else []   # ohne Schalter lädt die Seite sonst von selbst die Air-Firmware
     g = b.new_page(viewport={'width': 1280, 'height': 1400}); g.fehler = []; g.on('pageerror', lambda e: g.fehler.append(str(e))); g.a = a; g.was = was
     g.route('**/api/**', antwort); g.route('**/fpvos/flasher.js', lambda r: r.fulfill(body=F, content_type='text/javascript')); g.route('**/vrx-stock-restore.js', lambda r: r.fulfill(body=R, content_type='text/javascript'))
     g.route('**/pruefbrille.mjs', lambda r: r.fulfill(body=open(B + '/tools/pruefbrille.mjs').read(), content_type='text/javascript')); g.add_init_script(INIT)

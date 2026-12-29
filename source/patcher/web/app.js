@@ -17,6 +17,7 @@ import { OPENIPC, REFUSED, BASE, above, nameFor, caddxOf, runsOpenIPC, tooLow, t
 import { highscores } from './highscore.js';
 import { progress, ended, decorate } from './progress.js';
 import { band } from './ezknopf.js';
+import { schild, showWay } from './schild.js';
 
 const $ = (id) => document.getElementById(id);
 const TOKEN = location.hash.slice(1);
@@ -643,6 +644,7 @@ async function connect() {
     else if (A.verdict && !A.verdict.ok) status('air', '✖ Brick-Schutz: dieses Image wird nicht geflasht.', 'err');
     else if (airOld()) status('air', `✖ ${airOld()}`, 'err');
     else status('air', 'Air Unit verbunden.');
+    if (!stranded && !openipc && A.profile && !['ascent-air', 'ascent-nexus'].includes(A.profile.meta.id)) wrongDevice(A.profile.meta.id);
   } catch (e) {
     log(`keine Antwort: ${e.message}`, 'error');
     if (A.link !== link) return; // disconnected on purpose, or another connection already
@@ -1022,7 +1024,6 @@ function betaLock() {
     if (no && $(sel).value === v) $(sel).value = std;
   }
   for (const o of document.querySelectorAll('option.soon')) o.hidden = off; // named, never to be chosen: no firmware for them yet
-  if (!off) $('p1-hint').hidden = true;
   for (const [sel, what] of [['sd-ver', 'sd'], ['air-ver', 'air']]) {
     $(sel).hidden = off && !(what === 'air' && S.airNew);
     fillVersions($(sel), what);
@@ -1057,8 +1058,8 @@ const preNote = (what) => (chosen(what)?.beta ? '<div class="beta"><b>⚠ Vorabv
 async function setBeta(on, model) {
   if (busy && !auto) { $('beta-on').checked = !betaOff(); return !betaOff(); }
   if (on && !await ask('Beta-Versionen anzeigen?', `<div class="beta"><b>⚠ Noch nicht fertig!</b><span>Beta-Versionen können Fehler haben und ein Gerät im schlimmsten Fall unbrauchbar machen (Brick). Du machst das auf eigenes Risiko.</span></div>
-    <p>${isReleased('p1v') ? 'Danach erscheinen Geräte, die noch getestet werden (BETAFPV VR04 HD Pro, P1 Air Unit, P1 AIO, Ascent VRX ohne Pro, Caddx Ascent Goggles (CX10), Skyzone SteadyDigital, HGLRC Draco VRX, Caddx Nexus X5 / X5S), und Vorabversionen von PandoraOS. Die stabile Version bleibt immer wählbar, und der Schalter lässt sich jederzeit wieder ausschalten.'
-      : 'Danach erscheinen Geräte, die noch getestet werden (BETAFPV P1 HD VRX, VR04 HD Pro, P1 Air Unit, P1 AIO, Ascent VRX ohne Pro, Caddx Ascent Goggles (CX10), Skyzone SteadyDigital, HGLRC Draco VRX, Caddx Nexus X5 / X5S), und Vorabversionen von PandoraOS. Die stabile Version bleibt immer wählbar, und der Schalter lässt sich jederzeit wieder ausschalten.'}</p>`, 'Einschalten')) {
+    <p>${isReleased('p1v') ? 'Danach erscheinen Geräte, die noch getestet werden (BETAFPV VR04 HD Pro, P1 Air Unit, P1 AIO, Ascent VRX ohne Pro, Skyzone SteadyDigital, HGLRC Draco VRX, Caddx Nexus X5 / X5S), und Vorabversionen von PandoraOS. Die stabile Version bleibt immer wählbar, und der Schalter lässt sich jederzeit wieder ausschalten.'
+      : 'Danach erscheinen Geräte, die noch getestet werden (BETAFPV P1 HD VRX, VR04 HD Pro, P1 Air Unit, P1 AIO, Ascent VRX ohne Pro, Skyzone SteadyDigital, HGLRC Draco VRX, Caddx Nexus X5 / X5S), und Vorabversionen von PandoraOS. Die stabile Version bleibt immer wählbar, und der Schalter lässt sich jederzeit wieder ausschalten.'}</p>`, 'Einschalten')) {
     $('beta-on').checked = !betaOff();
     return !betaOff();
   }
@@ -1116,17 +1117,61 @@ band($('ez'), { api, open: () => {
   ezWin = window.open(`zentrale.html?lang=${LANG}#${TOKEN}`, 'pandora-zentrale', 'popup,width=1600,height=900');
   ezWin?.focus();
 } });
-let hintModel = null;
-$('p1-hint-on').onclick = () => setBeta(true, hintModel);
-// A P1 at the PC while the switch is off: say where it is.
-setInterval(async () => {
-  if (!S.version || !betaOff() || busy && !auto || document.hidden) return;
+// Another device at the cable than the ones chosen: a drone with a sign, and a button that goes there. Two ways in:
+// the program sees the USB id (before anybody clicks anything), or a device connected says who it is (wrongDevice).
+// keys: every entry of the two lists such a device may be; the button takes the first.
+const SEEN = {
+  pro: ['Caddx Ascent VRX Pro', ['pro']], cx10: ['Caddx Ascent Goggles', ['cx10']], avrx: ['Caddx Ascent VRX', ['avrx']],
+  air: ['Caddx Ascent Lite / Lite+', ['ascent', 'nexus']], nexus: ['Caddx Nexus X5 / X5S', ['nexus']],
+  'p1-gnd': ['BETAFPV P1 HD VRX / VR04 HD', ['p1v', 'vr04', 'vr04p']], 'p1-air': ['BETAFPV P1 Air Unit / P1 AIO', ['p1a', 'p1o']], 'p1-aio': ['BETAFPV P1 AIO', ['p1o']],
+  steadydigital: ['Skyzone SteadyDigital', ['sky']], draco: ['HGLRC Draco VRX', ['draco']],
+};
+const BY_PROFILE = { 'fpvos-vrx-pro': 'pro', 'ascent-goggles': 'cx10', 'fpvos-f401': 'cx10', 'ascent-vrx': 'avrx', 'fpvos-ar9311': 'avrx', 'ascent-air': 'air', 'ascent-nexus': 'nexus',
+  'fpvos-p1-gnd': 'p1-gnd', 'fpvos-p1-air': 'p1-air', 'fpvos-p1-aio': 'p1-aio', 'fpvos-steadydigital': 'steadydigital', 'fpvos-draco': 'draco' };
+const wrongSign = schild($('falsch-schild'));
+let wrong = null, wrongSaid = false, wrongShut = ''; // said: the device itself said it, so the USB list does not take it away; shut: closed by hand
+function showWrong(id, said) {
+  const [name, keys] = SEEN[id];
+  wrong = id; wrongSaid = said;
+  const beta = betaOff() && !isReleased(keys[0]);
+  wrongSign('weg', TX('HIER LANG'), TX(beta ? 'PandoraOS für dieses Gerät ist noch Beta. Der Knopf fragt dich erst und bringt dich dann hin.' : 'Ausgewählt ist gerade ein anderes Gerät. Der Knopf bringt dich an die richtige Stelle.'), keys[0] in LEFT);
+  $('falsch-schild').querySelector('b').textContent = `${TX('Erkannt:')} ${name}`;
+  $('falsch').hidden = false;
+}
+function hideWrong() { wrong = null; wrongSaid = false; $('falsch').hidden = true; }
+// profile: of the device that has just answered at the wrong button.
+function wrongDevice(profile) {
+  const id = BY_PROFILE[profile];
+  if (!id) return;
+  showWrong(id, true);
+  $('falsch').scrollIntoView({ block: 'nearest' });
+}
+$('falsch-x').onclick = () => { wrongShut = wrong ?? ''; hideWrong(); };
+$('falsch-hin').onclick = async () => {
+  if (!wrong || busy && !auto) return;
+  const id = wrong, key = SEEN[id][1][0], right = key in RIGHT, sel = $(right ? 'air-model' : 'vrx-model');
+  if (A.link) { await A.link.close().catch(() => {}); disconnected(); }
+  if (V.link) { await V.link.close().catch(() => {}); vrxDisconnected(); }
+  if (betaOff() && !isReleased(key)) { if (!await setBeta(true, key)) return; } else {
+    if (!SEEN[id][1].includes(sel.value)) { sel.value = key; await changeModel(right ? 'right' : 'left'); }
+  }
+  hideWrong();
+  sel.scrollIntoView({ block: 'center' });
+  sel.focus({ preventScroll: true });
+};
+const fitsChosen = (id) => SEEN[id][1].some((k) => k === $('vrx-model').value || k === $('air-model').value);
+async function lookWrong() {
+  if (!S.version || busy && !auto || document.hidden || otherLinked('')) return;
   try {
-    const r = await api('/api/p1/plugged');
-    hintModel = { 'p1-gnd': 'p1v', 'p1-air': 'p1a', 'p1-aio': 'p1o' }[r.board] ?? null;
-    $('p1-hint').hidden = !r.p1 || isReleased(hintModel ?? 'p1v') || !betaOff(); // null: USB does not say which P1
+    const l = (await api('/api/usb/who')).devices.filter((id) => SEEN[id]);
+    if (busy && !auto || otherLinked('')) return; // started meanwhile
+    if (!l.includes(wrongShut)) wrongShut = ''; // unplugged: the next time it says so again
+    if (wrongSaid && l.length) return;
+    const id = l.some(fitsChosen) ? '' : l.find((x) => x !== wrongShut) ?? '';
+    if (id) { if (id !== wrong) showWrong(id, false); } else if (wrong && !wrongSaid) hideWrong();
   } catch { /* the next time */ }
-}, 4000);
+}
+setInterval(lookWrong, 3000);
 
 $('sd-ver').onchange = async (e) => { picked.sd = e.target.value; pickSd('release'); await refresh(); };
 $('air-ver').onchange = async (e) => { const v = e.target.value; await endAuto(); picked.air = v; await refresh(); pickAir('release'); };
@@ -1140,11 +1185,13 @@ const stageArt = (stage, text) => (/verif|check|restart|reboot|done/i.test(`${st
 const LEFT = { pro: 'box-pro', avrx: 'avrx', cx10: 'avrx', p1v: 'box-p1v', vr04: 'box-vr04', vr04p: 'box-vr04p', sky: 'box-sky', draco: 'box-draco' };
 const RIGHT = { ascent: 'box-ascent', p1a: 'box-p1a', p1o: 'box-p1o', nexus: 'box-nexus' };
 const P1 = {};
+const ways = { left: schild($('left-weg')), right: schild($('right-weg')) };
 function showModels() {
   for (const [side, sel, boxes] of [['left', 'vrx-model', LEFT], ['right', 'air-model', RIGHT]]) {
     const v = $(sel).value;
     for (const k in boxes) $(boxes[k]).hidden = boxes[k] !== boxes[v]; // the Ascent VRX and the goggles share one box
     $(`${side}-beta`).hidden = isReleased(v);
+    showWay(ways[side], v);
   }
   // the card is chosen in the VRX Pro's box; the tools below need it for any VRX
   const pro = $('vrx-model').value === 'pro';
@@ -1155,24 +1202,27 @@ function showModels() {
 function otherLinked(me) {
   return (me !== 'air' && !!A.link) || (me !== 'vrx' && !!V.link) || Object.keys(P1).some((k) => k !== me && P1[k].linked());
 }
+const changeUnit = () => { if (V.unit !== unit()) { V.unit = unit(); V.image = V.note = null; V.own = V.built = ''; unitTexts(); vrxChecks(); status('vrx', 'Bereit.'); } }; // one box, two units
 async function changeModel(side) {
   showModels();
   if (side === 'left') {
+    if (!V.link) changeUnit(); // before the wait below: the box must not show the other unit's words meanwhile
     if (auto && !wantsAir()) { // the P1 needs nothing of Caddx's
       await endAuto();
       if (A.from === 'release' && !A.image) { showChecks(); status('air', AIR_HINT); }
     }
     if (V.link) { await V.link.close().catch(() => {}); vrxDisconnected(); }
     for (const k in LEFT) await P1[k]?.close();
-    if (V.unit !== unit()) { V.unit = unit(); V.image = V.note = null; V.own = V.built = ''; unitTexts(); vrxChecks(); status('vrx', 'Bereit.'); } // one box, two units
+    changeUnit();
   } else {
     if (A.link) { await A.link.close().catch(() => {}); disconnected(); }
     for (const k in RIGHT) await P1[k]?.close();
   }
+  hideWrong();
   render();
 }
 // Another device than the one chosen: where to find it. id: the profile's.
-const elsewhere = (id) => (betaOff() && !Object.keys(P1_DEVICES).some((k) => P1_DEVICES[k].profile === id && isReleased(k)) ? BETA_HINT : 'Oben das richtige Gerät auswählen.');
+const elsewhere = (id) => (betaOff() && !(CX10_IDS.includes(id) && isReleased('cx10')) && !Object.keys(P1_DEVICES).some((k) => P1_DEVICES[k].profile === id && isReleased(k)) ? BETA_HINT : 'Oben das richtige Gerät auswählen.');
 const VRX_IDS = ['ascent-vrx', 'fpvos-ar9311'];
 const CX10_IDS = ['ascent-goggles', 'fpvos-f401'];
 
@@ -1182,6 +1232,7 @@ const CX10_IDS = ['ascent-goggles', 'fpvos-f401'];
 // translation, as "CX10", which fits every sentence in every language.
 const cx10 = () => $('vrx-model').value === 'cx10';
 const unit = () => (cx10() ? 'cx10' : 'avrx');
+const vrxLocked = () => betaOff() && !isReleased(unit()); // each of the two by itself (freigabe.js)
 const checkOnly = () => CHECK_ONLY.includes(unit()); // nothing is installed on it (freigabe.js)
 const CHECK_ONLY_SAYS = 'Für die Ascent Goggles gibt es in dieser Version nur die Prüfung. Das Installieren kommt, wenn es auf einer echten Brille getestet ist.';
 const unitIds = () => (cx10() ? CX10_IDS : VRX_IDS);
@@ -1304,7 +1355,7 @@ function vrxDisconnected() {
 
 // first: the first step of an installation or a check. Nothing chosen ends that, and what an earlier one came to must not stand there as its result.
 async function vrxConnect(first = false) {
-  if (betaOff() || busy) return;
+  if (vrxLocked() || busy) return;
   if (V.link) { await V.link.close().catch(() => {}); if (V.link) vrxDisconnected(); if (!first) { quiet('vrx', 'Bereit.'); return; } }
   if (otherLinked('vrx')) { status('vrx', '✖ Erst das verbundene Gerät trennen.', 'err'); return; }
   if (!('serial' in navigator)) { status('vrx', '✖ Dieser Browser kann kein Web Serial. Den Patcher in Edge oder Chrome öffnen.', 'err'); return; }
@@ -1348,6 +1399,7 @@ async function vrxConnect(first = false) {
     else if (V.profile.meta.id === 'ascent-air') status('vrx', '✖ Das ist eine Air Unit: rechts unter „Air Unit“ patchen.', 'err');
     else if (!unitIds().includes(V.profile.meta.id)) status('vrx', `✖ Das ist ${V.profile.meta.name}, kein Ascent VRX.`, 'err');
     else status('vrx', !V.profile.meta.describe(V.info).fpvos ? 'Ascent VRX mit Caddx-Firmware verbunden.' : 'Ascent VRX mit PandoraOS/fpvOS verbunden.');
+    if (!bad && !stranded && V.profile && !unitIds().includes(V.profile.meta.id)) wrongDevice(V.profile.meta.id);
   } catch (e) {
     log(`VRX: keine Antwort: ${e.message}`, 'error');
     if (V.link !== link) return; // disconnected on purpose, or another connection already
@@ -1474,12 +1526,14 @@ async function vrxFlash(image, title, text, button, done) {
   }
 }
 
-// The goggles: tried on one real unit so far, said by itself and ticked before anything is done for them.
-const cx10Risk = (update) => askTick('Achtung: Caddx Ascent Goggles (CX10)', `<div class="beta"><b>⚠ Noch kaum auf echten Geräten ausprobiert!</b><span>PandoraOS lief bisher erst auf zwei echten Ascent Goggles. Auf deiner kann etwas fehlen oder nicht gehen.</span></div>
+// The goggles: tried on two real pairs so far, said by itself and ticked before anything is done for them.
+const cx10Risk = (update) => askTick('Achtung: Caddx Ascent Goggles (CX10)', `<div class="beta"><b>⚠ Vor der Installation lesen</b><span>PandoraOS lief bisher erst auf zwei echten Ascent Goggles. Auf deiner kann etwas fehlen oder nicht gehen.</span></div>
     <ul><li>Fällt beim Einbau oder auf dem Rückweg im falschen Moment der Strom aus, startet die Brille vielleicht nie mehr.</li>${update ? '' : `
     <li>Es geht nur, wenn auf der Brille die Caddx-Version 18.21.10 läuft.</li>
     <li>Ab Werk hat die Brille außen keine USB-Buchse. Für den Einbau musst du eine nachrüsten.</li>
     <li>Meldet sich die Brille nicht am PC, geht der Einbau nicht.</li>`}
+    <li>Der Rückweg zu Caddx ist bisher auf einer echten Brille gelungen.</li>
+    <li>Bekannte Mängel: Die Brille zeigt ihre eigene Spannung 0,2 bis 0,3 V zu hoch an, die Akkuwarnung kommt deshalb zu spät. Aufnahmen haben keinen Ton.</li>
     <li>Ein kaputtes Gerät ersetzt dir niemand.</li></ul>`,
 'Ich habe das gelesen. Das Gerät kann für immer kaputtgehen, und ich mache es auf eigenes Risiko.', 'Weiter');
 
@@ -1492,7 +1546,7 @@ const cx10Unchecked = (info) => cx10() && V.profile?.meta.id === CX10_IDS[0] && 
 const CX10_FIRST = 'Erst prüfen: PandoraOS lässt sich auf dieser Brille nur installieren, wenn sie „Nur prüfen, nichts installieren“ bestanden hat, mit diesem Patcher und ohne die Seite seitdem neu zu laden. Installiert wurde nichts.';
 
 async function vrxGo() {
-  if (betaOff() || busy) return;
+  if (vrxLocked() || busy) return;
   if (checkOnly()) { status('vrx', `✖ ${CHECK_ONLY_SAYS}`, 'err'); return; }
   if (!vrxReady()) { // the port first: the browser hands it out only right after the click
     await vrxConnect(true);
@@ -1523,9 +1577,10 @@ async function vrxGo() {
   const plan = vrxPlan();
   const warn = plan.issues.filter((i) => i.level === 'warn').map((i) => `<li>${esc(i.text)}</li>`).join('');
   const fromStock = !V.profile.meta.describe(V.info).fpvos;
+  const pre = V.own ? /-(beta|test|t)\d/.test(V.image.parsed.versionText ?? '') : !!chosen(unit())?.beta; // as in p1.js
   await vrxFlash(V.image, 'PandoraOS auf den Ascent VRX?',
-    `<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>${cx10() ? 'PandoraOS lief bisher erst auf zwei echten Ascent Goggles. Trotz sorgfältiger Vorbereitung kann sie danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.'
-      : 'PandoraOS lief bisher noch auf keinem echten Ascent VRX ohne Pro. Trotz sorgfältiger Vorbereitung kann er danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.'}</span></div>
+    `${cx10() ? `${pre ? '<div class="beta"><b>⚠ Vorabversion</b><span>Diese Version ist noch nicht fertig getestet.</span></div>' : ''}<p>PandoraOS lief bisher erst auf zwei echten Ascent Goggles. Trotz sorgfältiger Vorbereitung kann sie danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</p>`
+      : '<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>PandoraOS lief bisher noch auf keinem echten Ascent VRX ohne Pro. Trotz sorgfältiger Vorbereitung kann er danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</span></div>'}
      ${powerNote(cx10() && !fromStock ? 'Auf dieser Brille läuft PandoraOS schon. Kernel und Gerätebaum gibt es nur einmal, sie werden nur neu geschrieben, wenn sie sich geändert haben. Fällt der Strom dabei aus, startet die Brille nicht mehr.'
       : cx10() ? 'Kernel und Gerätebaum gibt es auf dieser Brille nur einmal. Fällt der Strom gegen Ende der Installation aus (etwa im letzten Viertel), startet sie nicht mehr. Einen Weg, sie danach zu retten, haben wir nicht.'
       : 'Kernel und Gerätebaum gibt es auf diesem VRX nur einmal. Fällt der Strom gegen Ende der Installation aus (etwa im letzten Viertel), startet er nicht mehr. Retten lässt er sich dann nur noch über die serielle Schnittstelle im Gerät.')}
@@ -1563,7 +1618,7 @@ async function cx10Copy() {
   try { await navigator.clipboard.writeText(box.textContent); $('cx10-copy').textContent = T('Kopiert'); } catch { getSelection().selectAllChildren(box); }
 }
 async function cx10Check() {
-  if (betaOff() || busy || !cx10()) return;
+  if (vrxLocked() || busy || !cx10()) return;
   if (!vrxReady()) { // the port first, as in vrxGo
     await vrxConnect(true);
     if (!vrxReady()) return;
@@ -1696,13 +1751,13 @@ async function vrxToStock() {
   busy = false;
   if (await linkGone(link)) { status('vrx', `✖ ${UNIT_GONE}`, 'err'); render(); return; }
   vrxChecks();
-  await vrxFlash(image, 'Zurück auf Caddx-Firmware?', `${powerNote(cx10() ? 'Kernel und Gerätebaum gibt es auf dieser Brille nur einmal. Fällt der Strom auf dem Rückweg aus, egal wann, startet sie höchstwahrscheinlich nicht mehr. Einen Weg, sie danach zu retten, haben wir nicht. Auch der Rückweg lief bisher nur an einem Modell am PC.'
+  await vrxFlash(image, 'Zurück auf Caddx-Firmware?', `${powerNote(cx10() ? 'Kernel und Gerätebaum gibt es auf dieser Brille nur einmal. Fällt der Strom auf dem Rückweg aus, egal wann, startet sie höchstwahrscheinlich nicht mehr. Einen Weg, sie danach zu retten, haben wir nicht. Der Rückweg ist bisher erst auf einer echten Brille gelungen.'
     : 'Kernel und Gerätebaum gibt es auf diesem VRX nur einmal. Fällt der Strom auf dem Rückweg aus, egal wann, startet er höchstwahrscheinlich nicht mehr. Retten lässt er sich dann nur noch über die serielle Schnittstelle im Gerät. Auch der Rückweg lief bisher noch auf keinem echten Ascent VRX ohne Pro.')}
     <p>${esc(V.note ?? '')}</p><p>Das wird auf den VRX geschrieben. Danach startet er die Caddx-Firmware.</p><p>Den VRX an externem Strom lassen und nicht abziehen.</p>`, 'Zurückschreiben', 'Der VRX ist zurück auf der Caddx-Firmware');
 }
 
 function renderVrx() {
-  if (betaOff()) return;
+  if (vrxLocked()) return;
   const ready = vrxReady();
   $('vrx-keep').hidden = !marked(unit());
   $('vrx-unit').innerHTML = T(ready
@@ -1735,7 +1790,7 @@ $('vrx-stock').onclick = guarded('vrx', unit, vrxToStock);
 navigator.serial?.addEventListener('disconnect', (e) => { if (V.link && e.target === V.link.port && !busy) V.link.close().catch(() => {}); });
 
 for (const k of Object.keys(P1_DEVICES)) {
-  P1[k] = makeP1(k, $(`box-${k}`), { released: isReleased(k), elsewhere, stable: () => (betaOff() ? S.release?.tag ?? '' : null), api, waitJob, ask, status, log, render, busy: () => busy, setBusy: (b) => { busy = b; }, linkGone,
+  P1[k] = makeP1(k, $(`box-${k}`), { released: isReleased(k), elsewhere: (id) => { wrongDevice(id); return elsewhere(id); }, stable: () => (betaOff() ? S.release?.tag ?? '' : null), api, waitJob, ask, status, log, render, busy: () => busy, setBusy: (b) => { busy = b; }, linkGone,
     other: otherLinked, locked: () => betaOff() && !isReleased(k), show, chosen: () => chosen(P1_DEVICES[k].board), fillVersions, pick: (what, v) => { picked[what] = v; }, offline: () => S.releaseError });
 }
 P1.nexus = makeNexus($('box-nexus'), { api, waitJob, ask, status, log, render, busy: () => busy, setBusy: (b) => { busy = b; }, linkGone, mark, unmark, marked,
@@ -1759,7 +1814,7 @@ $('air-model').onchange = () => changeModel('right');
   document.documentElement.classList.add('ready'); // index.html hides the page until it is in its language
   await refresh().catch((e) => status('sd', `✖ ${e.message}`, 'err'));
   await resumeCard();
-  for (const u of ['avrx', 'cx10']) if (marked(u) && !betaOff()) { $('vrx-model').value = u; await changeModel('left'); }
+  for (const u of ['avrx', 'cx10']) if (marked(u) && (!betaOff() || isReleased(u))) { $('vrx-model').value = u; await changeModel('left'); }
   if (marked('nexus') && betaOff()) { S.airNew = await api('/api/air/new', { body: { on: true } }).then(() => true, () => false); betaLock(); } // begun without the switch
   if (marked('nexus') && (!betaOff() || S.airNew)) { $('air-model').value = 'nexus'; await changeModel('right'); } // their warning must not hide behind the VRX Pro
   loadDisks();

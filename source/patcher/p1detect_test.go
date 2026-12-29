@@ -69,7 +69,7 @@ func TestAirOpenIPC(t *testing.T) {
 		if r, err := apiAirOpenIPC(nil, nil); err != nil || r.(map[string]any)["openipc"] != want {
 			t.Error(id, r, err)
 		}
-		if r, _ := apiP1Plugged(nil, nil); want && r.(map[string]any)["p1"] != false {
+		if r, _ := apiUsbWho(nil, nil); want && len(r.(map[string]any)["devices"].([]string)) != 0 {
 			t.Error("a P1?", id)
 		}
 		if err := openipcUSB([]usbDev{{ID: id}}); (err == errAirOpenIPC) != want {

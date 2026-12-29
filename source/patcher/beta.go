@@ -158,6 +158,17 @@ func betaOnly(h func(http.ResponseWriter, *http.Request) (any, error)) func(http
 	}
 }
 
+// caddxUnitOnly: Caddx's own firmware for the way back (stock.go): open for the released one of its two
+// units, the other one, and a call that names none, stay behind the switch.
+func caddxUnitOnly(h func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error) {
+	return func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if !allowed(caddxUnit(r)) {
+			return nil, errBetaOff
+		}
+		return h(w, r)
+	}
+}
+
 // Caddx's 18.21.17 takes no image made for an older one, so the stable Air 1.12 does not go on it.
 // With such a unit at the PC the page asks for the versions that do (POST /api/air/new {"on":true}),
 // for the Ascent air units and the Nexus alone: the switch stays off, the VRX's list too, and
@@ -397,23 +408,4 @@ func sortReleases(l []*Release) []*Release {
 		return a.Published > b.Published
 	})
 	return out
-}
-
-// /api/p1/plugged: is there a P1 at the PC? Asked for by the page while the
-// switch is off, to point at it. Reads only the list of USB devices.
-func apiP1Plugged(w http.ResponseWriter, r *http.Request) (any, error) {
-	devs, err := p1USB()
-	is := false
-	for _, d := range devs {
-		is = is || strings.HasPrefix(d.ID, usbP1Stock+`\`) || strings.HasPrefix(d.ID, usbFpvos+`\FPVOS-P1-`)
-	}
-	board := p1Kind(devs)
-	for b := range p1Boards {
-		for _, d := range devs {
-			if p1Usb(b) == b && d.ID == usbFpvos+`\FPVOS-`+strings.ToUpper(b) {
-				board = b
-			}
-		}
-	}
-	return map[string]any{"p1": err == nil && is, "board": board}, nil
 }
