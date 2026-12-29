@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:34:06 +0100
+Subject: [PATCH 09/10] AP: the measured start channel is not taken once a
+ ground has logged in
+
+The scan's choice was applied at the next IRQ 5 even when a ground had
+just answered: the ground stayed on the old channel, reported a link and
+lost it 1.2 s later (virtual test bench, ascent-vrx start value 16).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/rf_device.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/rf_device.c b/src/rf_device.c
+index f4559dd..f83af75 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -3434,7 +3434,7 @@ static void ap_auto_channel(void)
+ 			if (index >= 0 && (quietest < 0 || scan_history[r].score < level)) { quietest = index; level = scan_history[r].score; }
+ 		}
+ 		if (quietest >= 0 && (unsigned)quietest != receiver.channel_index && !ap_chan_at_sweep) {
+-			ap_chan_at_sweep = 0x10000 | (unsigned)quietest; ap_info.measured_starts++;
++			ap_chan_at_sweep = 0x30000 | (unsigned)quietest; ap_info.measured_starts++;   /* 0x20000: our own start channel */
+ 		}
+ 	}
+ 	if (!ap_hop_evaluate) { return; }
+@@ -5089,7 +5089,9 @@ void ar_rf_poll(void)
+ 					if (ap_trigger_pending) { ap_place_trigger(); }
+ 					if (ap_chan_at_sweep) {
+ 						unsigned index = ap_chan_at_sweep & 0xffff;
+-						ap_chan_at_sweep = 0; ap_retune(index);
++						/* A ground logged in since the choice: it is on this channel, stay. */
++						const unsigned late = (ap_chan_at_sweep & 0x20000) && (ap_link.state != AR_AP_IDLE || ap_link.logins);
++						ap_chan_at_sweep = 0; if (!late) { ap_retune(index); }
+ 					}
+ 					/* A width switch: both ends move at the IRQ 5 of the frame
+ 					 * whose header carried TTL 1 (our command 5 is then at TTL

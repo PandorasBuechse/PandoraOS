@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PandorasBuechse <PandorasBuechse@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:42:50 +0100
+Subject: [PATCH 2/2] Ground search: no retune over an announced packet, a
+ receive DMA that never completes given up after 150 ms
+
+The retune flushes the RX engine. A packet announced (IRQ 16) after the
+IRQ loop had looked was flushed with it, its DMA then asked for anyway and
+never completed: receive_pending stayed set and the search stood still for
+good (virtual test bench, 2 of 101 start offsets around 1.545 s).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/rf_device.c        | 39 +++++++++++++++++++++++++++++++++++++--
+ tests/rf_device_test.c | 36 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+), 2 deletions(-)
+
+diff --git a/src/rf_device.c b/src/rf_device.c
+index e9b3022..1062a87 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -56,6 +56,7 @@ static uint8_t receive_buffers[4][49152] __attribute__((aligned(512)));
+  * queues them. With one, a block whose event came before the last block's
+  * DMA was taken (a busy poll loop) was dropped. */
+ static unsigned receive_head, receive_pending, receive_length, receive_user;
++static uint32_t receive_since;   /* TIMER when receive_pending last left 0 */
+ static unsigned dev_transmit_channel;
+ static uint32_t tuned_frequency[12][2];
+ static uint32_t receive_metadata;
+@@ -2205,7 +2206,8 @@ static void receive_event(void)
+ 	}
+ 	unsigned slot = (receive_head + receive_pending) & 3;
+ 	receive_queue[slot].length = length; receive_queue[slot].user = user; receive_queue[slot].metadata = metadata;
+-	receive_length = length; receive_user = user; receive_metadata = metadata; receive_pending++;
++	receive_length = length; receive_user = user; receive_metadata = metadata;
++	if (!receive_pending++) { receive_since = read32(TIMER); }
+ 	ar_cache_flush(receive_buffers[slot], length);
+ 	barrier();
+ 	field(0xbec0020, (uint32_t)(uintptr_t)receive_buffers[slot]);
+@@ -2858,6 +2860,36 @@ static void receive_complete(void)
+ 	dev_mcs_reset_rx();
+ }
+ 
++/* A packet announced (16) or finished (13), not taken yet. */
++static unsigned receive_latched(void)
++{
++	return (read8(0xe0801000u + irq_vector(16) * 4) | read8(0xe0801000u + irq_vector(13) * 4)) & 1;
++}
++/* A receive DMA takes microseconds. One whose completion never comes (its
++ * packet flushed between the announcement and the DMA, say) held the channel
++ * search, the width and the frame switch for good. Past the limit the RX
++ * engine is flushed, as for an MCS reset, and only once it has acknowledged
++ * are the slots given up; the next packet takes the slot after them, so a
++ * write still on its way meets no new packet. No acknowledgement: the slots
++ * stay owned and the limit runs again. The ground only: the AP re-arms its
++ * receiver at a sweep, not in the middle of a frame. */
++#define RECEIVE_STUCK_MS 150u
++static void receive_abandon_stuck(void)
++{
++	if (!receive_pending || receive_latched() ||
++	    (uint32_t)(read32(TIMER) - receive_since) < RECEIVE_STUCK_MS * 40000) { return; }
++	field(0x8000101, 1); field(0x80c0201, 1);
++	int result = wait_bits(BB + 0xfa8, 0x100, 0x100, 2000);
++	if (!result) {
++		/* Finished while the engine was brought to rest: that slot's. */
++		if (read8(0xe0801000u + irq_vector(13) * 4) & 1) { irq_ack(13); }
++		lifecycle.cancelled_rx += receive_pending;
++		receive_head = (receive_head + receive_pending) & 3; receive_pending = 0;
++	} else { receive_since = read32(TIMER); }
++	field(0x80c0201, 0); field(0x8000101, 0);
++	if (!result) { dev_mcs_reset_rx(); }
++}
++
+ /* A width switch across 40 MHz has no later frame to wait for: the frame
+  * changes with it, and an end that moves a frame after the other runs a
+  * frame the other does not (the ground's link drops, ~1 s). A receive still
+@@ -5447,6 +5479,7 @@ void ar_rf_poll(void)
+ 			if (tracing) { phy_trace_finish(&trace, index); }
+ 		}
+ 	receive_iterations++;
++	if (automatic_recovery()) { receive_abandon_stuck(); }
+ 	uint32_t now = read32(TIMER);
+ 	uint64_t elapsed = elapsed_ticks();
+ 	unsigned expired = receive_milliseconds && (elapsed >= (uint64_t)receive_milliseconds * 40000 || receive_iterations >= 1000000);
+@@ -5469,7 +5502,9 @@ void ar_rf_poll(void)
+ 			 * DMA ownership and an admitted transition always prevent retuning. */
+ 			unsigned grace = search_candidate_seen &&
+ 				(uint32_t)(now - search_candidate_started) < 2 * receiver.search_frame_us * 40;
+-			receiver.search_suspended = dev_active || receiver.acquisition_ready || receive_pending || grace;
++			/* Nor may the flush below take a packet announced since the IRQ
++			 * loop looked: its DMA, asked for afterwards, never completes. */
++			receiver.search_suspended = dev_active || receiver.acquisition_ready || receive_pending || receive_latched() || grace;
+ 		} else {
+ 			unsigned candidate_headers = receiver.fch_locked;
+ 			if (receive_operation == 51) { candidate_headers -= receiver.empty_control_headers; }
+diff --git a/tests/rf_device_test.c b/tests/rf_device_test.c
+index 4295c08..6986c80 100644
+--- a/tests/rf_device_test.c
++++ b/tests/rf_device_test.c
+@@ -21,6 +21,7 @@ static unsigned inject_receive, injected, inject_command, inject_header;
+ static unsigned check_header_bank, header_bank_reads, header_bank0_reads;
+ static unsigned inject_valid;
+ static unsigned delay_dma;
++static unsigned inject_late;
+ static unsigned complete_dma_reads;
+ static unsigned measurement_banks;
+ static unsigned trace_register_reads, volatile_register_reads, register_reads;
+@@ -123,6 +124,10 @@ uint32_t ar_rf_test_read(uint32_t address)
+ 	if (address == 0xe0801168 && inject_header && ar_rf_information()->phase == AR_RF_RECEIVING) {
+ 		*reg(address) |= 1; inject_header = 0;
+ 	}
++	/* A packet announced (16) just after the IRQ loop looked: at the loop's last source. */
++	if (address == 0xe080117c && inject_late && ar_rf_information()->phase == AR_RF_RECEIVING) {
++		*reg(0xe0801170) |= 1; inject_late = 0;
++	}
+ 	return *reg(address);
+ }
+ void ar_rf_test_write(uint32_t address, uint32_t value)
+@@ -2097,6 +2102,37 @@ int main(void)
+ 	assert(search->admission_rejects == 1 && !search->acquisition_ready);
+ 	assert(search->search_restarts == restarts + 1 && search->channel_index == 1);
+ 	assert_channel_plls(5805000);
++	/* A packet announced between the IRQ loop and the retune: the retune
++	 * waits for it, the packet is taken whole. */
++	{
++		const struct ar_rf_lifecycle_info *life = ar_rf_lifecycle_information();
++		restarts = search->search_restarts;
++		unsigned events = search->receive_events, packets = search->packets, given_up = life->cancelled_rx;
++		ticks += 21 * 40000; inject_late = 1; ar_rf_poll();
++		assert(!inject_late && search->search_suspended && search->search_restarts == restarts);
++		ar_rf_poll();
++		assert(search->receive_events == events + 1 && search->search_restarts == restarts);
++		ar_rf_poll();
++		assert(search->packets == packets + 1 && search->search_restarts == restarts + 1);
++		/* A DMA that never completes: the search goes on after the limit, not
++		 * before, and not while the RX engine does not acknowledge its flush. */
++		delay_dma = 1; irq(16); assert(search->receive_events == events + 2);
++		ticks += 145 * 40000; ar_rf_poll();
++		assert(search->search_suspended && life->cancelled_rx == given_up);
++		uint32_t idle_bits = *reg(0x0a110fa8); *reg(0x0a110fa8) = 0;
++		ticks += 6 * 40000; ar_rf_poll();
++		assert(search->search_suspended && search->search_restarts == restarts + 1 && life->cancelled_rx == given_up);
++		assert(!(*reg(0x0a110800) & 2) && !(*reg(0x0a11080c) & 4));
++		*reg(0x0a110fa8) = idle_bits;
++		ticks += 151 * 40000; ar_rf_poll();
++		assert(life->cancelled_rx == given_up + 1 && search->search_restarts == restarts + 2);
++		assert(!(*reg(0x0a110800) & 2) && !(*reg(0x0a11080c) & 4));
++		/* The next packet is its own, not the lost one's. */
++		unsigned valid = search->mac_valid_packets;
++		delay_dma = 0; irq(16); ar_rf_poll();
++		assert(search->mac_valid_packets == valid + 1 && search->invalid_packets == 0);
++		assert_channel_plls(5805000);
++	}
+ 	/* Admission on the second channel sees the updated DEV channel index,
+ 	 * releases TX and prevents further scan retuning. */
+ 	candidates[1] = 1; memcpy(candidates+2,control+8,4);
