@@ -12,6 +12,7 @@ package main
 // Any failure blocks the flash; there is no override.
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
@@ -19,10 +20,11 @@ import (
 	"hash/crc32"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 const (
-	airUbiOffset   = 7910305  // where the fpv UBI volume starts in it
+	airUbiOffset   = 7910305 // where the fpv UBI volume starts in it
 	ubiPEB         = 131072
 	ubifsFlgFixup  = 0x04
 	ubifsNodeMagic = 0x06101831
@@ -47,9 +49,27 @@ type AirVerdict struct {
 	MD5    string  `json:"md5"`
 	Size   int     `json:"size"`
 	Checks []Check `json:"checks"`
+	App    string  `json:"app"` // airApp
 }
 
+// checkAirImage: for the Lite and Lite+. The Nexus's image has the same form and would pass,
+// but it is another board's.
 func checkAirImage(name string, b []byte) AirVerdict {
+	v := checkAir(name, b)
+	if app := nexusApp(b); app != "" {
+		v.Checks = append(v.Checks, Check{"Modell", false, "Dieses Image ist für den Caddx Nexus X5 / X5S. Dafür oben das richtige Gerät auswählen."})
+		return finish(v)
+	} else if strings.HasPrefix(airApp(b), "PandoraOS Air ") && binary.LittleEndian.Uint32(b[16:]) == 17 {
+		// Air from 1.14 on: Caddx's 18.21.17 as it is, and nothing that a power cut could leave dead
+		free := b[0x15] == 0 && b[0x21] == 0
+		v.Checks = append(v.Checks, Check{"Bootlader", free, map[bool]string{true: "wird nicht angefasst", false: "würde überschrieben"}[free]},
+			Check{"Kernel und System", sha256hex(b[0x80:airUbiOffset]) == nexusSystemSHA, "müssen genau die von Caddx sein"})
+		return finish(v)
+	}
+	return v
+}
+
+func checkAir(name string, b []byte) AirVerdict {
 	v := AirVerdict{Size: len(b)}
 	sum := md5.Sum(b)
 	v.MD5 = hex.EncodeToString(sum[:])
@@ -156,4 +176,35 @@ func allFF(b []byte) bool {
 		}
 	}
 	return true
+}
+
+// airApp: what the unit will say it runs once this image is on it: PandoraOS's
+// own version ("PandoraOS Air 1.13"), airStock for Caddx's image, "" if the image
+// does not tell. The firmware's name is the same for all of them.
+const airStock = "caddx"
+
+const airStockSHA = "78d9e73ce8ffe3b42991b12cdecca0b7b1140c3f8cbbba484deeedae51301907"
+
+func airApp(b []byte) string {
+	if len(b) <= airUbiOffset {
+		return ""
+	}
+	raw := append([]byte(nil), b...) // Caddx's, with or without the marks to write boot loader and environment
+	raw[0x15], raw[0x21] = 1, 1
+	if h := sha256hex(raw); h == airStockSHA || h == nexusStockSHA {
+		return airStock
+	}
+	t, err := readUBIFS(b[airUbiOffset:])
+	if err != nil {
+		return ""
+	}
+	// only fpvOS's own updater says the version; with Caddx's in the image the unit answers like Caddx's firmware
+	if !bytes.Contains(t["fpv/ar_fpvhs_upgrade"], []byte("fpv/air/VERSION")) {
+		return ""
+	}
+	v, _, _ := strings.Cut(string(t["fpv/air/VERSION"]), "\n")
+	if v = strings.TrimSpace(v); len(v) > 31 { // the updater's field
+		v = strings.TrimSpace(v[:31])
+	}
+	return v
 }

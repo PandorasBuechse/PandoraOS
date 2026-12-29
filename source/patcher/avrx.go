@@ -8,6 +8,10 @@ package main
 // its NAND partition userapp0 (OTRA, LZO segments) -> UBI volume "userapp"
 // (a SquashFS) -> the file's LZ4 blocks, which the bundle's root filesystem
 // keeps as stored (uncompressed) deflate blocks, so a fill can put them in.
+//
+// 1.12.4: the package comes from p1build.go now, with fpvOS's public package as
+// the base; no recipe of this kind is taken any more. What follows only reads
+// Caddx's image, should a recipe need a file of it again.
 
 import (
 	"bytes"
@@ -15,14 +19,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net/http"
-	"os"
-	"regexp"
 
 	lzo "github.com/rasky/go-lzo"
 )
-
-var avrxNameRe = regexp.MustCompile(`^PandoraOS-[A-Za-z0-9._-]+-AscentVRX\.fwu$`)
 
 // otraPart: a NAND partition of a Caddx Ascent VRX image (ASW header, OTRA
 // table, LZO segments) as the image writes it; 0xff where it writes nothing.
@@ -205,25 +204,4 @@ func lz4Block(src []byte, n int) ([]byte, error) {
 		return nil, bad
 	}
 	return out, nil
-}
-
-// /api/vrx/file: the Ascent VRX bundle built from its recipe, checked again.
-func apiVrxFile(w http.ResponseWriter, r *http.Request) (any, error) {
-	mu.Lock()
-	s := avrxSrc
-	mu.Unlock()
-	if s == nil {
-		return nil, errors.New("noch keine Firmware für den Ascent VRX gebaut")
-	}
-	b, err := os.ReadFile(s.Path)
-	if err != nil {
-		return nil, err
-	}
-	if sha256File(s.Checked) == "" || sha256hex(b) != sha256File(s.Checked) {
-		return nil, errors.New("die gebaute Firmware ist nicht mehr die geprüfte")
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-File-Name", s.Name)
-	w.Write(b)
-	return nil, nil
 }

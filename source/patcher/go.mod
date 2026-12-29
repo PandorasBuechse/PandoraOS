@@ -6,7 +6,8 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/rasky/go-lzo v0.0.0-20261012164727-ad21c35a1111
 	github.com/ulikunitz/xz v0.5.12
-	golang.org/x/sys v0.49.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/sys v0.51.0
 	modernc.org/libc v1.83.0
 	modernc.org/libz v0.24.0
 )

@@ -3,8 +3,9 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -41,54 +42,19 @@ func startHiddenPowershell(script string, args ...string) error {
 	return nil
 }
 
-// asList: ConvertTo-Json gives an object for one item and an array for more.
-func asList(out []byte, v any) error {
-	s := strings.TrimSpace(string(out))
-	if s == "" {
-		s = "[]"
-	}
-	if !strings.HasPrefix(s, "[") {
-		s = "[" + s + "]"
-	}
-	return json.Unmarshal([]byte(s), v)
-}
+// What is asked of Windows; the test on a real PC runs the same text.
+const listPS = `Get-Disk | Where-Object { ($_.BusType -in 'USB','SD','MMC') -and -not $_.IsBoot -and -not $_.IsSystem -and $_.Size -gt 0 } | ` +
+	`ForEach-Object { $n=$_.Number; $p=@(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { [string]$_.DriveLetter -match "^[A-Za-z]$" } | ForEach-Object { [pscustomobject]@{L=[string]$_.DriveLetter; O=[int64]$_.Offset; S=[int64]$_.Size} }); ` +
+	`$m=[string](Get-CimInstance Win32_DiskDrive -Filter "Index=$n" -ErrorAction SilentlyContinue).MediaType; ` +
+	`[pscustomobject]@{Number=$n; Name=$_.FriendlyName; Size=[int64]$_.Size; Bus=[string]$_.BusType; Serial=[string]$_.SerialNumber; Media=$m; Parts=$p} } | ConvertTo-Json -Depth 4`
 
-// listDisks: removable cards only (USB, SD, MMC), never the system or boot
-// disk, nothing over 1 TB. The PC's own disks do not appear at all.
-func listDisks() ([]Disk, error) {
-	out, err := powershell(`Get-Disk | Where-Object { ($_.BusType -in 'USB','SD','MMC') -and -not $_.IsBoot -and -not $_.IsSystem -and $_.Size -gt 0 -and $_.Size -lt 1TB } | ` +
-		`ForEach-Object { $n=$_.Number; $l=@(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { [string]$_.DriveLetter -match "^[A-Za-z]$" } | ForEach-Object { [string]$_.DriveLetter }); ` +
-		`[pscustomobject]@{Number=$n; Name=$_.FriendlyName; Size=[int64]$_.Size; Bus=[string]$_.BusType; Serial=[string]$_.SerialNumber; Letters=$l} } | ConvertTo-Json -Depth 3`)
+// allDisks: USB, SD and MMC only, never the system or boot disk (disk.go sorts them).
+func allDisks() ([]Disk, error) {
+	out, err := powershell(listPS)
 	if err != nil {
 		return nil, err
 	}
-	var raw []struct {
-		Number  int
-		Name    string
-		Size    int64
-		Bus     string
-		Serial  string
-		Letters any
-	}
-	if err := asList(out, &raw); err != nil {
-		return nil, err
-	}
-	var ds []Disk
-	for _, r := range raw {
-		d := Disk{Number: r.Number, Name: strings.TrimSpace(r.Name), Size: r.Size, Bus: r.Bus, Serial: strings.TrimSpace(r.Serial)}
-		switch l := r.Letters.(type) {
-		case string:
-			d.Letters = []string{l}
-		case []any:
-			for _, x := range l {
-				if s, ok := x.(string); ok {
-					d.Letters = append(d.Letters, s)
-				}
-			}
-		}
-		ds = append(ds, d)
-	}
-	return ds, nil
+	return disksFrom(out)
 }
 
 func volumeRoot(letter string) string { return letter + `:\` }
@@ -127,7 +93,7 @@ func formatDvr(n int, p dvrPart) error {
 	if p.Fresh {
 		fresh = "$true"
 	}
-	_, err := powershell(fmt.Sprintf(`$n=%d; $off=%d; $fresh=%s
+	out, err := powershell(fmt.Sprintf(`$n=%d; $off=%d; $fresh=%s
 Update-Disk -Number $n -ErrorAction SilentlyContinue
 $p=$null
 for ($i=0; $i -lt 30 -and -not $p; $i++) {
@@ -138,7 +104,17 @@ if (-not $p) { throw 'die neue Partition taucht in Windows nicht auf' }
 if ($fresh) { $p | Format-Volume -FileSystem exFAT -NewFileSystemLabel dvr -Confirm:$false -Force -ErrorAction Stop | Out-Null }
 Set-Partition -DiskNumber $n -PartitionNumber $p.PartitionNumber -NoDefaultDriveLetter $false -ErrorAction SilentlyContinue
 $p = Get-Partition -DiskNumber $n -PartitionNumber $p.PartitionNumber
-if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) { Add-PartitionAccessPath -DiskNumber $n -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction SilentlyContinue }`, n, p.Offset, fresh))
+# 1.12.4: some built-in card readers (Windows 10) ended up without a letter, and then no card showed up in them - look again, up to five times
+for ($i=0; $i -lt 5 -and (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0); $i++) {
+  if ($i) { Start-Sleep -Seconds 1; Update-Disk -Number $n -ErrorAction SilentlyContinue }
+  Add-PartitionAccessPath -DiskNumber $n -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction SilentlyContinue -ErrorVariable why
+  $q = Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { $_.Offset -eq $off }
+  if ($q) { $p = $q }
+}
+if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) { 'no drive letter: ' + [string]$why }`, n, p.Offset, fresh))
+	if s := strings.TrimSpace(string(out)); s != "" {
+		log.Printf("dvr partition: %s", s)
+	}
 	return err
 }
 
@@ -245,6 +221,14 @@ func documentsDir() string {
 	return h
 }
 
+func downloadsDir() string {
+	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil {
+		return p
+	}
+	h, _ := os.UserHomeDir()
+	return h + `\Downloads`
+}
+
 func cacheDir() string {
 	if p, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0); err == nil {
 		return p + `\PandoraOS-Patcher`
@@ -272,3 +256,13 @@ func openBrowser(url string) {
 }
 
 func openFolder(p string) { exec.Command("explorer.exe", p).Start() }
+
+// hideWindow: no console window for a program started here.
+func isFull(err error) bool {
+	var e syscall.Errno
+	return errors.As(err, &e) && (e == 112 || e == 39) // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+}
+
+func hideWindow(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+}
