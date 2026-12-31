@@ -14,7 +14,7 @@ Everything still being tested is in here. The VRX Pro, P1 HD VRX, P1 VRX Nano, V
 
 > **⚠ The beta isn’t finished.** In the worst case your device won’t start again and is bricked. You do this at your own risk.
 
-> **⚠ P1 AIO, Nexus X5/X5S, SteadyDigital, Draco VRX and VR04 HD Pro: PandoraOS has never run on a real device.** All of it has only been checked on a PC. Your device can break for good, and then there may be no way back either. Only install it if you can write the device off.
+> **⚠ P1 AIO, SteadyDigital, Draco VRX and VR04 HD Pro: PandoraOS has never run on a real device.** All of it has only been checked on a PC. Your device can break for good, and then there may be no way back either. Only install it if you can write the device off.
 
 #### What does beta mean?
 
@@ -39,7 +39,7 @@ On **all devices but the VRX Pro** the internal memory gets written. If that goe
 - **Caddx Ascent Goggles**: **⚠ Ascent Goggles: the power must not fail while installing.** If it does, the goggles can be bricked. The way back to the Caddx firmware has worked for one tester on real goggles so far, otherwise it was only checked on simulated devices. The goggles must run exactly Caddx 18.21.10. You need the patcher for Windows, a USB connection (there is no USB port on the outside from the factory) and external power. Since 2.0.1 you no longer need the beta switch for it.
 - **Back to the original firmware** (all but the Ascent Goggles): connect the device over USB, pick it in the patcher and choose the way back to the original firmware. The patcher starts the copy that is still on the device. If that copy is damaged, there is no way back.
 
-The packages for the air units P1 Air Unit and Nexus still come from [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). What is new in 1.12.6 is [further down](#new-1126).
+The package for the P1 Air Unit still comes from [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). What is new in 1.12.6 is [further down](#new-1126).
 
 #### In since 1.12.5 Beta 3
 
@@ -53,7 +53,7 @@ What was new for the VRX Pro and the Ascent Lite+ in the betas is now in the nor
 
 - **Ascent Lite without the plus**: the Lite+ package is meant for it too. Two people have now flown a real Lite with a VRX Pro running PandoraOS, one with Air 1.14, the other with the Caddx firmware on the air unit.
 - **BETAFPV P1 AIO**: **installing is locked since 1.12.8** until the way back has been tested on a real board. Going back to BETAFPV still works. About the beta so far: it needs BETAFPV firmware 2.1.2, with any other the patcher stops. If you have changed the board’s password, it asks for it. The original firmware stays on the board, and the patcher starts PandoraOS as a trial first before making it permanent.
-- **Caddx Nexus X5/X5S**: the first version for this AIO, with its own package of Air 1.14. It needs Caddx firmware 18.21.17 or 18.21.18. Only the video transmitter gets written, the patcher just reads the flight controller. Betaflight and your settings there stay as they are.
+- **Caddx Nexus X5/X5S**: the first version for this AIO, with its own package of Air 1.14. It needs Caddx firmware 18.21.17 or 18.21.18. Only the video transmitter gets written, the patcher just reads the flight controller. Betaflight and your settings there stay as they are. The package isn’t available right now. It did install on a real X5S, but it never connected to the VRX. A new version is being tested.
 - **P1 HD VRX and Ascent VRX (not the Pro)**: if the link drops after a live picture, the screen now says “Searching for air unit …”. Until now it stayed black. The log has more in it for finding faults.
 - **Safer update for the Ascent VRX (not the Pro)**: it has only one copy of its kernel and device tree. Until now every update rewrote both, and a power failure at that moment could brick it. Now they’re left alone if nothing in them has changed. The first installation, the way back and the update from Beta 1 still write them, so the power must not fail there.
 - **Protection with OpenIPC**: if OpenIPC is running on a Caddx air unit or the P1 AIO, the patcher and the phone app write nothing. Go back to the original firmware with OpenIPC’s own tool first. Otherwise the original firmware that’s still on the device could be overwritten.
@@ -98,7 +98,7 @@ As of 29 December 2026. “Has run” only lists what worked on real devices, mi
 | **BETAFPV P1 Air Unit** (beta only) | Nothing, no feedback yet | Everything. Only with the camera SC231AI (board marked SMX-231). If yours says M25007, don’t install it. |
 | **Caddx Ascent VRX (not the Pro)** (beta only) | With an Ascent Lite (Air 1.14) about 7 minutes in 1080p60, 1 picture lost, 68 °C. | Whether recordings play on the device hasn’t been reported yet. If the power fails during the first installation, the update from Beta 1 or the way back, it may not start again. |
 | **BETAFPV P1 AIO** (beta only) | Nothing, never on a real device. Installing is locked since 1.12.8. | Everything. Made for the camera SC231AI, nobody has tried it with the NT99235. |
-| **Caddx Nexus X5/X5S** (beta only) | Nothing, never on a real device | Everything. The patcher lists it as “Caddx Nexus X5 / X5S AIO”. |
+| **Caddx Nexus X5/X5S** (beta only) | Installed on a real X5S, but no connection | Everything. No package available right now, a new version is being tested. |
 | **Skyzone SteadyDigital** (beta only) | Nothing, never on a real device | Everything. If the power fails while the firmware is being switched, the device is dead. |
 | **HGLRC Draco VRX** (beta only) | Nothing, never on a real device | Everything. The same weak spot as the SteadyDigital. |
 | **BETAFPV VR04 HD Pro** (beta only) | Nothing, never on a real device | Everything. Riskier than the VR04 HD, because it is installed in two steps. |
@@ -110,7 +110,7 @@ As of 29 December 2026. “Has run” only lists what worked on real devices, mi
 2. **Pick your language:** Top right: English, German, French, Spanish, Italian, Chinese or Japanese.
 3. **Flip the beta switch:** The big switch is under **More options** and is off by default. Once the box opens, you see the devices that are still being tested, and older versions.
 4. **VRX:** Pick your device on the left, then the version: 2.0 for the VRX Pro, 2.0.1 for the P1 HD VRX, P1 VRX Nano and Ascent Goggles, 1.12.6 for all others. **P1 HD VRX, P1 VRX Nano, Ascent VRX (not the Pro), SteadyDigital, Draco VRX, VR04 and Ascent Goggles:** install over USB and keep the unit on external power the whole time. **VRX Pro:** patch the SD card. Everything on the card is erased, the patcher offers a backup first.
-5. **Air unit:** **Ascent Lite+ and Lite:** if Air 1.14 is already on it, there’s nothing to do. From Air 1.12 on, the VRX offers the update to 1.14 over the radio. For anything older, or if you want the new radio firmware too, pick version 2.0 on the right in the patcher, click **Version from GitHub** and flash it by USB. **P1 Air Unit:** pick it on the right with version 1.12.5 Beta 2 (the list says `1.12.4 (v1.12.5-beta2)`) and install over USB. Its package is the same as in Beta 1, so it’s still called PandoraOS-1.12.4-P1-Air. **P1 AIO:** installing is locked since 1.12.8. **Nexus X5/X5S:** props off, antenna on, and point a fan at the board. Then pick it on the right with version 1.12.5 Beta 2, install over USB and do exactly what the patcher says. Don’t unplug the cable or power until the patcher says so.
+5. **Air unit:** **Ascent Lite+ and Lite:** if Air 1.14 is already on it, there’s nothing to do. From Air 1.12 on, the VRX offers the update to 1.14 over the radio. For anything older, or if you want the new radio firmware too, pick version 2.0 on the right in the patcher, click **Version from GitHub** and flash it by USB. **P1 Air Unit:** pick it on the right with version 1.12.5 Beta 2 (the list says `1.12.4 (v1.12.5-beta2)`) and install over USB. Its package is the same as in Beta 1, so it’s still called PandoraOS-1.12.4-P1-Air. **P1 AIO:** installing is locked since 1.12.8. **Nexus X5/X5S:** there is no package to install right now. The old one never connected, a new version is being tested.
 6. **Check and test:** SYSTEM › Version should say `2.0.1` (P1 HD VRX, P1 VRX Nano) or `1.12.6`, on the VRX Pro `2.0` is under INFO//WI-FI, on the Ascent Goggles it says `2.0.1`, and with the Ascent Lite+, Lite and Nexus INFO › Air App says `pandora-1.14`. Then props off first, with a fan on the air unit: does it connect, is the picture there, does it come back after you power-cycle the air unit, do the menu and recording work? Don’t skip the fan, an Ascent Lite+ got to 86 °C without good airflow. After that fly close and low, over open ground.
 
 ![The beta switch in the patcher: an open box with neon drones](docs/media/beta-schalter-en.jpg)
