@@ -848,4 +848,4 @@ GNU GPL v3 like fpvOS ([LICENSE](LICENSE)). All changes, the patcher and the bui
 
 **Radio:** You set transmit power, region and channels yourself. Follow your country’s rules for transmitting. In Germany 25 mW EIRP is allowed on 5.8 GHz without an amateur radio licence.
 
-PandoraOS is a private hobby project and not an official product of Uncrashed, Caddx, BETAFPV, Skyzone, HGLRC, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. The YouTube videos carry an affiliate link to the Caddx shop that earns me a small commission. All trademarks belong to their owners and are only named to describe which devices PandoraOS is meant for. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
+PandoraOS is a private hobby project and not an official product of Uncrashed, Caddx, BETAFPV, Skyzone, HGLRC, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics or the fpvOS project. All trademarks belong to their owners and are only named to describe which devices PandoraOS is meant for. [Privacy](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)

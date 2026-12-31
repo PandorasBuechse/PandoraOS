@@ -848,4 +848,4 @@ GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die
 
 **Funk:** Sendeleistung, Region und Kanäle stellst du selbst ein. Beachte beim Senden die Regeln deines Landes. In Deutschland sind auf 5,8 GHz ohne Amateurfunklizenz 25 mW EIRP erlaubt.
 
-PandoraOS ist ein privates Hobbyprojekt und kein offizielles Produkt von Uncrashed, Caddx, BETAFPV, Skyzone, HGLRC, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics oder dem fpvOS-Projekt. Unter den YouTube-Videos steht ein Partnerlink zum Shop von Caddx, über den ich eine kleine Provision bekomme. Alle Marken gehören ihren Inhabern und werden hier nur genannt, um zu beschreiben, für welche Geräte PandoraOS gedacht ist. [Datenschutz](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
+PandoraOS ist ein privates Hobbyprojekt und kein offizielles Produkt von Uncrashed, Caddx, BETAFPV, Skyzone, HGLRC, Walksnail, Artosyn, HiSilicon, Rockchip, Ultralytics oder dem fpvOS-Projekt. Alle Marken gehören ihren Inhabern und werden hier nur genannt, um zu beschreiben, für welche Geräte PandoraOS gedacht ist. [Datenschutz](https://pandorasbuechse.github.io/PandoraOS/datenschutz.html)
