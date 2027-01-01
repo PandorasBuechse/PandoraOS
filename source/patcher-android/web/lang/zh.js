@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Simplified Chinese: the texts of the page (i18n.js), of the settings (catalog_en.js) and of the
 // flasher (fpvos_de.js). Terms and menu names as in the firmware (hud/lang_zh.inc).
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """The VRX's settings file as shipped in the PandoraOS image: the stock
 fpvOS keys, the catalogue's defaults, padded with comment lines to a fixed
 size so the patcher can write other values into the same blocks.

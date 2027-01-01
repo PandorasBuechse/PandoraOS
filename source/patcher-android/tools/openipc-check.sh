@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # Runs on a P1 under OpenIPC (p1openipc.go): what is on its two banks. $1: the
 # file system OpenIPC's root is, squashfs (HD VRX) or ubifs (air unit).
 # Writes to neither bank: the other one's UBI is attached, its root mounted

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The phone's page for everything on a USB cable: the PC's page (index.html, app.js) with
 // the phone's USB port behind it, and only the parts that have to do with a cable.
 import './handy-serial.js';

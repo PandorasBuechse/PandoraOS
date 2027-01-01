@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Caddx Nexus X5 / X5S (the "Nexus 5XS AIO"), a beta: PandoraOS for its video part
 // over USB. The flight controller on the same board is only ever asked which one it
 // is (fcread.js), before the first installation. Everything goes through the fpvOS

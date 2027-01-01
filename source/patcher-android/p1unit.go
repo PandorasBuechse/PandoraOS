@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // The BETAFPV ground units (P1 HD VRX, VR04 HD, VR04 HD Pro) look alike on USB, and fpvOS's

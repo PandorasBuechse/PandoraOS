@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.12.3: the BETAFPV P1 (HD VRX on the left, Air on the right) and the units installed like it. Which of them are a beta: freigabe.js.
 // One button: the patcher sees what runs on the unit and does what that needs.
 //   OpenIPC   -> back to BETAFPV's firmware (p1openipc.go), power off and on

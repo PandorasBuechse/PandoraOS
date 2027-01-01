@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """Which files of an image lie in the recipe in the clear (their bytes are in the
 skeleton, not fetched from the user's Caddx zip / the SDK)?
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """make-pandora-p1.py BASE.fwu FINISHED.fwu OUT.pandora-p1 [LABEL-VERSION]
 
 Our part of a finished P1 package (tools/p1/pack.py), without the parts of BETAFPV and

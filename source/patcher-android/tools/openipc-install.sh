@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # Runs on a P1 under OpenIPC (p1openipc_stock.go): BETAFPV's own image, already
 # in /tmp, onto the bank OpenIPC does not run from, with OpenIPC's own
 # sysupgrade. $1 "room": is there space for $2 bytes? $1 "write": $2 the image's

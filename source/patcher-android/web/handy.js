@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The phone's page: a card in a USB reader for the VRX Pro. The work is done by the
 // program behind it (handy.go); this shows it and asks.
 import { T, TX, texts, LANG } from './i18n.js';

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Which flight controller is it? Only asks (Betaflight's MSP), never sets anything:
 // the five requests below are all this file can send. The Nexus X5 and X5S differ
 // in the gyro alone, and the video part does not know it.

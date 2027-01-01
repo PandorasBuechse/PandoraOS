@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Französisch. Schlüssel wie in i18n.js, catalog_en.js und fpvos_de.js; prüfen mit pruefe.py fr.
 export const STRINGS = {
   "⚠ Strom jetzt auf keinen Fall trennen!": "⚠ Ne coupe surtout pas l’alimentation maintenant !",

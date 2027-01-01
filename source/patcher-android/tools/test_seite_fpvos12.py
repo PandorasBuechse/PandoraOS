@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_fpvos12.py - P1 HD VRX, P1 VRX Nano und P1 Air mit fpvOS 2026.12 (nennt seinen Gerätebaum) und ein Paket mit rootfs.cpio.gz:
 Die App muss anhalten, bevor sie etwas schreibt oder umschaltet. Echte Seite im Chromium, Gerät und Flasher sind nachgestellt."""
 import functools, http.server, json, os, sys, threading

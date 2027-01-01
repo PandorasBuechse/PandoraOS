@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // What may not be flashed over: asked of Caddx's air units before anything is sent.
 import { CMD, LinkLostError, TimeoutError, deviceModeOf } from './fpvos/transports/ascent.js';
 

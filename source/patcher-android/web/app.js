@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // PandoraOS Patcher page. The SD card goes through this program's backend
 // (/api); the air unit is flashed right here over Web Serial with the fpvOS
 // Flasher's modules (./fpvos, unchanged), after the backend's brick check.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The phone's own texts: German, English, Spanish, Italian, French, Chinese, Japanese.
 // Everything else on the page and from the program comes from i18n.js. $1, $2: a value.
 import { T, LANG, more } from './i18n.js';

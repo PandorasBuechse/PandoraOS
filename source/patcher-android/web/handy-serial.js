@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The phone's stand-in for the browser's Web Serial: Android's WebView has none. The app
 // drives the USB port, the program behind the page hands the bytes over (/api/serial/,
 // handy_usb.go). To the page it looks like navigator.serial, so everything that checks and

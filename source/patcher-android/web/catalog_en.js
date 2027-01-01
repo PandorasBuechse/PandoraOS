@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.11 (English): the settings page in English. The catalogue comes from the
 // .pandora file (written in German); this gives each group, setting and
 // option its English text by key and value. A key not here keeps the German

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # Runs on a P1 under OpenIPC, after openipc-check.sh said yes (p1openipc.go):
 # $1 OpenIPC's bank, $2 stock's bank, $3 /dev/ubiN OpenIPC runs from.
 # The order is what keeps a power cut harmless: first the bank to start from,

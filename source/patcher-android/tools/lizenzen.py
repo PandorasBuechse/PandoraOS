@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """lizenzen.py - web/lizenzen.txt: die Lizenztexte von allem Fremden, das in der Handy-App steckt. Nach jeder Änderung an go.mod neu laufen lassen."""
 import glob, os, subprocess
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); E = dict(os.environ, GOOS='android', GOARCH='arm64', CGO_ENABLED='0')

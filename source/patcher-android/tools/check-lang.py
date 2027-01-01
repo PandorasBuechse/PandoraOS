@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """check-lang.py [--source OUT.json]   (needs playwright with Chromium)
 
 The page's texts in its seven languages. Loads web/ in Chromium and reports

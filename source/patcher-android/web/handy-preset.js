@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The settings page for the phone: presetDialog and what it needs, as in app.js (keep both alike).
 import { T, TX, byGerman, LANG, L } from './i18n.js';
 import { GROUPS_EN, ITEMS_EN, FIX } from './catalog_en.js';

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The devices that need no beta switch, by the program's names for them (assetRe in beta.go). One line per
 // device. This list is the only place: the page imports it, the program (beta.go) and tools/release_pruefen.py read it.
 // BETAFPV P1 HD VRX and P1 VRX Nano: without the two slashes they need no switch, with them they stay a beta.

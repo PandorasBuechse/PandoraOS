@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # Which BETAFPV ground unit is this? Reads only. For the unit's own fpvOS updater, running from memory
 # (its device tree fits every unit), or for an installed fpvOS/PandoraOS (its tree is the unit's).
 # BETAFPV's firmware finds the screen at its first start and keeps the answer in the calibration

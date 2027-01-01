@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The page and the program are written in German; T() turns a German text
 // (static, built from parts, or sent by the program) into the page's language by
 // its phrases, longest first. P holds them in English; lang/<xx>.js the other
