@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // 1.5.1: back to the Caddx firmware on an air unit whose second bank no longer
@@ -29,10 +32,10 @@ var caddxURLs = []string{"https://drive.usercontent.google.com/download?id=1_IXl
 // so the kernel stays with the boot loader it has been running with.
 func apiCaddxAir(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
-	j, err := startJob("build", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
-	if err != nil {
-		mu.Unlock()
-		return nil, err
+	j, old, err := startLoad("caddx air "+r.URL.Query().Get("v"), "build", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
+	if err != nil || old {
+		defer mu.Unlock()
+		return j.copied(), err
 	}
 	j.Phase = "caddx"
 	now := j.copied()
@@ -171,10 +174,10 @@ func caddxUnit(r *http.Request) string {
 func apiCaddxVrx(w http.ResponseWriter, r *http.Request) (any, error) {
 	unit := caddxUnit(r)
 	mu.Lock()
-	j, err := startJob("build", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
-	if err != nil {
-		mu.Unlock()
-		return nil, err
+	j, old, err := startLoad("caddx "+unit, "build", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
+	if err != nil || old {
+		defer mu.Unlock()
+		return j.copied(), err
 	}
 	j.Phase = "caddx"
 	now := j.copied()

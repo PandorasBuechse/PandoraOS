@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """The viewers' page in a real browser (Chromium, headless, muted): does it play?
    go build -o ZM ./tools/zuschauer-messung; python3 tools/test_seite_zuschauer.py ZM [bild.png]"""
 import subprocess, sys, time

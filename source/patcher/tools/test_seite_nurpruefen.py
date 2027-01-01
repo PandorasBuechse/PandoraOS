@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_nurpruefen.py [BILDERORDNER] - „Nur prüfen“ (Ascent Goggles) auf der echten Seite im Chromium ohne Fenster, mit der Brille aus
 pruefbrille.mjs, in allen sieben Sprachen: jedes Ergebnis, Aus- und Einschalten danach (gemeldet und ungemeldet), mehrere Prüfungen hintereinander,
 Seriennummer nirgends ganz, kein deutscher Rest, nie ein Befehl zum Installieren."""

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_kritisch.py [BILD.png] - Der rote Hinweis „Strom jetzt auf keinen Fall trennen!“ steht genau so lange da, wie die Brille oder der VRX schreibt:
 nicht vorher, ab dem letzten gesendeten Byte, auch bei gezogenem USB-Kabel, und nach Erfolg wie nach einem Fehler nicht mehr. In allen sieben Sprachen ein eigener Text."""
 import os, sys

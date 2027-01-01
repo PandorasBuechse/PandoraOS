@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -20,7 +23,7 @@ var usbCaddx = map[string]string{
 // fpvOS's and PandoraOS's USB names.
 var usbNamed = map[string]string{
 	"AR9311": "avrx", "P1-GND": "p1-gnd", "P1-AIR": "p1-air", "P1-AIO": "p1-aio",
-	"STEADYDIGITAL": "steadydigital", "DRACO": "draco",
+	"STEADYDIGITAL": "steadydigital", "DRACO": "draco", "ASCENT-F401": "cx10",
 }
 
 func usbWho(devs []usbDev) []string {

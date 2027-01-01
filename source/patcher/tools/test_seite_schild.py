@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_schild.py - die Schilder der Drohnen (web/schild.js): SD-Karte oder USB-Kabel zu jedem Gerät, und der Hinweis,
 wenn ein anderes Gerät am Kabel steckt als gewählt (USB-Liste des Programms) oder am falschen Knopf antwortet. Kein Fehlalarm beim richtigen Gerät."""
 import os

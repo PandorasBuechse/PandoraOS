@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_trennen.py - nach einer Installation auf den Ascent VRX (Schreiben vorgetäuscht, Neustart und neue Verbindung echt): Wird das Gerät
 danach ausgeschaltet, zeigt die Seite es als getrennt, ohne dass der Browser es extra meldet, und der nächste Klick verbindet neu."""
 import functools, http.server, json, os, sys, threading

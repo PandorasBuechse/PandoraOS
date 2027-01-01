@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 /* PandoraOS-Patcher: Beta-Schalter und Ladebalken mit Drohnen.
    Neon.betaSwitch(el, {on, lang, onChange})   Neon.progress(el, {lang})   Neon.kindOf(text, phase)
    Nur Optik. Geht hier etwas schief, bleiben Schalter, Balken, Prozentzahl und Text ohne Animation bedienbar.

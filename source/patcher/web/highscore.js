@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.12.5: the small window for the flights with tricks found on a card (highscore.go).
 // It is only there when there are any, and nothing is sent before the click on
 // "Hochladen". What a card or the server says goes in as text, never as HTML.

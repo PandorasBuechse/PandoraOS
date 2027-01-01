@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.13: the button of the event centre: the box sends, a drone swings on each arc of its WiFi sign.
 // Off: dark, the box closed, drawn once. On: about 30 pictures a second, and only while somebody can
 // see it; with "reduce motion" a still picture. Drone and box as on the web page (docs/drone.js).

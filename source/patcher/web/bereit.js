@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The pages are written in German and stay hidden until their script has put them into the
 // chosen language (:root:not(.ready), .unit on the phone's page for the cable). The list of
 // languages is there from the start and works before, and without, that script: this file

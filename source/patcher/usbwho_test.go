@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -25,6 +28,7 @@ func TestUsbWho(t *testing.T) {
 		"VRX and air unit":     {d(`USB\VID_1D75&PID_0101\1`, `USB\VID_1D76&PID_0101\1`), []string{"avrx", "air"}},
 		"VRX Pro":              {d(`USB\VID_1D77&PID_A4A2\1`), []string{"pro"}},
 		"VRX on fpvOS":         {d(usbFpvos + `\FPVOS-AR9311`), []string{"avrx"}},
+		"goggles on PandoraOS": {d(usbFpvos + `\fpvos-ascent-f401`), []string{"cx10"}},
 		"P1 on fpvOS":          {d(usbFpvos + `\fpvos-p1-gnd`), []string{"p1-gnd"}},
 		"P1 stock":             {mtp, []string{"p1-gnd"}},
 		"unknown fpvOS name":   {d(usbFpvos + `\FPVOS-NEW`), []string{}},

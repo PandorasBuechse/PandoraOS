@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""test_seite_freigabe.py [WURZEL] - der Patcher mit Beta-Schalter aus und an: das echte Programm mit der echten Seite, daran ein GitHub auf diesem PC
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+"""test_seite_freigabe.py --anderes PAKET [WURZEL] - der Patcher mit Beta-Schalter aus und an: das echte Programm mit der echten Seite, daran ein GitHub auf diesem PC
 und ein Gerät zum Testen am USB. WURZEL: ein anderer Stand zur Gegenprobe (fällt durch).
 Nachgestellt: USB-Liste, fpvOS' Hilfsprogramm, die serielle Verbindung, das Schreiben selbst und die Antwort auf „welches Gerät ist es“ (Netz).
-Ob der P1 freigegeben oder Beta ist, steht in web/freigabe.js; geprüft wird die Fassung, die dort gilt. P1_ANDERES: ein Paket eines Testbaus (1.13-t6) für den Wechsel hin und zurück.
+Ob der P1 freigegeben oder Beta ist, steht in web/freigabe.js; geprüft wird die Fassung, die dort gilt. --anderes (oder P1_ANDERES): ein .pandora-p1 für den P1 HD VRX in einer anderen Version als P1_PAKET, für den Wechsel hin und zurück.
+NUR=eigene geht auch mit zwei Paketen für die VR04 HD oder die VR04 HD Pro (P1_PAKET und --anderes, am Dateinamen erkannt).
 P1_PAKET, P1_GRUND: ein .pandora-p1 für den P1 HD VRX und der Ordner mit den Grunddateien von fpvOS; VR04_GRUND: fpvOS' Paket der VR04 HD."""
-import hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, zipfile
+import argparse, hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, zipfile
 from playwright.sync_api import sync_playwright
+ARG = argparse.ArgumentParser(); ARG.add_argument('wurzel', nargs='?'); ARG.add_argument('--anderes', default=os.environ.get('P1_ANDERES')); ARG = ARG.parse_args()
+if not ARG.anderes or not os.path.isfile(ARG.anderes): sys.exit(f'--anderes PAKET fehlt oder gibt es nicht: {ARG.anderes}')
 HAUS = os.environ.get('PANDORA_HOME') or os.path.abspath(__file__ + '/../../../../..')  # der Arbeitsordner
-B = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); R = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else B; H = HAUS + '/work'
+B = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); R = os.path.abspath(ARG.wurzel) if ARG.wurzel else B; H = HAUS + '/work'
 PAKET = os.environ.get('P1_PAKET', H + '/bau/beta4-bt/paket/PandoraOS-1.12.6-beta1-P1-HD-VRX.pandora-p1'); GRUND = os.environ.get('P1_GRUND', H + '/p1/base')
-ANDERES = os.environ.get('P1_ANDERES', HAUS + '/work/bau/Test-1.13-t6/PandoraOS-1.13-t6-P1-HD-VRX.pandora-p1')
+ANDERES = os.path.abspath(ARG.anderes)
 FREI = bool(re.search(r"(?m)^  'p1-gnd',", open(R + '/web/freigabe.js').read())); LINKS = ['pro', 'cx10', 'p1v', 'vr04'] if FREI else ['pro', 'cx10', 'vr04']
 VR04 = os.environ.get('VR04_GRUND', H + '/bau/vr04/base/fpvos-vr04-hd-2026.11.beta1.fwu'); T = tempfile.mkdtemp(prefix='freigabe-'); USB = T + '/usb'
 bad = 0; BILDER_ = os.environ.get('BILDER')
@@ -21,7 +26,7 @@ P = open(PAKET, 'rb').read(); DATEI = {'p1': P, 'x': b'x'}
 def rel(tag, pre, *geraete, v=None):  # v: Pakete einer anderen Version, die dieses Release weiterträgt
     v = v or tag[1:]; n = {'sd': f'PandoraOS-{v}-VRXPro.pandora', 'air': 'PandoraOS-Air-1.14.pandora', 'p1': f'PandoraOS-{v}-P1-HD-VRX.pandora-p1', **{g: f'PandoraOS-{v}-{e}.pandora-p1' for g, e in
         (('vr04', 'VR04-HD'), ('vr04p', 'VR04-HD-Pro'), ('avrx', 'AscentVRX'), ('cx10', 'AscentGoggles'), ('aio', 'P1-AIO'), ('p1air', 'P1-Air'))}}
-    a = [{'name': n[g], 'size': len(DATEI.get(g, b'x')), 'browser_download_url': f'{URL}/{"p1" if g == "p1" else "x"}'} for g in geraete]
+    a = [{'name': n[g], 'size': len(DATEI.get(g, b'x')), 'browser_download_url': f'{URL}/{g if g in DATEI else "x"}'} for g in geraete]
     DATEI['summen-' + tag] = ''.join(f'{hashlib.sha256(DATEI.get(g, b"x")).hexdigest()}  {n[g]}\n' for g in geraete).encode()
     return {'tag_name': tag, 'name': tag, 'prerelease': pre, 'published_at': '2026-12-27T00:00:00Z', 'assets': a + [{'name': 'SHA256SUMS.txt', 'size': 1, 'browser_download_url': f'{URL}/summen-{tag}'}]}
 class G(http.server.BaseHTTPRequestHandler):
@@ -199,19 +204,32 @@ def aio():
         soll(len(t) > 60 and not re.search(r'\b(Gerät|nicht|gesperrt|wird|und|der|wieder)\b', t), f'P1 AIO: Hinweis auf {lang}', t); g.close()
     p.ende()
 
+# Endung des Pakets: Feld auf der Seite, Name in rel(), Platine, Kennung, noch nie auf einem echten Gerät (eigene Warnung mit Häkchen zuerst), Zwischenschritt vor dem Paket.
+# Steht hier fest und wird nicht aus p1.js gelesen: verschwindet dort die Warnung oder der Zwischenschritt, fällt der Test durch.
+EIGENE = {'P1-HD-VRX': ('p1v', 'p1', 'p1-gnd', 'vrx', False, False), 'VR04-HD': ('vr04', 'vr04', 'vr04', 'goggles', False, False), 'VR04-HD-Pro': ('vr04p', 'vr04p', 'vr04-pro', 'goggles-pro', True, True)}
+NAME = re.compile(r'PandoraOS-(.+?)-(P1-HD-VRX|VR04-HD-Pro|VR04-HD)\.pandora-p1$')
 def eigene():
     """Die Tester vor der Veröffentlichung: auf GitHub ist noch 1.12.5 das fertige Release, das Paket kommt als eigene Datei. Von 1.13-t6 auf dieses Paket und zurück."""
-    usb(FPVOS); p = Patcher(rel('v1.12.6-beta1', True, 'p1', 'sd', 'air'), rel('v1.12.5', False, 'sd', 'air')); g = p.seite('en')
-    if not FREI: schalter(g, True)
-    g.select_option('#vrx-model', 'p1v'); g.wait_for_timeout(500)
+    art = NAME.search(PAKET)[2]; k, rn, platine, kennung, nie, bruecke = EIGENE[art]; DATEI[rn] = P
+    if NAME.search(ANDERES)[2] != art: soll(False, 'eigene: beide Pakete für dasselbe Gerät', PAKET, ANDERES); return
+    usb(FPVOS); p = Patcher(rel('v1.12.6-beta1', True, rn, 'sd', 'air'), rel('v1.12.5', False, 'sd', 'air')); g = p.seite('en')
+    if f"\n  '{platine}'," not in open(R + '/web/freigabe.js').read(): schalter(g, True)
+    g.select_option('#vrx-model', k); g.wait_for_timeout(500)
     for name, datei in (('dieses Paket', PAKET), ('Testbau', ANDERES), ('wieder dieses Paket', PAKET)):
         if not os.path.exists(datei): soll(False, f'eigene Datei: {datei} fehlt'); continue
-        g.evaluate('S_.length = 0'); GEHOLT.clear(); g.evaluate("document.getElementById('p1v-own').closest('details')?.setAttribute('open','')"); soll(g.is_visible('#p1v-own'), f'eigene Datei, {name}: Knopf da ({g.inner_text("#p1v-own").strip()})')
-        g.set_input_files('#p1v-file', datei); g.wait_for_timeout(1500); klick(g, 'p1v')
+        g.evaluate('S_.length = 0'); GEHOLT.clear(); g.evaluate("(k) => document.getElementById(k + '-own').closest('details')?.setAttribute('open','')", k); soll(g.is_visible(f'#{k}-own'), f'eigene Datei, {name}: Knopf da ({g.inner_text(f"#{k}-own").strip()})')
+        g.set_input_files(f'#{k}-file', datei); g.wait_for_timeout(1500); klick(g, k)
+        if nie:  # erst die Warnung: ohne Häkchen gesperrt, und bis zum Ja wird nichts geschrieben (die Grunddatei von fpvOS holt schon die Wahl der Datei)
+            g.wait_for_selector('#ask-yes', state='visible', timeout=10000); f = frage(g); zu = g.is_disabled('#ask-yes'); g.click(f'#{k}-ok'); auf = g.is_enabled('#ask-yes'); g.click(f'#{k}-ok'); wieder = g.is_disabled('#ask-yes')
+            soll('class="beta"' in f and 'brick' in f and 'Never tried on a real device' in f, f'eigene Datei, {name}: Warnung „noch nie ausprobiert“ zuerst', f)
+            soll(zu and auf and wieder and not g.evaluate('S_') and g.inner_text(f'#{k}-status').strip() == 'Waiting for your answer', f'eigene Datei, {name}: Weiter nur mit Häkchen, vorher nichts geschrieben', zu, auf, wieder, g.evaluate('S_'), g.inner_text(f'#{k}-status'))
+            g.check(f'#{k}-ok'); g.click('#ask-yes')
         try: g.wait_for_selector('#ask-yes', state='visible', timeout=120000)
-        except Exception: soll(False, f'eigene Datei, {name}: Frage kommt', g.inner_text('#p1v-status')); continue
-        g.click('#ask-yes'); g.wait_for_timeout(500); t = warte_ende(g, 'p1v'); s = g.evaluate('S_'); v = re.search(r'PandoraOS-(.+)-P1-HD-VRX', datei)[1]
-        soll(t.startswith('✔') and len(s) == 1 and 'GESCHRIEBEN fpvos-p1-gnd vrx' in s[0] and v in s[0] and 'p1' not in GEHOLT, f'eigene Datei, {name}: {v} geschrieben, nichts von GitHub', t, s, GEHOLT)
+        except Exception: soll(False, f'eigene Datei, {name}: Frage kommt', g.inner_text(f'#{k}-status')); continue
+        v = NAME.search(datei)[1]; f = frage(g); soll(v in f, f'eigene Datei, {name}: die Frage nennt {v}', f)
+        g.click('#ask-yes'); g.wait_for_timeout(500); t = warte_ende(g, k); s = g.evaluate('S_')
+        soll(t.startswith('✔') and len(s) == 1 + bruecke and all(x.startswith(f'GESCHRIEBEN fpvos-p1-gnd {kennung} ') for x in s) and v in s[-1] and 'bridge' not in s[-1] and (not bruecke or 'PandoraOS bridge' in s[0]) and not {rn, 'x'} & set(GEHOLT),
+             f'eigene Datei, {name}: {v} geschrieben{", vorher der Zwischenschritt" if bruecke else ""}, nichts von GitHub', t, s, GEHOLT)
     g.close(); p.ende()
 
 def ohne_paket():

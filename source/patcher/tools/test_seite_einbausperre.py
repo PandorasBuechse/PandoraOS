@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_einbausperre.py - Ascent Goggles: Eingebaut wird nur auf Caddx 18.21.10 und nur, wenn genau diese Brille mit diesem Patcher die Prüfung
 bestanden hat, seit die Seite offen ist. Gezählt wird, wie oft das Schreiben (flasher.js, vorgetäuscht) beginnt. Benutzt die Seite aus test_seite_abriss.py."""
 import os, sys

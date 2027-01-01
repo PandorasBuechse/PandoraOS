@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """check-lang.py [--source OUT.json]   (needs playwright with Chromium)
 
 The page's texts in its seven languages. Loads web/ in Chromium and reports
@@ -61,7 +63,7 @@ with sync_playwright() as p:
     lits|={('html',x) for x in re.split(r'<[^>]*>',html)}|{('html',x) for x in re.findall(r'(?:title|placeholder)="([^"]*)"',html)}
     names=re.findall(r"(?m)^  \w+: \{ profile: '[^']*', board: '[^']*', name: '([^']*)'",open(W+'/web/p1.js').read()); NAME=r'\$\{(?:D|U\.profile\.meta)\.name\}'
     if len(names)<7: say('EN  names of the units not found in p1.js',names)
-    for f in 'app.js','p1.js','speicherplan.js','nexus.js','fcread.js','highscore.js','ezknopf.js','zentrale.js':
+    for f in 'app.js','p1.js','speicherplan.js','nexus.js','fcread.js','highscore.js','ezknopf.js','zentrale.js','menue.js':
         t=re.sub(r'(?m)^\s*//.*$|\s// .*$','',open(W+'/web/'+f).read()); t='\n'.join(l for l in t.split('\n') if not re.search(r'\blog\(|md5',l))
         for k,v in {'${D.ran}':re.search(r"ran: '([^']*)'",t)[1] if 'ran:' in t else '','${BETA_HINT}':(re.search(r"BETA_HINT = '([^']*)'",t) or ['',''])[1]}.items(): t=t.replace(k,v)
         # a sentence with the unit's name in it, once for every unit of p1.js: a pattern may know only one maker ("Paket für BETAFPV")

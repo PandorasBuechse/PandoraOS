@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // The signs two neon drones carry: how PandoraOS gets onto the chosen device (SD card or USB cable), and
 // the way to the right place when another device is plugged in than the one chosen.
 // Only for the eye: every sign's words stand beside it as text too. About 30 pictures a second and only

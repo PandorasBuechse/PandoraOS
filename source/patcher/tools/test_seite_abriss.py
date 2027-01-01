@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_abriss.py [FILTER] - Die Verbindung geht weg: vor, während und nach jeder Frage und in jedem Schritt, bei Brille, VRX, Air Unit,
 Nexus und P1, auf der echten Seite im Chromium ohne Fenster. Immer muss die Seite mit einer Meldung enden, die Knöpfe freigeben, das Gerät als
 getrennt zeigen, kein altes ✔ stehen lassen und beim nächsten Mal wieder gehen. Geschrieben wird nichts Echtes (flasher.js ist ersetzt),

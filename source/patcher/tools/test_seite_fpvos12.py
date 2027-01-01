@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_fpvos12.py - VR04 HD, auf der fpvOS 2026.12 läuft (nennt seinen Gerätebaum), und ein Paket mit rootfs.cpio.gz: Die Seite muss selbst
 über die BETAFPV-Firmware gehen, vor dem Umschalten fragen, und sonst direkt installieren. Echte Seite im Chromium, Gerät und Flasher sind nachgestellt."""
 import functools, http.server, json, os, sys, threading
@@ -74,7 +76,7 @@ def fragen(b, k, lage):
             if ende[:1] in ('✔', '✖') or alle and not g.is_disabled(f'#{k}-go'): break
         texte[l] = alle; de = {x for t in texte['de'] for x in t}
         namen = {n for n in g.evaluate("import('/p1.js').then((m) => Object.values(m.P1_DEVICES).map((d) => d.name))")}
-        rest = [x for t in alle for x in t if l != 'de' and x in de and x not in namen and x not in ('PandoraOS', 'BETAFPV', 'PandoraOS Test', 'fpvOS')]
+        rest = [x for t in alle for x in t if l != 'de' and x in de and x not in namen and x not in ('PandoraOS', 'BETAFPV', 'PandoraOS Test', 'fpvOS', 'SMX-231', 'M25007')]
         gut = bool(alle) and len(alle) == len(texte['de']) and not rest and not fehler and 'flash' not in ' '.join(g.evaluate('TUN')) and 'stock' not in g.evaluate('TUN')
         schlecht += not gut; print('gut     ' if gut else 'SCHLECHT', 'Fragen', k, lage, l, len(alle), 'Fragen', sum(map(len, alle)), 'Sätze', '' if gut else (rest, fehler, ende, len(texte['de'])), flush=True)
         if os.environ.get('FRAGEN'): print('\n'.join('    ' + x for t in alle for x in t))

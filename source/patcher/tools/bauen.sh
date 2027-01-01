@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # bauen.sh VERSION ZIEL.exe - der Patcher für Windows mit dieser Versionsnummer (1.12.5, 1.12.6-beta1).
 # Mit Symbolen (kein -s -w) und allen Dateieigenschaften: Eine gestrippte exe ohne Signatur hält Windows Defender eher für verdächtig
 # (Trojan:Win32/Wacatac.B!ml bei einem Tester, 27.12.2026). Gepackt oder verschleiert wird nichts.

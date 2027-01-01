@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """quellen_pruefen.py ORDNER [--ohne PFAD ...]    before the source archive is packed
 
 --ohne takes files out of the patches in ORDNER (git format-patch), in every patch that touches

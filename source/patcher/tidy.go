@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // 1.12.4: the images built on this PC (gebaut/) pile up, 2.3 GB for each version
@@ -38,7 +41,7 @@ func builtKind(name string) string {
 		return "steadydigital"
 	case strings.HasSuffix(name, p1End["draco"]+".fwu"):
 		return "draco"
-	case strings.HasSuffix(name, p1End["cx10"]+".fwu"):
+	case strings.HasSuffix(name, p1End["cx10"]+".fwu"), strings.HasSuffix(name, p1End[watchKey]+".fwu"):
 		return "cx10"
 	case strings.HasSuffix(name, ".fwu"):
 		return "avrx"

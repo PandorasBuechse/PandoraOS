@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """Add the settings preset to a VRX recipe (Patcher 1.3, PandoraOS 1.4+):
 where the image holds /etc/kestrel/kestrel-gnd.yaml (make_yaml.py's padded
 file), the text that always comes first, and the catalogue the patcher shows.

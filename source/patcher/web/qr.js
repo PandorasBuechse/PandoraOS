@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // A small QR code: version 3-L, byte mode, mask 0, up to 53 characters. qr(text) -> 29 x 29 of 0/1.
 export const qr=s=>{const N=29,d=[...new TextEncoder().encode(s)];if(d.length>53)throw Error('zu lang');
  let b='0100'+d.length.toString(2).padStart(8,'0')+d.map(x=>x.toString(2).padStart(8,'0')).join('')+'0000';b=b.slice(0,440);while(b.length%8)b+='0';

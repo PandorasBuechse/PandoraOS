@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """The event centre with the real patcher, a rebuilt VRX and real viewers' pages (Chromium, headless, muted).
    go build -o ZM ./tools/zuschauer-messung; go build -o P .; python3 tools/test_seite_zentrale.py P ZM [folder for pictures]
 Needs a private address on this machine (the patcher refuses 127.x as the VRX's). Pictures: every address in them is made up."""
@@ -118,6 +120,11 @@ try:
         z.fill('#verz', '5'); z.press('#verz', 'Enter'); z.wait_for_timeout(9000)
         soll('Zuschauer 5 s später' in T('#pille'), 'delay: ' + T('#pille')); t0 = time.time(); sag('stumm'); h = steht(z); g = steht(g1); sag('spricht')
         soll(h and g and 3.5 < g - h < 7, f'delay of 5 s: the host stands after {h - t0:.1f} s, the viewer after {g - t0:.1f} s')
+        # changed again while it runs: 2 s now, not the 5 s from before
+        x = z.evaluate(STAT)['n']; soll(bis(lambda: z.evaluate(STAT)['n'] > x + 60, 20), 'the picture is back after the silence')
+        z.fill('#verz', '2'); z.press('#verz', 'Enter'); z.wait_for_timeout(9000)
+        soll('Zuschauer 2 s später' in T('#pille'), 'delay changed: ' + T('#pille')); t0 = time.time(); sag('stumm'); h = steht(z); g = steht(g1); sag('spricht')
+        soll(h and g and .8 < g - h < 3.4, f'delay changed to 2 s: the host stands after {h - t0:.1f} s, the viewer after {g - t0:.1f} s')
         z.fill('#verz', '0'); z.press('#verz', 'Enter'); soll(bis(lambda: T('#pille') == 'LIVE'), 'delay off')
         x = z.evaluate(STAT)['n']; soll(bis(lambda: z.evaluate(STAT)['n'] > x + 60, 20), 'the picture is back after the silence')
         # new code: those inside stay, the old one opens no more

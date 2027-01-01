@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // PandoraOS Patcher page. The SD card goes through this program's backend
 // (/api); the air unit is flashed right here over Web Serial with the fpvOS
 // Flasher's modules (./fpvos, unchanged), after the backend's brick check.
@@ -18,24 +20,12 @@ import { highscores } from './highscore.js';
 import { progress, ended, decorate } from './progress.js';
 import { band } from './ezknopf.js';
 import { schild, showWay } from './schild.js';
+import { api, readable } from './abruf.js';
 
 const $ = (id) => document.getElementById(id);
 const TOKEN = location.hash.slice(1);
 const GB = (n) => (n / 1e9).toFixed(n < 10e9 ? 1 : 0).replace('.', ',') + ' GB';
 const MB = (n) => (n / 1e6).toFixed(0) + ' MB';
-
-async function api(path, { method = 'GET', body, raw = false } = {}) {
-  const opt = { method, headers: { 'X-Token': TOKEN } };
-  if (body instanceof Blob) { opt.body = body; opt.method = 'POST'; }
-  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.method = 'POST'; opt.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(path, opt);
-  if (!r.ok) {
-    let msg = `${r.status}`;
-    try { msg = (await r.json()).error ?? msg; } catch { /* not json */ }
-    throw new Error(msg);
-  }
-  return raw ? r : r.json();
-}
 
 // true: yes, false: the other button, null: Esc, or closed in any other way.
 // The dangerous ones start on "no", so that Enter does not confirm them.
@@ -260,6 +250,7 @@ const guarded = (which, note, f) => async () => {
   }
 };
 
+let listed = '';
 async function refresh() {
   S = await api('/api/state');
   $('ver').textContent = verText(S.version);
@@ -274,7 +265,21 @@ async function refresh() {
   const u = S.patcherUpdate;
   $('upd').hidden = !u || selfUpdating;
   if (u) $('upd').textContent = T(`Patcher ${verText(u.tag)} verfügbar – aktualisieren`);
+  // the list may come after the user has chosen a device: its box must not stay at "no version found"
+  caddxNote();
+  const l = JSON.stringify([S.options, r, S.releaseError]);
+  if (l !== listed) { listed = l; render(); }
   return S;
+}
+
+// Said before the button is clicked: Caddx's big zip is still to come. Air from 1.14 on takes a small one.
+const CADDX_BIG = 'Dafür lädt der Patcher einmalig rund 350 MB von Caddx. Das kann ein paar Minuten dauern.';
+function caddxNote() {
+  const air = chosen('air');
+  for (const [id, needs] of [['sd', sdFrom === 'release' && chosen('sd')], ['air', A.from === 'release' && air && !nFits('air').includes(air)], ['vrx', cx10() && !checkOnly() && chosen('cx10')]]) {
+    $(`${id}-caddx`).hidden = !needs || S.caddxReady !== false;
+    $(`${id}-caddx`).textContent = T(CADDX_BIG);
+  }
 }
 
 // What kind of work a job is doing right now, for the bar.
@@ -712,7 +717,9 @@ function airNewBox() {
   if (!on) return;
   const name = o ? `Air ${nVer(o)}${o.beta ? ' (Beta)' : ''}` : '';
   $('air-new-t').textContent = T(N.need === 'nexus' ? 'Das ist ein Caddx Nexus X5 / X5S.' : 'Deine Air Unit hat die neue Caddx-Software.');
-  $('air-new-x').innerHTML = T(!o ? 'Dafür braucht es PandoraOS Air 1.14 oder neuer. Die Liste von GitHub lässt sich gerade nicht laden: Internet prüfen und neu verbinden.'
+  $('air-new-x').innerHTML = !o && N.need === 'nexus' && S.airNew // the list is here, and nothing in it for the Nexus (beta.go, deadNexus)
+    ? `${T('PandoraOS für den Nexus ist noch nicht verfügbar. Sobald es eine Beta gibt, erscheint sie hier von allein.')} ${T('Läuft auf dem Nexus schon PandoraOS, geht es so zurück auf die Caddx-Firmware: oben in der Liste „Caddx Nexus X5 / X5S AIO“ auswählen.')}`
+    : T(!o ? 'Dafür braucht es PandoraOS Air 1.14 oder neuer. Die Liste von GitHub lässt sich gerade nicht laden: Internet prüfen und neu verbinden.'
     : N.need === 'nexus' ? `Für ihn nehme ich <b>${name}</b>.` : `Dafür nehme ich <b>${name}</b>. Der VRX bleibt dabei, wie er ist.`);
   $('air-new-l').hidden = !o || N.auto;
   $('air-new-w').textContent = T(N.need === 'nexus' ? 'Verstanden, weiter zum Nexus' : 'Verstanden, diese Version nehmen');
@@ -839,7 +846,7 @@ async function toStock() {
     const neu = /_18_21_17$/.test(A.info.firmware ?? ''), name = neu ? 'Ascent_H_Sky_18_21_17.img' : 'Ascent_H_Sky_18_21_10.img';
     if (!await ask('Zurück auf Caddx-Firmware?', '<p>Auf dieser Air Unit liegt keine Caddx-Firmware mehr bereit (ein PandoraOS-Update hat sie überschrieben).</p>'
       + (neu ? '<p>Der Patcher nimmt die Original-Firmware <b>Ascent_H_Sky_18_21_17.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx), prüft sie und flasht sie.</p>'
-        : '<p>Der Patcher nimmt die Original-Firmware <b>Ascent_H_Sky_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx), prüft sie und flasht sie.</p>'), 'Laden und flashen')) { cancelled('air', 'air'); return; }
+        : '<p>Der Patcher nimmt die Original-Firmware <b>Ascent_H_Sky_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx), prüft sie und flasht sie.</p>' + (S.caddxReady ? '' : `<p>${CADDX_BIG}</p>`)), 'Laden und flashen')) { cancelled('air', 'air'); return; }
     if (A.link !== link || await linkGone(link)) { status('air', `✖ ${UNIT_GONE}`, 'err'); return; }
     try {
       busy = true; render();
@@ -899,6 +906,7 @@ let hsWindow = null; // the window for highscores on a card: gone while the page
 function render() {
   if (!busy) { watchLink(A, disconnected); watchLink(V, vrxDisconnected); }
   hsWindow?.update();
+  caddxNote();
   const connected = !!A.info && !!A.profile;
   showModels();
   $('unit').innerHTML = T(connected
@@ -1283,24 +1291,30 @@ async function vrxCheck(file) {
     return image;
 }
 
-const vrxWant = () => { const o = chosen(unit()); return o ? optKey(o) : ''; };
+// The goggles' spectator mode is a package of its own (watchKey in beta.go). V.watching: this run is for it.
+const WATCH = 'cx10-watch';
+const vrxKind = () => (V.watching ? WATCH : unit());
+const isWatch = (image) => / Spectator$/.test(image?.parsed?.versionText ?? '');
+const vrxWant = () => { const o = chosen(vrxKind()); return o ? `${vrxKind()} ${optKey(o)}` : ''; };
 const vrxHas = () => !!V.image && (!!V.own || V.built === vrxWant()); // the image is what is chosen above
 async function vrxTake() {
   show('vrx', { art: 'pruefen', text: 'Prüfe die fertige Firmware' });
-  const r = await api(`/api/p1/firmware?board=${unit()}`, { raw: true });
+  const r = await api(`/api/p1/firmware?board=${unit()}${V.watching ? '&watch=1' : ''}`, { raw: true });
   return vrxCheck(new File([await r.blob()], r.headers.get('X-File-Name') || 'PandoraOS-AscentVRX.fwu'));
 }
 // The version chosen: our part from GitHub, the rest from fpvOS, put together by the program.
 async function vrxLoad() {
   if (vrxHas()) return;
   V.image = V.note = null;
-  const o = chosen(unit());
+  const o = chosen(vrxKind());
   if (!o) throw new Error(S.releaseError ? 'GitHub ist nicht erreichbar. Internetverbindung prüfen und den Patcher neu starten, oder unten bei „Weitere Möglichkeiten“ eine eigene PandoraOS-Datei wählen.'
     : 'PandoraOS für den Ascent VRX (ohne Pro) ist noch nicht verfügbar. Sobald es eine Beta gibt, erscheint sie hier von allein.');
   const k = vrxWant();
-  await api('/api/p1/build', { body: { board: unit(), tag: o.tag, file: o.file } });
+  await api('/api/p1/build', { body: { board: unit(), tag: o.tag, file: o.file, watch: !!V.watching } });
   await waitJob('vrx', 'Lade PandoraOS für den Ascent VRX');
-  V.image = await vrxTake();
+  const image = await vrxTake();
+  if (isWatch(image) !== !!V.watching) throw new Error('Das ist nicht die gewählte Version. Es wird nichts installiert.');
+  V.image = image;
   V.built = k;
   vrxChecks();
 }
@@ -1318,7 +1332,8 @@ async function vrxOpenFile(f) {
     V.image = image; V.own = f.name; V.built = ''; V.note = null;
     vrxChecks();
     status('vrx', 'Eigene Datei geprüft. „PandoraOS installieren“ drücken.');
-  } catch (e) {
+  } catch (x) {
+    const e = readable(x);
     V.image = null; V.own = V.built = '';
     vrxChecks(D(e.message));
     status('vrx', `✖ ${D(e.message)}`, 'err');
@@ -1545,6 +1560,15 @@ const cx10Key = (info) => `${info.serial}|${info.hardware}|${info.firmware}`;
 const cx10Unchecked = (info) => cx10() && V.profile?.meta.id === CX10_IDS[0] && !cx10Passed.has(cx10Key(info));
 const CX10_FIRST = 'Erst prüfen: PandoraOS lässt sich auf dieser Brille nur installieren, wenn sie „Nur prüfen, nichts installieren“ bestanden hat, mit diesem Patcher und ohne die Seite seitdem neu zu laden. Installiert wurde nichts.';
 
+// The spectator mode goes only onto goggles PandoraOS runs on already: nothing else has been tried.
+const watchNo = () => (!V.profile.meta.describe(V.info).fpvos ? 'Der Zuschauermodus geht nur auf eine Brille, auf der PandoraOS schon läuft. Erst die normale Version installieren.'
+  : marked(unit()) ? 'Die letzte Installation auf dieser Brille ist vielleicht nicht fertig geworden. Erst die normale Version installieren, dann den Zuschauermodus.' : '');
+async function vrxWatch() {
+  if (vrxLocked() || busy || !cx10() || !chosen(WATCH)) return;
+  V.watching = true; V.own = V.built = ''; V.image = null;
+  try { await vrxGo(); } finally { V.watching = false; render(); }
+}
+
 async function vrxGo() {
   if (vrxLocked() || busy) return;
   if (checkOnly()) { status('vrx', `✖ ${CHECK_ONLY_SAYS}`, 'err'); return; }
@@ -1554,6 +1578,8 @@ async function vrxGo() {
   }
   const bad = vrxSays(V.info.detail);
   if (bad) { status('vrx', `✖ ${bad}`, 'err'); return; } // nothing to try here: it says so itself
+  const no = V.watching || isWatch(V.own && V.image) ? watchNo() : '';
+  if (no) { status('vrx', `✖ ${no}`, 'err'); return; }
   if (cx10() && V.profile.meta.id === CX10_IDS[0] && !canCheckGoggles(V.info)) { status('vrx', '✖ Die Installation geht nur, solange auf der Brille die Caddx-Version 18.21.10 läuft.', 'err'); return; }
   if (cx10Unchecked(V.info)) { status('vrx', `✖ ${CX10_FIRST}`, 'err'); return; }
   const link = V.link;
@@ -1577,17 +1603,22 @@ async function vrxGo() {
   const plan = vrxPlan();
   const warn = plan.issues.filter((i) => i.level === 'warn').map((i) => `<li>${esc(i.text)}</li>`).join('');
   const fromStock = !V.profile.meta.describe(V.info).fpvos;
-  const pre = V.own ? /-(beta|test|t)\d/.test(V.image.parsed.versionText ?? '') : !!chosen(unit())?.beta; // as in p1.js
-  await vrxFlash(V.image, 'PandoraOS auf den Ascent VRX?',
+  const watch = isWatch(V.image);
+  const pre = V.own ? /-(beta|test|t)\d/.test(V.image.parsed.versionText ?? '') : !!chosen(vrxKind())?.beta; // as in p1.js
+  await vrxFlash(V.image, watch ? 'Zuschauermodus installieren?' : 'PandoraOS auf den Ascent VRX?',
     `${cx10() ? `${pre ? '<div class="beta"><b>⚠ Vorabversion</b><span>Diese Version ist noch nicht fertig getestet.</span></div>' : ''}<p>PandoraOS lief bisher erst auf zwei echten Ascent Goggles. Trotz sorgfältiger Vorbereitung kann sie danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</p>`
-      : '<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>PandoraOS lief bisher noch auf keinem echten Ascent VRX ohne Pro. Trotz sorgfältiger Vorbereitung kann er danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</span></div>'}
+      : '<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>PandoraOS lief bisher erst auf einem echten Ascent VRX ohne Pro. Trotz sorgfältiger Vorbereitung kann er danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</span></div>'}
      ${powerNote(cx10() && !fromStock ? 'Auf dieser Brille läuft PandoraOS schon. Kernel und Gerätebaum gibt es nur einmal, sie werden nur neu geschrieben, wenn sie sich geändert haben. Fällt der Strom dabei aus, startet die Brille nicht mehr.'
       : cx10() ? 'Kernel und Gerätebaum gibt es auf dieser Brille nur einmal. Fällt der Strom gegen Ende der Installation aus (etwa im letzten Viertel), startet sie nicht mehr. Einen Weg, sie danach zu retten, haben wir nicht.'
       : 'Kernel und Gerätebaum gibt es auf diesem VRX nur einmal. Fällt der Strom gegen Ende der Installation aus (etwa im letzten Viertel), startet er nicht mehr. Retten lässt er sich dann nur noch über die serielle Schnittstelle im Gerät.')}
+     ${watch ? `<p><b>Mit dem Zuschauermodus kannst du nicht selbst fliegen.</b> Zum Fliegen spielst du hier wieder die normale Version auf.</p>
+     <p>Nur zuschauen, wenn der Pilot einverstanden ist. Nach unserem Code sendet die Brille dabei nichts, nachgemessen ist das nicht.</p>
+     <p>Jede Air einmal anlernen. Kommt später kein Bild, die Drohne aus- und wieder einschalten. Am Tisch einen Lüfter vor die Air stellen, sonst wird sie zu heiß, und die Luftöffnungen der Brille frei lassen.</p>`
+      : cx10() && !fromStock ? '<p>Läuft auf der Brille gerade der Zuschauermodus, ersetzt ihn diese Version. Danach kannst du wieder selbst fliegen.</p>' : ''}
      <p><b>${esc(V.image.parsed.versionText)}</b> auf deinen <b>Ascent VRX (ohne Pro)</b> installieren.</p>
      <p>⚠ An externem Strom lassen und nicht abziehen, bis „installiert“ dasteht.${fromStock ? ' Nach dem ersten Schritt startet der VRX sein Update-Programm neu: dann <b>„VRX erneut auswählen“</b> klicken und den neuen Eintrag wählen.' : ''}</p>
      ${warn ? `<details><summary>Hinweise des Flashers (englisch)</summary><ul>${warn}</ul></details>` : ''}`,
-    'Installieren', 'PandoraOS ist installiert');
+    'Installieren', watch ? 'Der Zuschauermodus ist installiert' : 'PandoraOS ist installiert');
 }
 
 // "Check only": a program without an installer starts from RAM on the goggles, looks at what the
@@ -1729,7 +1760,7 @@ async function vrxToStock() {
   }
   status('vrx', 'Warte auf deine Antwort');
   if (!await askUnit('Zurück auf Caddx-Firmware?', `<p>Die Caddx-Firmware liegt noch auf dem VRX. Zurückgeschrieben werden nur ihr Kernel und ihr Gerätebaum, aus der Original-Firmware von Caddx.</p>
-    <p>Der Patcher nimmt dafür <b>Ascent_G_Gnd_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx). Lief der VRX vorher mit einer anderen Caddx-Version, fragt er nach dieser Datei.</p>`, 'Weiter')) { cancelled('vrx', unit()); return; }
+    <p>Der Patcher nimmt dafür <b>Ascent_G_Gnd_18_21_10.img</b> aus der Caddx-ZIP (wenn nötig lädt er sie von Caddx). Lief der VRX vorher mit einer anderen Caddx-Version, fragt er nach dieser Datei.</p>${S.caddxReady ? '' : `<p>${CADDX_BIG}</p>`}`, 'Weiter')) { cancelled('vrx', unit()); return; }
   if (V.link !== link || await linkGone(link)) { status('vrx', `✖ ${UNIT_GONE}`, 'err'); return; }
   let image = null;
   try {
@@ -1746,7 +1777,7 @@ async function vrxToStock() {
     const f = await vrxPickCaddxFile();
     if (!f) { status('vrx', '✖ Keine Datei gewählt.', 'err'); return; }
     if (V.link !== link || await linkGone(link)) { status('vrx', `✖ ${UNIT_GONE}`, 'err'); return; }
-    try { busy = true; render(); image = await vrxRestoreImage(f); } catch (e2) { busy = false; status('vrx', `✖ ${D(e2.message)}`, 'err'); render(); return; }
+    try { busy = true; render(); image = await vrxRestoreImage(f); } catch (x) { const e2 = readable(x); busy = false; status('vrx', `✖ ${D(e2.message)}`, 'err'); render(); return; }
   }
   busy = false;
   if (await linkGone(link)) { status('vrx', `✖ ${UNIT_GONE}`, 'err'); render(); return; }
@@ -1772,7 +1803,10 @@ function renderVrx() {
     : chosen(unit()) ? 'Wird beim Installieren geladen und auf deinem PC zusammengebaut.'
       : S.releaseError ? 'GitHub ist nicht erreichbar.' : 'Noch nicht verfügbar.');
   $('vrx-stock').disabled = busy || !ready;
-  $('vrx-own').disabled = busy;
+  $('vrx-own').disabled = $('cx10-watch-go').disabled = busy;
+  const w = cx10() ? chosen(WATCH) : null; // no such package in the release: not a word about it
+  $('cx10-watch').hidden = !w;
+  $('cx10-watch-ver').textContent = w ? verName(w) : '';
 }
 
 $('vrx-own').onclick = () => { if (!busy) $('vrx-file').click(); };
@@ -1784,6 +1818,7 @@ $('vrx-ver').onchange = (e) => { if (e.target.value === 'own') return; V.own = '
 $('vrx-connect').onclick = guarded('vrx', unit, () => vrxConnect());
 $('vrx-reselect').onclick = vrxReselect;
 $('vrx-go').onclick = guarded('vrx', unit, vrxGo);
+$('cx10-watch-go').onclick = guarded('vrx', unit, vrxWatch);
 $('cx10-check').onclick = guarded('vrx', unit, cx10Check);
 $('cx10-copy').onclick = cx10Copy;
 $('vrx-stock').onclick = guarded('vrx', unit, vrxToStock);

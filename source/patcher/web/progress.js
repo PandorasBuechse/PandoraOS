@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Everything that takes time shows here, and only here:
 //   progress(box, { art, step, frac, text })   something runs
 //     art   'laden' | 'bauen' | 'schreiben' | 'pruefen'

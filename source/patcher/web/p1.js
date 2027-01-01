@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.12.3: the BETAFPV P1 (HD VRX on the left, Air on the right) and the units installed like it. Which of them are a beta: freigabe.js.
 // One button: the patcher sees what runs on the unit and does what that needs.
 //   OpenIPC   -> back to BETAFPV's firmware (p1openipc.go), power off and on
@@ -14,6 +16,7 @@ import { prepareFirmware, evaluateSelection, flashFirmware } from './fpvos/flash
 import { T } from './i18n.js';
 import { D as say } from './fpvos_de.js';
 import { layoutRefusal } from './speicherplan.js';
+import { writes, readable } from './abruf.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -29,10 +32,10 @@ export const P1_DEVICES = {
     stock: '2.0.6, 2.0.8 oder 2.1.3', not: 'Nur für die VR04 HD ohne Pro. Auf der VR04 HD Pro bleibt mit diesem Paket der Bildschirm schwarz.', extra: ' Den Akku der Brille vorher ganz laden.', camera: '', tick: 'Auf meiner Brille steht VR04 HD, ohne Pro.' },
   // another kernel, whose package BETAFPV's side cannot take at once: a bridge goes in first (p1build.go, p1Bridge)
   vr04p: { profile: 'fpvos-p1-gnd', board: 'vr04-pro', name: 'BETAFPV VR04 HD Pro', never: true, ran: 'PandoraOS lief noch nie auf einer echten VR04 HD Pro.', unit: 'goggles-pro', bridge: true,
-    stock: '2.0.8 oder 2.1.4', not: 'Nicht für die VR04 HD ohne Pro, die steht extra in der Liste.', extra: ' Den Akku der Brille vorher ganz laden.', camera: '', tick: 'Auf meiner Brille steht VR04 HD Pro.' },
+    stock: '2.0.8 oder 2.1.3', not: 'Nicht für die VR04 HD ohne Pro, die steht extra in der Liste.', extra: ' Den Akku der Brille vorher ganz laden.', camera: '', tick: 'Auf meiner Brille steht VR04 HD Pro.' },
   p1a: { profile: 'fpvos-p1-air', board: 'p1-air', name: 'BETAFPV P1 Air Unit', ran: 'PandoraOS lief noch nie auf einer echten P1 Air Unit.',
     stock: '1.0.44 oder 2.1.2', not: 'Nicht für P1 AIO (auch nicht Matrix AIO), das steht oben extra in der Liste.', extra: ' Die Air Unit mit einem Lüfter kühlen, Antennen dran.',
-    camera: 'PandoraOS kann nur die Kamera SC231AI (Platine SMX-231). Steht M25007 auf der Platine: abbrechen.' },
+    camera: '', cameras: true }, // two kinds of camera, not every package runs with both (p1cam.go)
   // aio: one flash chip, its own way from BETAFPV's firmware (p1aio.go)
   p1o: { profile: 'fpvos-p1-aio', board: 'p1-aio', name: 'BETAFPV P1 AIO', ran: 'PandoraOS lief noch nie auf einem echten P1 AIO.', aio: true,
     stock: '2.1.2', not: 'Nur für das P1 AIO (Matrix 1S AIO).', extra: ' Das AIO mit einem Lüfter kühlen, Antenne dran, Propeller ab.',
@@ -55,6 +58,9 @@ const ARTS = { clean: 'laden', upload: 'laden', install: 'schreiben', restart: '
 const LOST = 'Die USB-Verbindung zum Gerät ist weg. Es schreibt wahrscheinlich weiter: <b>Den Strom auf keinen Fall abziehen!</b> USB-Kabel prüfen und wieder anstecken.';
 const TO_STOCK = 'Es wurde nichts installiert. Strom und USB abziehen und wieder anstecken, dann startet die Original-Firmware.';
 const SAVED = 'Die Diagnose ist gespeichert. Bitte die Datei im Discord schicken.';
+const PART = 'Ein Teil ließ sich nicht lesen, das steht in der Datei. Auch so hilft sie weiter.';
+const SAME = 'An Firmware und Einstellungen wurde nichts verändert.'; // the diagnosis logs in and runs commands: no more is said than that
+const READS = 'Der Patcher liest Zustand und Protokolle von PandoraOS über das USB-Kabel. An Firmware und Einstellungen wird nichts verändert. Funkadressen, Seriennummern und der Pilotenname kommen nicht in die Datei.';
 const DOWNLOADED = 'Der Browser speichert die Diagnose im Download-Ordner. Fragt er nach, auf „Behalten“ klicken. Bitte die Datei im Discord schicken.';
 const AGAIN = 'Das Gerät angesteckt lassen, eine Minute warten und unter „Weitere Möglichkeiten“ noch einmal auf „Diagnose speichern“ klicken.';
 const AGAIN_NOT = 'Klappt es auch dann nicht: Strom und USB abziehen und wieder anstecken, dann startet die Original-Firmware.';
@@ -83,6 +89,7 @@ export function makeP1(key, root, ctx) {
   const INTRO = D.maker ? 'Installiert PandoraOS per USB-Kabel in den internen Speicher. Die Original-Firmware bleibt auf dem Gerät und lässt sich hier zurückholen.'
     : 'Installiert PandoraOS per USB-Kabel in den internen Speicher. Die Original-Firmware von BETAFPV bleibt auf dem Gerät und lässt sich hier zurückholen.';
   const NAME = { ...NAMES, ...(D.maker && { stock: 'Original-Firmware des Herstellers' }) };
+  const LIVE = ['p1-gnd', 'vr04', 'p1-air'].includes(D.board); // the diagnosis reads the running PandoraOS (p1diag.go)
   const HOW = D.maker ? 'Nur dieses eine Gerät an den PC stecken, ganz starten lassen, dann auf den Knopf klicken. Der Patcher erkennt selbst, ob die Original-Firmware, fpvOS oder PandoraOS darauf läuft, und macht alle nötigen Schritte.'
     : 'Nur dieses eine Gerät an den PC stecken, ganz starten lassen, dann auf den Knopf klicken. Der Patcher erkennt selbst, ob BETAFPV, OpenIPC, fpvOS oder PandoraOS darauf läuft, und macht alle nötigen Schritte.';
   root.innerHTML = T(`
@@ -100,7 +107,7 @@ export function makeP1(key, root, ctx) {
       <button class="btn ghost small" id="${key}-stop" hidden>Abbrechen</button></div>
     <details><summary>Weitere Möglichkeiten</summary>
       <div class="line" style="margin:10px 0;flex-wrap:wrap"><button class="btn ghost small" id="${key}-own">Eigene PandoraOS-Datei wählen</button>
-      <button class="btn ghost small" id="${key}-stock">${BACK}</button>${D.maker ? `
+      <button class="btn ghost small" id="${key}-stock">${BACK}</button>${D.maker || LIVE ? `
       <button class="btn ghost small" id="${key}-diag">Diagnose speichern</button>` : ''}</div>${D.aio ? `
       <p class="sub">Startet PandoraOS dreimal hintereinander nicht, geht das AIO von selbst in den Lademodus. Dann auf „Zurück auf BETAFPV-Firmware“ klicken: Der Patcher holt das AIO auch von dort zurück.</p>` : ''}
       <input type="file" id="${key}-file" accept=".pandora-p1,.fwu" hidden><ul class="checks" id="${key}-checks"></ul></details>`);
@@ -143,7 +150,9 @@ export function makeP1(key, root, ctx) {
   async function take(name) {
     ctx.show(key, { art: 'pruefen', text: 'Prüfe die fertige Firmware', step: U.step });
     const r = await ctx.api(`/api/p1/firmware?board=${D.board}`, { raw: true });
-    return check(new File([await r.blob()], name || r.headers.get('X-File-Name') || 'PandoraOS.fwu'));
+    const image = await check(new File([await r.blob()], name || r.headers.get('X-File-Name') || 'PandoraOS.fwu'));
+    image.cameras = r.headers.get('X-Cameras')?.split(',') ?? null; // none named: the SC231AI only
+    return image;
   }
 
   // The package that goes in first when the installer on the unit does not know the real one's format yet.
@@ -178,11 +187,15 @@ export function makeP1(key, root, ctx) {
         await ctx.api(`/api/upload?what=p1&board=${D.board}&name=${encodeURIComponent(file.name)}`, { body: file });
         await ctx.waitJob(key, 'Prüfe die PandoraOS-Datei');
         image = await take();
-      } else image = await check(file);
+      } else {
+        image = await check(file);
+        if (D.cameras) image.cameras = (await ctx.api(`/api/p1/cameras?board=${D.board}`, { body: file })).cameras ?? null;
+      }
       U.image = image; U.own = file.name; U.built = '';
       firmware('');
       ctx.status(key, 'Eigene Datei geprüft. „PandoraOS installieren“ drücken.');
-    } catch (e) {
+    } catch (x) {
+      const e = readable(x);
       U.image = null; U.own = U.built = '';
       firmware(e.message);
       status(`✖ ${esc(e.message)}`, 'err');
@@ -314,6 +327,7 @@ export function makeP1(key, root, ctx) {
   }
 
   function may() {
+    writes();
     if (D.maker && !U.known) throw new Error('Es ist nicht sicher, welches Gerät angeschlossen ist. Es wurde nichts verändert.');
   }
 
@@ -345,8 +359,65 @@ export function makeP1(key, root, ctx) {
   }
 
   async function openipc(go) {
-    await ctx.api('/api/p1/openipc', { body: { board: D.board, go } });
+    await ctx.api('/api/p1/openipc', { body: { board: D.board, go, ...(D.cameras && { cameras: runsWith() }) } });
     return JSON.parse((await ctx.waitJob(key, 'Prüfe das Gerät, ohne etwas zu verändern', U.step)).result);
+  }
+
+  // ------------------------------------------------ the air unit's camera --
+  const CAMERAS = { sc231ai: 'SC231AI', nt99235: 'NT99235' };
+  const WAY_BACK = 'Zurück geht es unten bei „Weitere Möglichkeiten“ mit „Zurück auf BETAFPV-Firmware“.';
+  const runsWith = () => U.image?.cameras ?? ['sc231ai'];
+
+  // What the running fpvOS or PandoraOS says, once good() takes the answer or the time is up.
+  async function askCamera(limit, good) {
+    let last = '';
+    for (const end = Date.now() + limit; ;) {
+      const r = await ctx.api('/api/p1/camera', { body: { board: D.board } }).catch(() => null);
+      if (r?.there) {
+        const done = good(r);
+        if (done !== null) last = r.camera;
+        if (done) return last;
+      }
+      if (Date.now() > end) return last;
+      await sleep(1000);
+    }
+  }
+
+  // Before anything is written: the camera's name if the unit says it. One the package does not run with ends it here.
+  async function camera(d, st) {
+    if (!D.cameras) return '';
+    let cam = st?.camera;
+    if (d.state === 'fpvos') {
+      doing('pruefen', 'Sehe nach, welche Kamera verbaut ist');
+      cam = await askCamera(10000, () => true);
+    }
+    // BETAFPV's firmware: only if it matters, Windows may ask for it. Whatever goes wrong there: the question below.
+    if (d.state === 'stock' && runsWith().length === 1) {
+      doing('pruefen', 'Sehe über das USB-Kabel nach, welche Kamera verbaut ist. Dabei wird auf dem Gerät nichts verändert. Fragt Windows nach der Erlaubnis für die USB-Verbindung: mit „Ja“ bestätigen (blinkt vielleicht nur unten in der Taskleiste). Mit „Nein“ musst du selbst auf der Kamera nachsehen.');
+      cam = (await ctx.api('/api/p1/camera', { body: { board: D.board, stock: true } }).catch(() => null))?.camera;
+    }
+    if (CAMERAS[cam]) {
+      if (!runsWith().includes(cam)) throw new Error('Diese Air Unit hat die Kamera NT99235 (Platine M25007). Dieses PandoraOS-Paket kann nur die SC231AI, es gäbe kein Bild und keine Verbindung. Es wurde nichts verändert.');
+      return cam;
+    }
+    if (runsWith().length > 1) return '';
+    status('Warte auf deine Antwort');
+    if (!await askTick('Welche Kamera hat deine Air Unit?', `<div class="beta"><b>⚠ Dieses Paket geht nur mit der Kamera SC231AI!</b><span>Der Patcher kann nicht erkennen, welche Kamera verbaut ist. Bitte den Aufdruck auf der kleinen Platine hinten an der Kamera ansehen, über dem Stecker des schwarzen Kabels:</span></div>
+      <ul><li><b>SMX-231</b>: Das ist die SC231AI, sie geht.</li><li><b>M25007</b>: Das ist die NT99235, sie geht nicht. Bitte abbrechen, es gäbe kein Bild und keine Verbindung.</li><li>Lässt sich der Aufdruck nicht ohne Gewalt ansehen: bitte abbrechen und dieses Paket nicht installieren.</li></ul>`,
+    'Ich habe nachgesehen: Hinten an der Kamera steht SMX-231.', 'Weiter')) throw cancelled();
+    return '';
+  }
+
+  // After installing: a package that names its cameras also writes down which one it found. t0: an answer
+  // of a system that has been running since before then is the old one's.
+  async function cameraFound(t0, done) {
+    doing('pruefen', 'PandoraOS ist installiert. Warte bis zu einer Minute, ob das Gerät die Kamera erkennt. Strom nicht abziehen');
+    const cam = await askCamera(65000, (r) => (r.camera && r.up < (Date.now() - t0) / 1000 ? r.camera !== 'none' : null)); // without one it goes on looking
+    ctx.log(`${D.name}: Kamera: ${cam || '?'}`);
+    if (cam === 'none') status(`⚠ PandoraOS ist installiert, aber das Gerät erkennt keine Kamera. Strom und USB abziehen, das Kamerakabel prüfen und beides wieder anstecken. Bleibt das Bild weg, bitte unter „Weitere Möglichkeiten“ auf „Diagnose speichern“ klicken und die Datei im Discord schicken. ${WAY_BACK}`, 'err');
+    else if (!cam) status(`${done} Ob es die Kamera erkennt, ließ sich nicht ablesen.`, 'done');
+    else if (runsWith().includes(cam)) status(`${done} Kamera ${CAMERAS[cam]} erkannt.`, 'done');
+    else status(`⚠ PandoraOS ist installiert, aber dieses Paket kann die Kamera NT99235 nicht. Es gibt kein Bild und keine Verbindung. ${WAY_BACK}`, 'err');
   }
 
   const DRIVER = 'Beim ersten Mal fragt Windows nach einem USB-Treiber: mit <b>Ja</b> bestätigen.';
@@ -373,21 +444,22 @@ export function makeP1(key, root, ctx) {
   'Ich habe das gelesen. Das Gerät kann für immer kaputtgehen, und ich mache es auf eigenes Risiko.', 'Weiter');
 
   // The one question of a run, before anything is written. st: OpenIPC's own check.
-  function confirm(d, st) {
-    const facts = (what) => `<p>Gerät: <b>${D.name}</b><br>Erkannt: <b>${what}</b><br>Wird installiert: <b>${esc(U.image.parsed.versionText)}</b></p>`;
+  // cam: the camera, if known.
+  function confirm(d, st, cam) {
+    const facts = (what) => `<p>Gerät: <b>${D.name}</b><br>Erkannt: <b>${what}</b><br>${cam ? `Kamera: <b>${CAMERAS[cam]}</b><br>` : ''}Wird installiert: <b>${esc(U.image.parsed.versionText)}</b></p>`;
     const list = (...l) => `<ul>${l.filter(Boolean).map((t) => `<li>${t}</li>`).join('')}</ul>`;
     const power = 'An externem Strom lassen und nicht abziehen, bis „installiert“ dasteht.';
     const driver = DRIVER;
+    const both = D.cameras && !cam && runsWith().length > 1 ? 'Dieses Paket kann beide Kameras, SC231AI (Platine SMX-231) und NT99235 (Platine M25007).' : '';
     const title = `PandoraOS auf ${D.name}?`, BETA = warning(), yes = BETA ? 'Trotzdem installieren' : 'PandoraOS installieren';
     if (st?.switched) {
-      return ctx.ask(title, `${BETA}${facts('OpenIPC, schon auf BETAFPV umgestellt')}${list('Der Patcher sagt gleich, wann du Strom und USB kurz abziehen sollst. Sonst an externem Strom lassen.', driver)}`, yes);
+      return ctx.ask(title, `${BETA}${facts('OpenIPC, schon auf BETAFPV umgestellt')}${list('Der Patcher sagt gleich, wann du Strom und USB kurz abziehen sollst. Sonst an externem Strom lassen.', both, driver)}`, yes);
     }
     if (st) {
-      const camera = D.board !== 'p1-air' || st.camera ? '' : `<b>Kamera nicht erkannt.</b> ${D.camera}`;
       return askTick(title, `<div class="beta"><b>⚠ OpenIPC ist danach weg!</b><span>Auch alle Einstellungen und die Bindung von OpenIPC gehen verloren. Zurück geht es nur, indem du OpenIPC neu installierst.</span></div>
         ${BETA}${facts('OpenIPC')}${list(st.file
     ? `${esc(st.why)} Der Patcher lädt sie bei BETAFPV (<b>${esc(st.file)}</b>), schreibt sie auf den anderen Speicher und prüft sie. Erst dann wird umgestellt. Das dauert ein paar Minuten.`
-    : `Auf dem anderen Speicher liegt die BETAFPV-Firmware <b>${esc(st.stock)}</b>, sie wird wieder aktiv.`, camera,
+    : `Auf dem anderen Speicher liegt die BETAFPV-Firmware <b>${esc(st.stock)}</b>, sie wird wieder aktiv.`, both,
   'Eine SD-Karte vorher herausnehmen. Das Gerät an externem Strom lassen und nicht abziehen, bis der Patcher es sagt.', driver)}`,
       'Ich habe verstanden: OpenIPC wird entfernt, und das Gerät kann kaputtgehen.', 'OpenIPC entfernen und PandoraOS installieren');
     }
@@ -398,9 +470,9 @@ export function makeP1(key, root, ctx) {
     }
     if (d.state === 'stock') {
       const sure = (html) => (d.twin ? askTick(title, html, `Ich habe nachgesehen: Es ist ein <b>${D.name}</b>.`, yes) : ctx.ask(title, html, yes));
-      return sure(`${BETA}${facts(NAMES.stock)}${list(`Nur mit BETAFPV-Version <b>${D.stock}</b>. Bei einer anderen: <b>abbrechen</b> und erst im Discord melden.`, D.not, D.camera, unsure, 'Der interne Speicher wird erst beim Installieren verändert.', driver, power)}`);
+      return sure(`${BETA}${facts(NAMES.stock)}${list(`Nur mit BETAFPV-Version <b>${D.stock}</b>. Bei einer anderen: <b>abbrechen</b> und erst im Discord melden.`, D.not, both, unsure, 'Der interne Speicher wird erst beim Installieren verändert.', driver, power)}`);
     }
-    return ctx.ask(title, `${BETA}${facts(NAMES.fpvos)}${list(D.not, D.camera, power)}<p>${PICK}</p>`, yes);
+    return ctx.ask(title, `${BETA}${facts(NAMES.fpvos)}${list(D.not, both, power)}<p>${PICK}</p>`, yes);
   }
 
   // ---------------------------------------------------------- the P1 AIO --
@@ -483,9 +555,10 @@ export function makeP1(key, root, ctx) {
       if (D.tick && d.state === 'other') throw new Error('Auf der Brille läuft weder BETAFPV noch fpvOS oder PandoraOS, vermutlich OpenIPC. Bitte zuerst auf BETAFPV zurückwechseln. Es wurde nichts verändert.');
       const st = d.state === 'other' ? await openipc(false) : null;
       step(`Erkannt: <b>${NAME[d.state]}</b>`);
+      const cam = await camera(d, st);
       status('Warte auf deine Antwort');
       const aio = D.aio && d.state === 'stock';
-      if (!await (aio ? confirmAio() : confirm(d, st))) throw cancelled();
+      if (!await (aio ? confirmAio() : confirm(d, st, cam))) throw cancelled();
       const steps = aio ? ['PandoraOS schreiben und testen', 'Strom aus und wieder an', 'PandoraOS aktivieren', 'Strom aus und wieder an', 'Gerät auswählen'] : [...(d.state === 'other' ? ['OpenIPC entfernen', 'Strom aus und wieder an'] : []), ...(d.state === 'fpvos' ? [] : ['Gerät vorbereiten']), 'Gerät auswählen', 'PandoraOS installieren'];
       let n = 0;
       const next = () => { U.step = { n: n + 1, of: steps.length, name: T(steps[n]) }; step(`Erkannt: <b>${NAME[d.state]}</b> · Schritt ${n + 1}/${steps.length}: <b>${steps[n++]}</b>`); };
@@ -613,12 +686,15 @@ export function makeP1(key, root, ctx) {
     } finally { U.writing = false; seen = null; }
     if (bridge) { U.info = await U.session.deviceInfo({ timeoutMs: 15000 }); return; } // the unit waits for the rest, still connected
     U.ram = false;
-    status(`✔ PandoraOS ist installiert (${Math.round((Date.now() - t0) / 1000)} s). Das Gerät startet jetzt damit.`, 'done');
+    const done = `✔ PandoraOS ist installiert (${Math.round((Date.now() - t0) / 1000)} s). Das Gerät startet jetzt damit.`;
+    status(done, 'done');
     ctx.api('/api/tidy', { method: 'POST' }).catch(() => {}); // old images go, the two newest stay
+    if (D.cameras && image.cameras) await cameraFound(t0, done);
   }
 
   // Loaded into the unit's memory only for the diagnosis: the same check by eye as before installing.
   const confirmDiag = (d) => {
+    if (LIVE) return ctx.ask('Diagnose speichern', `<p>${READS}</p>`, 'Weiter');
     const text = '<p>Der Patcher liest nur, wie der Speicher aufgeteilt ist. Es wird nichts verändert.</p>';
     if (d.state !== 'stock') return ctx.ask('Diagnose speichern', text, 'Weiter');
     return askTick('Diagnose speichern', `${text}<ul><li>${LOOK}</li><li>${VIA_RAM}</li><li>${DRIVER}</li></ul>`, LOOKED, 'Weiter');
@@ -626,19 +702,21 @@ export function makeP1(key, root, ctx) {
 
   // Draco VRX, SteadyDigital: why the installer refuses the unit (dracodiag.go). Only reads, on every way. The program
   // writes the file, for the user to send; the browser only if that fails. Returns the sentence that says where it is.
+  // LIVE: state and logs of the running PandoraOS instead, without a word written on the unit either.
   async function diagnose(said) {
-    doing('pruefen', 'Lese den Speicherplan, es wird nichts verändert');
+    doing('pruefen', LIVE ? 'Lese Zustand und Protokolle. Das kann einige Minuten dauern' : 'Lese den Speicherplan, es wird nichts verändert');
     let r;
-    try { r = await ctx.api('/api/p1/draco-diag', { body: { said, board: D.board } }); } catch (e) { throw Object.assign(e, { again: /^Die Diagnose hat nicht geklappt/.test(e.message) }); }
+    try { r = await (LIVE ? ctx.api('/api/p1/diag', { body: { board: D.board } }) : ctx.api('/api/p1/draco-diag', { body: { said, board: D.board } })); } catch (e) { throw Object.assign(e, { again: /^Die Diagnose hat nicht geklappt/.test(e.message) }); }
+    const part = r.part ? ` ${PART}` : '';
     if (r.path) {
       id('path').textContent = r.path;
       id('saved').hidden = false;
-      return SAVED;
+      return SAVED + part;
     }
     const url = URL.createObjectURL(new Blob([r.text], { type: 'text/plain' }));
     Object.assign(document.createElement('a'), { href: url, download: r.name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    return DOWNLOADED;
+    return DOWNLOADED + part;
   }
 
   async function runDiag() {
@@ -650,12 +728,14 @@ export function makeP1(key, root, ctx) {
     try {
       const d = await look();
       if (d.state === 'stop') throw new Error(`${d.text} Es wurde nichts verändert.`);
+      if (LIVE && d.state !== 'fpvos') throw new Error('Auf dem Gerät läuft kein PandoraOS, nur damit geht diese Diagnose. An Firmware und Einstellungen wurde nichts verändert.');
       if (!await confirmDiag(d)) throw cancelled();
       if (d.state === 'stock') await prepare(); // fpvOS's installer, into the unit's memory only
       loaded = U.ram;
       const saved = await diagnose('');
       status(`✔ ${saved}${loaded ? ` ${TO_STOCK}` : ''}`, 'done');
     } catch (e) {
+      if (LIVE) e.message = e.message.replace('Es wurde nichts verändert.', SAME);
       if (e.cancel) status(e.message);
       else { status(`✖ ${esc(e.message)}${e.again ? ` ${AGAIN}` : ''}${loaded ? ` ${e.again ? AGAIN_NOT : TO_STOCK}` : ''}`, 'err'); ctx.log(`${D.name}: ${e.message}`, 'error'); }
     } finally { await end(); }

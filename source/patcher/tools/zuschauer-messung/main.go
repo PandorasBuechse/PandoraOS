@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 // zuschauer-messung: how much the viewers' service costs. A rebuilt VRX (5 Mbit/s, 30
 // pictures/s, a keyframe every 2 s) and N rebuilt viewers in this process, the service in
 // one of its own, so that its CPU and RAM are its own. All over 127.0.0.x: no WiFi.
@@ -80,6 +83,7 @@ func main() {
 
 // nurVRX serves the rebuilt VRX until stdin ends. Orders, one a line, each answered with one:
 // reisst (the picture's connection breaks), stumm / spricht (connected, no pictures / again),
+// menue neu / menue ... (the menu over the network, nachbau/menue.go),
 // aus / an (the port closed / open again), stand (connections now, most at once, in all, wrong codes).
 func nurVRX(v *nachbau.VRX, adresse string) {
 	var s *http.Server
@@ -97,11 +101,24 @@ func nurVRX(v *nachbau.VRX, adresse string) {
 	an()
 	fmt.Println(adresse, v.Code)
 	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
+		if o, ok := strings.CutPrefix(in.Text(), "menue "); ok {
+			if o == "neu" {
+				v.Menue = nachbau.NeuesMenue("246810")
+			} else if v.Menue != nil {
+				fmt.Println(v.Menue.Befehl(o))
+				continue
+			}
+			fmt.Println("ok")
+			continue
+		}
 		switch in.Text() {
 		case "reisst":
 			v.Reisst()
 		case "stumm", "spricht":
 			v.Schweigt.Store(in.Text() == "stumm")
+		case "ohnenetz", "mitnetz": // a receiver without WiFi: only the recordings' page over USB
+			v.OhneNetz.Store(in.Text() == "ohnenetz")
+			v.Reisst()
 		case "aus":
 			s.Close()
 			ln.Close() // Serve may not have begun yet

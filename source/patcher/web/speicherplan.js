@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // SteadyDigital, Draco VRX: fpvOS's installer refused the unit's flash before anything was written.
 // known: its original already said that it is the chosen unit, then only the table is another one.
 // It says why in one line of at most 59 characters. Only "wrong unit" means the other of the two;

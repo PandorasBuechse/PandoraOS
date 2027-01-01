@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # draco-diag.sh - runs on the unit in fpvOS's installer (from memory). READS ONLY: sysfs, the kernel's
 # lines about the flash chip and the read-only nodes /dev/mtdNro. Nothing is attached, mounted, erased or written.
 b=

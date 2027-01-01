@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // Caddx Nexus X5 / X5S (the "Nexus 5XS AIO"), a beta: PandoraOS for its video part
 // over USB. The flight controller on the same board is only ever asked which one it
 // is (fcread.js), before the first installation. Everything goes through the fpvOS
@@ -253,7 +255,7 @@ export function makeNexus(root, ctx) {
     }
   }
   const cancel = () => { throw Object.assign(new Error(`Abgebrochen.${NOTHING}`), { cancel: true }); };
-  const RISK = '<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>PandoraOS lief noch nie auf einem echten Nexus X5 oder X5S. Trotz sorgfältiger Vorbereitung kann der Videosender danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</span></div>';
+  const RISK = '<div class="beta"><b>⚠ BETA: Das Gerät kann dabei kaputtgehen!</b><span>Auf einem echten Nexus X5S hat PandoraOS bisher keine Funkverbindung bekommen. Trotz sorgfältiger Vorbereitung kann der Videosender danach nicht mehr starten (Brick). Du machst das auf eigenes Risiko.</span></div>';
   const RULES = '<ul><li>Der Bootlader und die Flugsteuerung bleiben unberührt.</li><li>Startet die neue Firmware nicht richtig, kommt nach dem nächsten Einschalten die alte zurück. Erst wenn der Patcher den Videosender danach wiederfindet, bleibt die neue.</li><li>Strom und USB nicht abziehen, bis „Fertig“ dasteht.</li></ul>';
 
   const install = () => run(async (still) => {

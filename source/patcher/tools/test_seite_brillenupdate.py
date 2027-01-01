@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """test_seite_brillenupdate.py [zeigen] - Ascent Goggles, auf denen PandoraOS schon läuft: Das Update geht ohne „Nur prüfen“ mit zwei Fragen, und die Fragen
 sagen in allen sieben Sprachen das Richtige: nichts vom Ascent VRX oder „Pro“, nichts von „noch nie“, kein deutscher Rest, geschrieben wird erst nach der zweiten."""
 import os, re, sys

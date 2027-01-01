@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """Build a PandoraOS recipe (.pandora): the image with every byte that comes
 from Caddx (or from the HiSilicon SDK) left out, plus where those bytes come
 from. The PandoraOS Patcher fetches the Caddx firmware zip itself and puts the

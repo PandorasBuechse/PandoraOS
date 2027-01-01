@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -112,5 +115,13 @@ func TestTidyAfterWrite(t *testing.T) {
 	job.Finished = true
 	if tidyAfterWrite(); left() != "14" {
 		t.Error("left:", left())
+	}
+}
+
+func TestTidyKnowsWatch(t *testing.T) {
+	for _, n := range []string{"PandoraOS-2.1-AscentGoggles.fwu", "PandoraOS-2.1-AscentGoggles-Spectator.fwu"} {
+		if k := builtKind(n); k != "cx10" {
+			t.Error(n, k)
+		}
 	}
 }
