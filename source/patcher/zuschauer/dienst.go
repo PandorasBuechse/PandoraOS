@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 // Package zuschauer: the VRX sends its live picture once to this PC, the PC hands it to
 // everybody in the home network who has the code.
 //
@@ -60,7 +63,7 @@ type Zustand struct {
 	Port      int         `json:"port"`
 	Adressen  []string    `json:"adressen"` // http://192.168.1.20:8090/, the likeliest first
 	Code      string      `json:"code"`
-	Quelle    string      `json:"quelle"` // aus, verbindet, live, or one of the Err... keys
+	Quelle    string      `json:"quelle"` // aus, verbindet, live, wlan_schwach, or one of the Err... keys
 	BilderS   float64     `json:"bilder_s"`
 	Mbit      float64     `json:"mbit"`
 	Codec     string      `json:"codec"`
@@ -185,7 +188,7 @@ func (d *Dienst) lies() {
 		err := q.Lies(ctx, d.vert)
 		cancel()
 		s := "nicht_da"
-		for _, e := range []error{ErrCodeFehlt, ErrCodeFalsch, ErrNichtPrivat, ErrKeinBild} {
+		for _, e := range []error{ErrCodeFehlt, ErrCodeFalsch, ErrNichtPrivat, ErrKeinBild, ErrKeinVRX} {
 			if errors.Is(err, e) {
 				s = e.Error()
 			}
@@ -252,7 +255,7 @@ func (d *Dienst) zaehle() {
 		case <-t.C:
 		}
 		d.vert.mu.Lock()
-		z, seen := d.vert.zaehler, d.vert.letztes
+		z, seen, pause := d.vert.zaehler, d.vert.letztes, d.vert.pause
 		d.vert.zaehler = [2]int{}
 		d.vert.mu.Unlock()
 		s := time.Since(last).Seconds()
@@ -261,9 +264,11 @@ func (d *Dienst) zaehle() {
 		d.rate = [2]float64{float64(z[0]) / s, float64(z[1]) * 8 / s / 1e6}
 		now, since := d.stand, d.standAb
 		d.mu.Unlock()
-		if time.Since(seen) < 2*time.Second && (now == "live" || seen.After(since)) {
+		if pause.After(seen) && time.Since(pause) < stillBild && (now == "live" || now == "wlan_schwach" || pause.After(since)) {
+			d.setStand("wlan_schwach")
+		} else if time.Since(seen) < 2*time.Second && (now == "live" || seen.After(since)) {
 			d.setStand("live")
-		} else if now == "live" {
+		} else if now == "live" || now == "wlan_schwach" {
 			d.setStand("verbindet")
 		}
 	}
@@ -507,7 +512,7 @@ func adressen(vrx string, port int) []string {
 			c.Close()
 		}
 	}
-	var out []string
+	out := []string{} // none is [] for the page, not null
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 // 1.13: the event centre, a window of its own beside the patcher's page: the VRX's live picture and
 // who else sees it. Everything goes through this program (/api/zuschauer..., zuschauer.go) with the
 // patcher's token; viewers have another port and another page (package zuschauer).
@@ -5,6 +7,7 @@
 import { TX, translatePage } from './i18n.js';
 import { sign, viewers } from './ezknopf.js';
 import { qr } from './qr.js';
+import { menue } from './menue.js';
 
 const $ = (id) => document.getElementById(id);
 const TOKEN = location.hash.slice(1);
@@ -18,6 +21,8 @@ const STAND = {
   code_falsch: ['VRX-Code falsch', 'Nach 5 falschen Codes sperrt der VRX für mindestens eine Minute.'],
   nicht_privat: ['VRX-Adresse ungültig', 'Erlaubt sind pandora.local oder eine Adresse aus dem eigenen WLAN, zum Beispiel 192.168.1.40.'],
   nicht_da: ['VRX nicht erreichbar', 'Neuer Versuch läuft. Prüfen: VRX an, WLAN am VRX an, gleiches WLAN, Adresse richtig. Im Flug muss am VRX „WLAN im Flug“ eingeschaltet sein.'],
+  kein_vrx: ['Dort antwortet kein PandoraOS', 'Neuer Versuch läuft. Der Code wurde nicht gesendet. Die richtige Adresse steht im VRX-Menü unter INFOS//WLAN.'],
+  wlan_schwach: ['WLAN zu schwach, Bild pausiert', 'Es kommt von selbst zurück, sobald das WLAN reicht. Das Menü geht weiter. Hilft: VRX oder PC näher an den Router.'],
   kein_bild: ['Der VRX sendet kein Bild', 'Neuer Versuch läuft. Prüfen: Air Unit an und verbunden.'],
 };
 const FEHLER = {
@@ -42,6 +47,7 @@ async function api(path, body) {
   return j;
 }
 
+const setMenu = menue(api);
 let Z = null, timer = 0, changing = false, sending = 0, wo = '';
 const setSign = sign($('zahl').querySelector('canvas'));
 const told = new BroadcastChannel('pandora-zentrale'); // the band on the patcher's page
@@ -82,10 +88,10 @@ async function ask() {
   clearTimeout(timer);
   if ($('fehler').dataset.k !== 'kein_token') timer = setTimeout(ask, Z?.an ? 1000 : 2000);
 }
-const AUS = { an: false, quelle: 'aus', adressen: [], zuschauer: [], zahl: 0, codec: '' };
+const AUS = { an: false, quelle: 'aus', adressen: [], zuschauer: [], zahl: 0, menue: false, codec: '' };
 
 function render(z) {
-  Z = z;
+  Z = z; setMenu(z);
   const live = z.an && z.quelle === 'live', falsch = ['code_fehlt', 'code_falsch', 'nicht_privat'].includes(z.quelle);
   setSign(z.an); $('zahl').classList.toggle('an', z.an);
   put($('zahl').querySelector('b'), z.an ? String(z.zahl) : TX('AUS'));
@@ -95,6 +101,11 @@ function render(z) {
   $('stand').classList.toggle('err', z.an && z.quelle !== 'verbindet');
   const s = STAND[z.quelle] ?? STAND.verbindet;
   if (!live) { put($('stand').children[0], TX(s[0])); put($('stand').children[1], z.weg ? '' : s[1] && TX(s[1])); }
+  // which address was tried, and the way to another one
+  const [, , wohin, neu] = $('stand').children, ort = z.an && z.vrx;
+  wohin.hidden = !ort; if (ort) put(wohin, TX('Versuchte Adresse: $1').replace('$1', z.vrx_nr ? `${z.vrx} (${z.vrx_nr})` : z.vrx));
+  neu.hidden = !z.an || changing || !['nicht_da', 'kein_vrx', 'kein_bild'].includes(z.quelle);
+  if (live && z.vrx_nr && kept('nr', '') !== z.vrx_nr) keep('nr', z.vrx_nr); // asked first the next time
   $('pille').hidden = !live;
   if (live) put($('pille').children[1], TX('LIVE') + (z.werte.verz_s ? ' · ' + TX('Zuschauer $1 s später').replace('$1', z.werte.verz_s) : ''));
   picture();
@@ -110,8 +121,6 @@ function render(z) {
   door(z); people(z.zuschauer);
   $('weg').hidden = !z.gesperrt;
   put($('weg'), TX('Getrennte Geräte ($1) kommen erst mit einem neuen Code wieder herein.').replace('$1', z.gesperrt));
-  // LATER: the VRX's menu, its games, night mode, HUD and recording mark belong here, as soon as the
-  // VRX offers them and the state says so. Until then nothing of them is on the page.
 }
 
 // Code, address and QR code. More than one network at the PC: the host picks.
@@ -205,14 +214,16 @@ function inOne(q) { const all = new Uint8Array(q.reduce((n, c) => n + c.length, 
 // ---- the controls ----
 $('vrx').onsubmit = async (e) => {
   e.preventDefault();
-  const q = { vrx: $('adr').value.trim(), vrx_code: $('vc').value };
+  const q = { vrx: $('adr').value.trim(), vrx_code: $('vc').value, vrx_nr: kept('nr', '') };
   $('los').disabled = true;
   const ok = await act(Z?.an ? '/quelle' : '/start', Z?.an ? q : { ...q, ...values() });
   $('los').disabled = false;
   $('vc').value = '';
   if (ok) { keep('vrx', q.vrx); changing = false; render(Z); }
 };
-$('anders').onclick = () => { changing = !changing; render(Z); if (changing) $('adr').focus(); };
+const change = (on) => { changing = on; render(Z); if (on) { $('adr').focus(); $('adr').select(); } };
+$('anders').onclick = () => change(!changing);
+$('adrneu').onclick = () => change(true);
 $('stop').onclick = () => { changing = false; act('/stop', {}); };
 $('newcode').onclick = () => act('/code', {});
 $('wo').onchange = () => { wo = $('wo').value; door(Z); };
@@ -223,7 +234,7 @@ document.addEventListener('visibilitychange', () => { if (Z) picture(); ask(); }
 translatePage();
 document.title = 'PandoraOS ' + TX('EVENT-ZENTRALE');
 for (const b of document.querySelectorAll('.pm')) b.setAttribute('aria-label', b.parentElement.firstChild.textContent + ' ' + b.textContent);
-$('max').setAttribute('aria-label', TX('Zuschauer höchstens')); $('verz').setAttribute('aria-label', TX('Verzögerung in Sekunden')); $('wo').setAttribute('aria-label', TX('Zuschauercode'));
+$('max').setAttribute('aria-label', TX('Zuschauer höchstens')); $('verz').setAttribute('aria-label', TX('Verzögerung für Zuschauer (Sekunden)')); $('wo').setAttribute('aria-label', TX('Zuschauercode'));
 $('adr').value = kept('vrx', 'pandora.local');
 fields({ max: +kept('max', 20), verz_s: +kept('verz', 0), ton: kept('ton', '0') === '1' });
 render(AUS);

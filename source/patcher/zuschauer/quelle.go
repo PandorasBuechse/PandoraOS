@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package zuschauer
 
 import (
@@ -12,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -28,6 +32,9 @@ type Empfaenger interface {
 	Kopf(ftypMoov []byte, codec string)    // at each start of a stream
 	Bild(moofMdat []byte, schluessel bool) // one picture
 }
+
+// Pausierer is an Empfaenger that wants to know that the source is there and holds its picture back.
+type Pausierer interface{ Pause() }
 
 // Ansager is a Quelle that has voice prompts too (the picture stream itself is silent).
 type Ansager interface {
@@ -58,6 +65,8 @@ type VRX struct {
 	host, code string
 	client     *http.Client
 	cookie     chan string // one slot: the guest cookie, shared by picture and prompts
+	netz       atomic.Bool // it has the page for the WiFi, see ImNetz
+	s          *sucher     // finds the number behind pandora.local; nil: host is one
 }
 
 // NeuVRX: address ("192.168.1.40", "pandora.local", with or without a port) and the guest
@@ -72,7 +81,7 @@ func NeuVRX(adresse, code string, lokal bool) (*VRX, error) {
 		if !privat(ip) || ip.IsLoopback() && !lokal {
 			return nil, ErrNichtPrivat
 		}
-	} else if h = strings.ToLower(h); h != "pandora.local" {
+	} else if h = strings.ToLower(h); h != vrxName {
 		return nil, ErrNichtPrivat
 	}
 	if n, err := strconv.Atoi(p); p != "" && (err != nil || n < 1 || n > 65535) {
@@ -93,14 +102,34 @@ func NeuVRX(adresse, code string, lokal bool) (*VRX, error) {
 		return nil
 	}}
 	v := &VRX{host: h, code: code, cookie: make(chan string, 1)}
+	if strings.HasPrefix(h, vrxName) {
+		v.s = neuerSucher(v, lokal)
+	}
 	v.cookie <- ""
 	v.client = &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
-			Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 20 * time.Second,
+			Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 20 * time.Second, MaxResponseHeaderBytes: 16 << 10,
 			DialContext: func(ctx context.Context, _, a string) (net.Conn, error) {
+				nr, fest := ctx.Value(festeNr{}).(netip.Addr)
+				if !fest && v.s != nil {
+					var err error
+					if nr, err = v.s.finde(ctx); err != nil {
+						return nil, &net.OpError{Op: "dial", Net: "tcp4", Err: err}
+					}
+				}
+				if nr.IsValid() {
+					_, p, err := net.SplitHostPort(a)
+					if err != nil {
+						return nil, err
+					}
+					a = net.JoinHostPort(nr.String(), p)
+				}
 				c, err := d.DialContext(ctx, "tcp4", a)
 				if err != nil {
+					if !fest && v.s != nil && ctx.Err() == nil {
+						v.s.vergiss()
+					}
 					return nil, err
 				}
 				return stillConn{c}, nil
@@ -137,6 +166,23 @@ func (v *VRX) get(ctx context.Context, path, cookie string) (*http.Response, err
 	return r, nil
 }
 
+// ImNetz: this unit has answered, and has the page for the WiFi. The receivers without WiFi have
+// only the one for recordings over USB, which knows no /stream.mp4; so no menu either.
+func (v *VRX) ImNetz() bool { return v.netz.Load() }
+
+// Wie: the same unit as before with another code; what is known of it stays.
+func (v *VRX) Wie(alt *VRX) {
+	if v.host == alt.host {
+		v.netz.Store(alt.netz.Load())
+		if v.s != nil && alt.s != nil {
+			nr, gilt, _ := alt.s.bekannt()
+			v.s.mu.Lock()
+			v.s.nr, v.s.gilt = nr, gilt
+			v.s.mu.Unlock()
+		}
+	}
+}
+
 // open: GET as a guest; asked for the code, it logs in once and asks again. The login's
 // connection is closed before the next one opens.
 func (v *VRX) open(ctx context.Context, path string) (*http.Response, error) {
@@ -168,6 +214,10 @@ func (v *VRX) login(ctx context.Context, old string) (string, error) {
 		return c, nil
 	}
 	c = ""
+	ctx, err := v.bestaetigt(ctx)
+	if err != nil {
+		return "", err
+	}
 	l, err := v.get(ctx, "/?c="+url.QueryEscape(v.code), "")
 	if err != nil {
 		return "", err
@@ -191,15 +241,24 @@ func (v *VRX) Lies(ctx context.Context, e Empfaenger) error {
 	defer cancel()
 	r, err := v.open(ctx, "/stream.mp4")
 	if err != nil {
+		if errors.Is(err, ErrCodeFehlt) || errors.Is(err, ErrCodeFalsch) {
+			v.netz.Store(true) // only the page for the WiFi asks for a code
+		} else if v.s != nil && ctx.Err() == nil {
+			v.s.vergiss()
+		}
 		return err
 	}
+	v.netz.Store(r.StatusCode != http.StatusNotFound)
 	defer r.Body.Close()
 	if r.StatusCode != 200 || !strings.HasPrefix(r.Header.Get("Content-Type"), "video/mp4") {
+		if v.s != nil {
+			v.s.vergiss() // perhaps another device has the number now
+		}
 		return ErrKeinBild
 	}
 	watch := time.AfterFunc(stillBild, cancel)
 	defer watch.Stop()
-	if err = readFMP4(stillReader{r.Body, watch}, e); errors.Is(err, errStrom) {
+	if err = readFMP4(stillReader{r.Body, watch, stillBild}, e); errors.Is(err, errStrom) {
 		return ErrKeinBild
 	}
 	return ErrNichtDa
@@ -208,12 +267,13 @@ func (v *VRX) Lies(ctx context.Context, e Empfaenger) error {
 type stillReader struct {
 	r io.Reader
 	t *time.Timer
+	d time.Duration
 }
 
 func (s stillReader) Read(b []byte) (int, error) {
 	n, err := s.r.Read(b)
 	if n > 0 {
-		s.t.Reset(stillBild)
+		s.t.Reset(s.d)
 	}
 	return n, err
 }

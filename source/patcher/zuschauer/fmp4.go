@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package zuschauer
 
 // The VRX's stream: fragmented MP4, ftyp+moov once, then one moof+mdat per picture
@@ -63,6 +66,11 @@ func readFMP4(r io.Reader, e Empfaenger) error {
 			}
 			e.Bild(append(moof, box...), isKey(moof, box))
 			moof = nil
+		case "free":
+			// The VRX holds the picture back, the WiFi is too weak for any; one every 2 s.
+			if p, ok := e.(Pausierer); ok && bytes.HasPrefix(box[8:], []byte("PD-PAUSE")) {
+				p.Pause()
+			}
 		}
 	}
 }

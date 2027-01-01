@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package zuschauer
 
 import (
@@ -125,6 +128,7 @@ type verteiler struct {
 	timer   *time.Timer
 	ansage  func(Ansage) // a prompt is due
 	letztes time.Time    // the last picture from the VRX
+	pause   time.Time    // its last word that it holds the picture back
 	zaehler [2]int       // pictures, bytes: for the rates
 	aus     bool
 	neu     func() // the codec changed
@@ -149,6 +153,12 @@ func (v *verteiler) Kopf(k []byte, codec string) {
 	if other {
 		v.neu()
 	}
+}
+
+func (v *verteiler) Pause() {
+	v.mu.Lock()
+	v.pause = time.Now()
+	v.mu.Unlock()
 }
 
 func (v *verteiler) Bild(b []byte, key bool) {

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 // Package nachbau: a VRX for tests and measurements. The same fMP4 as web/webstream.cpp
 // makes it (one moof+mdat per picture, with tfdt, a keyframe every 2 s), the same door with a
 // guest code, the voice prompts. Nothing of it is in the patcher.
@@ -7,22 +10,27 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type VRX struct {
+	Menue    *Menue // nil: a VRX without the menu over the network
 	Code     string // "" : open, as over USB
 	FPS      int
 	Offen    atomic.Int32 // picture connections now
 	Hoechst  atomic.Int32 // the most at one time
 	Gesamt   atomic.Int32
 	Falsch   atomic.Int32 // wrong codes given
+	OhneNetz atomic.Bool  // a receiver without WiFi: no picture, no menu (web/usb_page.cpp)
 	Schweigt atomic.Bool  // sends nothing: the VRX is gone without a word
+	Pause    atomic.Bool  // the WiFi too weak: a sign of life instead of pictures
 	Kopf     []byte
 	bilder   [][]byte // AVCC samples
 	keys     []bool
@@ -131,6 +139,14 @@ func (v *VRX) Sag(f string) {
 }
 
 func (v *VRX) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if v.OhneNetz.Load() {
+		w.WriteHeader(404)
+		return
+	}
+	if v.Menue != nil && strings.HasPrefix(r.URL.Path, "/api/menu") { // a door of its own
+		v.Menue.ServeHTTP(w, r)
+		return
+	}
 	if c, _ := r.Cookie("pandora"); v.Code != "" && (c == nil || c.Value != "gast") {
 		switch {
 		case r.URL.Path == "/" && r.URL.Query().Get("c") == v.Code:
@@ -141,11 +157,22 @@ func (v *VRX) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Has("c") {
 				v.Falsch.Add(1)
 			}
+			if r.URL.Path == "/" { // the page that asks for the code
+				if w.Header().Set("Content-Type", "text/html; charset=utf-8"); r.URL.Query().Has("c") {
+					w.WriteHeader(403)
+				}
+				io.WriteString(w, "<!DOCTYPE html><html><head><title>PandoraOS</title>")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(403)
+			io.WriteString(w, `{"error":"not in this WiFi: use the VRX's own hotspot or USB"}`)
 		}
 		return
 	}
 	switch {
+	case r.URL.Path == "/":
+		io.WriteString(w, "<!DOCTYPE html><html><head><title>PandoraOS</title>")
 	case r.URL.Path == "/stream.mp4":
 		v.strom(w, r)
 	case r.URL.Path == "/api/sound":
@@ -212,6 +239,13 @@ func (v *VRX) strom(w http.ResponseWriter, r *http.Request) {
 			if i < 0 {
 				i = len(v.bilder) - 1
 			}
+			continue
+		}
+		if v.Pause.Load() {
+			w.Write(box("free", []byte("PD-PAUSE")))
+			w.(http.Flusher).Flush()
+			time.Sleep(200 * time.Millisecond)
+			i = len(v.bilder) - 1 // on from a keyframe
 			continue
 		}
 		v.mu.Lock()

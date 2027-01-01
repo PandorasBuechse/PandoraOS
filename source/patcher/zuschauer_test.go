@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -19,7 +22,7 @@ func TestZuschauerSchalter(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
 	}
-	for _, p := range []string{"", "/start", "/quelle", "/werte", "/trennen", "/code", "/stop", "/bild"} {
+	for _, p := range []string{"", "/start", "/quelle", "/werte", "/trennen", "/code", "/stop", "/bild", "/menue", "/menue/anmelden", "/menue/setzen", "/menue/abmelden"} {
 		if c, _ := ask("POST", "/api/zuschauer"+p, "{}", ""); c != http.StatusForbidden {
 			t.Errorf("%s without the token: %d", p, c)
 		}
@@ -37,6 +40,18 @@ func TestZuschauerSchalter(t *testing.T) {
 	}
 	if c, b := ask("POST", "/api/zuschauer/werte", `{"max":5}`, token); c != 400 || !strings.Contains(b, "aus") {
 		t.Error("a change while off:", c, b)
+	}
+	for _, p := range []string{"?lang=0", "/anmelden", "/setzen", "/abmelden"} {
+		m := "POST"
+		if p[0] == '?' {
+			m = "GET"
+		}
+		if c, b := ask(m, "/api/zuschauer/menue"+p, "{}", token); c != 400 || !strings.Contains(b, `"aus"`) {
+			t.Error("menu while off:", p, c, b)
+		}
+	}
+	if c, b := ask("GET", "/api/zuschauer/menue/setzen", "", token); c != 400 || !strings.Contains(b, "anfrage") {
+		t.Error("set by GET:", c, b)
 	}
 	if c, _ := ask("POST", "/api/zuschauer/stop", "{}", token); c != 200 {
 		t.Error("stop while off")
