@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // The sources that do not fit into the memory (1.12.5-beta2). Caddx's image for

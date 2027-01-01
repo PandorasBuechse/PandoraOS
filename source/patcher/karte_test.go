@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 //go:build !windows
 
 package main
@@ -13,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -43,7 +47,26 @@ func clean(t *testing.T) {
 	t.Cleanup(func() { set(); fetchPause = op })
 }
 
-// full: no file grows over n (EFBIG in place of ENOSPC; both are "no room").
+// alone: the test runs once more in a process of its own, true in the one that started it. For
+// full: its limit holds for the whole process, and go test keeps a log (testlog.txt) in it. When
+// that had to be written just then, the package failed with every test passed.
+func alone(t *testing.T) bool {
+	if os.Getenv("PATCHER_TEST_ALONE") == t.Name() {
+		return false
+	}
+	c := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	c.Env = append(os.Environ(), "PATCHER_TEST_ALONE="+t.Name())
+	b, err := c.CombinedOutput()
+	if err != nil || !bytes.Contains(b, []byte("--- ")) {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if bytes.Contains(b, []byte("--- SKIP")) {
+		t.Skipf("%s", b)
+	}
+	return true
+}
+
+// full: no file grows over n (EFBIG in place of ENOSPC; both are "no room"). Only after alone.
 func full(t *testing.T, n uint64) (free func()) {
 	signal.Ignore(syscall.SIGXFSZ)
 	var old syscall.Rlimit
@@ -162,6 +185,9 @@ func TestBackupUnreadable(t *testing.T) {
 }
 
 func TestBackupPCFull(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	clean(t)
 	vol := t.TempDir()
 	disksFile(t, vol, fmt.Sprintf(oneCard, `{"L":"F","O":1,"S":1}`))
@@ -325,6 +351,9 @@ func TestBetaRace(t *testing.T) {
 // ---- 5: disk full, the image pulled away, the second window closed
 
 func TestCaddxDownload(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	clean(t)
 	data := append([]byte("PK"), bytes.Repeat([]byte("x"), 1<<20)...)
 	want := sha256hex(data)
@@ -384,6 +413,9 @@ func TestCaddxDownload(t *testing.T) {
 }
 
 func TestReleaseDownload(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	clean(t)
 	data := bytes.Repeat([]byte("abcd"), 1<<18)
 	var ranges []string
@@ -560,6 +592,9 @@ func TestHelperGone(t *testing.T) {
 // ---- 8, 14: the settings are a job with a bar, and leave nothing behind
 
 func TestPresetJob(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	clean(t)
 	dir := t.TempDir()
 	img := filepath.Join(dir, "vrx.img")

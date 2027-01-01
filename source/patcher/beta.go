@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // 1.12.4: one patcher for everyone. Devices still in test (all that are not in
@@ -66,6 +69,7 @@ var errAioLocked = errors.New("Das P1 AIO lässt sich mit dieser Version nicht i
 
 // lockedErr: what a locked device says, nil for the others.
 func lockedErr(board string) error {
+	board = p1Dev(board)
 	switch {
 	case !checkOnly[board]:
 		return nil
@@ -101,7 +105,7 @@ func checkOnlyList() map[string]bool {
 	return m
 }
 
-func allowed(board string) bool { return released[board] || beta.Load() }
+func allowed(board string) bool { return released[p1Dev(board)] || beta.Load() }
 
 // boardOnly: calls that say which device they are for, in the address or in the body: refused
 // while the switch is off, unless every device named is a released one.
@@ -294,6 +298,19 @@ func apiStop(w http.ResponseWriter, r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+// watchKey: the Ascent Goggles' second package, the spectator mode: it only watches, nobody flies with it. A kind of
+// package of its own and no device: its name fits no pattern of a normal one, so it is never offered as an update,
+// by older patchers neither. A release may come without it.
+const watchKey = "cx10-watch"
+
+// p1Dev: the device a kind of package is for.
+func p1Dev(what string) string {
+	if what == watchKey {
+		return "cx10"
+	}
+	return what
+}
+
 // What a release may hold for each device.
 var assetRe = map[string]*regexp.Regexp{
 	"sd":       vrxRe,
@@ -303,6 +320,7 @@ var assetRe = map[string]*regexp.Regexp{
 	"vr04-pro": regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-VR04-HD-Pro\.pandora-p1$`),
 	"avrx":     regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-AscentVRX\.pandora-p1$`),
 	"cx10":     regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-AscentGoggles\.pandora-p1$`),
+	watchKey:   regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-AscentGoggles-Spectator\.pandora-p1$`),
 	"p1-aio":   regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-P1-AIO\.pandora-p1$`),
 	"nexus":    nexusRe,
 	"p1-air":   regexp.MustCompile(`^PandoraOS-(\d[\w.-]*)-P1-Air\.pandora-p1$`),
@@ -331,6 +349,10 @@ func shown() {
 // The first goggles package: without the correction for keys that come up late, and there is no other way out than the keys.
 const deadGoggles = "v1.12.6-beta1"
 
+// The first Nexus package (in 1.12.5 Beta 2): on a real X5S it never got a radio link. Not on offer in any release,
+// nor next to the patcher. A later package has another name and shows up by itself.
+const deadNexus = "PandoraOS-Nexus-1.14.pandora"
+
 // options: newest first, down to the newest stable release that has the file -
 // so there is always a way back to it. With the switch on down to the stable one
 // before it, for the way back from 1.12.5 to 1.12.3 and to the betas between. mu held.
@@ -339,10 +361,10 @@ func options(what string) []Option {
 	if beta.Load() {
 		stable = 2
 	}
-	if checkOnly[what] {
+	if checkOnly[p1Dev(what)] {
 		return out
 	}
-	if p1Bases[what] != nil && beta.Load() { // a test build next to the patcher
+	if p1Bases[p1Dev(what)] != nil && beta.Load() { // a test build next to the patcher
 		out = append(out, p1Local(what)...)
 	}
 	if what == "nexus" {
@@ -350,7 +372,7 @@ func options(what string) []Option {
 	}
 	for _, r := range relsFor(what) {
 		a := r.find(assetRe[what])
-		if a == nil || what == "cx10" && r.Tag == deadGoggles || what != "air" && what != "nexus" && slices.ContainsFunc(out, func(o Option) bool { return !o.Local && o.File == a.Name }) {
+		if a == nil || what == "cx10" && r.Tag == deadGoggles || a.Name == deadNexus || what != "air" && what != "nexus" && slices.ContainsFunc(out, func(o Option) bool { return !o.Local && o.File == a.Name }) {
 			continue // not there, or the package the release above it carries on: not twice, and it is not the way back
 		}
 		out = append(out, Option{Tag: r.Tag, File: a.Name, Size: a.Size, Beta: r.Prerelease})

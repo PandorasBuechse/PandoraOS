@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -10,7 +13,7 @@ import (
 // Caddx's newer software at the PC, the beta switch off: the pre-releases for the air units alone.
 func TestAirNew(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`[{"tag_name":"v1.12.6-beta1","prerelease":true,"published_at":"2026-12-26","assets":[{"name":"PandoraOS-Air-1.14.pandora"},{"name":"PandoraOS-Nexus-1.14.pandora"},{"name":"PandoraOS-1.12.6-beta1-VRXPro.pandora"},{"name":"PandoraOS-1.12.6-beta1-AscentVRX.pandora-p1"}]},
+		w.Write([]byte(`[{"tag_name":"v1.12.6-beta1","prerelease":true,"published_at":"2026-12-26","assets":[{"name":"PandoraOS-Air-1.14.pandora"},{"name":"PandoraOS-Nexus-1.15.pandora"},{"name":"PandoraOS-1.12.6-beta1-VRXPro.pandora"},{"name":"PandoraOS-1.12.6-beta1-AscentVRX.pandora-p1"}]},
 			{"tag_name":"v1.12.3","published_at":"2026-12-20","assets":[{"name":"PandoraOS-Air-1.12.pandora"},{"name":"PandoraOS-1.12.3-VRXPro.pandora"}]}]`))
 	}))
 	defer s.Close()

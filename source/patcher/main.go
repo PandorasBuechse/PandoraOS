@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 // PandoraOS-Patcher: puts PandoraOS on the Caddx Ascent VRX Pro's SD card and
 // on the Ascent Lite+ air unit, from one program.
 //
@@ -35,7 +38,7 @@ import (
 )
 
 // Another one at the build: tools/bauen.sh 1.12.5.
-var version = "2.0.1"
+var version = "2.1"
 
 //go:embed web
 var webFS embed.FS
@@ -90,6 +93,7 @@ type Job struct {
 	Art      string   `json:"art,omitempty"`         // 1.12.4: laden, bauen, schreiben, pruefen (web/progress.js)
 	Missed   int      `json:"missed,omitempty"`      // files and folders the card did not give away
 	MissedOf []string `json:"missedNames,omitempty"` // the first of them
+	key      string   // startLoad: what it loads, and for which unit
 }
 
 type sdTask struct {
@@ -217,8 +221,11 @@ func routes(port int) http.Handler {
 			mu.Lock()
 			lastAct = time.Now()
 			mu.Unlock()
+			done := remember(r)
 			v, err := h(w, r)
-			if err = plainErr(err); err != nil {
+			err = plainErr(err)
+			done(v, err)
+			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(400)
 				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -231,6 +238,7 @@ func routes(port int) http.Handler {
 		})
 	}
 	api("/api/state", apiState)
+	api("/api/answer", apiAnswer) // what became of a request whose answer got lost (abruf.go)
 	api("/api/release", func(w http.ResponseWriter, r *http.Request) (any, error) { loadRelease(); return apiState(w, r) })
 	api("/api/use", apiUse)
 	api("/api/upload", apiUpload)
@@ -251,10 +259,12 @@ func routes(port int) http.Handler {
 	api("/api/caddx/air", apiCaddxAir)
 	api("/api/caddx/vrx", caddxUnitOnly(apiCaddxVrx))          // 1.8-avrx1
 	api("/api/vrx/caddx-file", caddxUnitOnly(apiVrxCaddxFile)) // 1.8-avrx1
-	api("/api/p1/detect", boardOnly(apiP1Detect))         // what runs on it
-	api("/api/p1/unit", boardOnly(apiP1Unit))             // which ground unit: P1 HD VRX or VR04 goggles
-	api("/api/p1/build", boardOnly(apiP1Build))           // the package, put together from ours and fpvOS's
-	api("/api/p1/firmware", boardOnly(apiP1Firmware))     // ... and handed to the page
+	api("/api/p1/detect", boardOnly(apiP1Detect))              // what runs on it
+	api("/api/p1/unit", boardOnly(apiP1Unit))                  // which ground unit: P1 HD VRX or VR04 goggles
+	api("/api/p1/camera", boardOnly(apiP1Camera))              // P1 Air Unit: which camera (p1cam.go)
+	api("/api/p1/cameras", apiP1Cameras)                       // ... and which ones a finished .fwu names
+	api("/api/p1/build", boardOnly(apiP1Build))                // the package, put together from ours and fpvOS's
+	api("/api/p1/firmware", boardOnly(apiP1Firmware))          // ... and handed to the page
 	api("/api/usb/who", apiUsbWho)
 	api("/api/p1/aio/install", betaOnly(unlocked(aioBoardRe, apiP1AioInstall))) // 1.12.5: P1 AIO
 	api("/api/p1/aio/select", betaOnly(unlocked(aioBoardRe, apiP1AioSelect)))
@@ -270,12 +280,13 @@ func routes(port int) http.Handler {
 	api("/api/p1/prepare", boardOnly(apiP1Prepare))       // 1.12.3: BETAFPV P1
 	api("/api/p1/sky", betaOnly(apiP1Sky))                // SteadyDigital, Draco VRX: from the maker's firmware (skyloader.go)
 	api("/api/p1/sky-original", betaOnly(apiSkyOriginal)) // before anything is written: whose original is in the flash (skystock.go)
-	api("/api/p1/diag-folder", betaOnly(apiDiagFolder))
-	api("/api/p1/draco-diag", betaOnly(apiDracoDiag)) // why the unit refuses: read only (dracodiag.go)
-	api("/api/p1/openipc", boardOnly(apiP1Openipc))   // P1 HD VRX: from OpenIPC back to stock
-	api("/api/selfupdate", apiSelfUpdate)             // 1.7
-	api("/api/lang", apiLang)                         // 1.11: English, or German when chosen
-	api("/api/uncrashed/list", apiUncrashedList)      // 1.12: race tracks from Uncrashed
+	api("/api/p1/diag-folder", apiDiagFolder)             // only the last diagnosis' folder
+	api("/api/p1/diag", boardOnly(apiP1Diag))             // P1 HD VRX, VR04 HD with PandoraOS: read only (p1diag.go)
+	api("/api/p1/draco-diag", betaOnly(apiDracoDiag))     // why the unit refuses: read only (dracodiag.go)
+	api("/api/p1/openipc", boardOnly(apiP1Openipc))       // P1 HD VRX: from OpenIPC back to stock
+	api("/api/selfupdate", apiSelfUpdate)                 // 1.7
+	api("/api/lang", apiLang)                             // 1.11: English, or German when chosen
+	api("/api/uncrashed/list", apiUncrashedList)          // 1.12: race tracks from Uncrashed
 	api("/api/uncrashed/thumb", apiUncrashedThumb)
 	api("/api/uncrashed/copy", apiUncrashedCopy)
 	api("/api/uncrashed/open", apiUncrashedOpen) // 1.12-t2: the map's folder in Explorer
@@ -292,6 +303,10 @@ func routes(port int) http.Handler {
 	api("/api/zuschauer/code", apiZuschauerCode)
 	api("/api/zuschauer/stop", apiZuschauerStop)
 	api("/api/zuschauer/bild", apiZuschauerBild)
+	api("/api/zuschauer/menue", apiMenue) // the VRX's menu, for the organiser only (zuschauer/menue.go)
+	api("/api/zuschauer/menue/anmelden", apiMenueAnmelden)
+	api("/api/zuschauer/menue/setzen", apiMenueSetzen)
+	api("/api/zuschauer/menue/abmelden", apiMenueAbmelden)
 	api("/api/helper/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -351,7 +366,7 @@ func loadRelease() {
 func apiState(w http.ResponseWriter, r *http.Request) (any, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	caddxReady := caddxKnown(caddxSHA) != ""
+	caddxReady := caddxHere()
 	st := map[string]any{"version": version, "sd": sdSrc, "air": airSrc, "job": job.copied(), "releaseError": relErr, "caddxReady": caddxReady,
 		"beta": beta.Load(), "airNew": airNew.Load(), "writing": writing()}
 	opts := map[string][]Option{}
@@ -425,9 +440,9 @@ func apiUse(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	j, err := startJob("download", "Lade "+a.Name)
-	if err != nil {
-		return nil, err
+	j, old, err := startLoad("use "+what+" "+rl.Tag+" "+a.Name, "download", "Lade "+a.Name)
+	if err != nil || old {
+		return j.copied(), err
 	}
 	j.What = what
 	asset := *a

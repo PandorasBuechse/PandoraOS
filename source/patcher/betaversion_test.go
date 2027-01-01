@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -53,7 +56,7 @@ func TestBetaRelease(t *testing.T) {
 		"PandoraOS-1.12.4-beta-VR04-HD.pandora-p1", "PandoraOS-1.12.4-beta-VR04-HD-Pro.pandora-p1",
 		"PandoraOS-1.12.4-beta-P1-Air.pandora-p1", "PandoraOS-1.12.4-beta-SteadyDigital.pandora-p1", "PandoraOS-1.12.4-beta-Draco.pandora-p1",
 		"PandoraOS-1.12.4-beta-P1-AIO.pandora-p1",
-		"PandoraOS-1.12.4-beta-AscentVRX.pandora-p1", "PandoraOS-1.12.4-beta-AscentGoggles.pandora-p1", "PandoraOS-Nexus-1.12.4-beta.pandora", patcherAsset} {
+		"PandoraOS-1.12.4-beta-AscentVRX.pandora-p1", "PandoraOS-1.12.4-beta-AscentGoggles.pandora-p1", "PandoraOS-1.12.4-beta-AscentGoggles-Spectator.pandora-p1", "PandoraOS-Nexus-1.12.4-beta.pandora", patcherAsset} {
 		files[n] = "content of " + n
 	}
 	var asked []string

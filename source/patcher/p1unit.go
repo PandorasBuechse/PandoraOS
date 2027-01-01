@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // The BETAFPV ground units (P1 HD VRX, VR04 HD, VR04 HD Pro) look alike on USB, and fpvOS's
@@ -35,30 +38,35 @@ func unitShFor(script string, wait, limit time.Duration) (string, error) {
 	for end := time.Now().Add(wait); ; time.Sleep(time.Second) {
 		c, err := net.DialTimeout("tcp4", "192.168.3.1:22", 4*time.Second)
 		if err == nil {
-			c.SetDeadline(time.Now().Add(limit))
-			conn, ch, rq, err := ssh.NewClientConn(c, "192.168.3.1:22", &ssh.ClientConfig{User: "root", // fpvOS's published login
-				Auth: []ssh.AuthMethod{ssh.Password("root")}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
-			if err != nil {
-				c.Close()
-				return "", err
-			}
-			cl := ssh.NewClient(conn, ch, rq)
-			defer cl.Close()
-			s, err := cl.NewSession()
-			if err != nil {
-				return "", err
-			}
-			defer s.Close()
-			s.Stdin = strings.NewReader(script)
-			var out bytes.Buffer
-			s.Stdout = &out
-			err = s.Run("sh")
-			return out.String(), err
+			return unitRun(c, script, limit)
 		}
 		if last = err; time.Now().After(end) {
 			return "", last
 		}
 	}
+}
+
+// unitRun: the script over a fresh connection, which it closes.
+func unitRun(c net.Conn, script string, limit time.Duration) (string, error) {
+	c.SetDeadline(time.Now().Add(limit))
+	conn, ch, rq, err := ssh.NewClientConn(c, c.RemoteAddr().String(), &ssh.ClientConfig{User: "root", // fpvOS's published login
+		Auth: []ssh.AuthMethod{ssh.Password("root")}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	if err != nil {
+		c.Close()
+		return "", err
+	}
+	cl := ssh.NewClient(conn, ch, rq)
+	defer cl.Close()
+	s, err := cl.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	s.Stdin = strings.NewReader(script)
+	var out bytes.Buffer
+	s.Stdout = &out
+	err = s.Run("sh")
+	return out.String(), err
 }
 
 var p1HwRe = regexp.MustCompile(`(?m)^hw=(V\d\.\d)`)

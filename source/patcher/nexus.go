@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // Caddx Nexus X5 / X5S (the "Nexus 5XS AIO"), a beta. An Ascent Lite+ and a flight
@@ -280,7 +283,7 @@ func nexusLocal() []Option {
 	var out []Option
 	l, _ := filepath.Glob(filepath.Join(besideUs(), "PandoraOS-Nexus-*.pandora"))
 	for _, p := range l {
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && nexusRe.MatchString(filepath.Base(p)) {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && nexusRe.MatchString(filepath.Base(p)) && filepath.Base(p) != deadNexus {
 			out = append(out, Option{File: filepath.Base(p), Size: st.Size(), Beta: true, Local: true})
 		}
 	}
@@ -319,9 +322,9 @@ func apiNexusBuild(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	j, err := startJob("nexus", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
-	if err != nil {
-		return nil, err
+	j, old, err := startLoad(fmt.Sprint("nexus ", q.Stock, " ", q.Tag, " ", q.File), "nexus", "Prüfe die Caddx-Firmware im Zwischenspeicher …")
+	if err != nil || old {
+		return j.copied(), err
 	}
 	nexusBuilt = nil
 	go func() {

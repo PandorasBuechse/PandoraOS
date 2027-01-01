@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -229,7 +232,7 @@ func TestSwitchOffAPI(t *testing.T) {
 	if err := json.Unmarshal([]byte(s), &st); err != nil || st.Beta {
 		t.Fatal(err, s)
 	}
-	if g := slices.Sorted(maps.Keys(st.Options)); !slices.Equal(g, []string{"air", "cx10", "p1-gnd", "sd", "vr04"}) {
+	if g := slices.Sorted(maps.Keys(st.Options)); !slices.Equal(g, []string{"air", "cx10", "cx10-watch", "p1-gnd", "sd", "vr04"}) {
 		t.Error("options for", g)
 	}
 	if o := st.Options["p1-gnd"]; len(o) != 1 || o[0].Tag != "v1.12.6" || o[0].Beta {
@@ -306,6 +309,16 @@ func p1Zip(device string) []byte {
 	w, _ := z.Create("manifest.json")
 	json.NewEncoder(w).Encode(map[string]any{"format": "pandora-p1", "v": 1, "device": device, "version": "1.12.6", "label": "PandoraOS 1", "name": "PandoraOS-1-P1.fwu",
 		"base": map[string]any{"sha256": p1Bases[device].sha}, "out": map[string]any{"size": 1, "sha256": sha256hex([]byte("x"))}, "files": []any{}})
+	z.Close()
+	return b.Bytes()
+}
+
+// watchOnly: as p1Zip, labelled as the spectator mode.
+func watchOnly(device, version string) []byte {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	w, _ := z.Create("manifest.json")
+	json.NewEncoder(w).Encode(map[string]any{"device": device, "version": version, "label": "PandoraOS " + version + " Spectator"})
 	z.Close()
 	return b.Bytes()
 }
@@ -405,11 +418,17 @@ func TestReleaseComplete(t *testing.T) {
 			t.Error(d, s)
 		}
 	}
+	// the goggles' spectator mode: may be there, under its own name only
+	if s, ok := run(map[string][]byte{"PandoraOS-2.1-AscentGoggles-Spectator.pandora-p1": watchOnly("cx10", "2.1")}, nil); !ok {
+		t.Error(s)
+	}
 	for want, c := range map[string]map[string][]byte{
 		"gehört nicht":     {"PandoraOS-1.12.6-P1-HD-VRX.fwu": []byte("x")},
 		"Herstellerdatei":  {"PandoraOS-1.12.6-VRXPro.pandora": []byte("FPVOSUP1x")},
 		"darin a/x.fwu":    {"PandoraOS-1.12.6-Quellcode-Patches.tar.gz": src("a/x.fwu")},
 		"ist für vr04":     {"PandoraOS-1.12.6-P1-HD-VRX.pandora-p1": p1Zip("vr04")},
+		"(Zuschauermodus)": {"PandoraOS-1.12.6-AscentGoggles.pandora-p1": watchOnly("cx10", "1.12.6")},
+		"ist für avrx":     {"PandoraOS-2.1-AscentGoggles-Spectator.pandora-p1": watchOnly("avrx", "2.1")},
 		"nicht lesbar":     {"PandoraOS-1.12.6-P1-HD-VRX.pandora-p1": []byte("x")},
 		"Vorabversion":     {"PandoraOS-1.12.6-beta1-VR04-HD.pandora-p1": p1Zip("vr04")},
 		"Patcher fehlt":    {patcherAsset: nil},

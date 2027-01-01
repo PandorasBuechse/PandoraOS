@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -192,6 +195,35 @@ func TestCutPieces(t *testing.T) {
 	for _, p := range [][3]int64{{6, 0, 3}, {0, 4, 3}, {-1, 0, 1}, {0, -1, 1}, {0, 0, 0}, {0, 1 << 62, 1 << 62}} {
 		if _, err := cutPieces([]byte("abcdef"), 8, [][3]int64{p}); err == nil {
 			t.Error(p)
+		}
+	}
+}
+
+// The package that never got a radio link on a real X5S: not on offer, whichever release carries it, with the switch
+// on or off. A later one is.
+func TestNexusDeadPackage(t *testing.T) {
+	mu.Lock()
+	defer mu.Unlock()
+	or, orl, oa, ob, on := rel, rels, airRels, beta.Load(), airNew.Load()
+	defer func() { rel, rels, airRels = or, orl, oa; beta.Store(ob); airNew.Store(on) }()
+	b2 := &Release{Tag: "v1.12.5-beta2", Prerelease: true, Assets: []Asset{{Name: deadNexus, Size: 1}, {Name: "PandoraOS-Air-1.14.pandora", Size: 1}}}
+	next := &Release{Tag: "v2.1-beta1", Prerelease: true, Assets: []Asset{{Name: "PandoraOS-Nexus-1.15.pandora", Size: 1}}}
+	for _, sw := range []bool{true, false} {
+		beta.Store(sw)
+		airNew.Store(!sw)
+		rel, rels, airRels = nil, []*Release{b2}, []*Release{b2}
+		if o := options("nexus"); len(o) != 0 {
+			t.Error(sw, "on offer:", o)
+		}
+		if _, _, err := pickRelease("nexus", b2.Tag); err == nil {
+			t.Error(sw, "taken by its tag")
+		}
+		if o := options("air"); len(o) != 1 {
+			t.Error(sw, "the Air package of the same release is gone:", o)
+		}
+		rels, airRels = []*Release{next, b2}, []*Release{next, b2}
+		if o := options("nexus"); len(o) != 1 || o[0].Tag != next.Tag {
+			t.Error(sw, "with a later one:", o)
 		}
 	}
 }

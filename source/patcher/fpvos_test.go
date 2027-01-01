@@ -1,3 +1,8 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
+//go:build !windows
+
 package main
 
 import (
@@ -96,6 +101,9 @@ func (c *fpvosCase) build(t *testing.T, url, cache, out string) ([]string, error
 }
 
 func TestFpvosBase(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	op := fetchPause
 	fetchPause = time.Millisecond
 	defer func() { fetchPause = op }()

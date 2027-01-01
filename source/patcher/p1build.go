@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // 1.12.4: the package for the BETAFPV P1, and for the Ascent VRX (without Pro),
@@ -89,6 +92,7 @@ type p1Manifest struct {
 		Before string   `json:"base_sha256"`
 		Mode   uint32   `json:"mode"`  // v 2, the goggles: a file the base does not have
 		Caddx  *p1Caddx `json:"caddx"` // v 2, the goggles: Caddx's file, with the part put in
+		From   string   `json:"from"`  // v 3, the P1 Air Unit: no part of ours, a file of fpvOS's second package (p1nt.go)
 	} `json:"files"`
 	// v 2, the Ascent VRX: the same kernel for every version, with our updater in it
 	Kernel *struct {
@@ -115,9 +119,17 @@ type p1Manifest struct {
 		Part string `json:"part"`
 		p1Sum
 	} `json:"bridge"`
-	Out   p1Sum `json:"out"`
+	// p1-air: the cameras this package runs with (p1cam.go). Only a package whose firmware also
+	// writes /run/pandora/camera names them, here or in /etc/pandora-cameras (p1FwuCams). Neither: the
+	// SC231AI, and nothing to read afterwards.
+	Cameras []string `json:"cameras"`
+	// v 3, the P1 Air Unit: fpvOS's second package, and the time the new files are given
+	More  *p1Sum `json:"more"`
+	MTime uint32 `json:"mtime"`
+	Out   p1Sum  `json:"out"`
 	parts map[string][]byte
 	image []byte // Caddx's image for the goggles: p1Finish takes it from Caddx's zip
+	more  []byte // fpvOS's second package, as p1Finish has fetched it
 }
 
 // p1Caddx: a file inside Caddx's image of the goggles. It is Caddx's, so our release holds only
@@ -192,8 +204,9 @@ func p1ReadManifest(p string) (*p1Manifest, error) {
 		return nil, errP1Damaged
 	}
 	// v 2 means something of its own to each device: the P1 AIO's system is a squashfs
-	// (splice), an Ascent VRX's package may bring its kernel. The other P1s know only v 1.
-	if aio := p1Spliced(m.Device); m.V != 1 && m.V != 2 || aio && m.V != 2 || m.V == 2 && !aio && m.Device != "avrx" && m.Device != "cx10" {
+	// (splice), an Ascent VRX's package may bring its kernel. v 3 is the P1 Air Unit's for both
+	// cameras; every patcher before it sends the user to a newer one. The other P1s know only v 1.
+	if aio := p1Spliced(m.Device); m.V != 1 && m.V != 2 && (m.V != 3 || m.Device != "p1-air") || aio && m.V != 2 || m.V == 2 && !aio && m.Device != "avrx" && m.Device != "cx10" {
 		return nil, errors.New("Diese PandoraOS-Datei braucht einen neueren Patcher.")
 	}
 	base := p1Bases[m.Device]
@@ -202,6 +215,15 @@ func p1ReadManifest(p string) (*p1Manifest, error) {
 	}
 	if !regexp.MustCompile(`^PandoraOS-[\w.-]+\.fwu$`).MatchString(m.Name) || !strings.HasPrefix(m.Label, "PandoraOS ") || len(m.Label) > 63 || len(m.Out.SHA) != 64 {
 		return nil, errP1Damaged
+	}
+	if err := m.camerasOK(); err != nil {
+		return nil, err
+	}
+	if m.Device == "p1-air" {
+		if err := m.airOK(); err != nil {
+			return nil, err
+		}
+		return m, nil
 	}
 	if p1Spliced(m.Device) {
 		s := &m.Splice
@@ -460,6 +482,12 @@ func p1Assemble(m *p1Manifest, base []byte, prog func(done, total int64)) ([]byt
 		at[f.name] = f
 		ino = max(ino, f.h[0])
 	}
+	var more map[string][]byte
+	if m.More != nil {
+		if more, err = m.takeMore(); err != nil {
+			return nil, err
+		}
+	}
 	for _, n := range m.Files {
 		f := at[n.Path]
 		if n.Mode != 0 { // a new one: before the last entry, which ends the archive
@@ -469,6 +497,15 @@ func p1Assemble(m *p1Manifest, base []byte, prog func(done, total int64)) ([]byt
 			ino++
 			f = &cpioFile{name: n.Path, h: files[0].h, data: m.parts[n.Part]}
 			f.h[0], f.h[1], f.h[2], f.h[3], f.h[4], f.h[9], f.h[10], f.h[12] = ino, n.Mode, 0, 0, 1, 0, 0, 0
+			if m.V == 3 {
+				f.h[5] = m.MTime
+			}
+			if n.Mode>>12 == 4 {
+				f.h[4] = 2 // an empty directory's
+			}
+			if n.From != "" {
+				f.data = more[n.Path]
+			}
 			at[f.name] = f
 			files = slices.Insert(files, len(files)-1, f)
 			continue
@@ -643,7 +680,7 @@ func besideUs() string {
 }
 
 var p1End = map[string]string{"p1-gnd": "-P1-HD-VRX", "vr04": "-VR04-HD", "vr04-pro": "-VR04-HD-Pro", "p1-air": "-P1-Air", "p1-aio": "-P1-AIO",
-	"avrx": "-AscentVRX", "cx10": "-AscentGoggles", "steadydigital": "-SteadyDigital", "draco": "-Draco"}
+	"avrx": "-AscentVRX", "cx10": "-AscentGoggles", "cx10-watch": "-AscentGoggles-Spectator", "steadydigital": "-SteadyDigital", "draco": "-Draco"}
 
 // The first test versions for the Ascent VRX (1.8-avrx1 to 3) never start on it: not offered, not taken.
 const deadAvrx = "1.8-avrx"
@@ -664,7 +701,44 @@ func p1Local(board string) []Option {
 	return out
 }
 
-var p1Built = map[string]string{} // board -> the finished package; under mu
+var p1Built = map[string]string{} // board, or watchKey -> the finished package; under mu
+
+// p1Watch: is this the label of the goggles' spectator mode?
+func p1Watch(label string) bool { return strings.HasSuffix(label, " Spectator") }
+
+// p1RightKind: a package for the goggles is of the kind it was chosen as. Its name is not enough: the spectator mode
+// under a normal name would go on as an update.
+func p1RightKind(what, src string) error {
+	if p1Dev(what) != "cx10" {
+		return nil
+	}
+	label := ""
+	if strings.HasSuffix(strings.ToLower(src), ".fwu") {
+		f, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		b := make([]byte, 88) // label: 24 to 88
+		if _, err := io.ReadFull(f, b); err != nil {
+			return errP1Damaged
+		}
+		label, _, _ = strings.Cut(string(b[24:]), "\x00")
+	} else {
+		m, err := p1ReadManifest(src)
+		if err != nil {
+			return err
+		}
+		label = m.Label
+	}
+	switch {
+	case p1Watch(label) && what != watchKey:
+		return errors.New("Diese Datei enthält den Zuschauermodus und ist kein normales Update. Es wird nichts installiert.")
+	case !p1Watch(label) && what == watchKey:
+		return errors.New("Diese Datei enthält nicht den Zuschauermodus. Es wird nichts installiert.")
+	}
+	return nil
+}
 
 // p1Finish: src (ours) -> the finished package in the cache.
 func p1Finish(j *Job, board, src string) error {
@@ -679,8 +753,13 @@ func p1Finish(j *Job, board, src string) error {
 		return errDeadAvrx
 	}
 	if strings.HasSuffix(strings.ToLower(src), ".fwu") { // finished already: the page checks it like any
+		cams, err := p1FileCams(board, src)
+		if err != nil {
+			return err
+		}
 		mu.Lock()
 		p1Built[board] = src
+		p1Cams[board] = cams
 		mu.Unlock()
 		return nil
 	}
@@ -689,7 +768,7 @@ func p1Finish(j *Job, board, src string) error {
 	if err != nil {
 		return err
 	}
-	if m.Device != board {
+	if m.Device != p1Dev(board) {
 		return errors.New("Diese PandoraOS-Datei ist für ein anderes Gerät.")
 	}
 	out := filepath.Join(cacheDir(), "gebaut", m.Out.SHA[:16], m.Name)
@@ -698,19 +777,26 @@ func p1Finish(j *Job, board, src string) error {
 		bridge = p1BridgeOf(out)
 	}
 	if sha256File(out) != m.Out.SHA || bridge != "" && sha256File(bridge) != m.Bridge.SHA {
-		b := p1Bases[board]
-		dst := filepath.Join(cacheDir(), "fpvos", b.name)
-		if near := filepath.Join(besideUs(), b.name); sha256File(near) == b.sha {
-			dst = near
-		} else {
-			say("laden", "Lade die Grunddatei von fpvOS")
-			if err := fetchFile(b.from(), dst, b.sha, b.size, prog); err != nil {
-				return err
+		fetch := func(b *p1BaseFile, text string) ([]byte, error) {
+			dst := filepath.Join(cacheDir(), "fpvos", b.name)
+			if near := filepath.Join(besideUs(), b.name); sha256File(near) == b.sha {
+				dst = near
+			} else {
+				say("laden", text)
+				if err := fetchFile(b.from(), dst, b.sha, b.size, prog); err != nil {
+					return nil, err
+				}
 			}
+			return os.ReadFile(dst)
 		}
-		base, err := os.ReadFile(dst)
+		base, err := fetch(p1Bases[p1Dev(board)], loadFpvos)
 		if err != nil {
 			return err
+		}
+		if m.More != nil {
+			if m.more, err = fetch(p1Bases[p1NtBase], loadP1Nt); err != nil {
+				return err
+			}
 		}
 		if m.caddx() != nil {
 			if m.image, err = caddxGoggles(j, func(d, t int64) {
@@ -748,8 +834,15 @@ func p1Finish(j *Job, board, src string) error {
 	if sha256File(out) != m.Out.SHA || bridge != "" && sha256File(bridge) != m.Bridge.SHA {
 		return errors.New("Die fertige Firmware ließ sich nicht fehlerfrei auf dem PC speichern. Es wird nichts installiert.")
 	}
+	cams := m.Cameras
+	if cams == nil { // or the firmware itself says it
+		if cams, err = p1FileCams(board, out); err != nil {
+			return err
+		}
+	}
 	mu.Lock()
 	p1Built[board] = out
+	p1Cams[board] = cams
 	mu.Unlock()
 	return nil
 }
@@ -758,17 +851,24 @@ func p1Finish(j *Job, board, src string) error {
 func p1BridgeOf(fwu string) string { return strings.TrimSuffix(fwu, ".fwu") + "-Bruecke" }
 
 // /api/p1/build {board, tag, file}: the version chosen in the page. tag: a
-// release; file alone: one next to the patcher. Touches no device.
+// release; file alone: one next to the patcher. watch: the goggles' spectator mode. Touches no device.
 func apiP1Build(w http.ResponseWriter, r *http.Request) (any, error) {
-	var q struct{ Board, Tag, File string }
+	var q struct {
+		Board, Tag, File string
+		Watch            bool
+	}
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 		return nil, err
 	}
-	if p1Bases[q.Board] == nil {
+	if p1Bases[q.Board] == nil || q.Watch && q.Board != "cx10" {
 		return nil, errors.New("unbekanntes Gerät")
 	}
 	if err := lockedErr(q.Board); err != nil {
 		return nil, err
+	}
+	kind := q.Board
+	if q.Watch {
+		kind = watchKey
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -779,7 +879,7 @@ func apiP1Build(w http.ResponseWriter, r *http.Request) (any, error) {
 		if !beta.Load() { // test builds
 			return nil, errBetaOff
 		}
-		for _, o := range p1Local(q.Board) {
+		for _, o := range p1Local(kind) {
 			if o.File == q.File {
 				src = filepath.Join(besideUs(), o.File)
 			}
@@ -789,7 +889,7 @@ func apiP1Build(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	} else {
 		var err error
-		if rl, a, err = pickRelease(q.Board, q.Tag); err != nil {
+		if rl, a, err = pickRelease(kind, q.Tag); err != nil {
 			return nil, err
 		}
 	}
@@ -803,19 +903,22 @@ func apiP1Build(w http.ResponseWriter, r *http.Request) (any, error) {
 	if q.Board == "cx10" {
 		what = "Lade PandoraOS für die Ascent Goggles"
 	}
-	j, err := startJob("p1build", what)
-	if err != nil {
-		return nil, err
+	j, old, err := startLoad("p1build "+kind+" "+q.Tag+" "+q.File, "p1build", what)
+	if err != nil || old {
+		return j.copied(), err
 	}
 	j.Art = "laden"
-	delete(p1Built, q.Board)
+	delete(p1Built, kind)
 	go func() {
 		var err error
 		if src == "" {
 			src, err = rl.download(a, cacheDir(), func(d, t int64) { setJob(j, func(j *Job) { j.Done, j.Total = d, t }) })
 		}
 		if err == nil {
-			err = p1Finish(j, q.Board, src)
+			err = p1RightKind(kind, src)
+		}
+		if err == nil {
+			err = p1Finish(j, kind, src)
 		}
 		finishJob(j, err)
 	}()
@@ -853,13 +956,17 @@ func uploadP1(w http.ResponseWriter, r *http.Request, name string) (func() (any,
 	}, nil
 }
 
-// /api/p1/firmware?board=[&bridge=1]: what was built last. The page checks it as it checks any file.
+// /api/p1/firmware?board=[&bridge=1][&watch=1]: what was built last. The page checks it as it checks any file.
 func apiP1Firmware(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := lockedErr(r.URL.Query().Get("board")); err != nil {
 		return nil, err
 	}
+	kind := r.URL.Query().Get("board")
+	if kind == "cx10" && r.URL.Query().Get("watch") != "" {
+		kind = watchKey
+	}
 	mu.Lock()
-	p := p1Built[r.URL.Query().Get("board")]
+	p, cams := p1Built[kind], p1Cams[kind]
 	mu.Unlock()
 	if p == "" {
 		return nil, errors.New("Die Firmware ist noch nicht gebaut.")
@@ -873,6 +980,9 @@ func apiP1Firmware(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-File-Name", filepath.Base(p))
+	if kind == "p1-air" && len(cams) > 0 {
+		w.Header().Set("X-Cameras", strings.Join(cams, ","))
+	}
 	w.Write(b)
 	return nil, nil
 }

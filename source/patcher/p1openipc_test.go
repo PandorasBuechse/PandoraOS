@@ -1,3 +1,8 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
+//go:build !windows
+
 package main
 
 import (
@@ -403,6 +408,16 @@ func TestOpenipcRefuses(t *testing.T) {
 	v.set("sys/module/nt99235/parameters/bringup", "0\n")
 	if st, err := v.unit.do(false, quiet); err != nil || st.Camera != "" {
 		t.Error("unknown camera", st, err)
+	}
+	v.set("sys/module/nt99235/parameters/bringup", "3\n")
+	v.unit.cams = []string{"sc231ai"}
+	if _, err := v.unit.do(true, quiet); err == nil || !strings.Contains(err.Error(), "kann nur die SC231AI") {
+		t.Error("NT99235, package without it:", err)
+	}
+	v.untouched("NT99235")
+	v.unit.cams = []string{"sc231ai", "nt99235"}
+	if st, err := v.unit.do(false, quiet); err != nil || st.Camera != "nt99235" {
+		t.Error("NT99235, package with both:", st, err)
 	}
 }
 

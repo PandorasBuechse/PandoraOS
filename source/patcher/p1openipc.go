@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 import (
@@ -51,7 +54,8 @@ type openipcUnit struct {
 	// stock versions the fpvOS installer can be loaded from, as on the page
 	versions map[string]string
 	need     string
-	camera   bool         // our file knows the SC231AI only
+	camera   bool         // there are two kinds, and not every package runs with both (p1cam.go)
+	cams     []string     // those the chosen package runs with; none named: the SC231AI
 	file     openipcStock // for a unit without it on the other bank
 }
 
@@ -96,7 +100,7 @@ type openipcState struct {
 	Why      string `json:"why"`      // then: what is there instead
 	File     string `json:"file"`     // and what gets fetched and installed first
 	Switched bool   `json:"switched"` // done, only the power cycle is missing
-	Camera   string `json:"camera"`   // air unit: "sc231ai", or "" when OpenIPC does not say
+	Camera   string `json:"camera"`   // air unit: "sc231ai", "nt99235", or "" when OpenIPC does not say
 	run      string // OpenIPC's bank, "0" or "1"
 	active   string // the one the next start takes
 	other    string // stock's
@@ -216,6 +220,9 @@ func (u *openipcUnit) judge(m map[string]string) (*openipcState, error) {
 		return no("Die Speicher-Auswahl des Geräts ist nicht eindeutig.")
 	}
 	st := &openipcState{active: flash, run: run, other: other, ubi: m["ubi"], kernel: m["kernel"], dtb: m["dtb"]}
+	if u.camera {
+		st.Camera = m["camera"]
+	}
 	if flash == other && m["vol"] == "userapp" {
 		st.Switched = true
 		return st, nil
@@ -225,11 +232,8 @@ func (u *openipcUnit) judge(m map[string]string) (*openipcState, error) {
 	if m["vol"] != "rootfs" || m["type"] != "dynamic" || m["leb"] != "126976" || ebs < u.ebs {
 		return no("Diese OpenIPC-Version kennt der Patcher nicht (" + m["vol"] + " " + m["ebs"] + ").")
 	}
-	if u.camera {
-		if m["camera"] == "nt99235" {
-			return no("Diese Air Unit hat die Kamera NT99235 (Platine M25007). PandoraOS kann bisher nur die SC231AI, es gäbe kein Bild und keine Verbindung. OpenIPC bleibt drauf.")
-		}
-		st.Camera = m["camera"]
+	if st.Camera != "" && !p1CamFits(st.Camera, u.cams) {
+		return no("Diese Air Unit hat die Kamera NT99235 (Platine M25007). Dieses PandoraOS-Paket kann nur die SC231AI, es gäbe kein Bild und keine Verbindung.")
 	}
 	if m["othervol"] == "rootfs" {
 		return st, errNoStock{"Auf beiden Speichern liegt OpenIPC, die BETAFPV-Firmware ist nicht mehr da."}
@@ -301,6 +305,8 @@ func apiP1Openipc(w http.ResponseWriter, r *http.Request) (any, error) {
 	var q struct {
 		Board string `json:"board"`
 		Go    bool   `json:"go"`
+		// air unit: the cameras the chosen package runs with
+		Cameras []string `json:"cameras"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 		return nil, err
@@ -309,10 +315,11 @@ func apiP1Openipc(w http.ResponseWriter, r *http.Request) (any, error) {
 	if u == nil {
 		return nil, errors.New("unbekanntes Gerät")
 	}
+	own := *u
+	own.cams = q.Cameras
+	u = &own
 	if a := os.Getenv("PATCHER_OPENIPC_ADDR"); a != "" && os.Getenv("PATCHER_P1_ANYOS") != "" {
-		t := *u // the tests' stand-in
-		t.addr = a
-		u = &t
+		u.addr = a // the tests' stand-in
 	}
 	if devs, err := p1USB(); err != nil {
 		p1Log("USB devices: " + err.Error())

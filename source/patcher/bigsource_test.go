@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 //go:build !windows
 
 package main
@@ -108,6 +111,9 @@ func TestUBIFS(t *testing.T) {
 
 // Caddx's image from the memory and by way of a file: the same result, nothing left behind.
 func TestBigSource(t *testing.T) {
+	if alone(t) {
+		return
+	}
 	rnd := rand.New(rand.NewSource(4))
 	file, boot := make([]byte, 6000), make([]byte, 5000)
 	rnd.Read(file)

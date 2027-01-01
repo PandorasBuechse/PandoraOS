@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 package main
 
 // The HGLRC Draco VRX refuses fpvOS's installer on some units with one line that names no reason.
@@ -382,13 +385,20 @@ func apiDracoDiag(w http.ResponseWriter, r *http.Request) (any, error) {
 	if q.Board == "steadydigital" {
 		name = "PandoraOS-SteadyDigital-Diagnose"
 	}
+	return diagSave(name, text), nil
+}
+
+// diagSave: into the downloads folder; without a path in the answer the page hands the text to the browser.
+func diagSave(name, text string) map[string]string {
+	out := map[string]string{"text": text, "name": name + ".txt"}
 	path, err := saveNew(downloadsDir(), name, ".txt", text)
-	if err != nil { // the page hands it to the browser
-		p1Log("Draco diagnosis: " + err.Error())
-		return map[string]string{"text": text, "name": name + ".txt"}, nil
+	if err != nil {
+		p1Log("diagnosis: " + err.Error())
+		return out
 	}
 	diagDir.Store(filepath.Dir(path))
-	return map[string]string{"text": text, "name": name + ".txt", "path": path}, nil
+	out["path"] = path
+	return out
 }
 
 var diagDir atomic.Value // where the last diagnosis lies
