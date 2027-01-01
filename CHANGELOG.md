@@ -1,5 +1,77 @@
 # Changelog
 
+## 2.1 (1. Januar 2027)
+Erschienen am 1. Januar 2027. 2.1 erscheint für fünf Empfänger: Caddx Ascent VRX Pro und Ascent Goggles, BETAFPV P1 HD VRX, P1 VRX Nano und VR04 HD. Analogempfang gibt es jetzt auf allen fünf. Der VRX Pro kommt von 2.0, P1 und Ascent Goggles von 2.0.1, VR04 HD von 1.12.6. Die Air Units bleiben auf Air 1.14. Ascent VRX ohne Pro, SteadyDigital, Draco VRX und VR04 HD Pro bleiben auf 1.12.6. Vieles davon lief erst am PC und noch auf keinem echten Gerät, das steht jeweils dabei.
+
+### Analog auf allen fünf Empfängern
+
+- **Neu dabei:** Ascent Goggles und VR04 HD. Auf den Ascent Goggles und der VR04 HD lief Analog mit früheren Testversionen auf echten Geräten.
+- **Feste Antenne:** Mit Antenne A oder B statt AUTO sprang das Bild seitlich und zeigte falsche Farben. Der Fehler steckt auch in 2.0 und 2.0.1. Lass die Antenne dort auf AUTO, bis du 2.1 installiert hast. (bisher nur am PC geprüft)
+- **Weiße Schrift** (neu, ab Werk aus): Soll den Schnee auf weißen OSD-Buchstaben verringern. Du findest sie im Menü unter „VIDEO SYSTEM“ bei Analog. (nur am PC geprüft)
+- **Einzelne schwarze und weiße Punkte** bei gutem Signal sollen fast weg sein. In der Messung waren es bei PAL noch 4 statt 34 je Halbbild. Bei schwachem Signal gibt es sie weiter. (gemessen nur am PC; im Flug mit einer Testversion auf den Ascent Goggles sah Wandwuff weniger davon)
+- **PAL:** Weiße Schrift hat weniger Schnee. Bei NTSC ändert dieser Schritt nichts. (nur am PC geprüft)
+- **PAL auf dem VRX Pro** hat Arrrghmage am 31. Dezember 2026 als Erster bestätigt, noch mit 2.0.1.
+- **Aufnehmen** geht in Analog auf dem VRX Pro und den Ascent Goggles. P1 HD VRX, P1 VRX Nano und VR04 HD nehmen nur digital auf.
+- **Spannung der Drohne:** Kam sie 3 Sekunden lang nicht an, zeigte das HUD stattdessen die Spannung vom VRX, und die Kurven im Stil TELEMETRY fingen neu an. Jetzt bleibt der letzte Wert bis zu 10 Sekunden mit einem „?“ stehen, danach steht dort „-.--“. (nur am PC geprüft)
+- **Umschalten auf Analog:** Klappt es auch beim zweiten Versuch nicht, geht der VRX mit einer Meldung zurück zu HD. (nur am PC geprüft)
+- **Drei Fehler** im Zusammenspiel von Programmteilen sind behoben. Damit ist auch ein Absturz weg, der im Test auftrat. (nur am PC geprüft)
+
+### VRX Pro
+
+- **Breakup Style GLITCH:** Der Stil ließ in der Air Unit zu viele Daten warten, dadurch konnte das Bild verzögert ankommen. Jetzt lässt er mehr Luft und geht bei schwächerem Funk sofort zurück. Im Flug selbst getestet.
+- **VRX-Menü am PC:** Die Event-Zentrale im Windows-Patcher kann einen Teil der VRX-Einstellungen lesen und ändern. Am VRX unter INFOS//WLAN „Fernmenü“ einschalten, der Code steht darunter. Ab Werk ist es aus. Ändern geht nur, solange die Drohne nicht scharf ist. Schalte Fernmenü und WLAN vor dem Flug wieder aus, wenn du sie nicht brauchst. Einen früheren Stand habe ich selbst getestet: Einmal stockte er und verlor die Verbindung, beim zweiten Mal ging es.
+- **Schwaches WLAN:** Reicht die Verbindung nicht für das Livebild, pausiert das Bild und das Menü geht vor. Hängt der VRX trotz gutem Signal auf der langsamsten Stufe, verbindet er sich am Boden neu. (nur am PC geprüft)
+- **Analog:** Automatische Aufnahme geht jetzt auch ohne Flugzeit im OSD, der VRX liest am Bild ab, ob die Drohne scharf ist. Bei gleichmäßig schwachem Signal bleibt mehr Detail im Bild. Den Ton eines Videosenders mit Mikrofon kannst du über HDMI hören und aufnehmen, ab Werk ist er aus. (nur am PC geprüft)
+- **Analog, nur Empfang:** Der VRX sendet in Analog nichts mehr. Vorher konnte er einer digitalen Air Unit in der Nähe auf ihrem Startkanal antworten. (nur am PC geprüft)
+- **AR-Spiele:** Die Objektwarnung ruht, solange ein AR-Spiel läuft. Selbst getestet.
+- **AR-Strecken:** Die Starthöhe lässt sich wählen (AUTO, 1, 2 oder 3 m). Eine gespeicherte Strecke und ihre beste Runde bleiben nach dem Ausschalten erhalten. (nur am PC geprüft)
+
+### P1 HD VRX und P1 VRX Nano
+
+- **Analog:** weniger Schnee auf weißen Buchstaben. In den ersten Sekunden nach dem Umschalten sollen weniger Funkdaten fehlen. (nur am PC geprüft)
+- **Digital:** Der VRX bleibt bei höchstens 20 MHz Bandbreite, bis die Air Unit gezeigt hat, dass sie 40 MHz kann. (nur am PC geprüft)
+- **Menü:** Das neue Menü vom VRX Pro gibt es jetzt auch hier und auf VR04 HD und Ascent Goggles, ANALOG steht auf der Seite FUNK. Was das Gerät nicht kann, steht nicht mehr im Menü. Menü und Galerie brauchen weniger Rechenzeit. (nur am PC geprüft)
+
+### Auf allen fünf Empfängern
+
+- **HUD-Stil TORONTOFPV:** Ein neuer Stil ersetzt den alten, näher an dem, was TorontoFPV selbst fliegt. Der Akku ist jetzt eine Pille oben in der Mitte mit kleinen Blitzen ab der Warnung, über dem Link steht der RSSI-Wert der Fernsteuerung. (nur am PC geprüft)
+- **UI Scaling** geht jetzt nur noch bis 1,5, darüber war für zu viele Werte kein Platz. Bis 1,5 läuft in den HUD-Stilen nichts mehr aus dem Bild oder übereinander. (nur am PC geprüft)
+- **Akkuwarnung des VRX:** Sie steht jetzt in jedem HUD-Stil im Bild, bei ARENA und ARENA FULL kam bisher nur der Ton. Weiße Schrift auf Rot und schwarze auf Gelb, damit man sie besser lesen kann. (nur am PC geprüft)
+- **VRX-Akku:** Du kannst die Zellenzahl fest einstellen (2S, 3S, 4S, 6S) oder auf AUTO lassen, dazu LiPo oder Li-Ion. 2S und 3S habe ich auf dem VRX Pro selbst getestet. Für die VR04 HD ist Akkuanzeige und Warnung nicht bestätigt.
+- **Bild:** Beschädigte Bildteile gehen nicht mehr in den Decoder. Nach einem Abriss kommt das Bild nach rund 1,5 Sekunden wieder, auch wenn es ungleichmäßig ankommt. (nur am PC geprüft)
+- **Flugbericht:** Direkt nach dem Armen übernimmt er keine falsche Entfernung mehr. (nur am PC geprüft)
+- **Funk-Einstellungen**, die den Funk neu starten, sind im Flug und während einer Aufnahme gesperrt. (nur am PC geprüft)
+
+### Patcher
+
+- **Installation übersteht kurze Aussetzer:** Antwortet das Programm der Seite einmal nicht, bricht die Installation nicht mehr ab. Ist das Programm wirklich zu, steht das jetzt verständlich da, statt „Failed to fetch“. Skippy31 hat den Fehler gemeldet. (nur am PC geprüft)
+
+### Wer Analog zuerst am Laufen hatte
+
+- **VRX Pro:** Zedsispeho, 26. Dezember 2026
+- **P1 VRX Nano:** MarioFPV, 26. Dezember 2026, im Flug am 28. Dezember
+- **P1 HD VRX:** NYTROPUKE, 30. Dezember 2026
+- **Ascent Goggles:** Wandwuff, 31. Dezember 2026, mit der Testversion 2.0.2-g1
+- **VR04 HD:** ShadowM3, 31. Dezember 2026, im Flug, mit der Testversion 2.0.3-h1
+
+### BETAFPV P1 AIO mit fpvOS am VRX Pro
+
+- Ein P1 AIO mit aktuellem fpvOS läuft mit PandoraOS auf dem VRX Pro: Bild flüssig, Farben richtig, OSD da. Bestätigt von Arrrghmage am 31. Dezember 2026, mit 2.0.1 auf dem VRX Pro.
+- Das ist kein PandoraOS auf dem AIO. PandoraOS lief noch auf keinem P1 AIO, und das Installieren bleibt im Patcher gesperrt.
+
+### Bekannt und bitte beachten
+
+- **Spannung in Analog:** Auf dem VRX Pro zeigt unser HUD die Akkuspannung der Drohne in Analog oft nicht und stattdessen `-.--`. Das Akkufeld kann dabei auch Zahlen im Bild der Drohne verdecken. Achte auf das OSD deiner Drohne.
+- **P1 VRX Nano V2.3:** Auf einem Nano dieser Ausführung bleibt der Bildschirm mit unseren letzten Testversionen schwarz, auf einem anderen Nano läuft PandoraOS. Die Ursache suchen wir noch. Bleibt es bei dir schwarz, kannst du mit dem P1 Maintenance Tool zurück zu BETAFPV.
+- **Ascent VRX ohne Pro:** bleibt auf 1.12.6, weil uns Tests von 2.x auf einem echten Gerät fehlen. Hast du einen und willst testen, melde dich auf Discord.
+- **Fast leerer VRX-Akku beim Einschalten:** Mit Zellenzahl AUTO kann die Warnung dann später kommen als früher. Stell die Zellenzahl deines Akkus fest ein.
+- **Nexus X5/X5S:** Das alte Paket ist entfernt. Auf einem echten X5S ließ es sich installieren, bekam aber nie eine Verbindung zum VRX. Eine neue Version wird gerade getestet.
+- **Analog auf der VR04 HD:** Im Testflug mit NTSC zeigte die Brille nur 30 statt 60 Halbbilder pro Sekunde, Bewegungen sind dort weniger flüssig. Auch Übergänge von hell nach dunkel sahen schlecht aus.
+- **Analog auf den Ascent Goggles:** Auch hier kamen in den Tests mit NTSC nur 30 statt 60 Halbbilder pro Sekunde an. Bei starker Störung ruckelt es noch etwas.
+- **Strom beim Aufspielen:** Er darf nicht ausfallen, sonst startet das Gerät vielleicht nie mehr. Nimm einen vollen Akku oder ein Netzteil und lass Strom und USB dran, bis der Patcher fertig ist.
+- **Ascent Goggles:** Außen ist kein USB-Anschluss. Du musst die Brille öffnen und einen anbringen. Zum ersten Aufspielen muss genau Caddx 18.21.10 laufen.
+- **Lüfter:** Stell beim Aufspielen und Testen am Tisch einen Lüfter vor den VRX und die Air Unit, sie werden sonst sehr heiß. Ascent Goggles und VR04 HD haben einen eingebauten, lass die Luftöffnungen frei.
+
 ## 2.0.1
 - Analog auf dem P1 HD VRX und P1 VRX Nano verbessert.
 - Ascent Goggles ohne Beta-Schalter.

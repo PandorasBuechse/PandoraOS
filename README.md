@@ -4,13 +4,13 @@
 
 🇬🇧 **[English README](README.en.md)** · 🌐 **[Webseite](https://pandorasbuechse.github.io/PandoraOS/)** · 🪄 **[Patcher für Windows](https://github.com/PandorasBuechse/PandoraOS/releases/latest/download/PandoraOS-Patcher.exe)** · 🐼 **[Statt Kaffee: WWF](https://www.wwf.de/spenden-helfen)**
 
-Aktuell: **Release 2.0.1** mit **PandoraOS 2.0.1** (P1 HD VRX, P1 VRX Nano, Ascent Goggles), **PandoraOS 2.0** (VRX Pro), **PandoraOS 1.12.6** (VR04 HD), **PandoraOS Air 1.14** (Ascent Lite und Lite+) und **Patcher 2.0.1**. Das Neue [als Video](https://youtu.be/PGVS9tNbAO4) (6:31, Englisch mit deutschen Untertiteln).
+Aktuell: **Release 2.1** (1. Januar 2027) mit **PandoraOS 2.1** (VRX Pro, Ascent Goggles, P1 HD VRX, P1 VRX Nano, VR04 HD), **PandoraOS Air 1.14** (Ascent Lite und Lite+) und **Patcher 2.1**. Das Neue [als Video](https://youtu.be/PGVS9tNbAO4) (6:31, Englisch mit deutschen Untertiteln).
 
 <a id="beta"></a>
 <details>
 <summary><picture><img src="docs/media/beta-buechse-de.png" alt="Geschlossene Neonbüchse, zwei Augen schauen unter dem Deckel heraus. Daneben steht: Beta, Büchse zu, vernünftig" width="640"></picture><br><b>Beta: weitere Geräte</b> (zum Aufklappen anklicken)</summary>
 
-Hier liegt alles, was noch getestet wird. VRX Pro, P1 HD VRX, P1 VRX Nano, VR04 HD (ohne Pro), Ascent Lite+ und Ascent Lite gehören zur normalen Version, für die brauchst du die Büchse nicht.
+Hier liegt alles, was noch getestet wird. VRX Pro, P1 HD VRX, P1 VRX Nano, VR04 HD (ohne Pro), Ascent Goggles, Ascent Lite+ und Ascent Lite gehören zur normalen Version, für die brauchst du die Büchse nicht.
 
 > **⚠ Beta ist noch nicht fertig.** Im schlimmsten Fall startet das Gerät danach nicht mehr und ist unbrauchbar. Du machst das auf eigenes Risiko.
 
@@ -22,7 +22,7 @@ Am PC sind die Pakete für diese Geräte geprüft, auf echten Geräten fehlt der
 
 Bei **allen Geräten außer dem VRX Pro** wird der interne Speicher beschrieben. Geht dabei etwas schief, kann das Gerät kaputt sein. Probier es dort nur aus, wenn du ein totes Gerät verschmerzen kannst.
 
-**[⬇ Patcher 2.0.1](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0.1) · [Discord](https://discord.gg/VGj9Cy5uRA)
+**[⬇ Patcher 2.1](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.1/PandoraOS-Patcher.exe)** · [Release-Seite](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.1) · [Discord](https://discord.gg/VGj9Cy5uRA)
 
 #### Neue Geräte, noch nie auf einem echten ausprobiert
 
@@ -36,7 +36,7 @@ Bei **allen Geräten außer dem VRX Pro** wird der interne Speicher beschrieben.
 - **Bekannter Fehler bei SteadyDigital und Draco**: Kommt das System im Paket beschädigt an, startet das Gerät in seine USB-Rettung, die lehnt aber jedes neue Paket ab. Geh von dort mit dem Patcher zurück auf die Original-Firmware und installiere neu.
 - **BETAFPV VR04 HD Pro**: riskanter als die VR04 HD. Von der Original-Firmware aus wird in zwei Schritten installiert, dazwischen bleibt der Bildschirm schwarz. Zieh sie dann nicht ab, der Patcher macht von selbst weiter. Bleibt er dort stehen, starte die Installation nochmal. Vor leerem Akku warnt auch sie nicht.
 - **Wähl die richtige VR04.** Die VR04 HD ohne Pro ist keine Beta mehr und steht ohne Beta-Schalter in der Liste. Mit dem Paket der jeweils anderen Brille bleibt der Bildschirm schwarz.
-- **Caddx Ascent Goggles**: **⚠ Ascent Goggles: Der Strom darf beim Einbau nicht ausfallen.** Sonst können die Goggles unbrauchbar werden. Der Rückweg zur Caddx-Firmware hat bei einem Tester auf echten Goggles geklappt, sonst ist er nur an nachgebauten Geräten geprüft. Auf den Goggles muss genau Caddx 18.21.10 laufen. Du brauchst den Patcher für Windows, eine USB-Verbindung (ab Werk ist außen kein USB-Anschluss) und externen Strom. Einen Beta-Schalter brauchst du dafür seit 2.0.1 nicht mehr.
+- **Caddx Ascent Goggles**: **⚠ Ascent Goggles: Der Strom darf beim Einbau nicht ausfallen.** Sonst können die Goggles unbrauchbar werden. Der Rückweg zur Caddx-Firmware hat bei einem Tester auf echten Goggles geklappt, sonst ist er nur an nachgebauten Geräten geprüft. Auf den Goggles muss genau Caddx 18.21.10 laufen. Du brauchst den Patcher für Windows, eine USB-Verbindung (außen ist kein USB-Anschluss, du musst die Brille öffnen und einen anbringen) und externen Strom. Einen Beta-Schalter brauchst du dafür seit 2.0.1 nicht mehr.
 - **Zurück zur Original-Firmware** (alle außer den Ascent Goggles): das Gerät per USB anstecken, im Patcher auswählen und den Rückweg zur Original-Firmware nehmen. Der Patcher startet die Fassung, die noch auf dem Gerät liegt. Ist die beschädigt, gibt es keinen Rückweg.
 
 Das Paket für die P1 Air Unit kommt weiter aus der [1.12.5 Beta 2](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v1.12.5-beta2). Was in 1.12.6 neu ist, steht [weiter unten](#neu1126).
@@ -85,33 +85,33 @@ Der Rest steht im [Changelog](CHANGELOG.md).
 
 #### Welche Geräte, und was lief schon?
 
-Stand: 29. Dezember 2026. Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist, bei mir oder bei Testern. Die 1.12.6 selbst lief bisher auf dem VRX Pro, dem P1 VRX Nano und der VR04 HD, für die anderen ist sie nur am PC geprüft. Air 1.14 lief auf mehreren Ascent Lite+ und auf einer Ascent Lite ohne Plus.
+Stand: 1. Januar 2027. Unter „Lief schon“ steht nur, was auf echten Geräten gelaufen ist, bei mir oder bei Testern. Die 1.12.6 selbst lief bisher auf dem VRX Pro, dem P1 VRX Nano und der VR04 HD, für die anderen ist sie nur am PC geprüft. Air 1.14 lief auf mehreren Ascent Lite+ und auf einer Ascent Lite ohne Plus.
 
 | Gerät | Lief schon | Noch offen |
 |---|---|---|
-| **Caddx Ascent VRX Pro** | Mit der Testversion, aus der 2.0 entstand, zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14), 0 von 4180 Bildern verloren. Mit der 1.12.6 zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14), der längere 31 s und bis 15 m weit. Mit der 1.12.5 ist ein Tester drei Mal geflogen, bis 130 m weit und bis 2:50 Minuten lang. Laut Flugberichten ging in keinem dieser Flüge ein Bild verloren. Installation, Aufnahmen und Menü liefen auch | Weiter als 130 m und lange Flüge mit der 1.12.6. |
+| **Caddx Ascent VRX Pro** | Mit der Testversion, aus der 2.0 entstand, zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14), 0 von 4180 Bildern verloren. Mit der 1.12.6 zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14), der längere 31 s und bis 15 m weit. Mit der 1.12.5 ist ein Tester drei Mal geflogen, bis 130 m weit und bis 2:50 Minuten lang. Laut Flugberichten ging in keinem dieser Flüge ein Bild verloren. PAL hat Arrrghmage zuerst bestätigt (31. Dezember 2026). Installation, Aufnahmen und Menü liefen auch | Weiter als 130 m und lange Flüge mit der 1.12.6. |
 | **Caddx Ascent Lite+** | Air 1.14 mit dem VRX Pro, dem P1 VRX Nano und den Ascent Goggles. Die Installation per USB hat geklappt, das Update über Funk auch | Große Entfernung und der Rückweg zu Caddx mit Air 1.14. |
 | **Caddx Ascent Lite ohne Plus** (seit 1.12.6 ohne Beta-Schalter) | Zwei Leute sind mit ihr geflogen, beide mit einem VRX Pro mit PandoraOS: einer mit Air 1.14, der andere mit der Caddx-Firmware auf der Air Unit. Mit Air 1.14 ging in den Flügen bis 58 s laut Log kein Bild verloren. Sie lief auch mit den Ascent Goggles | Lange Flüge, große Entfernung und der Rückweg zu Caddx. Im Patcher rechts die Ascent Lite+ ausgewählt lassen, das Paket ist dasselbe. Höchstens 100 mW, mehr kann die Lite nicht. |
-| **BETAFPV P1 HD VRX** (seit 1.12.7 ohne Beta-Schalter) | Noch nichts gemeldet. Das Paket ist dasselbe wie beim P1 VRX Nano, der Patcher kann die beiden nicht unterscheiden. | Alles. |
-| **BETAFPV P1 VRX Nano** (seit 1.12.7 ohne Beta-Schalter) | Ein Tester meldet einen Flug: flüssig, bei wenig Licht etwas verrauscht. Mit der 1.12.6 am Tisch: Installation mit dem Patcher, Menü, rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ (Air 1.14) bei 25 mW, 35.199 Bilder, keins davon im Decoder verloren, Aufnahmen in Ordnung. Nach einem Verbindungsabbruch kam das Bild wieder. Ein Tester meldet, dass PandoraOS darauf gut läuft (1.12.5 Beta 1). Mit der 1.12.5 Beta 3 gab es dort laut Meldung einen Testflug mit INAV und einer Ascent Lite+ (Air 1.14), und INAVs OSD war zu sehen (BFHDCOMPAT). Analogempfang lief bei einem Tester am Tisch, mit der Testversion, aus der 2.0 entstand. Gemeldet sind einzelne Punkte auf kräftigem Blau und kurzer Schnee, wenn das Signal einbricht | Große Entfernung. Der Chip wurde am Tisch bis 84,5 °C warm. Dazu ein Fehler aus einer früheren Testversion mit unbekannter Ursache: Nach dem Trennen der Air Unit reagierte der VRX einige Minuten lang nicht. Fliegen mit Analogempfang. |
-| **BETAFPV VR04 HD** (seit 2.0 ohne Beta-Schalter) | Mit der 1.12.6 auf einer echten Brille: Einbau, Neustart, Menüs, Tasten, Helligkeit, Kopplung mit einer Ascent Lite, flüssiges Livebild und Aufnahme. Die Aufnahmen ließen sich im Browser ansehen und herunterladen, mit Telemetrie, und am PC von der SD-Karte lesen. Rund 10 Minuten ohne Absturz. | Zum Fliegen und zum Rückweg auf die Original-Firmware gibt es noch keine Rückmeldung. Aufnahmen in der Brille abspielen geht nicht, dafür reicht ihr Speicher nicht. Vor der Installation muss die BETAFPV-Version 2.0.6, 2.0.8 oder 2.1.3 laufen. Nur für die VR04 HD ohne Pro. Mit dem Paket der jeweils anderen Brille bleibt der Bildschirm schwarz. Vor leerem Akku warnt die Brille nicht. |
+| **BETAFPV P1 HD VRX** (seit 1.12.7 ohne Beta-Schalter) | Analogempfang lief zuerst bei NYTROPUKE (30. Dezember 2026). Das Paket ist dasselbe wie beim P1 VRX Nano, der Patcher kann die beiden nicht unterscheiden. | Große Entfernung und lange Flüge. |
+| **BETAFPV P1 VRX Nano** (seit 1.12.7 ohne Beta-Schalter) | Ein Tester meldet einen Flug: flüssig, bei wenig Licht etwas verrauscht. Mit der 1.12.6 am Tisch: Installation mit dem Patcher, Menü, rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ (Air 1.14) bei 25 mW, 35.199 Bilder, keins davon im Decoder verloren, Aufnahmen in Ordnung. Nach einem Verbindungsabbruch kam das Bild wieder. Ein Tester meldet, dass PandoraOS darauf gut läuft (1.12.5 Beta 1). Mit der 1.12.5 Beta 3 gab es dort laut Meldung einen Testflug mit INAV und einer Ascent Lite+ (Air 1.14), und INAVs OSD war zu sehen (BFHDCOMPAT). Analogempfang lief zuerst bei MarioFPV (26. Dezember 2026), am 28. Dezember auch im Flug. Gemeldet sind einzelne Punkte auf kräftigem Blau und kurzer Schnee, wenn das Signal einbricht | Große Entfernung. Der Chip wurde am Tisch bis 84,5 °C warm. Dazu ein Fehler aus einer früheren Testversion mit unbekannter Ursache: Nach dem Trennen der Air Unit reagierte der VRX einige Minuten lang nicht. |
+| **BETAFPV VR04 HD** (seit 2.0 ohne Beta-Schalter) | Mit der 1.12.6 auf einer echten Brille: Einbau, Neustart, Menüs, Tasten, Helligkeit, Kopplung mit einer Ascent Lite, flüssiges Livebild und Aufnahme. Die Aufnahmen ließen sich im Browser ansehen und herunterladen, mit Telemetrie, und am PC von der SD-Karte lesen. Rund 10 Minuten ohne Absturz. Analog lief zuerst bei ShadowM3 (31. Dezember 2026, im Flug, Testversion 2.0.3-h1), mit 30 statt 60 Halbbildern pro Sekunde. | Zum Rückweg auf die Original-Firmware gibt es noch keine Rückmeldung. Die 2.1 selbst lief noch auf keiner. Aufnahmen in der Brille abspielen geht nicht, dafür reicht ihr Speicher nicht. Vor der Installation muss die BETAFPV-Version 2.0.6, 2.0.8 oder 2.1.3 laufen. Nur für die VR04 HD ohne Pro. Mit dem Paket der jeweils anderen Brille bleibt der Bildschirm schwarz. Vor leerem Akku warnt die Brille nicht. |
 | **BETAFPV P1 Air Unit** (nur Beta) | Nichts, noch keine Rückmeldung | Alles. Nur mit der Kamera SC231AI (Platine SMX-231). Steht M25007 auf der Platine, nicht installieren. |
-| **Caddx Ascent VRX ohne Pro** (nur Beta) | Mit einer Ascent Lite (Air 1.14) rund 7 Minuten in 1080p60, 1 Bild verloren, 68 °C. | Ob Aufnahmen auf dem Gerät abspielen, ist noch nicht gemeldet. Fällt der Strom bei der ersten Installation, beim Update von Beta 1 oder beim Rückweg aus, startet er vielleicht nicht mehr. |
+| **Caddx Ascent VRX ohne Pro** (nur Beta) | Mit einer Ascent Lite (Air 1.14) rund 7 Minuten in 1080p60, 1 Bild verloren, 68 °C. | Er bleibt auf 1.12.6, weil uns Tests von 2.x auf einem echten Gerät fehlen. Hast du einen und willst testen, melde dich auf Discord. Ob Aufnahmen auf dem Gerät abspielen, ist noch nicht gemeldet. Fällt der Strom bei der ersten Installation, beim Update von Beta 1 oder beim Rückweg aus, startet er vielleicht nicht mehr. |
 | **BETAFPV P1 AIO** (nur Beta) | Nichts, noch nie auf einem echten Gerät. Installieren ist seit 1.12.8 gesperrt. | Alles. Gedacht für die Kamera SC231AI, mit der NT99235 hat es noch niemand ausprobiert. |
 | **Caddx Nexus X5/X5S** (nur Beta) | Installiert auf einem echten X5S, aber ohne Verbindung | Alles. Zurzeit kein Paket verfügbar, eine neue Version wird getestet. |
 | **Skyzone SteadyDigital** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Fällt der Strom beim Umschalten der Firmware aus, ist das Gerät tot. |
 | **HGLRC Draco VRX** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Dieselbe Schwachstelle wie beim SteadyDigital. |
 | **BETAFPV VR04 HD Pro** (nur Beta) | Nichts, noch nie auf einem echten Gerät | Alles. Riskanter als die VR04 HD, weil in zwei Schritten installiert wird. |
-| **Caddx Ascent Goggles** | Testversionen auf zwei echten Goggles. Mit einer frühen Testversion flog einer 27-mal mit einer Ascent Lite+ (Air 1.14), 24 Flüge ohne Bildverlust, bis 53 m weit. Mit der Version, aus der 2.0.1 entstand, hat einer den geführten Test gemacht: 5 von 5 Schritten gut, 18.024 Bilder dekodiert, keins verworfen, dazu ein Flug im Zimmer. | **⚠ Ascent Goggles: Der Strom darf beim Einbau nicht ausfallen.** Sonst können die Goggles unbrauchbar werden. Der Rückweg zur Caddx-Firmware hat bei einem Tester auf echten Goggles geklappt, sonst ist er nur an nachgebauten Geräten geprüft. Große Entfernungen. Mit Renntoren zeichnet das HUD langsam, das Livebild läuft weiter. Die Goggles zeigen ihre Akkuspannung rund 0,2 bis 0,3 V zu hoch an, die Warnung kommt also zu spät. |
+| **Caddx Ascent Goggles** | Testversionen auf zwei echten Goggles. Mit einer frühen Testversion flog einer 27-mal mit einer Ascent Lite+ (Air 1.14), 24 Flüge ohne Bildverlust, bis 53 m weit. Mit der Version, aus der 2.0.1 entstand, hat einer den geführten Test gemacht: 5 von 5 Schritten gut, 18.024 Bilder dekodiert, keins verworfen, dazu ein Flug im Zimmer. Analog lief zuerst bei Wandwuff (31. Dezember 2026, Testversion 2.0.2-g1). | **⚠ Ascent Goggles: Der Strom darf beim Einbau nicht ausfallen.** Sonst können die Goggles unbrauchbar werden. Der Rückweg zur Caddx-Firmware hat bei einem Tester auf echten Goggles geklappt, sonst ist er nur an nachgebauten Geräten geprüft. Große Entfernungen. Mit Renntoren zeichnet das HUD langsam, das Livebild läuft weiter. Die Goggles zeigen ihre Akkuspannung rund 0,2 bis 0,3 V zu hoch an, die Warnung kommt also zu spät. |
 
 #### So bekommst du die Beta
 
-1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher.exe) laden und starten. SteadyDigital, Draco VRX, VR04 und Ascent Goggles gehen nur mit dem Patcher am PC, nicht mit der Handy-App.
+1. **Patcher laden:** [PandoraOS-Patcher.exe](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.1/PandoraOS-Patcher.exe) laden und starten. SteadyDigital, Draco VRX, VR04 und Ascent Goggles gehen nur mit dem Patcher am PC, nicht mit der Handy-App.
 2. **Sprache wählen:** Oben rechts: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Chinesisch oder Japanisch.
 3. **Beta-Schalter umlegen:** Der große Schalter liegt unter **Weitere Optionen** und ist ab Werk aus. Geht die Büchse auf, erscheinen die Geräte, die noch getestet werden, und ältere Versionen.
-4. **VRX:** Links dein Gerät wählen, dann die Version: 2.0 für den VRX Pro, 2.0.1 für P1 HD VRX, P1 VRX Nano und Ascent Goggles, 1.12.6 für alle anderen. **P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 und Ascent Goggles:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an.
+4. **VRX:** Links dein Gerät wählen, dann die Version: 2.1 für VRX Pro, Ascent Goggles, P1 HD VRX, P1 VRX Nano und VR04 HD, 1.12.6 für alle anderen (nur mit Beta-Schalter in der Liste). **P1 HD VRX, P1 VRX Nano, Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 und Ascent Goggles:** per USB installieren, das Gerät dabei die ganze Zeit an externem Strom lassen. **VRX Pro:** SD-Karte patchen. Die Karte wird dabei gelöscht, der Patcher bietet vorher eine Sicherung an.
 5. **Air Unit:** **Ascent Lite+ und Lite:** Läuft Air 1.14 schon, musst du nichts tun. Ab Air 1.12 bietet der VRX das Update auf 1.14 über Funk an. Läuft etwas Älteres oder willst du auch die neue Funkfirmware, rechts im Patcher die Version 2.0 wählen, **Version von GitHub** anklicken und per USB flashen. **P1 Air Unit:** rechts auswählen, Version 1.12.5 Beta 2 (in der Liste steht `1.12.4 (v1.12.5-beta2)`), und per USB installieren. Ihr Paket ist dasselbe wie in Beta 1 und heißt deshalb noch PandoraOS-1.12.4-P1-Air. **P1 AIO:** Installieren ist seit 1.12.8 gesperrt. **Nexus X5/X5S:** Zurzeit gibt es kein Paket zum Installieren. Das alte bekam keine Verbindung, eine neue Version wird gerade getestet.
-6. **Nachsehen und testen:** Unter SYSTEM › Version steht `2.0.1` (P1 HD VRX, P1 VRX Nano) oder `1.12.6`, am VRX Pro steht `2.0` unter INFOS//WLAN, auf den Ascent Goggles `2.0.1`, bei Ascent Lite+, Lite und Nexus unter INFO › Air-App `pandora-1.14`. Dann erst ohne Propeller und mit einem Lüfter auf der Air Unit: Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Lass den Lüfter nicht weg, eine Ascent Lite+ wurde ohne guten Luftstrom 86 °C heiß. Danach nah und niedrig über freier Fläche fliegen.
+6. **Nachsehen und testen:** In der Zeile „Version“ im Menü steht `2.1` (Ascent VRX ohne Pro, SteadyDigital, Draco VRX und VR04 HD Pro: `1.12.6`), bei Ascent Lite+, Lite und Nexus unter INFO › Air-App `pandora-1.14`. Dann erst ohne Propeller und mit einem Lüfter vor VRX und Air Unit (Ascent Goggles und VR04 HD haben einen eingebauten): Verbindet er sich, ist das Bild da, kommt es nach dem Aus- und Einschalten der Air Unit wieder, gehen Menü und Aufnahme? Lass den Lüfter nicht weg, eine Ascent Lite+ wurde ohne guten Luftstrom 86 °C heiß. Danach nah und niedrig über freier Fläche fliegen.
 
 ![Der Beta-Schalter im Patcher: offene Büchse mit Neon-Drohnen](docs/media/beta-schalter-de.jpg)
 
@@ -140,6 +140,85 @@ Reagiert ein Gerät nach der Installation nicht mehr: Strom anlassen und im Disc
 </details>
 
 <a id="neu1128"></a>
+## Neu in 2.1
+
+Erschienen am 1. Januar 2027. 2.1 erscheint für fünf Empfänger: Caddx Ascent VRX Pro und Ascent Goggles, BETAFPV P1 HD VRX, P1 VRX Nano und VR04 HD. Analogempfang gibt es jetzt auf allen fünf. Der VRX Pro kommt von 2.0, P1 und Ascent Goggles von 2.0.1, VR04 HD von 1.12.6. Die Air Units bleiben auf Air 1.14. Ascent VRX ohne Pro, SteadyDigital, Draco VRX und VR04 HD Pro bleiben auf 1.12.6. Vieles davon lief erst am PC und noch auf keinem echten Gerät, das steht jeweils dabei.
+
+### Analog auf allen fünf Empfängern
+
+- **Neu dabei:** Ascent Goggles und VR04 HD. Auf den Ascent Goggles und der VR04 HD lief Analog mit früheren Testversionen auf echten Geräten.
+- **Feste Antenne:** Mit Antenne A oder B statt AUTO sprang das Bild seitlich und zeigte falsche Farben. Der Fehler steckt auch in 2.0 und 2.0.1. Lass die Antenne dort auf AUTO, bis du 2.1 installiert hast. (bisher nur am PC geprüft)
+- **Weiße Schrift** (neu, ab Werk aus): Soll den Schnee auf weißen OSD-Buchstaben verringern. Du findest sie im Menü unter „VIDEO SYSTEM“ bei Analog. (nur am PC geprüft)
+- **Einzelne schwarze und weiße Punkte** bei gutem Signal sollen fast weg sein. In der Messung waren es bei PAL noch 4 statt 34 je Halbbild. Bei schwachem Signal gibt es sie weiter. (gemessen nur am PC; im Flug mit einer Testversion auf den Ascent Goggles sah Wandwuff weniger davon)
+- **PAL:** Weiße Schrift hat weniger Schnee. Bei NTSC ändert dieser Schritt nichts. (nur am PC geprüft)
+- **PAL auf dem VRX Pro** hat Arrrghmage am 31. Dezember 2026 als Erster bestätigt, noch mit 2.0.1.
+- **Aufnehmen** geht in Analog auf dem VRX Pro und den Ascent Goggles. P1 HD VRX, P1 VRX Nano und VR04 HD nehmen nur digital auf.
+- **Spannung der Drohne:** Kam sie 3 Sekunden lang nicht an, zeigte das HUD stattdessen die Spannung vom VRX, und die Kurven im Stil TELEMETRY fingen neu an. Jetzt bleibt der letzte Wert bis zu 10 Sekunden mit einem „?“ stehen, danach steht dort „-.--“. (nur am PC geprüft)
+- **Umschalten auf Analog:** Klappt es auch beim zweiten Versuch nicht, geht der VRX mit einer Meldung zurück zu HD. (nur am PC geprüft)
+- **Drei Fehler** im Zusammenspiel von Programmteilen sind behoben. Damit ist auch ein Absturz weg, der im Test auftrat. (nur am PC geprüft)
+
+### VRX Pro
+
+- **Breakup Style GLITCH:** Der Stil ließ in der Air Unit zu viele Daten warten, dadurch konnte das Bild verzögert ankommen. Jetzt lässt er mehr Luft und geht bei schwächerem Funk sofort zurück. Im Flug selbst getestet.
+- **VRX-Menü am PC:** Die Event-Zentrale im Windows-Patcher kann einen Teil der VRX-Einstellungen lesen und ändern. Am VRX unter INFOS//WLAN „Fernmenü“ einschalten, der Code steht darunter. Ab Werk ist es aus. Ändern geht nur, solange die Drohne nicht scharf ist. Schalte Fernmenü und WLAN vor dem Flug wieder aus, wenn du sie nicht brauchst. Einen früheren Stand habe ich selbst getestet: Einmal stockte er und verlor die Verbindung, beim zweiten Mal ging es.
+- **Schwaches WLAN:** Reicht die Verbindung nicht für das Livebild, pausiert das Bild und das Menü geht vor. Hängt der VRX trotz gutem Signal auf der langsamsten Stufe, verbindet er sich am Boden neu. (nur am PC geprüft)
+- **Analog:** Automatische Aufnahme geht jetzt auch ohne Flugzeit im OSD, der VRX liest am Bild ab, ob die Drohne scharf ist. Bei gleichmäßig schwachem Signal bleibt mehr Detail im Bild. Den Ton eines Videosenders mit Mikrofon kannst du über HDMI hören und aufnehmen, ab Werk ist er aus. (nur am PC geprüft)
+- **Analog, nur Empfang:** Der VRX sendet in Analog nichts mehr. Vorher konnte er einer digitalen Air Unit in der Nähe auf ihrem Startkanal antworten. (nur am PC geprüft)
+- **AR-Spiele:** Die Objektwarnung ruht, solange ein AR-Spiel läuft. Selbst getestet.
+- **AR-Strecken:** Die Starthöhe lässt sich wählen (AUTO, 1, 2 oder 3 m). Eine gespeicherte Strecke und ihre beste Runde bleiben nach dem Ausschalten erhalten. (nur am PC geprüft)
+
+### P1 HD VRX und P1 VRX Nano
+
+- **Analog:** weniger Schnee auf weißen Buchstaben. In den ersten Sekunden nach dem Umschalten sollen weniger Funkdaten fehlen. (nur am PC geprüft)
+- **Digital:** Der VRX bleibt bei höchstens 20 MHz Bandbreite, bis die Air Unit gezeigt hat, dass sie 40 MHz kann. (nur am PC geprüft)
+- **Menü:** Das neue Menü vom VRX Pro gibt es jetzt auch hier und auf VR04 HD und Ascent Goggles, ANALOG steht auf der Seite FUNK. Was das Gerät nicht kann, steht nicht mehr im Menü. Menü und Galerie brauchen weniger Rechenzeit. (nur am PC geprüft)
+
+### Auf allen fünf Empfängern
+
+- **HUD-Stil TORONTOFPV:** Ein neuer Stil ersetzt den alten, näher an dem, was TorontoFPV selbst fliegt. Der Akku ist jetzt eine Pille oben in der Mitte mit kleinen Blitzen ab der Warnung, über dem Link steht der RSSI-Wert der Fernsteuerung. (nur am PC geprüft)
+- **UI Scaling** geht jetzt nur noch bis 1,5, darüber war für zu viele Werte kein Platz. Bis 1,5 läuft in den HUD-Stilen nichts mehr aus dem Bild oder übereinander. (nur am PC geprüft)
+- **Akkuwarnung des VRX:** Sie steht jetzt in jedem HUD-Stil im Bild, bei ARENA und ARENA FULL kam bisher nur der Ton. Weiße Schrift auf Rot und schwarze auf Gelb, damit man sie besser lesen kann. (nur am PC geprüft)
+- **VRX-Akku:** Du kannst die Zellenzahl fest einstellen (2S, 3S, 4S, 6S) oder auf AUTO lassen, dazu LiPo oder Li-Ion. 2S und 3S habe ich auf dem VRX Pro selbst getestet. Für die VR04 HD ist Akkuanzeige und Warnung nicht bestätigt.
+- **Bild:** Beschädigte Bildteile gehen nicht mehr in den Decoder. Nach einem Abriss kommt das Bild nach rund 1,5 Sekunden wieder, auch wenn es ungleichmäßig ankommt. (nur am PC geprüft)
+- **Flugbericht:** Direkt nach dem Armen übernimmt er keine falsche Entfernung mehr. (nur am PC geprüft)
+- **Funk-Einstellungen**, die den Funk neu starten, sind im Flug und während einer Aufnahme gesperrt. (nur am PC geprüft)
+
+### Patcher
+
+- **Installation übersteht kurze Aussetzer:** Antwortet das Programm der Seite einmal nicht, bricht die Installation nicht mehr ab. Ist das Programm wirklich zu, steht das jetzt verständlich da, statt „Failed to fetch“. Skippy31 hat den Fehler gemeldet. (nur am PC geprüft)
+
+### Wer Analog zuerst am Laufen hatte
+
+- **VRX Pro:** Zedsispeho, 26. Dezember 2026
+- **P1 VRX Nano:** MarioFPV, 26. Dezember 2026, im Flug am 28. Dezember
+- **P1 HD VRX:** NYTROPUKE, 30. Dezember 2026
+- **Ascent Goggles:** Wandwuff, 31. Dezember 2026, mit der Testversion 2.0.2-g1
+- **VR04 HD:** ShadowM3, 31. Dezember 2026, im Flug, mit der Testversion 2.0.3-h1
+
+### BETAFPV P1 AIO mit fpvOS am VRX Pro
+
+- Ein P1 AIO mit aktuellem fpvOS läuft mit PandoraOS auf dem VRX Pro: Bild flüssig, Farben richtig, OSD da. Bestätigt von Arrrghmage am 31. Dezember 2026, mit 2.0.1 auf dem VRX Pro.
+- Das ist kein PandoraOS auf dem AIO. PandoraOS lief noch auf keinem P1 AIO, und das Installieren bleibt im Patcher gesperrt.
+
+### Bekannt und bitte beachten
+
+- **Spannung in Analog:** Auf dem VRX Pro zeigt unser HUD die Akkuspannung der Drohne in Analog oft nicht und stattdessen `-.--`. Das Akkufeld kann dabei auch Zahlen im Bild der Drohne verdecken. Achte auf das OSD deiner Drohne.
+- **P1 VRX Nano V2.3:** Auf einem Nano dieser Ausführung bleibt der Bildschirm mit unseren letzten Testversionen schwarz, auf einem anderen Nano läuft PandoraOS. Die Ursache suchen wir noch. Bleibt es bei dir schwarz, kannst du mit dem P1 Maintenance Tool zurück zu BETAFPV.
+- **Ascent VRX ohne Pro:** bleibt auf 1.12.6, weil uns Tests von 2.x auf einem echten Gerät fehlen. Hast du einen und willst testen, melde dich auf Discord.
+- **Fast leerer VRX-Akku beim Einschalten:** Mit Zellenzahl AUTO kann die Warnung dann später kommen als früher. Stell die Zellenzahl deines Akkus fest ein.
+- **Nexus X5/X5S:** Das alte Paket ist entfernt. Auf einem echten X5S ließ es sich installieren, bekam aber nie eine Verbindung zum VRX. Eine neue Version wird gerade getestet.
+- **Analog auf der VR04 HD:** Im Testflug mit NTSC zeigte die Brille nur 30 statt 60 Halbbilder pro Sekunde, Bewegungen sind dort weniger flüssig. Auch Übergänge von hell nach dunkel sahen schlecht aus.
+- **Analog auf den Ascent Goggles:** Auch hier kamen in den Tests mit NTSC nur 30 statt 60 Halbbilder pro Sekunde an. Bei starker Störung ruckelt es noch etwas.
+- **Strom beim Aufspielen:** Er darf nicht ausfallen, sonst startet das Gerät vielleicht nie mehr. Nimm einen vollen Akku oder ein Netzteil und lass Strom und USB dran, bis der Patcher fertig ist.
+- **Ascent Goggles:** Außen ist kein USB-Anschluss. Du musst die Brille öffnen und einen anbringen. Zum ersten Aufspielen muss genau Caddx 18.21.10 laufen.
+- **Lüfter:** Stell beim Aufspielen und Testen am Tisch einen Lüfter vor den VRX und die Air Unit, sie werden sonst sehr heiß. Ascent Goggles und VR04 HD haben einen eingebauten, lass die Luftöffnungen frei.
+
+### Danke
+
+**MarioFPV** ist ein herausragender Tester. Ohne die vielen Tests, Aufnahmen und Logs vom P1 VRX Nano gäbe es den Analogempfang dort nicht.
+
+Danke an Zedsispeho, NYTROPUKE, Wandwuff, Skippy31, ShadowM3 und Arrrghmage fürs Testen, an TorontoFPV für den Stil und an Phosporite für Ideen. Der Analogempfang baut auf AnalogAscention von abdukir auf.
+
 ## Neu in 2.0
 
 **2.0.1:** Analog auf dem P1 HD VRX und P1 VRX Nano wurde verbessert. Die Ascent Goggles gehen jetzt ohne Beta-Schalter. Für den VRX Pro bleibt es bei 2.0.
@@ -160,19 +239,19 @@ Künstliches Testbild vom PC, keine Aufnahme aus einem Flug.
 
 - Im Betaflight Configurator muss unter OSD der künstliche Horizont eingeschaltet sein.
 - Ist der Balken gerade nicht sicher zu lesen, steht er wieder im Bild. Mit „Horizont“ auf BILD bleibt er immer stehen.
-- Dass die Drohne scharf ist, erkennt der VRX im ANALOG-Betrieb nur an einer Flugzeit im OSD.
+- Dass die Drohne scharf ist, erkennt der VRX in 2.0 im ANALOG-Betrieb nur an einer Flugzeit im OSD.
 
 ### Analogempfang *(experimentell)*
 
 Der **VRX Pro**, der **P1 HD VRX** und der **P1 VRX Nano** empfangen jetzt normales analoges 5,8-GHz-Video, ohne Zusatzhardware. Du wählst es im Menü. Der Empfang baut auf [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir auf.
 
-- **Einschalten am VRX Pro:** Menü, Seite FUNK, ANALOG, OK und noch einmal OK. Am P1 steht die Wahl im Reiter VIDEO SYSTEM. Beim Umschalten ist rund 15 Sekunden kein Bild da.
+- **Einschalten am VRX Pro:** Menü, Seite FUNK, ANALOG, OK und noch einmal OK. Am P1 steht die Wahl in 2.0 im Reiter VIDEO SYSTEM, seit 2.1 im neuen Menü wie am VRX Pro. Beim Umschalten ist rund 15 Sekunden kein Bild da.
 - **Band und Kanal stellst du selbst ein.** Einen Kanalsuchlauf gibt es nicht. Ohne Sender siehst du Schnee.
 - **Der VRX startet danach immer in ANALOG**, auch nach dem Aus- und Einschalten.
 - **Zurück zu Digital:** im Menü, oder BACK 5 Sekunden halten (geht auch ohne Bild), oder BACK beim Einschalten halten.
 - **Funkwerte im ANALOG-Betrieb geändert?** Dann starte den VRX danach neu.
 
-**Was noch nicht perfekt ist:** Auf dem P1 VRX Nano meldet ein Tester gelegentlich Rauschen und selten kurze Bildfehler. Auf dem VRX Pro läuft Analog bei einem Tester sehr flüssig. Vom P1 HD VRX fehlt noch eine Rückmeldung.
+**Was noch nicht perfekt ist:** Auf dem P1 VRX Nano meldet ein Tester gelegentlich Rauschen und selten kurze Bildfehler. Auf dem VRX Pro lief Analog zuerst bei Zedsispeho (26. Dezember 2026), sehr flüssig. Auf dem P1 HD VRX lief Analog zuerst bei NYTROPUKE (30. Dezember 2026).
 
 ### 13 AR-Spiele ohne GPS
 
@@ -231,7 +310,7 @@ Auf dem **VRX Pro** hat das Menü jetzt sieben Seiten: FUNK, VIDEO, HUD//WARNUNG
 
 ![Die neuen Menüs auf dem VRX Pro](docs/media/menue-20-de.jpg)
 
-**Auf allen anderen Empfängern ist das Menü noch das alte.** Dort heißen die Reiter so: RADIO (jetzt FUNK), HUD und DISPLAY (jetzt HUD//WARNUNGEN und ANZEIGE//LOOK), DVR (jetzt AUFNAHME), TRICKS & RENNEN (jetzt SPIELE//RENNEN//TRICKS), SYSTEM und INFO (jetzt überwiegend INFOS//WLAN).
+**In 2.0 hatten alle anderen Empfänger noch das alte Menü.** Seit 2.1 gibt es das neue auch auf P1 HD VRX, P1 VRX Nano, VR04 HD und Ascent Goggles. Auf den Geräten mit 1.12.6 bleibt das alte. Dort heißen die Reiter so: RADIO (jetzt FUNK), HUD und DISPLAY (jetzt HUD//WARNUNGEN und ANZEIGE//LOOK), DVR (jetzt AUFNAHME), TRICKS & RENNEN (jetzt SPIELE//RENNEN//TRICKS), SYSTEM und INFO (jetzt überwiegend INFOS//WLAN).
 
 ### Heim-WLAN
 
@@ -266,7 +345,7 @@ Beides gibt es auf dem **VRX Pro**:
 - **Flugbericht:** Direkt nach dem Armen kann er eine zu große Entfernung übernehmen.
 - **Getestet auf dem VRX Pro:** zwei kurze Flüge mit der Testversion, aus der 2.0 entstand, und einer Ascent Lite+ (Air 1.14), 0 von 4180 Bildern verloren. Heim-WLAN und ein AR-Spiel liefen damit auch.
 - **Getestet auf dem P1 VRX Nano:** Der Analogempfang lief bei einem Tester am Tisch, mit der Testversion, aus der 2.0 dort entstand. 2.0 nimmt für Digital die Funkfirmware der 1.12.6. Beides zusammen lief noch auf keinem echten P1.
-- **BETAFPV VR04 HD (ohne Pro):** ist keine Beta mehr und bekommt die 1.12.6. Lief schon auf einer echten Brille: Einbau, Neustart, Menüs, Tasten, Helligkeit, Kopplung mit einer Ascent Lite, flüssiges Livebild und Aufnahme. Die Aufnahmen ließen sich im Browser ansehen und herunterladen, mit Telemetrie, und am PC von der SD-Karte lesen. Rund 10 Minuten ohne Absturz. Aufnahmen in der Brille abspielen geht nicht, dafür reicht ihr Speicher nicht. Zum Fliegen und zum Rückweg auf die Original-Firmware gibt es noch keine Rückmeldung.
+- **BETAFPV VR04 HD (ohne Pro):** ist keine Beta mehr. Mit 2.0 bekam sie noch die 1.12.6, jetzt die 2.1. Lief schon auf einer echten Brille: Einbau, Neustart, Menüs, Tasten, Helligkeit, Kopplung mit einer Ascent Lite, flüssiges Livebild und Aufnahme. Die Aufnahmen ließen sich im Browser ansehen und herunterladen, mit Telemetrie, und am PC von der SD-Karte lesen. Rund 10 Minuten ohne Absturz. Analog lief zuerst bei ShadowM3 (31. Dezember 2026, im Flug, Testversion 2.0.3-h1), mit 30 statt 60 Halbbildern pro Sekunde. Aufnahmen in der Brille abspielen geht nicht, dafür reicht ihr Speicher nicht. Zum Rückweg auf die Original-Firmware gibt es noch keine Rückmeldung. Die 2.1 selbst lief noch auf keiner.
 - **Andere Geräte:** Die Empfänger in der Beta bekommen weiter 1.12.6, die Air Units Air 1.14.
 
 ### Danke
@@ -299,7 +378,7 @@ Danke auch an Phosporite für gute Ideen, an gehee für [fpvOS](https://github.c
 
 **Was auf dem P1 geprüft ist:** Zedsispeho hat die 1.12.6 auf einem echten P1 VRX Nano am Tisch getestet: Installation mit dem Patcher, dann rund 10 Minuten Livebild in 1080p60 mit einer Ascent Lite+ bei 25 mW. Laut Log kamen 35.199 Bilder an, im Decoder ging keins verloren, und die Aufnahmen sind in Ordnung. Der Chip wurde dabei bis 84,5 °C warm, sorg also für Luft am VRX. Am 28. Dezember hat derselbe Tester einen Flug mit einer Curve 16 gemeldet (welche Version lief, steht nicht im Log): flüssig, bei wenig Licht etwas verrauscht. Laut Log ging im Flug kein Bild verloren.
 
-Der P1 HD VRX bekommt dasselbe Paket, der Patcher kann die beiden nicht unterscheiden. **Von einem P1 HD VRX habe ich noch keine Rückmeldung.** In den Texten zur 1.12.7 stand das falsch: Der Test dort lief auf einem Nano. Auf dem Nano von MarioFPV liefen die 1.12.5 Beta 1 und Beta 3, mit der Beta 3 auch ein Testflug.
+Der P1 HD VRX bekommt dasselbe Paket, der Patcher kann die beiden nicht unterscheiden. **Die erste Rückmeldung von einem P1 HD VRX kam am 30. Dezember 2026 von NYTROPUKE.** In den Texten zur 1.12.7 stand das falsch: Der Test dort lief auf einem Nano. Auf dem Nano von MarioFPV liefen die 1.12.5 Beta 1 und Beta 3, mit der Beta 3 auch ein Testflug.
 
 **Weiter Beta:** Ascent VRX ohne Pro, SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro, P1 Air Unit, P1 AIO und Nexus X5 / X5S. Für die Ascent Goggles gibt es weiter nur „Nur prüfen“. HDZero und Analog sind nicht enthalten.
 
@@ -594,7 +673,7 @@ Neben GLAS gibt es seit 1.8 14 weitere HUD-Stile, vom Kampfjet-HUD bis zur Pixel
 | **TAKTIK** | Fadenkreuz, Kompass und Werte in eckigen Klammern |
 | **TELEMETRIE** | vier Karten mit dem Verlauf der letzten 30 s: Latenz, Temperaturen, Akku, Link |
 | **SQUADDING QUADS** | Comic-Look mit „SEND IT!“, Tricks als Comic-Sterne, eigene englische Sprachansagen *(neu in 1.10.1)* |
-| **TORONTOFPV** | Comic-Look in Weiß, Grau, Schwarz und Pink, der Akku mit Herzen *(neu in 1.12.5)* |
+| **TORONTOFPV** | Comic-Look in Weiß, Grau, Schwarz und Pink, der Akku als Pille mit kleinen Blitzen *(neu in 2.1)* |
 | **HUBSCHRAUBER SCHMAL** | Cockpit eines Hubschraubers, Instrumente am unteren Rand *(neu in 1.12.6)* |
 | **HUBSCHRAUBER** | ganzes Instrumentenbrett mit Fensterstreben, verdeckt etwa ein Drittel des Bildes, nur VRX Pro *(neu in 1.12.6)* |
 | **JAGDFLUGZEUG** | Cockpit eines Jagdflugzeugs, verdeckt etwas mehr als ein Viertel des Bildes, nur VRX Pro *(neu in 1.12.6)* |
@@ -779,7 +858,7 @@ Ein Windows-Programm schreibt die SD-Karte und flasht die Ascent Lite+. Vorher w
 <a id="handy-app"></a>
 #### Patcher fürs Android-Handy
 
-Er liegt dem Release bei: [PandoraOS-Patcher-Android-2.0.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.0.1/PandoraOS-Patcher-Android-2.0.apk) (rund 5,2 MB). Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Die App 1.12.8.1 läuft auch auf einem zweiten Handy. Ob sie dort eine Karte geschrieben hat, ist nicht gemeldet. Die App 2.0 ist bisher nur am PC geprüft. Mehr ist noch nicht ausprobiert.
+Er liegt dem Release bei: [PandoraOS-Patcher-Android-2.0.apk](https://github.com/PandorasBuechse/PandoraOS/releases/download/v2.1/PandoraOS-Patcher-Android-2.0.apk) (rund 5,2 MB). Bei einem Tester hat sie auf einem echten Handy eine SD-Karte für den VRX Pro geschrieben und ohne Fehler geprüft (Pixel 10a, Kartenleser mit NS1081). Die App 1.12.8.1 läuft auch auf einem zweiten Handy. Ob sie dort eine Karte geschrieben hat, ist nicht gemeldet. Die App 2.0 ist bisher nur am PC geprüft. Mehr ist noch nicht ausprobiert.
 
 Du brauchst Android 8.0 oder neuer mit 64 Bit, ein USB-Datenkabel oder einen OTG-Adapter und mindestens 25 % Akku oder das Ladegerät. Für die Karte des VRX Pro brauchst du außerdem einen USB-Kartenleser, der Kartenschacht im Handy geht dafür nicht, dazu rund 2 GB freien Speicher und beim ersten Mal etwa 450 MB Download. Neue Versionen meldet die App, installieren musst du sie selbst.
 
@@ -796,7 +875,7 @@ SteadyDigital, Draco VRX, VR04 HD, VR04 HD Pro und Ascent Goggles gehen nur mit 
 
 #### Was ist schon getestet?
 
-**2.0:** Die Firmware für den VRX Pro ist die Testversion, die ich zuletzt geflogen bin, nur ohne den geführten Test. Mit dieser Testversion habe ich zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14) gemacht, laut Log gingen 0 von 4180 Bildern verloren. Ein AR-Spiel und das Heim-WLAN liefen auch. Den Analogempfang hat am P1 VRX Nano ein Tester am Tisch ausprobiert, mit der Testversion, aus der 2.0 dort entstand. 2.0 nimmt für Digital die Funkfirmware der 1.12.6. Beides zusammen lief noch auf keinem echten P1. Vom Analogempfang auf dem VRX Pro und auf dem P1 HD VRX gibt es noch keine Rückmeldung von einem echten Gerät. Die fertige 2.0 selbst ist nur am PC geprüft, in nachgebauten Geräten.
+**2.0:** Die Firmware für den VRX Pro ist die Testversion, die ich zuletzt geflogen bin, nur ohne den geführten Test. Mit dieser Testversion habe ich zwei kurze Flüge mit einer Ascent Lite+ (Air 1.14) gemacht, laut Log gingen 0 von 4180 Bildern verloren. Ein AR-Spiel und das Heim-WLAN liefen auch. Den Analogempfang hat am P1 VRX Nano ein Tester am Tisch ausprobiert, mit der Testversion, aus der 2.0 dort entstand. 2.0 nimmt für Digital die Funkfirmware der 1.12.6. Beides zusammen lief noch auf keinem echten P1. Analog lief auf dem VRX Pro zuerst bei Zedsispeho und auf dem P1 HD VRX zuerst bei NYTROPUKE. Die fertige 2.0 selbst ist nur am PC geprüft, in nachgebauten Geräten.
 
 1.12.6 habe ich auf dem VRX Pro mit der Ascent Lite+ am Tisch und auf einem kurzen Flug getestet (31 s, bis 15 m weit), beides lief gut. Auf einem P1 VRX Nano lief sie bei einem Tester am Tisch auch gut, auf einer VR04 HD rund 10 Minuten ohne Absturz. Alles andere ist bisher nur am PC geprüft, in nachgebauten Geräten. Version 1.12.5 habe ich auf der **Caddx Ascent VRX Pro** mit der **Ascent Lite+** getestet: Update der Air Unit über Funk von Air 1.12 auf 1.14, danach zwei kurze Flüge von 18 und 36 Sekunden, bis 19 m weit. Laut Log ging kein Bild verloren. Noch nicht auf echter Hardware geprüft sind große Entfernung, lange Flüge und Air 1.14 mit dem Patcher 1.12.5 per USB. Mit 1.12.3 habe ich USB-Kamera, Renntore und die Zellspannung bei 2S-HV-LiPos getestet. Eine Ascent Lite ohne Plus lief bei einem Tester mit früheren Testversionen. Was dort lief und was noch offen ist, steht im [Beta-Bereich](#beta). Alle anderen Geräte gibt es nur als Beta.
 
@@ -840,11 +919,11 @@ Was genau auf welchem Chip geändert wurde (Funk, Encoder, Decoder, Heilung, NPU
 
 ## Lizenz und Quellcode
 
-GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die Build-Skripte liegen in [`source/`](source/) (Stand 2.0.1), Nachbau in [source/README.md](source/README.md). Der Quellcode liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.0.1) bei. Erkennungsmodell: YOLOv8n von Ultralytics (AGPL-3.0). Die NPU-Laufzeit `librknnrt.so` ist von Rockchip und wird nur vom Patcher geladen. Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
+GNU GPL v3 wie fpvOS ([LICENSE](LICENSE)). Alle Änderungen, der Patcher und die Build-Skripte liegen in [`source/`](source/) (Stand 2.0.1), Nachbau in [source/README.md](source/README.md). Der Quellcode liegt dem [Release](https://github.com/PandorasBuechse/PandoraOS/releases/tag/v2.1) bei. Erkennungsmodell: YOLOv8n von Ultralytics (AGPL-3.0). Die NPU-Laufzeit `librknnrt.so` ist von Rockchip und wird nur vom Patcher geladen. Schriften: Chakra Petch, Share Tech Mono, Noto Sans SC/JP, VT323, Press Start 2P, Bangers, Black Ops One (SIL OFL).
 
 **Code von anderen, den PandoraOS nutzt:** [fpvOS](https://github.com/gehee/fpvOS) von gehee (kestrel-gnd, kestrel-air, Open8030, fpvOS_flasher; GPL v3). Im VRX: [nlohmann/json](https://github.com/nlohmann/json) (MIT) für Streckendateien, [Monocypher](https://monocypher.org/) (CC0 / BSD-2) für die Unterschriften der Flugdateien, [AnalogAscention](https://github.com/abdukir/AnalogAscention) von abdukir (GPL v3) als Vorlage für die USB-Kamera, [tinyalsa](https://github.com/tinyalsa/tinyalsa) (BSD-3) für Warntöne und Sprachansagen über HDMI, [minimp4](https://github.com/lieff/minimp4) (CC0) und [stb_image](https://github.com/nothings/stb) (gemeinfrei / MIT) für Aufnahmen und Bilder, der [QR-Code-Generator](https://www.nayuki.io/page/qr-code-generator-library) von Project Nayuki (MIT), die EGL- und OpenGL-ES-Header der Khronos Group (Apache-2.0 / MIT) und die Hershey-Schriften (A. V. Hershey, gemeinfrei) über [HersheyFonts](https://github.com/apshu/HersheyFonts) (MIT) für den Feiertagsgruß. Ziffern und Buchstaben in den Bildern der Cockpits: [B612](https://github.com/polarsys/b612), [Barlow Condensed](https://github.com/jpt/barlow) und [DSEG7 Classic](https://www.keshikan.net/fonts-e.html) (alle SIL OFL 1.1). Spiele: [doomgeneric](https://github.com/ozkl/doomgeneric), die OPL-Musik von [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) mit Nuked OPL3, [Freedoom](https://freedoom.github.io/), die libretro-Kerne [QuickNES](https://github.com/libretro/QuickNES_Core) und [Gambatte](https://github.com/libretro/gambatte-libretro), [miniz](https://github.com/richgel999/miniz). Sprachansagen erzeugt mit [Piper](https://github.com/rhasspy/piper), Stimmen: Thorsten (CC0), LJ Speech und John (gemeinfrei). Im Patcher: [Go](https://go.dev/) mit [klauspost/compress](https://github.com/klauspost/compress), [ulikunitz/xz](https://github.com/ulikunitz/xz), [go-lzo](https://github.com/rasky/go-lzo) (GPL-2.0 oder später), [modernc.org/libc und libz](https://gitlab.com/cznic), golang.org/x/sys und deren kleinen Hilfspaketen (BSD / MIT). Bestenliste: [OpenCV](https://opencv.org/) und [NumPy](https://numpy.org/) für die Videoprüfung, der Server läuft auf Cloudflare Workers. In den Paketen für P1 und Ascent VRX zusätzlich: ar_libre (GPL v2 oder später) und Bibliotheken aus Ubuntu 24.04 (glibc, cairo, FreeType und andere), Liste und Lizenzen in den Paketen.
 
-**Ein besonderer Dank** geht an MarioFPV, den herausragenden Tester dieses Projekts: mit unermüdlichen Tests auf echter Hardware, klaren Rückmeldungen und den passenden Logs dazu. Danke an Zedsispeho für den Test der 1.12.6 auf dem BETAFPV P1 VRX Nano. Danke auch an Phosporite für gute Ideen und an TorontoFPV für die Idee und die Farben des HUD-Stils TORONTOFPV. Danke auch an Henk Wiedig und MarioFPV für ihre OpenIPC-Testberichte zum BETAFPV P1 AIO. Mario hat außerdem bei der Einrichtung des Boards mit dem Patcher geholfen. In [seinem Live-Video](https://www.youtube.com/watch?v=HZk5GKLxZ5A) zeigt er, wie er es zum ersten Mal mit OpenIPC flasht.
+**Ein besonderer Dank** geht an MarioFPV, den herausragenden Tester dieses Projekts: mit unermüdlichen Tests auf echter Hardware, klaren Rückmeldungen und den passenden Logs dazu. Danke an Zedsispeho, NYTROPUKE, Wandwuff, Skippy31, ShadowM3 und Arrrghmage für ihre Tests. Danke auch an Phosporite für gute Ideen und an TorontoFPV für den HUD-Stil TORONTOFPV. Danke auch an Henk Wiedig und MarioFPV für ihre OpenIPC-Testberichte zum BETAFPV P1 AIO. Mario hat außerdem bei der Einrichtung des Boards mit dem Patcher geholfen. In [seinem Live-Video](https://www.youtube.com/watch?v=HZk5GKLxZ5A) zeigt er, wie er es zum ersten Mal mit OpenIPC flasht.
 
 **Funk:** Sendeleistung, Region und Kanäle stellst du selbst ein. Beachte beim Senden die Regeln deines Landes. In Deutschland sind auf 5,8 GHz ohne Amateurfunklizenz 25 mW EIRP erlaubt.
 
