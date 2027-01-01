@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """leitung.py - die USB-Leitung (UsbLeitung, Geraete, handy_usb.go) gegen Modelle, ohne Seite: Bytes in beide Richtungen, Abziehen, Schließen, Rechte."""
 import hashlib, os, sys, tempfile, threading, time, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__))); from app import *; from usbdienst import *

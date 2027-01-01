@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """dateien.py - Einstellungen, Strecken und Formatieren über die Seite der App, Karte im simulierten Kartenleser.
 Es urteilen der Linux-Kernel (mount) und das fsck.exfat des VRX (HANDY_FSCK=Wurzel seines Systems). Braucht root."""
 import hashlib, json, os, shutil, subprocess, sys, tempfile, time

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """p1.py ORDNER - die P1- und Ascent-VRX-Pakete, vom Kern der App zusammengesetzt, bytegleich mit den gebauten .fwu? ORDNER/base: fpvOS'
 öffentliche Pakete, ORDNER/done: unsere Pakete und daneben die fertigen .fwu gleichen Namens."""
 import glob, hashlib, os, shutil, sys, tempfile

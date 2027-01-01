@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """nexus.py ARBEITSORDNER - Caddx Nexus X5S durch die Seite der App: Flugsteuerung (Attrappe mit echtem MSP) und Video-Teil (Modell aus
 pruefstand-nexus mit Caddx' echtem Updateprogramm) am USB. Eingebaut wird 1.14 (NEXUS_NEU), geupdatet von der Testfassung 1.13-nx6 (NEXUS_ALT)."""
 import base64, hashlib, os, shutil, sys, tempfile, threading, time, zipfile

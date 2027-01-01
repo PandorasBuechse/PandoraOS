@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """aio.py - BETAFPV P1 AIO durch die Seite der App, am Prüfstand pruefstand-p1aio (echtes Updateprogramm und Startskripte, Lader nachgebaut):
 Update, zurück auf BETAFPV, Rettung aus dem Lademodus (HID), Original-Firmware und OpenIPC ohne einen Schreibvorgang abgelehnt."""
 import hashlib, os, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error; signal.signal(signal.SIGTERM, lambda *a: sys.exit(1))

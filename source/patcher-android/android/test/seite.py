@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """seite.py - die Geräteseite der App im Browser in Handygröße, bedient wie von einem Menschen (tippen, auswählen, warten)."""
 import re, time
 from playwright.sync_api import sync_playwright

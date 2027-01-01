@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """lite.py ARBEITSORDNER [teil ...] - Ascent Lite+ und Lite durch die Seite der App, mit dem Modell der Air Unit aus pruefstand-lite (Caddx'
 echte Updateprogramme 18.21.10 und 18.21.17 und unsere aus dem jeweiligen Image) am USB. Teile: einbau, abbruch, schlaf, akku, sperre, lite.
 AIR_NEU, AIR_ALT: die Pakete 1.14 und 1.13."""

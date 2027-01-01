@@ -1,0 +1,199 @@
+Analog radio image of the VRX Pro: the transmit hold (0x800 bit 2) is never released. PandoraOS, GPL-3.0-or-later.
+Goes on Open8030 61f4dc7 with AnalogAscention's patch. Switch AR_RECEIVE_ONLY; without it the image is unchanged.
+With it every function, table and buffer keeps its address. After 0006 of tools/funk-analog-p1.
+
+diff --git a/src/command.c b/src/command.c
+index b32ed0b..3628843 100644
+--- a/src/command.c
++++ b/src/command.c
+@@ -1,5 +1,10 @@
+ /* SPDX-License-Identifier: MIT */
+ #include "ar_command.h"
++#ifdef AR_RECEIVE_ONLY
++#define AR_TX_HOLD 1   /* analog image: the transmit hold is never released */
++#else
++#define AR_TX_HOLD 0
++#endif
+ 
+ static uint32_t byte_field(unsigned base, unsigned slot, unsigned bit, unsigned width)
+ {
+@@ -164,7 +169,7 @@ int ar_command_step(struct ar_command_program *program, uint32_t command,
+ 	if (!dev_role && raw == 9) {
+ 		write_field(0xbb00002,0,context); write_field(0xbb01701,1,context);
+ 	} else if (!raw && (state->tx_flags & 4)) {
+-		if (dev_role) { write_field(0x8000201,0,context); state->pending_tx |= 1; }
++		if (dev_role) { write_field(0x8000201,AR_TX_HOLD,context); state->pending_tx |= 1; }
+ 		state->tx_flags &= ~4u;
+ 	}
+ 	if (work_mode == 1) {
+diff --git a/src/main.c b/src/main.c
+index 5f2c6f2..a4124ba 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -79,9 +79,26 @@ static void received_payload(unsigned slot, unsigned port, const uint8_t *data,
+ }
+ _Static_assert(sizeof(struct ar_rf_rx_info) <= AR_MAX_PAYLOAD, "RF diagnostics must fit one response");
+ #include <zephyr/fatal.h>
++#if defined(AR_RECEIVE_ONLY) && defined(__riscv)
++/* First the engine is stopped (0x800 bit 0) and the transmit hold set (bit 2): aa_fatal_hold, in receive()'s
++   padding below, which jumps back to aa_fatal_report. Then as without the switch, in the same 34 bytes, so that
++   every function behind keeps its address. */
++_Static_assert(__builtin_offsetof(struct ar_transport, record_fault) == 16, "aa_fatal_report calls record_fault");
++__attribute__((naked)) void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
++{
++	__asm__ volatile(".option push\n\t.option norvc\n\tj aa_fatal_hold\n\t.option pop\n"
++		"aa_fatal_report:\n\tcsrr a1, mcause\n\tcsrr a2, mepc\n\tcsrr a3, mtval\n\t"
++		"lui a5, %hi(bus)\n\tlw a5, %lo(bus)(a5)\n\tbeqz a5, 1f\n\tlw a5, 16(a5)\n\tjalr a5\n"
++		"1:\tnop\n\tj 1b\n\tnop\n\tnop");
++}
++#else
+ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+ {
+ 	(void)esf;
++#ifdef AR_RECEIVE_ONLY
++	/* engine stopped (bit 0) and transmit held (bit 2) before anything else */
++	*(volatile uint32_t *)(uintptr_t)UINT32_C(0x0a110800) |= 5;
++#endif
+ 	uint32_t cause, pc, value;
+ 	__asm__ volatile("csrr %0, mcause" : "=r"(cause));
+ 	__asm__ volatile("csrr %0, mepc" : "=r"(pc));
+@@ -89,7 +106,15 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+ 	if (bus) { bus->record_fault(reason, cause, pc, value); }
+ 	for (;;) { arch_nop(); }
+ }
++#endif
+ static uint8_t transformed[AR_MAX_PAYLOAD];
++#if defined(AR_RECEIVE_ONLY) && defined(__riscv)
++#define AA_FATAL_HOLD __asm__ volatile(".option push\n\t.option norvc\n\tj 1f\n" \
++	"aa_fatal_hold:\n\tlui a5, 0xa111\n\tlw a4, -2048(a5)\n\tori a4, a4, 5\n\tsw a4, -2048(a5)\n\tj aa_fatal_report\n\t.option pop\n\t" \
++	".option push\n\t.option rvc\n\t.rept 165\n\tc.nop\n\t.endr\n\t.option pop\n1:");
++#else
++#define AA_FATAL_HOLD
++#endif
+ /* ---- AscentAnalog: analog I/Q sample streaming ---- */
+ #define AA_STREAM_MAX 4072u
+ static uint32_t aa_stream_on, aa_stream_addr = UINT32_C(0x0a110e78), aa_stream_n = AA_STREAM_MAX, aa_stream_seq;
+@@ -956,7 +981,11 @@ static void receive(const struct ar_frame *frame, void *context)
+ 		uint32_t v[3];
+ 		for (unsigned k = 0; k < 3; k++) { v[k] = p[4*k] | (uint32_t)p[4*k+1] << 8 | (uint32_t)p[4*k+2] << 16 | (uint32_t)p[4*k+3] << 24; }
+ 		int status = (v[1] & 3) || (v[0] == 51 || v[0] == 53 || v[0] == 55 || v[0] == 57 || v[0] == 59 ? v[2] >> 29 : v[2] > AA_STREAM_MAX) ? AR_STATUS_INVALID : 0;   /* (v7: 51 / 53 carry the B variant in n [14:12]; v8: counters [20:15]) */
++#ifdef AR_RECEIVE_ONLY
++		AA_FATAL_HOLD   /* the 380 less what the transmit hold takes in this function */
++#else
+ 		AA_DPADM(380, 0)
++#endif
+ 		/* DMA-stream variant: modes 29 (DMA, the chain of addr), 31 (the same, marked for the narrow codes 0-3: the host
+ 		   drops the tap's repeats), 35 (USB test: frames without samples). The same DMA mode again with another addr
+ 		   switches the chain without a stop. Any other mode, or 0, switches the DMA off first. */
+@@ -1251,6 +1280,10 @@ static void receive(const struct ar_frame *frame, void *context)
+ 							word = (word & ~(UINT32_C(255) << (8 * b))) | (uint32_t)frame->payload[4 + at - offset] << (8 * b);
+ 						}
+ 					}
++#ifdef AR_RECEIVE_ONLY
++					if (a == 0x800) { word |= 4; }                    /* transmit hold */
++					if (a == 0x808) { word &= ~(UINT32_C(1) << 26); } /* no single tone */
++#endif
+ 					*r = word;
+ 				}
+ 				status = 0;
+diff --git a/src/rf_device.c b/src/rf_device.c
+index dfee990..b84b6de 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -3,6 +3,14 @@
+  * profiles are data, not executable vendor instructions. Native video and
+  * explicit host restarts are verified; full firmware parity remains open. */
+ #include "ar_ap_time.h"
++#ifdef AR_RECEIVE_ONLY
++#define AR_TX_HOLD 1   /* analog image: the transmit hold is never released */
++#define AR_STR_(x) #x
++#define AR_STR(x) AR_STR_(x)
++#define AR_ADMIT_PAD 7
++#else
++#define AR_TX_HOLD 0
++#endif
+ #include "ar_cache.h"
+ #include "ar_rf_device.h"
+ #include "ar_mac.h"
+@@ -1986,7 +1994,7 @@ int ar_rf_setup_psram(void)
+ 			field(0xcd00501, 0); field(0xcdc0801, 0);
+ 			field(0x8000001, 1); field(0x8000201, 1); field(0x80c0301, 1);
+ 			int idle_result = wait_bits(BB + 0xfa8, 0x200, 0x200, 2000);
+-			field(0x80c0301, 0); field(0x8000201, 0);
++			field(0x80c0301, 0); field(0x8000201, AR_TX_HOLD);
+ 			if (idle_result) { return failure(idle_result); }
+ 			information.phase = AR_RF_PSRAM;
+ 			information.error = 0;
+@@ -2217,19 +2225,38 @@ static void receive_event(void)
+ 
+ static void dev_admit(const struct ar_dev_control *control)
+ {
++#ifdef AR_RECEIVE_ONLY
++	/* The analog image never logs in at an HD air unit: this is the ground role's
++	 * only way to release the transmit hold (0x800 bit 2). An unconditional jump
++	 * to the end; the login behind it stays in the image, never reached, so that
++	 * every function keeps its address, and it could not release the hold either. */
++#ifdef AR_RF_SIMULATED
++	return;
++#else
++	__asm__ goto(".option push\n\t.option norvc\n\tj %l[held]\n\t.option pop" : : : : held);
++#endif
++#endif
+ 	if (receive_operation < 54 || dev_active || receiver.acquisition_ready) { return; }
+ 	struct ar_dev_acquisition plan;
++#ifndef AR_RECEIVE_ONLY
+ 	receiver.admission_attempts++;
++#elif !defined(AR_RF_SIMULATED)
++	__asm__ volatile(".rept " AR_STR(AR_ADMIT_PAD) "\n\tc.nop\n\t.endr");   /* the room of this and two more values left out, less the jump */
++#endif
+ 	int result = ar_dev_idle_evaluate(&dev_config, control, &plan);
+ 	/* The AP advertises the return channel independently of its downlink. */
+ 	if (!result && plan.transmit_channel != dev_transmit_channel) {
+ 		result = retune_user(plan.transmit_channel, 0, 0);
+ 	}
++#ifndef AR_RECEIVE_ONLY
+ 	receiver.last_admission_result = (uint32_t)result;
++#endif
+ 	if (result) { receiver.admission_rejects++; return; }
+ 	receiver.acquisition_ready = 1;
+ 	memcpy(receiver.accepted_peer, plan.peer, 4);
++#ifndef AR_RECEIVE_ONLY
+ 	receiver.assigned_slot = 8; /* AP login has not assigned a slot. */
++#endif
+ 	link_event(1, receiver.dev_state); receiver.dev_state = 1;
+ #ifdef AR_DEV_TRACE
+ 	if (!ap_trace.freeze_at) { ap_trace.freeze_at = ap_trace.head + 140; }
+@@ -2256,11 +2283,14 @@ static void dev_admit(const struct ar_dev_control *control)
+ 	if (automatic_recovery() && !(channel_monitor.users[8].flags & 1)) {
+ 		channel_monitor.users[8].flags = 3; channel_monitor.users[8].missed = 0;
+ 	}
+-	field(0x8000201, 0);
++	field(0x8000201, AR_TX_HOLD);
+ 	receiver.transition_status = 1;
+ #ifdef AR_DEV_FORCE_SHORT
+ 	apply_frame_mode(2);                 /* test: the short frame from admission */
+ #endif
++#if defined(AR_RECEIVE_ONLY) && !defined(AR_RF_SIMULATED)
++held:	;
++#endif
+ }
+ 
+ static void dev_tx_finish_segments(void)
+@@ -3501,7 +3531,7 @@ static void ap_configure_radio(uint64_t pll, uint32_t frequency)
+ 	 * while a command is queued: ranging shares the header field, so without
+ 	 * it the block never goes on air (grounds see ranging bytes instead). */
+ 	phy_control.role = 0; phy_control.mode = 0; phy_control.wake = 1; phy_control.callbacks = PHY_CALLBACKS;
+-	field(0x8000201, 0);                 /* the AP transmits from the start */
++	field(0x8000201, AR_TX_HOLD);                 /* the AP transmits from the start */
+ 	ap_tx_next = 0; ap_mac_sequence = 0;
+ 	memset(&ap_info, 0, sizeof ap_info); ap_info.version = 1;
+ 	ap_info.calibration_rounds = information.calibration_rounds;
+@@ -3537,7 +3567,7 @@ static int ap_rearm_tx(void)
+ {
+ 	field(0x8000201, 1); field(0x80c0301, 1);
+ 	int result = wait_bits(BB + 0xfa8, 0x200, 0x200, 200);
+-	field(0x80c0301, 0); field(0x8000201, 0);
++	field(0x80c0301, 0); field(0x8000201, AR_TX_HOLD);
+ 	return result;
+ }
+ int ar_rf_ap_rearm(unsigned variant)

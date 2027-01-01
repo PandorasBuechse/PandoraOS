@@ -1,3 +1,6 @@
+// Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+// GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
+
 // PandoraOS-Patcher: puts PandoraOS on the Caddx Ascent VRX Pro's SD card and
 // on the Ascent Lite+ air unit, from one program.
 //

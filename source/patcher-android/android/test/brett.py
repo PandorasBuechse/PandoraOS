@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """brett.py - ein Modell einer Air Unit (liteplus.py, nexus.py) am USB des „Handys“."""
 import hashlib, threading, time
 from usbdienst import *

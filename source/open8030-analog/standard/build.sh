@@ -58,10 +58,11 @@ git checkout --quiet --force --detach "$commit"
 git apply --check "$here/open8030-analog.patch" 2> /dev/null ||
     die "the patch does not apply to $commit in $work (local changes? try a fresh WORKDIR)"
 git apply "$here/open8030-analog.patch"
+git apply "$here/transmit-hold-standard.patch"   # PandoraOS: the image never releases the transmit hold
 [ -f "$profile" ] || die "board profile $profile not found in Open8030 $commit"
 
 # --- the RISC-V toolchain and Zephyr: given, already prepared, or prepared now by Open8030's own pinned procedure ---
-set -- --profile "$profile" --output .local/analogascention.img --cflags=-DAR_FORCE_USB
+set -- --profile "$profile" --output .local/analogascention.img "--cflags=-DAR_FORCE_USB -DAR_RECEIVE_ONLY"
 if [ -n "${AA_ZEPHYR:-}${AA_TOOLCHAIN:-}${AA_PYTHON:-}" ]; then
     [ -n "${AA_ZEPHYR:-}" ] && [ -n "${AA_TOOLCHAIN:-}" ] && [ -n "${AA_PYTHON:-}" ] ||
         die "AA_ZEPHYR, AA_TOOLCHAIN and AA_PYTHON go together"

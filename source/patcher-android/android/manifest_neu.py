@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """manifest_neu.py <AndroidManifest.xml, binär> <aus>: setzt für Platzhalter-Attribute die jüngeren ein, die
 das android-23.jar noch nicht kennt. Prüft, dass jedes genau einmal vorkommt, und ordnet nach Nummern
 (Android sucht sie so)."""

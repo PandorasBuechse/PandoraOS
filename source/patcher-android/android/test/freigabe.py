@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """freigabe.py - die Geräteseite der App mit Beta-Schalter aus, an und wieder aus: welche Geräte stehen da, was ist gesperrt, was sagt sie, wenn dem
 fertigen Release das P1-Paket fehlt? Ohne Gerät am Kabel. Die Liste der Versionen kommt von diesem PC."""
 import http.server, json, os, re, shutil, sys, tempfile, threading, urllib.error

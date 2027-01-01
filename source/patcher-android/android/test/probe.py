@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """probe.py ORDNER CADDX.zip: der ganze Weg am PC. Echter Kern (Bau mit -tags handy), Kern.java, Karten.java und die
 USB-Bibliothek über den simulierten Kartenleser. Lädt das Rezept von GitHub; ohne Netz: PAKET=die .pandora-Datei,
 BEILAGE=Ordner mit fertigem patcher/ (fpvos, quellen). Braucht root (mount), java, debugfs, qemu."""

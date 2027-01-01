@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """usbdienst.py - die Modelle der Prüfstände am USB des „Handys“. Ein Ordner: N.sock (Bytestrom des seriellen Anschlusses) und
 N.json {"vid","pid","serie","klassen"}, wie in pruefstand-avrx/installation. Weg ist ein Gerät, wenn N.json fehlt oder der Strom endet.
 Zur Java-Seite (android/test/attrappe): „LISTE“ oder „AUF N“, dann in beide Richtungen u16 Länge und ein USB-Paket."""

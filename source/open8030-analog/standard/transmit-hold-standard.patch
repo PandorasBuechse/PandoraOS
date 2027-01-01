@@ -1,0 +1,80 @@
+The reserve analog image of the VRX Pro (analogascention.img): the transmit hold (0x800 bit 2) is never released.
+PandoraOS, GPL-3.0-or-later. Goes on Open8030 61f4dc7 with AnalogAscention's standard patch. Switch AR_RECEIVE_ONLY;
+without it the image is unchanged. With it every function, table and buffer keeps its address.
+
+diff --git a/src/command.c b/src/command.c
+index b32ed0b..3628843 100644
+--- a/src/command.c
++++ b/src/command.c
+@@ -1,5 +1,10 @@
+ /* SPDX-License-Identifier: MIT */
+ #include "ar_command.h"
++#ifdef AR_RECEIVE_ONLY
++#define AR_TX_HOLD 1   /* analog image: the transmit hold is never released */
++#else
++#define AR_TX_HOLD 0
++#endif
+ 
+ static uint32_t byte_field(unsigned base, unsigned slot, unsigned bit, unsigned width)
+ {
+@@ -164,7 +169,7 @@ int ar_command_step(struct ar_command_program *program, uint32_t command,
+ 	if (!dev_role && raw == 9) {
+ 		write_field(0xbb00002,0,context); write_field(0xbb01701,1,context);
+ 	} else if (!raw && (state->tx_flags & 4)) {
+-		if (dev_role) { write_field(0x8000201,0,context); state->pending_tx |= 1; }
++		if (dev_role) { write_field(0x8000201,AR_TX_HOLD,context); state->pending_tx |= 1; }
+ 		state->tx_flags &= ~4u;
+ 	}
+ 	if (work_mode == 1) {
+diff --git a/src/rf_device.c b/src/rf_device.c
+index bbd1e80..fb0394d 100644
+--- a/src/rf_device.c
++++ b/src/rf_device.c
+@@ -3,6 +3,11 @@
+  * profiles are data, not executable vendor instructions. Native video and
+  * explicit host restarts are verified; full firmware parity remains open. */
+ #include "ar_ap_time.h"
++#ifdef AR_RECEIVE_ONLY
++#define AR_TX_HOLD 1   /* analog image: the transmit hold is never released */
++#else
++#define AR_TX_HOLD 0
++#endif
+ #include "ar_cache.h"
+ #include "ar_rf_device.h"
+ #include "ar_mac.h"
+@@ -1986,7 +1991,7 @@ int ar_rf_setup_psram(void)
+ 			field(0xcd00501, 0); field(0xcdc0801, 0);
+ 			field(0x8000001, 1); field(0x8000201, 1); field(0x80c0301, 1);
+ 			int idle_result = wait_bits(BB + 0xfa8, 0x200, 0x200, 2000);
+-			field(0x80c0301, 0); field(0x8000201, 0);
++			field(0x80c0301, 0); field(0x8000201, AR_TX_HOLD);
+ 			if (idle_result) { return failure(idle_result); }
+ 			information.phase = AR_RF_PSRAM;
+ 			information.error = 0;
+@@ -2256,7 +2261,7 @@ static void dev_admit(const struct ar_dev_control *control)
+ 	if (automatic_recovery() && !(channel_monitor.users[8].flags & 1)) {
+ 		channel_monitor.users[8].flags = 3; channel_monitor.users[8].missed = 0;
+ 	}
+-	field(0x8000201, 0);
++	field(0x8000201, AR_TX_HOLD);
+ 	receiver.transition_status = 1;
+ #ifdef AR_DEV_FORCE_SHORT
+ 	apply_frame_mode(2);                 /* test: the short frame from admission */
+@@ -3501,7 +3506,7 @@ static void ap_configure_radio(uint64_t pll, uint32_t frequency)
+ 	 * while a command is queued: ranging shares the header field, so without
+ 	 * it the block never goes on air (grounds see ranging bytes instead). */
+ 	phy_control.role = 0; phy_control.mode = 0; phy_control.wake = 1; phy_control.callbacks = PHY_CALLBACKS;
+-	field(0x8000201, 0);                 /* the AP transmits from the start */
++	field(0x8000201, AR_TX_HOLD);                 /* the AP transmits from the start */
+ 	ap_tx_next = 0; ap_mac_sequence = 0;
+ 	memset(&ap_info, 0, sizeof ap_info); ap_info.version = 1;
+ 	ap_info.calibration_rounds = information.calibration_rounds;
+@@ -3537,7 +3542,7 @@ static int ap_rearm_tx(void)
+ {
+ 	field(0x8000201, 1); field(0x80c0301, 1);
+ 	int result = wait_bits(BB + 0xfa8, 0x200, 0x200, 200);
+-	field(0x80c0301, 0); field(0x8000201, 0);
++	field(0x80c0301, 0); field(0x8000201, AR_TX_HOLD);
+ 	return result;
+ }
+ int ar_rf_ap_rearm(unsigned variant)

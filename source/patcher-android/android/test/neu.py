@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """neu.py ARBEITSORDNER - Air Units mit neuer Caddx-Software an der App: Lite+ und Lite mit 18.21.10, 18.21.17 und 18.21.18, Beta-Schalter aus und an,
 dazu eine unbekannte Fassung, der Nexus und kein Netz. GitHub ist nachgestellt: v1.12.3 (stabil, Air 1.13) und v1.12.6-beta1 (Air und Nexus 1.14).
 STABIL=1: dazu v1.12.5 als normale Version mit Air 1.14."""

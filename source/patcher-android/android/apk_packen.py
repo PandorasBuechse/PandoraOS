@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """apk_packen.py <roh.apk> <aus.apk> <Name im Archiv>=<Datei> ...: legt Dateien in die APK (ersetzt gleichnamige)."""
 import sys, zipfile
 neu = dict(x.split('=', 1) for x in sys.argv[3:])

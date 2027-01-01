@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """app.py - baut Kern und Java-Klassen für den PC und startet die App ohne Android (Probe). KERN_BAU: Ordner dafür."""
 import os, re, shutil, subprocess, threading, time, urllib.request, json
 HAUS = os.environ.get('PANDORA_HOME') or os.path.abspath(__file__ + '/../../../../../..')  # der Arbeitsordner

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 """vrx.py [teil ...] - Ascent VRX ohne Pro durch die Seite der App, am Installationsprüfstand (pruefstand-avrx/installation: Caddx' und unsere
 echten Programme unter qemu). AVRX_RAM=/dev/shm/avrx/<name>, vorher dort teile.py; die Vorlagen dürfen Verweise auf die Platte
 sein, das laufende Gerät nicht (Schutz im Updateprogramm: nur RAM eingehängt). Teile: einbau, kabel, app, sperre."""

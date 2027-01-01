@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 PandorasBuechse (PandoraOS) - https://github.com/PandorasBuechse/PandoraOS
+# GPL v3, with the attribution term in NOTICE-PandoraOS.txt (section 7(b)).
 # Baut aus/PandoraOS-Patcher-Android-<Version>.apk ohne Gradle. Die USB-Bibliothek kommt aus USB (Vorgabe ../../android-usb).
 # Normale Version: VERSION=2.0 CODE=20009901 android/bauen.sh (2.0 = 2 00 0, dann 99 und Bau; eine Beta hat statt 99 ihre Nummer: 20000110).
 # Der Schlüssel liegt außerhalb des Repos in SCHLUESSEL (Vorgabe ~/.pandora-android).
